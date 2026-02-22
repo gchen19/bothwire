@@ -8,6 +8,7 @@ import SwiftTerm
 struct SerialTerminalView: NSViewRepresentable {
     let portPath: String
     let serialConfig: SerialPortConfig
+    @ObservedObject var appearance = TerminalAppearance.shared
     var logger: SessionLogger?
     var hexStore: HexDataStore?
     var onDisconnected: ((Error?) -> Void)?
@@ -26,12 +27,8 @@ struct SerialTerminalView: NSViewRepresentable {
         let terminalView = TerminalView(frame: .zero)
         context.coordinator.terminalView = terminalView
 
-        // Appearance
-        terminalView.font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
-        terminalView.nativeForegroundColor = NSColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1.0)
-        terminalView.nativeBackgroundColor = NSColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1.0)
-        terminalView.caretColor = NSColor(red: 0.4, green: 0.8, blue: 1.0, alpha: 1.0)
-        terminalView.selectedTextBackgroundColor = NSColor(red: 0.3, green: 0.4, blue: 0.55, alpha: 1.0)
+        // Apply appearance
+        applyAppearance(to: terminalView)
 
         // Set up the terminal delegate for input
         terminalView.terminalDelegate = context.coordinator
@@ -43,7 +40,15 @@ struct SerialTerminalView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: TerminalView, context: Context) {
-        // No dynamic updates needed
+        applyAppearance(to: nsView)
+    }
+
+    private func applyAppearance(to view: TerminalView) {
+        view.font = appearance.nsFont
+        view.nativeBackgroundColor = appearance.nsBackground
+        view.nativeForegroundColor = appearance.nsForeground
+        view.caretColor = appearance.nsCursor
+        view.selectedTextBackgroundColor = appearance.nsSelection
     }
 
     class Coordinator: NSObject, TerminalViewDelegate {

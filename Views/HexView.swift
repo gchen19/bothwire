@@ -5,6 +5,7 @@ import SwiftUI
 /// Similar to `hexdump -C` or TeraTerm's hex display mode.
 struct HexView: View {
     @ObservedObject var store: HexDataStore
+    @ObservedObject var appearance = TerminalAppearance.shared
     @State private var autoScroll = true
 
     var body: some View {
@@ -24,9 +25,9 @@ struct HexView: View {
                 }
             }
         }
-        .font(.system(size: 12, design: .monospaced))
-        .background(Color(nsColor: NSColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1.0)))
-        .foregroundStyle(.white)
+        .font(.system(size: max(appearance.fontSize - 2, 8), design: .monospaced))
+        .background(appearance.backgroundColor)
+        .foregroundStyle(appearance.defaultTextColor)
         .overlay(alignment: .topTrailing) {
             Toggle("Auto-scroll", isOn: $autoScroll)
                 .toggleStyle(.switch)

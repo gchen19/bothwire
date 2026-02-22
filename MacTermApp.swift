@@ -11,5 +11,9 @@ struct MacTermApp: App {
                 // Cmd+N is handled by the toolbar button in ContentView
             }
         }
+
+        Settings {
+            SettingsView()
+        }
     }
 }
