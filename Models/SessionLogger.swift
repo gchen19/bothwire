@@ -1,0 +1,98 @@
+import Foundation
+
+/// Logs terminal session data to a file.
+///
+/// Supports two modes:
+/// - `.raw`: Writes bytes exactly as received (for replay/analysis)
+/// - `.timestamped`: Prepends ISO-8601 timestamps to each line
+enum LogFormat: String, CaseIterable, Identifiable {
+    case raw = "Raw"
+    case timestamped = "Timestamped"
+    var id: String { rawValue }
+}
+
+class SessionLogger {
+    let fileURL: URL
+    let format: LogFormat
+    private var fileHandle: FileHandle?
+    private var lineBuffer = Data()
+    private let dateFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    init(fileURL: URL, format: LogFormat = .raw) {
+        self.fileURL = fileURL
+        self.format = format
+    }
+
+    deinit {
+        stop()
+    }
+
+    /// Starts logging. Creates the file if it doesn't exist.
+    func start() throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: fileURL.path) {
+            fm.createFile(atPath: fileURL.path, contents: nil)
+        }
+        fileHandle = try FileHandle(forWritingTo: fileURL)
+        fileHandle?.seekToEndOfFile()
+
+        if format == .timestamped {
+            let header = "--- Session log started at \(dateFormatter.string(from: Date())) ---\n"
+            if let data = header.data(using: .utf8) {
+                fileHandle?.write(data)
+            }
+        }
+    }
+
+    /// Writes received data to the log.
+    func log(_ data: Data) {
+        guard let fh = fileHandle else { return }
+
+        switch format {
+        case .raw:
+            fh.write(data)
+        case .timestamped:
+            // Buffer data until we see newlines, then write timestamped lines
+            lineBuffer.append(data)
+            while let newlineIndex = lineBuffer.firstIndex(of: 0x0A) {
+                let lineData = lineBuffer[lineBuffer.startIndex...newlineIndex]
+                let timestamp = dateFormatter.string(from: Date())
+                if let prefix = "[\(timestamp)] ".data(using: .utf8) {
+                    fh.write(prefix)
+                }
+                fh.write(lineData)
+                lineBuffer.removeSubrange(lineBuffer.startIndex...newlineIndex)
+            }
+        }
+    }
+
+    /// Stops logging and closes the file.
+    func stop() {
+        if format == .timestamped, let fh = fileHandle {
+            // Flush remaining buffer
+            if !lineBuffer.isEmpty {
+                let timestamp = dateFormatter.string(from: Date())
+                if let prefix = "[\(timestamp)] ".data(using: .utf8) {
+                    fh.write(prefix)
+                }
+                fh.write(lineBuffer)
+                fh.write(Data([0x0A]))
+                lineBuffer.removeAll()
+            }
+            let footer = "--- Session log ended at \(dateFormatter.string(from: Date())) ---\n"
+            if let data = footer.data(using: .utf8) {
+                fh.write(data)
+            }
+        }
+        fileHandle?.closeFile()
+        fileHandle = nil
+    }
+
+    var isActive: Bool {
+        fileHandle != nil
+    }
+}
