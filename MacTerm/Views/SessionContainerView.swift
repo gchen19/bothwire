@@ -16,15 +16,15 @@ struct SessionContainerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Main content area
-            if showHexView {
-                HSplitView {
-                    serialTerminal
-                    HexView(store: hexStore)
-                        .frame(minWidth: 300)
-                }
-            } else {
+            // Main content area — terminal is always mounted to avoid reconnection
+            HStack(spacing: 0) {
                 serialTerminal
+
+                if showHexView {
+                    Divider()
+                    HexView(store: hexStore)
+                        .frame(minWidth: 300, idealWidth: 500)
+                }
             }
 
             Divider()

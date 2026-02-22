@@ -70,7 +70,7 @@ struct SerialTerminalView: NSViewRepresentable {
                 let slice = ArraySlice<UInt8>([UInt8](data))
                 self?.terminalView?.feed(byteArray: slice)
                 self?.logger?.log(data)
-                self?.hexStore?.append(data)
+                self?.hexStore?.appendRX(data)
             }
 
             connection.onDisconnected = { [weak self] error in
@@ -97,6 +97,7 @@ struct SerialTerminalView: NSViewRepresentable {
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
             let bytes = Data(data)
             try? connection.send(bytes)
+            hexStore?.appendTX(bytes)
         }
 
         func scrolled(source: TerminalView, position: Double) {}
