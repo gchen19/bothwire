@@ -2,7 +2,11 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var appearance = TerminalAppearance.shared
+    @StateObject private var keyManager = SSHKeyManager()
     @State private var selectedThemeID: String?
+    @State private var showGenerateKeySheet = false
+    @State private var showImportKeyPanel = false
+    @State private var keyError: String?
 
     private let availableFonts: [String] = {
         NSFontManager.shared.availableFontFamilies
@@ -19,8 +23,18 @@ struct SettingsView: View {
                 .tabItem {
                     Label("Appearance", systemImage: "paintbrush")
                 }
+
+            terminalTab
+                .tabItem {
+                    Label("Terminal", systemImage: "terminal")
+                }
+
+            sshTab
+                .tabItem {
+                    Label("SSH", systemImage: "key")
+                }
         }
-        .frame(width: 480, height: 420)
+        .frame(width: 520, height: 480)
     }
 
     // MARK: - Appearance Tab
@@ -77,6 +91,114 @@ struct SettingsView: View {
         .padding()
     }
 
+    // MARK: - Terminal Tab
+
+    private var terminalTab: some View {
+        Form {
+            Section("Input") {
+                Toggle("Local Echo", isOn: $appearance.localEcho)
+                Text("When enabled, typed characters are displayed locally in addition to being sent. Useful for serial connections that don't echo back.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Serial") {
+                Picker("Line Ending", selection: $appearance.serialLineEnding) {
+                    ForEach(TerminalAppearance.LineEnding.allCases) { ending in
+                        Text(ending.rawValue).tag(ending)
+                    }
+                }
+                Text("Line ending sent when you press Return in a serial session.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Scrollback") {
+                TextField("Lines", value: $appearance.scrollbackLines, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 120)
+                Text("Number of lines kept in the terminal scrollback buffer (default 10000).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
+    }
+
+    // MARK: - SSH Tab
+
+    private var sshTab: some View {
+        Form {
+            Section("SSH Keys (~/.ssh/)") {
+                if keyManager.keys.isEmpty {
+                    Text("No SSH keys found in ~/.ssh/")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(keyManager.keys) { key in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(key.filename)
+                                    .fontWeight(.medium)
+                                Text("\(key.type) \(key.bits)-bit")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(key.fingerprint)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                        }
+                        .contextMenu {
+                            Button("Delete Key", role: .destructive) {
+                                keyManager.deleteKey(key)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                HStack {
+                    Button("Generate New Key...") {
+                        showGenerateKeySheet = true
+                    }
+                    Button("Import Key...") {
+                        showImportKeyPanel = true
+                    }
+                    Spacer()
+                    Button("Refresh") {
+                        keyManager.refresh()
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
+        .sheet(isPresented: $showGenerateKeySheet) {
+            GenerateKeySheet(keyManager: keyManager, errorMessage: $keyError)
+        }
+        .fileImporter(isPresented: $showImportKeyPanel, allowedContentTypes: [.data]) { result in
+            if case .success(let url) = result {
+                do {
+                    try keyManager.importKey(from: url)
+                } catch {
+                    keyError = error.localizedDescription
+                }
+            }
+        }
+        .alert("SSH Key Error", isPresented: .init(
+            get: { keyError != nil },
+            set: { if !$0 { keyError = nil } }
+        )) {
+            Button("OK") { keyError = nil }
+        } message: {
+            Text(keyError ?? "")
+        }
+    }
+
     // MARK: - Theme Preview Tile
 
     private func themePreview(_ theme: TerminalAppearance.Theme) -> some View {
@@ -131,5 +253,75 @@ struct SettingsView: View {
             .padding(10)
         }
         .frame(height: 90)
+    }
+}
+
+// MARK: - Generate Key Sheet
+
+struct GenerateKeySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var keyManager: SSHKeyManager
+    @Binding var errorMessage: String?
+
+    @State private var keyType = "ed25519"
+    @State private var filename = ""
+    @State private var comment = ""
+    @State private var passphrase = ""
+
+    private let keyTypes = ["ed25519", "rsa", "ecdsa"]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("Generate SSH Key")
+                .font(.headline)
+                .padding()
+
+            Divider()
+
+            Form {
+                Picker("Type", selection: $keyType) {
+                    ForEach(keyTypes, id: \.self) { type in
+                        Text(type.uppercased()).tag(type)
+                    }
+                }
+
+                TextField("Filename", text: $filename, prompt: Text("e.g., id_ed25519_mykey"))
+                    .textFieldStyle(.roundedBorder)
+
+                TextField("Comment", text: $comment, prompt: Text("optional"))
+                    .textFieldStyle(.roundedBorder)
+
+                SecureField("Passphrase", text: $passphrase, prompt: Text("optional"))
+                    .textFieldStyle(.roundedBorder)
+            }
+            .padding()
+
+            Divider()
+
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Generate") { generate() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(filename.isEmpty)
+            }
+            .padding()
+        }
+        .frame(width: 380)
+    }
+
+    private func generate() {
+        do {
+            try keyManager.generateKey(
+                type: keyType,
+                filename: filename,
+                comment: comment,
+                passphrase: passphrase
+            )
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

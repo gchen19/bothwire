@@ -14,12 +14,15 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
     var dataBits: Int?
     var stopBits: String?
     var parity: String?
-    var flowControl: String?
+    var flowControl: String?  // legacy — kept for backward compat
+    var flowControlCTS: Bool?
+    var flowControlXON: Bool?
 
     // SSH settings
     var host: String?
     var port: Int?
     var username: String?
+    var sshIdentityFile: String?
 
     /// Creates a SessionConfig from this profile.
     func toSessionConfig() -> SessionConfig {
@@ -36,17 +39,25 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
         case .serial:
             config.serialPort = serialPort ?? ""
             config.baudRate = baudRate ?? 115200
-            config.serialPortConfig = SerialPortConfig(
+            var portConfig = SerialPortConfig(
                 baudRate: baudRate ?? 115200,
                 dataBits: SerialPortConfig.DataBits(rawValue: dataBits ?? 8) ?? .eight,
                 stopBits: SerialPortConfig.StopBits(rawValue: stopBits ?? "1") ?? .one,
-                parity: SerialPortConfig.Parity(rawValue: parity ?? "None") ?? .none,
-                flowControl: SerialPortConfig.FlowControl(rawValue: flowControl ?? "None") ?? .none
+                parity: SerialPortConfig.Parity(rawValue: parity ?? "None") ?? .none
             )
+            // New boolean flow control fields; fall back to legacy enum
+            if let cts = flowControlCTS {
+                portConfig.flowControlCTS = cts
+                portConfig.flowControlXON = flowControlXON ?? false
+            } else if let legacy = flowControl {
+                portConfig.flowControl = SerialPortConfig.FlowControl(rawValue: legacy) ?? .none
+            }
+            config.serialPortConfig = portConfig
         case .ssh:
             config.host = host ?? ""
             config.port = port ?? 22
             config.username = username ?? ""
+            config.sshIdentityFile = sshIdentityFile
         case .shell:
             break
         }
@@ -68,11 +79,13 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
             profile.dataBits = config.serialPortConfig.dataBits.rawValue
             profile.stopBits = config.serialPortConfig.stopBits.rawValue
             profile.parity = config.serialPortConfig.parity.rawValue
-            profile.flowControl = config.serialPortConfig.flowControl.rawValue
+            profile.flowControlCTS = config.serialPortConfig.flowControlCTS
+            profile.flowControlXON = config.serialPortConfig.flowControlXON
         case .ssh:
             profile.host = config.host
             profile.port = config.port
             profile.username = config.username
+            profile.sshIdentityFile = config.sshIdentityFile
         case .shell:
             break
         }

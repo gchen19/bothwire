@@ -60,18 +60,29 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 
 ```
 MacTerm/
-├── MacTermApp.swift              # @main app entry point
+├── MacTermApp.swift              # @main app entry point, macro command menu
 ├── MacTerm.entitlements          # Sandbox disabled (needs /dev access)
 ├── Models/
 │   ├── Session.swift             # ConnectionType enum, SessionConfig struct
 │   ├── SessionStore.swift        # Observable session list management
 │   ├── SerialPortManager.swift   # /dev scanner for serial devices
-│   └── SerialConnection.swift    # Direct POSIX termios serial I/O
+│   ├── SerialConnection.swift    # Direct POSIX termios serial I/O
+│   ├── ConnectionProfile.swift   # Saved connection profiles + ProfileStore
+│   ├── TerminalAppearance.swift  # Appearance + terminal settings (singleton)
+│   ├── SSHKeyManager.swift       # SSH key scanning, generation, import
+│   ├── Macro.swift               # Macro model, MacroStore, FocusedValue
+│   └── XmodemTransfer.swift      # XMODEM send/receive protocol engine
 └── Views/
     ├── ContentView.swift         # NavigationSplitView (sidebar + detail)
-    ├── ConnectionSheet.swift     # New connection dialog
+    ├── ConnectionSheet.swift     # New connection dialog (serial/SSH/shell)
+    ├── SettingsView.swift        # Preferences: appearance, terminal, SSH tabs
     ├── TerminalWrapper.swift     # SwiftTerm wrapper for SSH/Shell (process-based)
-    └── SerialTerminalView.swift  # SwiftTerm wrapper for Serial (direct I/O)
+    ├── SerialTerminalView.swift  # SwiftTerm wrapper for Serial (direct I/O)
+    ├── SessionContainerView.swift # Serial session container with toolbar
+    ├── ProcessSessionContainerView.swift # SSH/Shell container with macros
+    ├── MacroEditorView.swift     # Create/edit macro sheet
+    ├── MacroListView.swift       # Macro list popover with run/edit/delete
+    └── XmodemProgressView.swift  # XMODEM transfer progress overlay
 ```
 
 **Key design decisions:**
@@ -105,16 +116,18 @@ MacTerm/
 - [x] Auto-reconnect on serial port disconnect/reconnect (exponential backoff)
 - [x] Find/search in terminal scrollback (SwiftTerm built-in find bar, Cmd+F)
 
-### Phase 3 — Advanced Features (TODO)
-- [ ] Connection profiles (save/load named configurations)
-- [ ] Preferences window (font, colors, terminal size, local echo)
-- [ ] XMODEM/YMODEM/ZMODEM file transfer
-- [ ] Macro/scripting support (send predefined command sequences)
-- [ ] Keyboard shortcut customization
-- [ ] SSH key management UI (generate, import, select)
-- [ ] SSH password authentication (currently relies on ssh-agent/keys)
+### Phase 3 — Advanced Features (DONE)
+- [x] Connection profiles (save/load named configurations)
+- [x] Preferences window (font, colors, terminal size, local echo, line endings, scrollback)
+- [x] XMODEM file transfer (send + receive with progress overlay)
+- [x] Macro/scripting support (define, edit, run command sequences with delays)
+- [x] Keyboard shortcuts for macros (Cmd+1–9 via menu bar)
+- [x] SSH key management UI (scan, generate, import, delete keys; identity file selection)
+- [x] SSH password authentication (works via terminal prompts in PTY)
 
 ### Phase 4 — Polish (TODO)
+- [ ] YMODEM/ZMODEM file transfer
+- [ ] Keyboard shortcut customization
 - [ ] Menu bar integration (File → New Connection, Edit → Preferences, etc.)
 - [ ] Tab-based UI option (alternative to sidebar)
 - [ ] Terminal title from escape sequences

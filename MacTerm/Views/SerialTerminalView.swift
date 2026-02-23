@@ -110,9 +110,22 @@ struct SerialTerminalView: NSViewRepresentable {
         // MARK: - TerminalViewDelegate
 
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
-            let bytes = Data(data)
+            let appearance = TerminalAppearance.shared
+            var bytes = Data(data)
+
+            // Replace bare CR (0x0D) with configured line ending
+            if bytes == Data([0x0D]) {
+                bytes = Data(appearance.serialLineEnding.bytes)
+            }
+
             try? connection.send(bytes)
             hexStore?.appendTX(bytes)
+
+            // Local echo: feed sent bytes back to the terminal
+            if appearance.localEcho {
+                let echoSlice = ArraySlice<UInt8>([UInt8](bytes))
+                terminalView?.feed(byteArray: echoSlice)
+            }
         }
 
         func scrolled(source: TerminalView, position: Double) {}

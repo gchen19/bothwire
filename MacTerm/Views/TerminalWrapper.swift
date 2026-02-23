@@ -5,6 +5,7 @@ import SwiftTerm
 struct TerminalWrapper: NSViewRepresentable {
     let config: SessionConfig
     @ObservedObject var appearance = TerminalAppearance.shared
+    var onCoordinatorReady: ((Coordinator) -> Void)?
     var onProcessExit: ((Int32) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -15,6 +16,11 @@ struct TerminalWrapper: NSViewRepresentable {
         let terminalView = LocalProcessTerminalView(frame: .zero)
         terminalView.processDelegate = context.coordinator
         context.coordinator.terminalView = terminalView
+
+        // Notify parent that coordinator is ready
+        DispatchQueue.main.async {
+            onCoordinatorReady?(context.coordinator)
+        }
 
         // Apply appearance
         applyAppearance(to: terminalView)
@@ -64,6 +70,12 @@ struct TerminalWrapper: NSViewRepresentable {
 
         init(onProcessExit: ((Int32) -> Void)?) {
             self.onProcessExit = onProcessExit
+        }
+
+        /// Sends data to the running process (used by macros).
+        func sendToProcess(_ data: Data) {
+            let bytes = [UInt8](data)
+            terminalView?.send(bytes)
         }
 
         func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}

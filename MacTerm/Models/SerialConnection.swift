@@ -6,7 +6,6 @@ struct SerialPortConfig {
     var dataBits: DataBits = .eight
     var stopBits: StopBits = .one
     var parity: Parity = .none
-    var flowControl: FlowControl = .none
 
     enum DataBits: Int, CaseIterable, Identifiable {
         case five = 5, six = 6, seven = 7, eight = 8
@@ -23,6 +22,7 @@ struct SerialPortConfig {
 
     enum StopBits: String, CaseIterable, Identifiable {
         case one = "1"
+        case onePointFive = "1.5"
         case two = "2"
         var id: String { rawValue }
     }
@@ -34,11 +34,38 @@ struct SerialPortConfig {
         var id: String { rawValue }
     }
 
+    var flowControlCTS: Bool = false
+    var flowControlXON: Bool = false
+
+    // Legacy enum kept for profile backward compatibility
     enum FlowControl: String, CaseIterable, Identifiable {
         case none = "None"
         case xonXoff = "XON/XOFF"
         case rtsCts = "RTS/CTS"
         var id: String { rawValue }
+    }
+
+    /// Legacy accessor — converts old enum to new booleans
+    var flowControl: FlowControl {
+        get {
+            if flowControlCTS && flowControlXON { return .rtsCts } // prefer CTS label
+            if flowControlCTS { return .rtsCts }
+            if flowControlXON { return .xonXoff }
+            return .none
+        }
+        set {
+            switch newValue {
+            case .none:
+                flowControlCTS = false
+                flowControlXON = false
+            case .rtsCts:
+                flowControlCTS = true
+                flowControlXON = false
+            case .xonXoff:
+                flowControlCTS = false
+                flowControlXON = true
+            }
+        }
     }
 }
 
@@ -60,6 +87,10 @@ class SerialConnection: ObservableObject {
 
     /// Called on the main queue when data is received from the serial port.
     var onDataReceived: ((Data) -> Void)?
+
+    /// When set, incoming data is routed here instead of onDataReceived.
+    /// Used by XMODEM to capture raw bytes during file transfer.
+    var dataInterceptor: ((Data) -> Void)?
 
     /// Called on the main queue when the connection is lost or closed.
     var onDisconnected: ((Error?) -> Void)?
@@ -167,20 +198,28 @@ class SerialConnection: ObservableObject {
         // Raw mode — disable all line processing
         cfmakeraw(&tty)
 
-        // Baud rate
-        let speed = baudRateToSpeed(config.baudRate)
-        cfsetispeed(&tty, speed)
-        cfsetospeed(&tty, speed)
+        // Baud rate — use standard POSIX speed if available, otherwise set after tcsetattr
+        let useCustomBaud: Bool
+        if let speed = baudRateToSpeed(config.baudRate) {
+            cfsetispeed(&tty, speed)
+            cfsetospeed(&tty, speed)
+            useCustomBaud = false
+        } else {
+            // Set a placeholder; we'll override with IOSSIOSPEED after tcsetattr
+            cfsetispeed(&tty, speed_t(B9600))
+            cfsetospeed(&tty, speed_t(B9600))
+            useCustomBaud = true
+        }
 
         // Data bits
         tty.c_cflag &= ~UInt(CSIZE)
         tty.c_cflag |= config.dataBits.cflag
 
-        // Stop bits
+        // Stop bits (1.5 uses CSTOPB — standard for 5-bit data mode)
         switch config.stopBits {
         case .one:
             tty.c_cflag &= ~UInt(CSTOPB)
-        case .two:
+        case .onePointFive, .two:
             tty.c_cflag |= UInt(CSTOPB)
         }
 
@@ -195,17 +234,16 @@ class SerialConnection: ObservableObject {
             tty.c_cflag &= ~UInt(PARODD)
         }
 
-        // Flow control
-        switch config.flowControl {
-        case .none:
-            tty.c_cflag &= ~UInt(CRTSCTS)
-            tty.c_iflag &= ~UInt(IXON | IXOFF | IXANY)
-        case .rtsCts:
+        // Flow control — CTS (hardware) and XON/XOFF (software) can be combined
+        if config.flowControlCTS {
             tty.c_cflag |= UInt(CRTSCTS)
-            tty.c_iflag &= ~UInt(IXON | IXOFF | IXANY)
-        case .xonXoff:
+        } else {
             tty.c_cflag &= ~UInt(CRTSCTS)
+        }
+        if config.flowControlXON {
             tty.c_iflag |= UInt(IXON | IXOFF)
+        } else {
+            tty.c_iflag &= ~UInt(IXON | IXOFF | IXANY)
         }
 
         // Enable receiver, local mode
@@ -217,6 +255,13 @@ class SerialConnection: ObservableObject {
 
         guard tcsetattr(fileDescriptor, TCSANOW, &tty) == 0 else {
             throw SerialError.configFailed(errno)
+        }
+
+        // Apply custom baud rate via macOS IOSSIOSPEED ioctl if needed
+        if useCustomBaud {
+            guard setCustomBaudRate(config.baudRate) else {
+                throw SerialError.configFailed(errno)
+            }
         }
 
         // Flush any stale data in the buffers
@@ -286,7 +331,11 @@ class SerialConnection: ObservableObject {
                 let data = Data(buffer[0..<bytesRead])
                 DispatchQueue.main.async { [weak self] in
                     self?.bytesReceived += bytesRead
-                    self?.onDataReceived?(data)
+                    if let interceptor = self?.dataInterceptor {
+                        interceptor(data)
+                    } else {
+                        self?.onDataReceived?(data)
+                    }
                 }
             } else if bytesRead == 0 {
                 // EOF — port closed; only notify if not explicitly disconnected
@@ -313,10 +362,12 @@ class SerialConnection: ObservableObject {
         }
     }
 
-    private func baudRateToSpeed(_ rate: Int) -> speed_t {
+    private func baudRateToSpeed(_ rate: Int) -> speed_t? {
         switch rate {
         case 300:    return speed_t(B300)
+        case 600:    return speed_t(B600)
         case 1200:   return speed_t(B1200)
+        case 1800:   return speed_t(B1800)
         case 2400:   return speed_t(B2400)
         case 4800:   return speed_t(B4800)
         case 9600:   return speed_t(B9600)
@@ -325,8 +376,15 @@ class SerialConnection: ObservableObject {
         case 57600:  return speed_t(B57600)
         case 115200: return speed_t(B115200)
         case 230400: return speed_t(B230400)
-        default:     return speed_t(B115200)
+        default:     return nil  // custom rate — use IOSSIOSPEED
         }
+    }
+
+    /// Sets an arbitrary baud rate on macOS using IOSSIOSPEED ioctl.
+    private func setCustomBaudRate(_ rate: Int) -> Bool {
+        guard fileDescriptor >= 0 else { return false }
+        var speed = speed_t(rate)
+        return ioctl(fileDescriptor, 0x80045402 /* IOSSIOSPEED */, &speed) == 0
     }
 }
 

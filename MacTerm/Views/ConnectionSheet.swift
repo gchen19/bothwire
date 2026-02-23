@@ -15,13 +15,18 @@ struct ConnectionSheet: View {
     @State private var dataBits: SerialPortConfig.DataBits = .eight
     @State private var stopBits: SerialPortConfig.StopBits = .one
     @State private var parity: SerialPortConfig.Parity = .none
-    @State private var flowControl: SerialPortConfig.FlowControl = .none
+    @State private var flowControlCTS = false
+    @State private var flowControlXON = false
     @State private var showAdvancedSerial = false
+    @State private var showCustomBaudRate = false
+    @State private var customBaudRateText = ""
 
     // SSH fields
     @State private var host: String = ""
     @State private var port: Int = 22
     @State private var username: String = ""
+    @State private var sshIdentityFile: String = ""
+    @StateObject private var keyManager = SSHKeyManager()
 
     var onConnect: (SessionConfig) -> Void
 
@@ -85,12 +90,38 @@ struct ConnectionSheet: View {
             }
             .padding()
         }
-        .frame(width: 420)
+        .frame(width: 500)
         .onAppear {
             portManager.refresh()
             if selectedPort.isEmpty, let first = portManager.availablePorts.first {
                 selectedPort = first
             }
+        }
+        .sheet(isPresented: $showCustomBaudRate) {
+            VStack(spacing: 16) {
+                Text("Custom Baud Rate")
+                    .font(.headline)
+                TextField("Baud Rate", text: $customBaudRateText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+                HStack {
+                    Button("Cancel") {
+                        showCustomBaudRate = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("OK") {
+                        if let value = Int(customBaudRateText), value > 0 {
+                            baudRate = value
+                        }
+                        showCustomBaudRate = false
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(Int(customBaudRateText) == nil || (Int(customBaudRateText) ?? 0) <= 0)
+                }
+            }
+            .padding()
+            .frame(width: 280)
         }
     }
 
@@ -110,36 +141,70 @@ struct ConnectionSheet: View {
                 }
             }
 
-            Picker("Baud Rate", selection: $baudRate) {
-                ForEach(SerialPortManager.defaultBaudRates, id: \.self) { rate in
+            Picker("Baud Rate", selection: Binding(
+                get: { baudRate },
+                set: { newValue in
+                    if newValue == -1 {
+                        customBaudRateText = String(baudRate)
+                        showCustomBaudRate = true
+                    } else {
+                        baudRate = newValue
+                    }
+                }
+            )) {
+                let rates = SerialPortManager.defaultBaudRates
+                ForEach(rates, id: \.self) { rate in
                     Text(String(rate)).tag(rate)
                 }
+                // Show current custom value if not in standard list
+                if !rates.contains(baudRate) {
+                    Divider()
+                    Text("\(baudRate) (custom)").tag(baudRate)
+                }
+                Divider()
+                Text("Custom...").tag(-1)
             }
 
-            DisclosureGroup("Advanced", isExpanded: $showAdvancedSerial) {
-                Picker("Data Bits", selection: $dataBits) {
-                    ForEach(SerialPortConfig.DataBits.allCases) { bits in
-                        Text("\(bits.rawValue)").tag(bits)
+            Section {
+                if showAdvancedSerial {
+                    Picker("Data Bits", selection: $dataBits) {
+                        ForEach(SerialPortConfig.DataBits.allCases) { bits in
+                            Text("\(bits.rawValue)").tag(bits)
+                        }
                     }
-                }
 
-                Picker("Stop Bits", selection: $stopBits) {
-                    ForEach(SerialPortConfig.StopBits.allCases) { bits in
-                        Text(bits.rawValue).tag(bits)
+                    Picker("Stop Bits", selection: $stopBits) {
+                        ForEach(SerialPortConfig.StopBits.allCases) { bits in
+                            Text(bits.rawValue).tag(bits)
+                        }
                     }
-                }
 
-                Picker("Parity", selection: $parity) {
-                    ForEach(SerialPortConfig.Parity.allCases) { p in
-                        Text(p.rawValue).tag(p)
+                    Picker("Parity", selection: $parity) {
+                        ForEach(SerialPortConfig.Parity.allCases) { p in
+                            Text(p.rawValue).tag(p)
+                        }
                     }
-                }
 
-                Picker("Flow Control", selection: $flowControl) {
-                    ForEach(SerialPortConfig.FlowControl.allCases) { fc in
-                        Text(fc.rawValue).tag(fc)
+                    HStack {
+                        Text("Flow Control")
+                        Spacer()
                     }
+                    Toggle("CTS (Hardware)", isOn: $flowControlCTS)
+                    Toggle("XON/XOFF (Software)", isOn: $flowControlXON)
                 }
+            } header: {
+                Button {
+                    withAnimation { showAdvancedSerial.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showAdvancedSerial ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .frame(width: 10)
+                        Text("Advanced")
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -150,12 +215,16 @@ struct ConnectionSheet: View {
     private var sshFields: some View {
         TextField("Host", text: $host)
             .textFieldStyle(.roundedBorder)
-        HStack {
-            TextField("Username", text: $username)
-                .textFieldStyle(.roundedBorder)
-            TextField("Port", value: $port, format: .number)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 80)
+        TextField("Username", text: $username)
+            .textFieldStyle(.roundedBorder)
+        TextField("Port", value: $port, format: .number)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 120)
+        Picker("Identity File", selection: $sshIdentityFile) {
+            Text("Default (ssh-agent)").tag("")
+            ForEach(keyManager.keys) { key in
+                Text("\(key.filename) (\(key.type))").tag(key.path)
+            }
         }
     }
 
@@ -204,12 +273,14 @@ struct ConnectionSheet: View {
                 dataBits: dataBits,
                 stopBits: stopBits,
                 parity: parity,
-                flowControl: flowControl
+                flowControlCTS: flowControlCTS,
+                flowControlXON: flowControlXON
             )
         case .ssh:
             config.host = host
             config.port = port
             config.username = username
+            config.sshIdentityFile = sshIdentityFile.isEmpty ? nil : sshIdentityFile
         case .shell:
             break
         }

@@ -28,6 +28,31 @@ class TerminalAppearance: ObservableObject {
     @Published var fontName: String {
         didSet { UserDefaults.standard.set(fontName, forKey: "termFontName") }
     }
+    @Published var localEcho: Bool {
+        didSet { UserDefaults.standard.set(localEcho, forKey: "termLocalEcho") }
+    }
+    @Published var scrollbackLines: Int {
+        didSet { UserDefaults.standard.set(scrollbackLines, forKey: "termScrollbackLines") }
+    }
+    @Published var serialLineEnding: LineEnding {
+        didSet { UserDefaults.standard.set(serialLineEnding.rawValue, forKey: "termSerialLineEnding") }
+    }
+
+    enum LineEnding: String, CaseIterable, Identifiable {
+        case cr = "CR"
+        case lf = "LF"
+        case crlf = "CR+LF"
+
+        var id: String { rawValue }
+
+        var bytes: [UInt8] {
+            switch self {
+            case .cr:   return [0x0D]
+            case .lf:   return [0x0A]
+            case .crlf: return [0x0D, 0x0A]
+            }
+        }
+    }
 
     // Preset themes
     struct Theme: Identifiable {
@@ -79,6 +104,11 @@ class TerminalAppearance: ObservableObject {
         let savedSize = CGFloat(UserDefaults.standard.double(forKey: "termFontSize"))
         self.fontSize = savedSize >= 8 ? savedSize : 14
         self.fontName = UserDefaults.standard.string(forKey: "termFontName") ?? "SF Mono"
+        self.localEcho = UserDefaults.standard.bool(forKey: "termLocalEcho")
+        let savedScrollback = UserDefaults.standard.integer(forKey: "termScrollbackLines")
+        self.scrollbackLines = savedScrollback > 0 ? savedScrollback : 10000
+        let savedLineEnding = UserDefaults.standard.string(forKey: "termSerialLineEnding") ?? "CR"
+        self.serialLineEnding = LineEnding(rawValue: savedLineEnding) ?? .cr
     }
 
     func applyTheme(_ theme: Theme) {

@@ -30,6 +30,7 @@ struct SessionConfig: Identifiable, Hashable {
     var host: String = ""
     var port: Int = 22
     var username: String = ""
+    var sshIdentityFile: String?
 
     /// Returns the executable path and arguments for process-based sessions (SSH, Shell).
     /// Serial connections use SerialConnection directly and don't need this.
@@ -40,6 +41,9 @@ struct SessionConfig: Identifiable, Hashable {
             fatalError("Serial connections use SerialConnection, not process wrapping")
         case .ssh:
             var args = ["-p", String(port)]
+            if let identityFile = sshIdentityFile, !identityFile.isEmpty {
+                args.append(contentsOf: ["-i", identityFile])
+            }
             if !username.isEmpty {
                 args.append("\(username)@\(host)")
             } else {

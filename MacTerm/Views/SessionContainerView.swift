@@ -7,6 +7,7 @@ import SwiftUI
 /// - Toolbar for logging, hex toggle, send file, send break, auto-reconnect
 struct SessionContainerView: View {
     let config: SessionConfig
+    @ObservedObject var macroStore: MacroStore
     @StateObject private var connection: SerialConnection
     @StateObject private var hexStore = HexDataStore()
     @State private var showHexView = false
@@ -14,6 +15,7 @@ struct SessionContainerView: View {
     @State private var logger: SessionLogger?
     @State private var connectionError: String?
     @State private var showSendFilePanel = false
+    @State private var showMacroPopover = false
 
     // Send file state
     @State private var isSendingFile = false
@@ -29,8 +31,14 @@ struct SessionContainerView: View {
     // Modem status (polled)
     @State private var modemStatus = SerialConnection.ModemStatus()
 
-    init(config: SessionConfig) {
+    // XMODEM transfer state
+    @StateObject private var xmodemTransfer = XmodemTransfer()
+    @State private var showXmodemSendPanel = false
+    @State private var showXmodemReceivePanel = false
+
+    init(config: SessionConfig, macroStore: MacroStore) {
         self.config = config
+        self.macroStore = macroStore
         _connection = StateObject(wrappedValue: SerialConnection(
             portPath: config.serialPort,
             config: config.serialPortConfig
@@ -84,6 +92,53 @@ struct SessionContainerView: View {
                           systemImage: autoReconnect ? "arrow.counterclockwise.circle.fill" : "arrow.counterclockwise.circle")
                 }
                 .help(autoReconnect ? "Disable auto-reconnect" : "Enable auto-reconnect")
+
+                Button(action: { showMacroPopover = true }) {
+                    Label("Macros", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+                .help("Run macros")
+                .popover(isPresented: $showMacroPopover) {
+                    MacroListView(macroStore: macroStore) { macro in
+                        showMacroPopover = false
+                        runMacro(macro) { data in
+                            try? connection.send(data)
+                        }
+                    }
+                }
+
+                Menu {
+                    Button("XMODEM Send File...") {
+                        showXmodemSendPanel = true
+                    }
+                    Button("XMODEM Receive File...") {
+                        showXmodemReceivePanel = true
+                    }
+                } label: {
+                    Label("XMODEM", systemImage: "arrow.left.arrow.right")
+                }
+                .help("XMODEM file transfer")
+                .disabled(!xmodemTransferIdle)
+            }
+        }
+        .focusedValue(\.sendFunction) { [weak connection] data in
+            try? connection?.send(data)
+        }
+        .overlay(alignment: .center) {
+            if !xmodemTransferIdle {
+                XmodemProgressView(transfer: xmodemTransfer)
+            }
+        }
+        .fileImporter(isPresented: $showXmodemSendPanel, allowedContentTypes: [.data]) { result in
+            if case .success(let url) = result {
+                startXmodemSend(url)
+            }
+        }
+        .fileExporter(isPresented: $showXmodemReceivePanel,
+                      document: XmodemReceiveDocument(),
+                      contentType: .data,
+                      defaultFilename: "received.bin") { result in
+            if case .success(let url) = result {
+                startXmodemReceive(url)
             }
         }
         .fileImporter(isPresented: $showSendFilePanel, allowedContentTypes: [.plainText, .data]) { result in
@@ -321,6 +376,54 @@ struct SessionContainerView: View {
                 }
             }
             reconnectAttempt = 0
+        }
+    }
+
+    private var xmodemTransferIdle: Bool {
+        if case .idle = xmodemTransfer.state { return true }
+        return false
+    }
+
+    private func startXmodemSend(_ url: URL) {
+        connection.dataInterceptor = { [weak xmodemTransfer] data in
+            xmodemTransfer?.feedReceived(data)
+        }
+        xmodemTransfer.sendFile(url: url) { [weak connection] data in
+            try connection?.send(data)
+        }
+        // Watch for completion to clear interceptor
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .milliseconds(200))
+                switch xmodemTransfer.state {
+                case .sending, .receiving:
+                    continue
+                default:
+                    connection.dataInterceptor = nil
+                    return
+                }
+            }
+        }
+    }
+
+    private func startXmodemReceive(_ url: URL) {
+        connection.dataInterceptor = { [weak xmodemTransfer] data in
+            xmodemTransfer?.feedReceived(data)
+        }
+        xmodemTransfer.receiveFile(to: url) { [weak connection] data in
+            try connection?.send(data)
+        }
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .milliseconds(200))
+                switch xmodemTransfer.state {
+                case .sending, .receiving:
+                    continue
+                default:
+                    connection.dataInterceptor = nil
+                    return
+                }
+            }
         }
     }
 

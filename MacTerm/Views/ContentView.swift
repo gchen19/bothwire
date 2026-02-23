@@ -4,6 +4,7 @@ struct ContentView: View {
     @StateObject private var sessionStore = SessionStore()
     @StateObject private var portManager = SerialPortManager()
     @StateObject private var profileStore = ProfileStore()
+    @EnvironmentObject private var macroStore: MacroStore
     @State private var showConnectionSheet = false
 
     var body: some View {
@@ -118,11 +119,9 @@ struct ContentView: View {
     private func terminalView(for session: SessionConfig) -> some View {
         switch session.connectionType {
         case .serial:
-            SessionContainerView(config: session)
+            SessionContainerView(config: session, macroStore: macroStore)
         case .ssh, .shell:
-            TerminalWrapper(config: session) { exitCode in
-                print("Session \(session.name) exited with code \(exitCode)")
-            }
+            ProcessSessionContainerView(config: session, macroStore: macroStore)
         }
     }
 

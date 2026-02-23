@@ -5,8 +5,9 @@ class SerialPortManager: ObservableObject {
     @Published var availablePorts: [String] = []
 
     static let defaultBaudRates = [
-        300, 1200, 2400, 4800, 9600, 19200, 38400,
-        57600, 115200, 230400, 460800, 921600
+        300, 600, 1200, 1800, 2400, 3600, 4800, 7200, 9600,
+        14400, 19200, 28800, 38400, 57600, 115200, 230400,
+        460800, 921600
     ]
 
     private var timer: Timer?
