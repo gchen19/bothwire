@@ -48,6 +48,8 @@ struct SerialPortConfig {
 /// full control over serial parameters and raw byte access.
 class SerialConnection: ObservableObject {
     @Published private(set) var isConnected = false
+    @Published private(set) var bytesSent: Int = 0
+    @Published private(set) var bytesReceived: Int = 0
 
     let portPath: String
     var config: SerialPortConfig
@@ -134,6 +136,7 @@ class SerialConnection: ObservableObject {
         if result < 0 {
             throw SerialError.writeFailed(errno)
         }
+        bytesSent += result
     }
 
     /// Sends a string (UTF-8 encoded) to the serial port.
@@ -282,19 +285,28 @@ class SerialConnection: ObservableObject {
             if bytesRead > 0 {
                 let data = Data(buffer[0..<bytesRead])
                 DispatchQueue.main.async { [weak self] in
+                    self?.bytesReceived += bytesRead
                     self?.onDataReceived?(data)
                 }
             } else if bytesRead == 0 {
-                // EOF — port closed
+                // EOF — port closed; only notify if not explicitly disconnected
+                if shouldRun {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.isConnected = false
+                        self?.onDisconnected?(nil)
+                    }
+                }
                 break
             } else {
                 let err = errno
                 if err == EINTR { continue }  // interrupted, retry
                 if err == EAGAIN { continue } // would block, retry
-                // Real error — port disconnected
-                DispatchQueue.main.async { [weak self] in
-                    self?.isConnected = false
-                    self?.onDisconnected?(SerialError.readFailed(err))
+                // Real error — only notify if not explicitly disconnected
+                if shouldRun {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.isConnected = false
+                        self?.onDisconnected?(SerialError.readFailed(err))
+                    }
                 }
                 break
             }

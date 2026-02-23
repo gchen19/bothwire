@@ -96,14 +96,14 @@ MacTerm/
 - [x] Direct serial I/O with POSIX termios (not screen wrapper)
 - [x] DTR/RTS signal control and modem status reading
 
-### Phase 2 — Essential Features (TODO)
-- [ ] Session logging to file (raw text + timestamped)
-- [ ] Hex display mode (view raw bytes alongside ASCII)
-- [ ] Send file over serial (plain text line-by-line)
-- [ ] Send break signal (UI button + keyboard shortcut)
-- [ ] Connection status bar (bytes TX/RX, CTS/DSR/DCD indicators)
-- [ ] Auto-reconnect on serial port disconnect/reconnect
-- [ ] Find/search in terminal scrollback
+### Phase 2 — Essential Features (DONE)
+- [x] Session logging to file (raw text + timestamped)
+- [x] Hex display mode (view raw bytes alongside ASCII)
+- [x] Send file over serial (plain text line-by-line with 50ms delay)
+- [x] Send break signal (toolbar button + Cmd+B keyboard shortcut)
+- [x] Connection status bar (TX/RX byte counters, CTS/DSR/DCD modem signal LEDs)
+- [x] Auto-reconnect on serial port disconnect/reconnect (exponential backoff)
+- [x] Find/search in terminal scrollback (SwiftTerm built-in find bar, Cmd+F)
 
 ### Phase 3 — Advanced Features (TODO)
 - [ ] Connection profiles (save/load named configurations)

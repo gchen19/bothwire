@@ -5,9 +5,10 @@ import SwiftTerm
 ///
 /// This bridges SwiftTerm's TerminalView (VT100/ANSI emulation) with our
 /// SerialConnection for proper terminal rendering of serial port data.
+/// The SerialConnection is owned by the parent (SessionContainerView) and
+/// passed in, allowing the parent direct access for break, file send, etc.
 struct SerialTerminalView: NSViewRepresentable {
-    let portPath: String
-    let serialConfig: SerialPortConfig
+    let connection: SerialConnection
     @ObservedObject var appearance = TerminalAppearance.shared
     var logger: SessionLogger?
     var hexStore: HexDataStore?
@@ -15,8 +16,7 @@ struct SerialTerminalView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
-            portPath: portPath,
-            serialConfig: serialConfig,
+            connection: connection,
             logger: logger,
             hexStore: hexStore,
             onDisconnected: onDisconnected
@@ -36,13 +36,17 @@ struct SerialTerminalView: NSViewRepresentable {
         menu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Find…", action: Selector(("performFindPanelAction:")), keyEquivalent: ""))
         terminalView.menu = menu
 
         // Set up the terminal delegate for input
         terminalView.terminalDelegate = context.coordinator
 
-        // Start the serial connection
-        context.coordinator.connect()
+        // Start the serial connection if not already connected
+        if !connection.isConnected {
+            context.coordinator.connect()
+        }
 
         // Become first responder once added to window
         DispatchQueue.main.async {
@@ -54,6 +58,8 @@ struct SerialTerminalView: NSViewRepresentable {
 
     func updateNSView(_ nsView: TerminalView, context: Context) {
         applyAppearance(to: nsView)
+        context.coordinator.logger = logger
+        context.coordinator.hexStore = hexStore
     }
 
     private func applyAppearance(to view: TerminalView) {
@@ -71,9 +77,9 @@ struct SerialTerminalView: NSViewRepresentable {
         var hexStore: HexDataStore?
         var onDisconnected: ((Error?) -> Void)?
 
-        init(portPath: String, serialConfig: SerialPortConfig, logger: SessionLogger?,
+        init(connection: SerialConnection, logger: SessionLogger?,
              hexStore: HexDataStore?, onDisconnected: ((Error?) -> Void)?) {
-            self.connection = SerialConnection(portPath: portPath, config: serialConfig)
+            self.connection = connection
             self.logger = logger
             self.hexStore = hexStore
             self.onDisconnected = onDisconnected
@@ -89,10 +95,6 @@ struct SerialTerminalView: NSViewRepresentable {
             connection.onDisconnected = { [weak self] error in
                 self?.onDisconnected?(error)
             }
-        }
-
-        deinit {
-            connection.disconnect()
         }
 
         func connect() {

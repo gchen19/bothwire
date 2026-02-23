@@ -25,6 +25,8 @@ struct TerminalWrapper: NSViewRepresentable {
         menu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Find…", action: Selector(("performFindPanelAction:")), keyEquivalent: ""))
         terminalView.menu = menu
 
         // Launch the process

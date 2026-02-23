@@ -3,16 +3,39 @@ import SwiftUI
 /// Container view for a serial session that provides:
 /// - Terminal view (main area)
 /// - Optional hex view (split pane)
-/// - Status bar with connection info
-/// - Toolbar for logging, hex toggle, send file, send break
+/// - Status bar with connection info, byte counters, and modem signals
+/// - Toolbar for logging, hex toggle, send file, send break, auto-reconnect
 struct SessionContainerView: View {
     let config: SessionConfig
+    @StateObject private var connection: SerialConnection
     @StateObject private var hexStore = HexDataStore()
     @State private var showHexView = false
     @State private var isLogging = false
     @State private var logger: SessionLogger?
     @State private var connectionError: String?
     @State private var showSendFilePanel = false
+
+    // Send file state
+    @State private var isSendingFile = false
+    @State private var sendFileProgress = 0
+    @State private var sendFileTotal = 0
+    @State private var sendFileTask: Task<Void, Never>?
+
+    // Auto-reconnect state
+    @State private var autoReconnect = false
+    @State private var reconnectAttempt = 0
+    @State private var reconnectTask: Task<Void, Never>?
+
+    // Modem status (polled)
+    @State private var modemStatus = SerialConnection.ModemStatus()
+
+    init(config: SessionConfig) {
+        self.config = config
+        _connection = StateObject(wrappedValue: SerialConnection(
+            portPath: config.serialPort,
+            config: config.serialPortConfig
+        ))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,11 +71,19 @@ struct SessionContainerView: View {
                     Label("Break", systemImage: "exclamationmark.triangle")
                 }
                 .help("Send break signal")
+                .keyboardShortcut("b")
 
                 Button(action: { showSendFilePanel = true }) {
                     Label("Send File", systemImage: "doc.arrow.up")
                 }
                 .help("Send a text file over serial")
+                .disabled(isSendingFile)
+
+                Button(action: toggleAutoReconnect) {
+                    Label("Auto-Reconnect",
+                          systemImage: autoReconnect ? "arrow.counterclockwise.circle.fill" : "arrow.counterclockwise.circle")
+                }
+                .help(autoReconnect ? "Disable auto-reconnect" : "Enable auto-reconnect")
             }
         }
         .fileImporter(isPresented: $showSendFilePanel, allowedContentTypes: [.plainText, .data]) { result in
@@ -68,25 +99,27 @@ struct SessionContainerView: View {
         } message: {
             Text(connectionError ?? "")
         }
+        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+            if connection.isConnected {
+                modemStatus = connection.modemStatus()
+            }
+        }
     }
 
     private var serialTerminal: some View {
         SerialTerminalView(
-            portPath: config.serialPort,
-            serialConfig: config.serialPortConfig,
+            connection: connection,
             logger: logger,
             hexStore: hexStore
         ) { error in
-            if let error {
-                connectionError = error.localizedDescription
-            }
+            handleDisconnect(error: error)
         }
     }
 
     // MARK: - Status Bar
 
     private var statusBar: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 12) {
             // Connection info
             Label(config.serialPort.components(separatedBy: "/").last ?? "Serial",
                   systemImage: "cable.connector")
@@ -100,7 +133,43 @@ struct SessionContainerView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            Divider()
+                .frame(height: 12)
+
+            // TX/RX byte counts
+            Text("TX: \(formatBytes(connection.bytesSent))")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+
+            Text("RX: \(formatBytes(connection.bytesReceived))")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+
+            Divider()
+                .frame(height: 12)
+
+            // Modem signal LEDs
+            HStack(spacing: 6) {
+                signalLED("CTS", active: modemStatus.cts)
+                signalLED("DSR", active: modemStatus.dsr)
+                signalLED("DCD", active: modemStatus.dcd)
+            }
+
             Spacer()
+
+            // File send progress
+            if isSendingFile {
+                Text("Sending \(sendFileProgress)/\(sendFileTotal) lines…")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            // Reconnecting indicator
+            if reconnectAttempt > 0 {
+                Label("Reconnecting… (#\(reconnectAttempt))", systemImage: "arrow.counterclockwise")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
 
             // Hex byte count
             if showHexView {
@@ -121,6 +190,17 @@ struct SessionContainerView: View {
         .background(.bar)
     }
 
+    private func signalLED(_ label: String, active: Bool) -> some View {
+        HStack(spacing: 2) {
+            Circle()
+                .fill(active ? Color.green : Color.gray.opacity(0.4))
+                .frame(width: 8, height: 8)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var serialParamsString: String {
         let c = config.serialPortConfig
         let d = "\(c.dataBits.rawValue)"
@@ -132,6 +212,12 @@ struct SessionContainerView: View {
         }
         let s = c.stopBits.rawValue
         return "\(d)\(p)\(s)"
+    }
+
+    private func formatBytes(_ count: Int) -> String {
+        if count < 1024 { return "\(count)" }
+        if count < 1024 * 1024 { return String(format: "%.1fK", Double(count) / 1024.0) }
+        return String(format: "%.1fM", Double(count) / (1024.0 * 1024.0))
     }
 
     // MARK: - Actions
@@ -163,22 +249,79 @@ struct SessionContainerView: View {
     }
 
     private func sendBreak() {
-        // Access the connection through the coordinator — for now, notify via the terminal
-        // TODO: Direct access to SerialConnection for break signal
+        connection.sendBreak()
     }
 
     private func sendFile(_ url: URL) {
         guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
 
-        // Read and send line by line with small delays
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+            url.stopAccessingSecurityScopedResource()
             connectionError = "Could not read file"
             return
         }
 
-        // TODO: Send through the serial connection with configurable line delay
-        _ = content
+        url.stopAccessingSecurityScopedResource()
+
+        let lines = content.components(separatedBy: .newlines)
+        isSendingFile = true
+        sendFileTotal = lines.count
+        sendFileProgress = 0
+
+        sendFileTask = Task {
+            for (index, line) in lines.enumerated() {
+                guard !Task.isCancelled else { break }
+                if let data = (line + "\r\n").data(using: .utf8) {
+                    try? connection.send(data)
+                }
+                sendFileProgress = index + 1
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            isSendingFile = false
+        }
+    }
+
+    private func toggleAutoReconnect() {
+        autoReconnect.toggle()
+        if !autoReconnect {
+            reconnectTask?.cancel()
+            reconnectAttempt = 0
+        }
+    }
+
+    private func handleDisconnect(error: Error?) {
+        if let error {
+            connectionError = error.localizedDescription
+        }
+
+        if autoReconnect && reconnectAttempt == 0 {
+            startReconnecting()
+        }
+    }
+
+    private func startReconnecting() {
+        reconnectTask?.cancel()
+        reconnectAttempt = 1
+
+        reconnectTask = Task {
+            while !Task.isCancelled && autoReconnect {
+                let delay = min(pow(2.0, Double(reconnectAttempt - 1)), 10.0)
+                try? await Task.sleep(for: .seconds(delay))
+
+                guard !Task.isCancelled && autoReconnect else { break }
+
+                connection.disconnect()
+                do {
+                    try connection.connect()
+                    reconnectAttempt = 0
+                    connectionError = nil
+                    return
+                } catch {
+                    reconnectAttempt += 1
+                }
+            }
+            reconnectAttempt = 0
+        }
     }
 
     private func formattedDate() -> String {
