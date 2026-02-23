@@ -20,6 +20,8 @@ struct ConnectionSheet: View {
     @State private var showAdvancedSerial = false
     @State private var showCustomBaudRate = false
     @State private var customBaudRateText = ""
+    @State private var showPortInfo = false
+    @State private var portInfo: SerialPortManager.PortInfo?
 
     // SSH fields
     @State private var host: String = ""
@@ -130,15 +132,53 @@ struct ConnectionSheet: View {
     @ViewBuilder
     private var serialFields: some View {
         if portManager.availablePorts.isEmpty {
-            Label("No serial devices found. Connect a device and reopen this dialog.",
-                  systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
-                .font(.caption)
-        } else {
-            Picker("Port", selection: $selectedPort) {
-                ForEach(portManager.availablePorts, id: \.self) { port in
-                    Text(port).tag(port)
+            HStack {
+                Label("No serial devices found. Connect a device and refresh.",
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+                Spacer()
+                Button {
+                    portManager.refresh()
+                    if let first = portManager.availablePorts.first {
+                        selectedPort = first
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
                 }
+                .buttonStyle(.borderless)
+                .help("Refresh ports")
+            }
+        } else {
+            HStack {
+                Picker("Port", selection: $selectedPort) {
+                    ForEach(portManager.availablePorts, id: \.self) { port in
+                        Text(port).tag(port)
+                    }
+                }
+                Button {
+                    portInfo = SerialPortManager.portInfo(for: selectedPort)
+                    showPortInfo = true
+                } label: {
+                    Image(systemName: "info.circle")
+                }
+                .buttonStyle(.borderless)
+                .help("Show port info")
+                .disabled(selectedPort.isEmpty)
+                .popover(isPresented: $showPortInfo) {
+                    portInfoView
+                }
+                Button {
+                    portManager.refresh()
+                    if !portManager.availablePorts.contains(selectedPort),
+                       let first = portManager.availablePorts.first {
+                        selectedPort = first
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help("Refresh ports")
             }
 
             Picker("Baud Rate", selection: Binding(
@@ -207,6 +247,42 @@ struct ConnectionSheet: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    // MARK: - Port Info Popover
+
+    private var portInfoView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Port Info")
+                .font(.headline)
+
+            if let info = portInfo {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                    GridRow {
+                        Text("Driver:").foregroundStyle(.secondary)
+                        Text(info.inputDriverName ?? "Unknown")
+                    }
+                    if let rated = info.ratedSpeed {
+                        GridRow {
+                            Text("Rated Speed:").foregroundStyle(.secondary)
+                            Text("\(rated)")
+                        }
+                    }
+                    if let max = info.maximumSpeed {
+                        GridRow {
+                            Text("Max Speed:").foregroundStyle(.secondary)
+                            Text("\(max)")
+                        }
+                    }
+                }
+                .font(.system(.body, design: .monospaced))
+            } else {
+                Text("Could not read port info.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .frame(minWidth: 250)
     }
 
     // MARK: - SSH Fields
