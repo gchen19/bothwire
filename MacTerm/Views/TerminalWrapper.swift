@@ -19,6 +19,14 @@ struct TerminalWrapper: NSViewRepresentable {
         // Apply appearance
         applyAppearance(to: terminalView)
 
+        // Set up right-click context menu
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
+        terminalView.menu = menu
+
         // Launch the process
         let info = config.processInfo
         terminalView.startProcess(
@@ -27,6 +35,11 @@ struct TerminalWrapper: NSViewRepresentable {
             environment: nil,
             execName: nil
         )
+
+        // Become first responder once added to window
+        DispatchQueue.main.async {
+            terminalView.window?.makeFirstResponder(terminalView)
+        }
 
         return terminalView
     }

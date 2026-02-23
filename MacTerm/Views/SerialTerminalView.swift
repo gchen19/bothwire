@@ -30,11 +30,24 @@ struct SerialTerminalView: NSViewRepresentable {
         // Apply appearance
         applyAppearance(to: terminalView)
 
+        // Set up right-click context menu
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
+        terminalView.menu = menu
+
         // Set up the terminal delegate for input
         terminalView.terminalDelegate = context.coordinator
 
         // Start the serial connection
         context.coordinator.connect()
+
+        // Become first responder once added to window
+        DispatchQueue.main.async {
+            terminalView.window?.makeFirstResponder(terminalView)
+        }
 
         return terminalView
     }
