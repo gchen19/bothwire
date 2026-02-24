@@ -7,15 +7,25 @@ struct ProcessSessionContainerView: View {
     @ObservedObject var macroStore: MacroStore
     @State private var showMacroPopover = false
     @State private var coordinator: TerminalWrapper.Coordinator?
+    @State private var processGeneration = 0
+    @State private var processExited = false
 
     var body: some View {
         TerminalWrapper(config: config, onCoordinatorReady: { coord in
             coordinator = coord
         }) { exitCode in
             print("Session \(config.name) exited with code \(exitCode)")
+            processExited = true
         }
+        .id(processGeneration)
         .toolbar {
-            ToolbarItem(placement: .automatic) {
+            ToolbarItemGroup(placement: .automatic) {
+                Button(action: reconnectProcess) {
+                    Label("Reconnect", systemImage: "arrow.counterclockwise")
+                }
+                .help("Restart the session")
+                .disabled(!processExited)
+
                 Button(action: { showMacroPopover = true }) {
                     Label("Macros", systemImage: "text.line.first.and.arrowtriangle.forward")
                 }
@@ -34,5 +44,10 @@ struct ProcessSessionContainerView: View {
         .focusedValue(\.sendFunction) { [weak coordinator] data in
             coordinator?.sendToProcess(data)
         }
+    }
+
+    private func reconnectProcess() {
+        processExited = false
+        processGeneration += 1
     }
 }

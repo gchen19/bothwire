@@ -87,6 +87,15 @@ struct SessionContainerView: View {
                 .help("Send a text file over serial")
                 .disabled(isSendingFile)
 
+                Button(action: toggleConnectionState) {
+                    if connection.isConnected {
+                        Label("Disconnect", systemImage: "cable.connector.slash")
+                    } else {
+                        Label("Reconnect", systemImage: "cable.connector")
+                    }
+                }
+                .help(connection.isConnected ? "Disconnect from serial port" : "Reconnect to serial port")
+
                 Button(action: toggleAutoReconnect) {
                     Label("Auto-Reconnect",
                           systemImage: autoReconnect ? "arrow.counterclockwise.circle.fill" : "arrow.counterclockwise.circle")
@@ -154,6 +163,12 @@ struct SessionContainerView: View {
         } message: {
             Text(connectionError ?? "")
         }
+        .onDisappear {
+            reconnectTask?.cancel()
+            sendFileTask?.cancel()
+            connection.disconnect()
+            logger?.stop()
+        }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             if connection.isConnected {
                 modemStatus = connection.modemStatus()
@@ -219,11 +234,15 @@ struct SessionContainerView: View {
                     .foregroundStyle(.orange)
             }
 
-            // Reconnecting indicator
+            // Connection state indicator
             if reconnectAttempt > 0 {
                 Label("Reconnecting… (#\(reconnectAttempt))", systemImage: "arrow.counterclockwise")
                     .font(.caption)
                     .foregroundStyle(.orange)
+            } else if !connection.isConnected {
+                Label("Disconnected", systemImage: "cable.connector.slash")
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
 
             // Hex byte count
@@ -333,6 +352,25 @@ struct SessionContainerView: View {
                 try? await Task.sleep(for: .milliseconds(50))
             }
             isSendingFile = false
+        }
+    }
+
+    private func toggleConnectionState() {
+        if connection.isConnected {
+            // Cancel auto-reconnect so it doesn't immediately reconnect
+            reconnectTask?.cancel()
+            reconnectAttempt = 0
+            // Cancel any in-progress file send
+            sendFileTask?.cancel()
+            isSendingFile = false
+            connection.disconnect()
+        } else {
+            do {
+                try connection.connect()
+                connectionError = nil
+            } catch {
+                connectionError = error.localizedDescription
+            }
         }
     }
 

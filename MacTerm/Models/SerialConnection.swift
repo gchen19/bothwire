@@ -144,13 +144,20 @@ class SerialConnection: ObservableObject {
     /// Closes the serial port and stops the read thread.
     func disconnect() {
         shouldRun = false
-        if fileDescriptor >= 0 {
-            // Release exclusive access
-            _ = ioctl(fileDescriptor, TIOCNXCL)
-            close(fileDescriptor)
-            fileDescriptor = -1
-        }
+        let fd = fileDescriptor
+        fileDescriptor = -1
         isConnected = false
+
+        if fd >= 0 {
+            // Discard any pending I/O so close() won't block draining output
+            tcflush(fd, TCIOFLUSH)
+            // Release exclusive access and close on background thread to avoid
+            // blocking the main thread if the driver stalls during close.
+            DispatchQueue.global(qos: .utility).async {
+                _ = ioctl(fd, TIOCNXCL)
+                close(fd)
+            }
+        }
     }
 
     // MARK: - Data Transfer
