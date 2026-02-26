@@ -29,6 +29,7 @@
 		425293F7E7365BE92D14B911 /* DecoderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC54029D8A79AB6C08DE8133 /* DecoderStore.swift */; };
 		42E54BA2FF9042EFF351DAF0 /* ScriptEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EFC322B7A9CC7BDBCDF0A69 /* ScriptEngine.swift */; };
 		44384651F40771C232E71D0B /* SerialTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03EB8B4303347A533A6038EC /* SerialTerminalView.swift */; };
+		49B4119306E633A54DDD3D07 /* settings.local.json in Resources */ = {isa = PBXBuildFile; fileRef = ACEC3012C8EC4C8530B27FE0 /* settings.local.json */; };
 		4ADE3E2834B58FC6BE79FE08 /* SessionStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C455C778B43249E4F385B17 /* SessionStoreTests.swift */; };
 		4D8E3CE3D14ED87B606FFD73 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBC82A2F897D9969B0317D33 /* ContentView.swift */; };
 		52AC328DD115A13A2A5D0A31 /* ModbusDecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 159D384338322BCF727E51B7 /* ModbusDecoderTests.swift */; };
@@ -140,6 +141,7 @@
 		9B341BBF2E436096A0B16357 /* SessionLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLogger.swift; sourceTree = "<group>"; };
 		9C7A4B6A7EF9192F9AD7BC5C /* RouterTrafficStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouterTrafficStoreTests.swift; sourceTree = "<group>"; };
 		9F4DD94F1AF0FD19B3904B97 /* ModbusASCIIDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModbusASCIIDecoder.swift; sourceTree = "<group>"; };
+		ACEC3012C8EC4C8530B27FE0 /* settings.local.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = settings.local.json; sourceTree = "<group>"; };
 		AD16406ABCB15BBEFFFC1149 /* XmodemProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XmodemProgressView.swift; sourceTree = "<group>"; };
 		AF86C88662FD269050813413 /* ATCommandDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ATCommandDecoder.swift; sourceTree = "<group>"; };
 		B08D94004D7E744C074DC955 /* SSHKeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHKeyManager.swift; sourceTree = "<group>"; };
@@ -240,6 +242,14 @@
 			path = MacTermTests;
 			sourceTree = "<group>";
 		};
+		46DDE1B2924507A45199C3BA /* .claude */ = {
+			isa = PBXGroup;
+			children = (
+				ACEC3012C8EC4C8530B27FE0 /* settings.local.json */,
+			);
+			path = .claude;
+			sourceTree = "<group>";
+		};
 		81CDC6CF02F9B8CD257667F6 /* MacTerm */ = {
 			isa = PBXGroup;
 			children = (
@@ -247,6 +257,7 @@
 				05EB1BB693302D4D71B9CDB3 /* Info.plist */,
 				BD97256D134BEED410A5C2B5 /* MacTerm.entitlements */,
 				1DAF448F2C1B4C0441A814AB /* MacTermApp.swift */,
+				46DDE1B2924507A45199C3BA /* .claude */,
 				95B75B45F00F1F8527FC43B2 /* Models */,
 				31427A9AB5EE6F1502ACA9A1 /* Views */,
 			);
@@ -375,6 +386,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				8086A35FB7CBAC9C63A800F2 /* Assets.xcassets in Resources */,
+				49B4119306E633A54DDD3D07 /* settings.local.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
