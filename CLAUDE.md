@@ -57,6 +57,12 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platfor
 | `ConnectionProfileTests.swift` | toSessionConfig, from() round-trip, ProfileStore CRUD, persistence |
 | `MacroTests.swift` | MacroStore CRUD, shortcut conflicts, persistence, runMacro escapes |
 | `TerminalAppearanceTests.swift` | LineEnding bytes, themes, applyTheme |
+| `SerialConnectionTests.swift` | PTY-based connect/disconnect, send/receive, byte counters, disconnect detection, config, modem signals |
+| `ATCommandDecoderTests.swift` | AT command detection, OK/ERROR/URC classification, buffering, ANSI colorize |
+| `NMEADecoderTests.swift` | Sentence parsing, checksum validation/failure, buffering, field names |
+| `FrameDecoderTests.swift` | Frame detection, length field parsing, XOR/Sum8 checksum, incomplete frames |
+| `JSONPluginDecoderTests.swift` | Regex/hex pattern matching, direction filtering, ANSI colorize, invalid regex |
+| `DecoderEngineTests.swift` | Multi-decoder processing, ANSI injection toggle, pause/clear, message trimming |
 
 ### Quick Smoke Test (no hardware needed)
 1. Build and run the app
@@ -107,7 +113,14 @@ MacTerm/
 │   ├── TerminalAppearance.swift  # Appearance + terminal settings (singleton)
 │   ├── SSHKeyManager.swift       # SSH key scanning, generation, import
 │   ├── Macro.swift               # Macro model, MacroStore, FocusedValue
-│   └── XmodemTransfer.swift      # XMODEM send/receive protocol engine
+│   ├── XmodemTransfer.swift      # XMODEM send/receive protocol engine
+│   ├── ProtocolDecoder.swift     # Core protocol types: ProtocolDecoderType, DecodedMessage, ANSIHighlight
+│   ├── ATCommandDecoder.swift    # AT command/response decoder with ANSI injection
+│   ├── NMEADecoder.swift         # NMEA 0183 GPS sentence decoder with checksum validation
+│   ├── FrameDecoder.swift        # Configurable binary frame decoder (start bytes, length, checksum)
+│   ├── JSONPluginDecoder.swift   # User-extensible JSON rule-based decoder (regex + hex patterns)
+│   ├── DecoderStore.swift        # Decoder registry, config persistence, JSON plugin loading
+│   └── DecoderEngine.swift       # Per-session decoder engine (routes data, ANSI injection, message cap)
 └── Views/
     ├── ContentView.swift         # NavigationSplitView (sidebar + detail)
     ├── ConnectionSheet.swift     # New connection dialog (serial/SSH/shell)
@@ -118,7 +131,10 @@ MacTerm/
     ├── ProcessSessionContainerView.swift # SSH/Shell container with macros
     ├── MacroEditorView.swift     # Create/edit macro sheet
     ├── MacroListView.swift       # Macro list popover with run/edit/delete
-    └── XmodemProgressView.swift  # XMODEM transfer progress overlay
+    ├── XmodemProgressView.swift  # XMODEM transfer progress overlay
+    ├── DecoderView.swift         # Protocol decoder pane (parallel to hex view)
+    ├── DecoderSettingsView.swift  # Per-session decoder enable/disable popover
+    └── FrameFormatEditorView.swift # Frame format create/edit sheet
 ```
 
 **Key design decisions:**
@@ -126,6 +142,7 @@ MacTerm/
 - SSH/Shell use SwiftTerm's `LocalProcessTerminalView` which manages child processes
 - Serial uses SwiftTerm's `TerminalView` + `SerialConnection` for VT100 emulation over raw serial
 - Build system: `xcodegen` generates `.xcodeproj` from `project.yml`
+- Protocol decoders are per-session; ANSI injection only affects terminal feed, logger/hex always get original bytes
 
 ## Dependencies
 
@@ -161,7 +178,18 @@ MacTerm/
 - [x] SSH key management UI (scan, generate, import, delete keys; identity file selection)
 - [x] SSH password authentication (works via terminal prompts in PTY)
 
+### Phase 3.5 — Protocol Decoders (DONE)
+- [x] Protocol decoder engine (per-session, multi-decoder routing)
+- [x] AT command decoder (command/OK/ERROR/URC classification, ANSI color injection)
+- [x] NMEA 0183 decoder (sentence parsing, XOR checksum validation, field breakdown)
+- [x] Binary frame decoder (configurable start bytes, length field, checksum: XOR/Sum8)
+- [x] JSON plugin decoder (user-defined regex/hex patterns from .json files)
+- [x] Decoder pane UI (parallel to hex view, expandable fields, search, filter, auto-scroll)
+- [x] Decoder settings (per-session enable/disable, ANSI injection toggle per decoder)
+- [x] Settings tab for decoder management (frame formats, JSON import/export)
+
 ### Phase 4 — Polish (TODO)
+- [ ] Modbus RTU/ASCII decoder
 - [ ] YMODEM/ZMODEM file transfer
 - [ ] Keyboard shortcut customization
 - [ ] Menu bar integration (File → New Connection, Edit → Preferences, etc.)
