@@ -19,7 +19,6 @@ struct SessionContainerView: View {
     @StateObject private var decoderStore = DecoderStore()
     @State private var showHexView = false
     @State private var showDecoderView = false
-    @State private var showDecoderSettings = false
     @State private var isLogging = false
     @State private var logger: SessionLogger?
     @State private var connectionError: String?
@@ -79,7 +78,7 @@ struct SessionContainerView: View {
 
                 if showDecoderView {
                     Divider()
-                    DecoderView(engine: decoderEngine)
+                    DecoderView(engine: decoderEngine, store: decoderStore)
                         .frame(minWidth: 300, idealWidth: 500)
                 }
             }
@@ -102,23 +101,17 @@ struct SessionContainerView: View {
                 }
                 .help("Toggle hex byte display")
 
-                Button(action: { showDecoderView.toggle() }) {
-                    Label("Decoder", systemImage: showDecoderView ? "waveform.badge.magnifyingglass" : "waveform")
+                Button(action: {
+                    showDecoderView.toggle()
+                    decoderEngine.ansiInjectionActive = showDecoderView
+                }) {
+                    Label("Decoder View", systemImage: showDecoderView ? "waveform.circle.fill" : "waveform")
                 }
                 .help("Toggle protocol decoder pane")
 
-                Button(action: { showDecoderSettings = true }) {
-                    Label("Decoder Settings", systemImage: "gearshape.2")
-                }
-                .help("Configure protocol decoders")
-                .popover(isPresented: $showDecoderSettings) {
-                    DecoderSettingsView(store: decoderStore) {
-                        decoderEngine.rebuildDecoders()
-                    }
-                }
 
                 Button(action: toggleLogging) {
-                    Label("Log", systemImage: isLogging ? "doc.text.fill" : "doc.text")
+                    Label(isLogging ? "Stop Log" : "Start Log", systemImage: isLogging ? "doc.text.fill" : "doc.text")
                 }
                 .help(isLogging ? "Stop logging" : "Start logging to file")
 
@@ -129,14 +122,14 @@ struct SessionContainerView: View {
                 .keyboardShortcut("b")
 
                 Button(action: { showSendFilePanel = true }) {
-                    Label("Send File", systemImage: "doc.arrow.up")
+                    Label("Send File", systemImage: "arrow.up.doc")
                 }
                 .help("Send a text file over serial")
                 .disabled(isSendingFile)
 
                 Button(action: toggleConnectionState) {
                     if connection.isConnected {
-                        Label("Disconnect", systemImage: "cable.connector.slash")
+                        Label("Disconnect", systemImage: "xmark.circle")
                     } else {
                         Label("Reconnect", systemImage: "cable.connector")
                     }
@@ -174,8 +167,6 @@ struct SessionContainerView: View {
                 }
                 .help("XMODEM file transfer")
                 .disabled(!xmodemTransferIdle)
-
-                Divider()
 
                 // Script controls
                 Button(action: { showScriptFilePicker = true }) {
@@ -357,7 +348,7 @@ struct SessionContainerView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else if !connection.isConnected {
-                Label("Disconnected", systemImage: "cable.connector.slash")
+                Label("Disconnected", systemImage: "xmark.circle")
                     .font(.caption)
                     .foregroundStyle(.red)
             }

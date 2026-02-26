@@ -4,9 +4,11 @@ import SwiftUI
 /// Modeled on HexView — scrollable, filterable, with auto-scroll.
 struct DecoderView: View {
     @ObservedObject var engine: DecoderEngine
+    @ObservedObject var store: DecoderStore
     @State private var autoScroll = true
     @State private var searchText = ""
     @State private var filterDecoder = "All"
+    @State private var showSettings = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,6 +96,19 @@ struct DecoderView: View {
             }
             .buttonStyle(.borderless)
             .help("Clear all messages")
+
+            // Decoder settings
+            Button(action: { showSettings.toggle() }) {
+                Image(systemName: "gearshape")
+                    .foregroundStyle(showSettings ? .blue : .secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Decoder settings")
+            .popover(isPresented: $showSettings) {
+                DecoderSettingsView(store: store) {
+                    engine.rebuildDecoders()
+                }
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)

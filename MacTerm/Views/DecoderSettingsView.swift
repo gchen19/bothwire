@@ -1,10 +1,18 @@
 import SwiftUI
 
+/// Identifiable wrapper for presenting the simulator sheet.
+private struct SimulatorTarget: Identifiable {
+    let id: String      // decoder ID
+    let name: String    // decoder display name
+}
+
 /// Popover/sheet for per-session decoder configuration.
 /// Enable/disable each decoder, toggle ANSI injection per decoder.
 struct DecoderSettingsView: View {
     @ObservedObject var store: DecoderStore
     var onChanged: (() -> Void)?
+
+    @State private var simulatorTarget: SimulatorTarget?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -57,6 +65,13 @@ struct DecoderSettingsView: View {
         }
         .padding()
         .frame(width: 350)
+        .sheet(item: $simulatorTarget) { target in
+            DecoderSimulatorView(
+                decoderID: target.id,
+                decoderName: target.name,
+                store: store
+            )
+        }
     }
 
     private func decoderToggle(id: String, name: String, description: String) -> some View {
@@ -74,6 +89,13 @@ struct DecoderSettingsView: View {
                     }
                 ))
                 .toggleStyle(.checkbox)
+
+                Spacer()
+
+                Button("Try It") {
+                    simulatorTarget = SimulatorTarget(id: id, name: name)
+                }
+                .controlSize(.small)
             }
 
             Text(description)

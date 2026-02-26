@@ -9,6 +9,8 @@ import Combine
 class DecoderEngine: ObservableObject {
     @Published var messages: [DecodedMessage] = []
     @Published var isPaused = false
+    /// When false, ANSI injection is suppressed (decoder view closed).
+    var ansiInjectionActive = false
 
     var maxMessages = 10_000
 
@@ -58,7 +60,7 @@ class DecoderEngine: ObservableObject {
             }
 
             // ANSI colorize for the terminal (first decoder that produces output wins)
-            if ansiResult == nil && config.ansiInjectionEnabled && decoder.supportsANSIInjection {
+            if ansiResult == nil && ansiInjectionActive && config.ansiInjectionEnabled && decoder.supportsANSIInjection {
                 if let colorized = decoder.colorize(data, direction: direction) {
                     ansiResult = colorized
                 }
