@@ -76,6 +76,7 @@ final class DecoderEngineTests: XCTestCase {
     func testANSIInjectionEnabled() {
         store.updateConfig(DecoderConfig(id: "at-commands", enabled: true, ansiInjectionEnabled: true))
         engine.configure(with: store)
+        engine.ansiInjectionActive = true
 
         let data = "OK\r\n".data(using: .utf8)!
         let result = engine.processData(data, direction: .rx)
