@@ -36,6 +36,27 @@ class ScriptEngine: ObservableObject {
         process.environment = ProcessInfo.processInfo.environment
         process.environment?["MACTERM_SOCKET"] = socketPath
 
+        // Auto-discover the macterm Python package so scripts work without
+        // a separate `pip install` step. Search upward from the script's
+        // directory for a `python/macterm/__init__.py` file — this handles
+        // scripts in `python/examples/`, `python/`, or the repo root.
+        let scriptDir = url.deletingLastPathComponent()
+        var searchDir = scriptDir
+        for _ in 0..<5 {
+            let candidate = searchDir.appendingPathComponent("python/macterm/__init__.py")
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                let pythonDir = searchDir.appendingPathComponent("python").path
+                let existing = process.environment?["PYTHONPATH"] ?? ""
+                process.environment?["PYTHONPATH"] = existing.isEmpty
+                    ? pythonDir
+                    : pythonDir + ":" + existing
+                break
+            }
+            let parent = searchDir.deletingLastPathComponent()
+            if parent == searchDir { break }
+            searchDir = parent
+        }
+
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardOutput = stdout

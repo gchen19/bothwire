@@ -23,6 +23,8 @@ struct DecoderSettingsView: View {
             Section {
                 decoderToggle(id: "at-commands", name: "AT Commands", description: "Modem AT command/response classification")
                 decoderToggle(id: "nmea-0183", name: "NMEA 0183", description: "GPS NMEA sentence parsing")
+                decoderToggle(id: "modbus-rtu", name: "Modbus RTU", description: "Binary Modbus RTU frame decoding with CRC16")
+                decoderToggle(id: "modbus-ascii", name: "Modbus ASCII", description: "Text-mode Modbus ASCII frame decoding with LRC")
             } header: {
                 Text("Built-in")
                     .font(.subheadline.bold())

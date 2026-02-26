@@ -48,7 +48,7 @@ class DecoderStore: ObservableObject {
 
     // MARK: - Built-in Decoder IDs
 
-    static let builtInDecoderIDs = ["at-commands", "nmea-0183"]
+    static let builtInDecoderIDs = ["at-commands", "nmea-0183", "modbus-rtu", "modbus-ascii"]
 
     // MARK: - Configuration
 
@@ -138,6 +138,10 @@ class DecoderStore: ObservableObject {
 
         // Built-in: NMEA
         decoders.append(NMEADecoder())
+
+        // Built-in: Modbus
+        decoders.append(ModbusRTUDecoder())
+        decoders.append(ModbusASCIIDecoder())
 
         // Frame decoders
         for format in frameFormats {

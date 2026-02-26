@@ -1,7 +1,7 @@
 import Foundation
 
 /// Configuration for serial port communication parameters.
-struct SerialPortConfig {
+struct SerialPortConfig: Hashable {
     var baudRate: Int = 115200
     var dataBits: DataBits = .eight
     var stopBits: StopBits = .one

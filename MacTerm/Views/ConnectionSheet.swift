@@ -23,6 +23,9 @@ struct ConnectionSheet: View {
     @State private var showPortInfo = false
     @State private var portInfo: SerialPortManager.PortInfo?
 
+    // Router fields
+    @State private var routerConfig = RouterConfig()
+
     // SSH fields
     @State private var host: String = ""
     @State private var port: Int = 22
@@ -64,6 +67,8 @@ struct ConnectionSheet: View {
                     Text("Opens your default shell (\(ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"))")
                         .foregroundStyle(.secondary)
                         .font(.caption)
+                case .router:
+                    RouterConnectionFields(portManager: portManager, routerConfig: $routerConfig)
                 }
             }
             .padding()
@@ -314,6 +319,8 @@ struct ConnectionSheet: View {
             return !host.isEmpty
         case .shell:
             return true
+        case .router:
+            return !routerConfig.portA.isEmpty && !routerConfig.portB.isEmpty && routerConfig.portA != routerConfig.portB
         }
     }
 
@@ -330,6 +337,10 @@ struct ConnectionSheet: View {
                 sessionName = "\(userPrefix)\(host)"
             case .shell:
                 sessionName = "Local Shell"
+            case .router:
+                let shortA = routerConfig.portA.components(separatedBy: "/").last ?? "A"
+                let shortB = routerConfig.portB.components(separatedBy: "/").last ?? "B"
+                sessionName = "Router: \(shortA) \u{2194} \(shortB)"
             }
         } else {
             sessionName = name
@@ -359,6 +370,8 @@ struct ConnectionSheet: View {
             config.sshIdentityFile = sshIdentityFile.isEmpty ? nil : sshIdentityFile
         case .shell:
             break
+        case .router:
+            config.routerConfig = routerConfig
         }
 
         if saveProfile {

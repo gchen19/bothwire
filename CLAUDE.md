@@ -2,6 +2,29 @@
 
 A native macOS USB/Serial terminal application — the macOS equivalent of TeraTerm.
 
+## Parallel Work — Git Worktree
+
+**Always use a git worktree** for implementation tasks so that the user's working tree is never disturbed. The user may be making changes in parallel.
+
+```bash
+# Create an isolated worktree for your task
+git worktree add -b <branch-name> .claude/worktrees/<branch-name> HEAD
+
+# Do all work (edits, xcodegen, builds, tests) inside the worktree
+cd .claude/worktrees/<branch-name>
+
+# When done, clean up
+cd /Users/user/MacTerm
+git worktree remove .claude/worktrees/<branch-name>
+# or: git worktree remove --force .claude/worktrees/<branch-name>
+git branch -D <branch-name>   # if branch is no longer needed
+```
+
+**Rules:**
+- Never modify files directly in `/Users/user/MacTerm` — always work in the worktree
+- Run `xcodegen generate`, `xcodebuild build`, and `xcodebuild test` from inside the worktree
+- Copy or merge results back only when the user asks
+
 ## Build & Run
 
 ```bash
@@ -63,7 +86,10 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platfor
 | `FrameDecoderTests.swift` | Frame detection, length field parsing, XOR/Sum8 checksum, incomplete frames |
 | `JSONPluginDecoderTests.swift` | Regex/hex pattern matching, direction filtering, ANSI colorize, invalid regex |
 | `DecoderEngineTests.swift` | Multi-decoder processing, ANSI injection toggle, pause/clear, message trimming |
+| `ModbusDecoderTests.swift` | CRC16/LRC computation, FC name lookup, RTU framing/CRC validation, ASCII framing/LRC validation, PDU field parsing, request/response heuristics |
 | `ScriptBridgeTests.swift` | ScriptReceiveBuffer (feed/get/clear/waitFor literal+regex/timeout/partial data), ScriptServer (socket lifecycle/client connect/JSON commands/pause-resume-step/logging), ScriptEngine (launch/stop/stdout capture/pause pass-through) |
+| `RouterEngineTests.swift` | PTY-based bidirectional forwarding, state machine transitions, pause suppression, byte counters, config mismatch alerts, disconnect detection, emergency stop, traffic store integration |
+| `RouterTrafficStoreTests.swift` | Append/retrieve entries, byte counters, ring buffer eviction, pause, clear, same-direction coalescing, TrafficEntry hex/ASCII formatting |
 
 ### Quick Smoke Test (no hardware needed)
 1. Build and run the app
@@ -103,10 +129,10 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 
 ```
 MacTerm/
-├── MacTermApp.swift              # @main app entry point, macro command menu
+├── MacTermApp.swift              # @main app entry point, macro + router command menus
 ├── MacTerm.entitlements          # Sandbox disabled (needs /dev access)
 ├── Models/
-│   ├── Session.swift             # ConnectionType enum, SessionConfig struct
+│   ├── Session.swift             # ConnectionType enum (.serial/.ssh/.shell/.router), SessionConfig struct
 │   ├── SessionStore.swift        # Observable session list management
 │   ├── SerialPortManager.swift   # /dev scanner for serial devices
 │   ├── SerialConnection.swift    # Direct POSIX termios serial I/O
@@ -120,14 +146,20 @@ MacTerm/
 │   ├── NMEADecoder.swift         # NMEA 0183 GPS sentence decoder with checksum validation
 │   ├── FrameDecoder.swift        # Configurable binary frame decoder (start bytes, length, checksum)
 │   ├── JSONPluginDecoder.swift   # User-extensible JSON rule-based decoder (regex + hex patterns)
+│   ├── ModbusPDU.swift            # Shared Modbus utilities (CRC16, LRC, FC names, PDU parsing)
+│   ├── ModbusRTUDecoder.swift    # Modbus RTU binary frame decoder with CRC16 validation
+│   ├── ModbusASCIIDecoder.swift  # Modbus ASCII text frame decoder with LRC validation
 │   ├── DecoderStore.swift        # Decoder registry, config persistence, JSON plugin loading
 │   ├── DecoderEngine.swift       # Per-session decoder engine (routes data, ANSI injection, message cap)
+│   ├── RouterConfig.swift        # Router session config (portA/B, serial configs, autoStart)
+│   ├── RouterEngine.swift        # Bidirectional forwarding engine (state machine, throttling, feedback loop detection)
+│   ├── RouterTrafficStore.swift  # Traffic entry ring buffer with batched flushing and coalescing
 │   ├── ScriptReceiveBuffer.swift # Accumulates serial RX data for scripting waitFor pattern matching
 │   ├── ScriptServer.swift        # Unix domain socket server, JSON command dispatch, pause gate
 │   └── ScriptEngine.swift        # Python process lifecycle (launch, pause, resume, step, stop)
 └── Views/
-    ├── ContentView.swift         # NavigationSplitView (sidebar + detail)
-    ├── ConnectionSheet.swift     # New connection dialog (serial/SSH/shell)
+    ├── ContentView.swift         # NavigationSplitView (sidebar + detail), routes .router to RouterContainerView
+    ├── ConnectionSheet.swift     # New connection dialog (serial/SSH/shell/router)
     ├── SettingsView.swift        # Preferences: appearance, terminal, SSH tabs
     ├── TerminalWrapper.swift     # SwiftTerm wrapper for SSH/Shell (process-based)
     ├── SerialTerminalView.swift  # SwiftTerm wrapper for Serial (direct I/O)
@@ -139,7 +171,10 @@ MacTerm/
     ├── DecoderView.swift         # Protocol decoder pane (parallel to hex view)
     ├── DecoderSettingsView.swift  # Per-session decoder enable/disable popover
     ├── FrameFormatEditorView.swift # Frame format create/edit sheet
-    └── ScriptOutputView.swift    # Script log panel (pass/fail, stdout/stderr, state)
+    ├── ScriptOutputView.swift    # Script log panel (pass/fail, stdout/stderr, state)
+    ├── RouterContainerView.swift  # Router session container (toolbar, alert banner, dual status bars)
+    ├── RouterTrafficLogView.swift # Traffic sniffer log (hex+ASCII, direction filter, search, export)
+    └── RouterConnectionFields.swift # Side-by-side serial config for router tab in ConnectionSheet
 ```
 
 **Key design decisions:**
@@ -151,6 +186,8 @@ MacTerm/
 - Scripting bridge uses non-exclusive `dataObservers` (not `dataInterceptor`) so scripts see data alongside terminal/hex/logging
 - Script sends dispatched to `@MainActor` because `SerialConnection.bytesSent` is `@Published`
 - XMODEM and scripting are mutually exclusive (XMODEM uses `dataInterceptor` which bypasses observers)
+- Router uses `onDataReceived` on two `SerialConnection` instances for bidirectional forwarding (no terminal view)
+- Router is serial-to-serial only (V1); SSH/Shell lack receive data callbacks needed for forwarding
 
 ## Dependencies
 
@@ -209,7 +246,9 @@ MacTerm/
 - [x] XMODEM / script mutual exclusion
 
 ### Phase 4 — Polish (TODO)
-- [ ] Modbus RTU/ASCII decoder (see [modbus-implementation-spec.md](modbus-implementation-spec.md))
+- [x] Modbus RTU decoder (passive binary frame decoding with CRC16)
+- [x] Modbus ASCII decoder (passive text frame decoding with LRC)
+- [x] Router/Sniffer (serial-to-serial bridge with bidirectional forwarding, traffic log, throttling, emergency stop)
 - [ ] YMODEM/ZMODEM file transfer
 - [ ] Keyboard shortcut customization
 - [ ] Menu bar integration (File → New Connection, Edit → Preferences, etc.)
@@ -220,6 +259,17 @@ MacTerm/
 - [ ] Print terminal contents
 - [ ] Localization
 - [ ] App icon and about window
+
+### Phase 5 — Modbus Master/Slave System (TODO)
+- [ ] `ModbusTransport` protocol + Serial RTU / Modbus TCP / TCP Tunnel transports
+- [ ] `ModbusMaster` class (FC01-FC07, FC0F, FC10 with timeout/retry)
+- [ ] Register data interpretation (UInt16, Int16, hex, binary, 32-bit float/int with word order)
+- [ ] Modbus Master UI panel (connection config, request form, register table, polling)
+- [ ] Raw frame log with annotated field breakdown
+- [ ] Device profiles (save/load connection + register annotations as JSON)
+- [ ] Modbus Slave Simulator mode (respond to requests, configurable data tables)
+- [ ] MBAP header support (Modbus TCP transport)
+- [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 
 ## Python Scripting Bridge
 
