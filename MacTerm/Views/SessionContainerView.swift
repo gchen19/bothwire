@@ -169,16 +169,18 @@ struct SessionContainerView: View {
 
                 // Script controls
                 Button(action: { showScriptFilePicker = true }) {
-                    Label("Run Script", systemImage: "play.fill")
+                    Label("Run Script", systemImage: scriptIsActive ? "play.circle.fill" : "play.fill")
                 }
                 .help("Run a Python script")
                 .disabled(!scriptIdle || !xmodemTransferIdle)
+                .tint(scriptTint)
 
                 if scriptServer.scriptState == .running {
                     Button(action: { scriptEngine.pause() }) {
                         Label("Pause", systemImage: "pause.fill")
                     }
                     .help("Pause script execution")
+                    .tint(scriptTint)
                 }
 
                 if scriptServer.scriptState == .paused {
@@ -186,11 +188,13 @@ struct SessionContainerView: View {
                         Label("Resume", systemImage: "play.fill")
                     }
                     .help("Resume script execution")
+                    .tint(scriptTint)
 
                     Button(action: { scriptEngine.step() }) {
                         Label("Step", systemImage: "forward.frame.fill")
                     }
                     .help("Execute one command then pause")
+                    .tint(scriptTint)
                 }
 
                 if scriptServer.scriptState == .running || scriptServer.scriptState == .paused {
@@ -198,6 +202,7 @@ struct SessionContainerView: View {
                         Label("Stop", systemImage: "stop.fill")
                     }
                     .help("Stop script execution")
+                    .tint(scriptTint)
                 }
 
                 Button(action: { showScriptOutput.toggle() }) {
@@ -205,6 +210,7 @@ struct SessionContainerView: View {
                           systemImage: showScriptOutput ? "text.below.photo.fill" : "text.below.photo")
                 }
                 .help("Toggle script output panel")
+                .tint(scriptIsActive ? scriptTint : nil)
             }
         }
         .focusedSceneValue(\.sendFunction) { [weak connection] data in
@@ -538,6 +544,18 @@ struct SessionContainerView: View {
                 }
             }
             reconnectAttempt = 0
+        }
+    }
+
+    private var scriptIsActive: Bool {
+        scriptServer.scriptState == .running || scriptServer.scriptState == .paused
+    }
+
+    private var scriptTint: Color? {
+        switch scriptServer.scriptState {
+        case .running: return .green
+        case .paused: return .orange
+        default: return nil
         }
     }
 
