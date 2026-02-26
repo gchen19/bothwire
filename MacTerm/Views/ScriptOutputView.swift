@@ -5,6 +5,7 @@ import SwiftUI
 struct ScriptOutputView: View {
     @ObservedObject var server: ScriptServer
     @ObservedObject var engine: ScriptEngine
+    @ObservedObject var appearance = TerminalAppearance.shared
     @State private var autoScroll = true
 
     var body: some View {
@@ -15,8 +16,13 @@ struct ScriptOutputView: View {
             Divider()
 
             // Log messages — NSTextView for full text selection support
-            ScriptLogTextView(messages: server.logMessages, autoScroll: autoScroll)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScriptLogTextView(
+                messages: server.logMessages,
+                autoScroll: autoScroll,
+                backgroundColor: appearance.nsBackground,
+                defaultTextColor: appearance.nsForeground
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -159,13 +165,15 @@ struct ScriptOutputView: View {
 struct ScriptLogTextView: NSViewRepresentable {
     let messages: [ScriptServer.LogMessage]
     let autoScroll: Bool
+    var backgroundColor: NSColor = .textBackgroundColor
+    var defaultTextColor: NSColor = .labelColor
 
     func makeNSView(context: Context) -> NSScrollView {
         let textView = NSTextView()
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = true
-        textView.backgroundColor = .textBackgroundColor
+        textView.backgroundColor = backgroundColor
         textView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         textView.textContainerInset = NSSize(width: 8, height: 8)
         textView.autoresizingMask = [.width]
@@ -184,10 +192,15 @@ struct ScriptLogTextView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = context.coordinator.textView else { return }
 
-        // Only rebuild when message count changes
+        // Keep background in sync with appearance
+        textView.backgroundColor = backgroundColor
+
+        // Only rebuild when message count or default text color changes
         let newCount = messages.count
-        guard newCount != context.coordinator.lastCount else { return }
+        let colorChanged = context.coordinator.lastTextColor != defaultTextColor
+        guard newCount != context.coordinator.lastCount || colorChanged else { return }
         context.coordinator.lastCount = newCount
+        context.coordinator.lastTextColor = defaultTextColor
 
         let attributed = NSMutableAttributedString()
         let defaultFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -218,7 +231,7 @@ struct ScriptLogTextView: NSViewRepresentable {
             switch msg.level {
             case .error, .fail: textColor = .systemRed
             case .stderr: textColor = .systemOrange
-            default: textColor = .labelColor
+            default: textColor = defaultTextColor
             }
 
             let textAttr = NSAttributedString(string: msg.text + "\n", attributes: [
@@ -245,5 +258,6 @@ struct ScriptLogTextView: NSViewRepresentable {
     class Coordinator {
         weak var textView: NSTextView?
         var lastCount = 0
+        var lastTextColor: NSColor?
     }
 }
