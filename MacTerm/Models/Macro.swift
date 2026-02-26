@@ -257,21 +257,6 @@ class MacroStore: ObservableObject {
     }
 }
 
-// MARK: - FocusedValue for Session Send Function
-
-/// FocusedValueKey that allows the active session to publish its send function.
-/// Used by Cmd+1–9 macro shortcuts in the menu bar.
-struct SendFunctionKey: FocusedValueKey {
-    typealias Value = (Data) -> Void
-}
-
-extension FocusedValues {
-    var sendFunction: SendFunctionKey.Value? {
-        get { self[SendFunctionKey.self] }
-        set { self[SendFunctionKey.self] = newValue }
-    }
-}
-
 // MARK: - Macro Execution
 
 /// Runs a macro by sending each action's text with delays between them.

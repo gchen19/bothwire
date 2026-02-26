@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftTerm
+import UniformTypeIdentifiers
 
 /// Container for SSH/Shell sessions that wraps TerminalWrapper with macro support.
 struct ProcessSessionContainerView: View {
@@ -9,6 +10,7 @@ struct ProcessSessionContainerView: View {
     @State private var coordinator: TerminalWrapper.Coordinator?
     @State private var processGeneration = 0
     @State private var processExited = false
+    @State private var isDropTargeted = false
 
     var body: some View {
         TerminalWrapper(config: config, onCoordinatorReady: { coord in
@@ -18,6 +20,26 @@ struct ProcessSessionContainerView: View {
             processExited = true
         }
         .id(processGeneration)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.accentColor, lineWidth: 3)
+                    .padding(2)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            guard let coordinator, !processExited else { return false }
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                let content = try? String(contentsOf: url, encoding: .utf8)
+                guard let content, let data = content.data(using: .utf8) else { return }
+                DispatchQueue.main.async {
+                    coordinator.sendToProcess(data)
+                }
+            }
+            return true
+        }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 Button(action: reconnectProcess) {
@@ -44,6 +66,7 @@ struct ProcessSessionContainerView: View {
         .focusedSceneValue(\.sendFunction) { [weak coordinator] data in
             coordinator?.sendToProcess(data)
         }
+        .focusedSceneValue(\.reconnect, reconnectProcess)
     }
 
     private func reconnectProcess() {
