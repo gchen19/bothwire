@@ -1,16 +1,25 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Container view for a router session that bridges two serial ports.
 /// Displays a traffic sniffer log with bidirectional data and status bars.
+/// Supports optional Hex View, Decoder View, and session logging (matching SessionContainerView).
 struct RouterContainerView: View {
     let config: SessionConfig
     @StateObject private var connectionA: SerialConnection
     @StateObject private var connectionB: SerialConnection
     @StateObject private var engine = RouterEngine()
     @StateObject private var trafficStore = RouterTrafficStore()
+    @StateObject private var hexStore = HexDataStore()
+    @StateObject private var decoderEngine = DecoderEngine()
+    @StateObject private var decoderStore = DecoderStore()
     @State private var connectionError: String?
     @State private var modemStatusA = SerialConnection.ModemStatus()
     @State private var modemStatusB = SerialConnection.ModemStatus()
+    @State private var showHexView = false
+    @State private var showDecoderView = false
+    @State private var isLogging = false
+    @State private var logger: SessionLogger?
 
     init(config: SessionConfig) {
         self.config = config
@@ -32,8 +41,22 @@ struct RouterContainerView: View {
                 alertBanner
             }
 
-            // Traffic log (main content)
-            RouterTrafficLogView(store: trafficStore)
+            // Main content area — traffic log with optional side panes
+            HStack(spacing: 0) {
+                RouterTrafficLogView(store: trafficStore)
+
+                if showHexView {
+                    Divider()
+                    HexView(store: hexStore)
+                        .frame(minWidth: 300, idealWidth: 500)
+                }
+
+                if showDecoderView {
+                    Divider()
+                    DecoderView(engine: decoderEngine, store: decoderStore)
+                        .frame(minWidth: 300, idealWidth: 500)
+                }
+            }
 
             Divider()
 
@@ -42,6 +65,26 @@ struct RouterContainerView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
+                Button(action: { showHexView.toggle() }) {
+                    Label("Hex View", systemImage: showHexView ? "number.square.fill" : "number.square")
+                }
+                .help("Toggle hex byte display")
+
+                Button(action: {
+                    showDecoderView.toggle()
+                    decoderEngine.ansiInjectionActive = showDecoderView
+                }) {
+                    Label("Decoder View", systemImage: showDecoderView ? "waveform.circle.fill" : "waveform")
+                }
+                .help("Toggle protocol decoder pane")
+
+                Button(action: toggleLogging) {
+                    Label(isLogging ? "Stop Log" : "Start Log", systemImage: isLogging ? "doc.text.fill" : "doc.text")
+                }
+                .help(isLogging ? "Stop logging" : "Start logging to file")
+
+                Divider()
+
                 // Route/Pause/Resume
                 if engine.state == .routing {
                     Button(action: { engine.pauseRouting() }) {
@@ -86,6 +129,21 @@ struct RouterContainerView: View {
         .onAppear {
             engine.configure(connectionA: connectionA, connectionB: connectionB)
             engine.trafficStore = trafficStore
+            decoderEngine.configure(with: decoderStore)
+
+            // Wire data observers on both connections for hex/decoder/logger
+            // A-received data → RX (cyan in hex view), B-received data → TX (orange)
+            connectionA.dataObservers.append { [weak hexStore, weak decoderEngine, weak logger] data in
+                hexStore?.appendRX(data)
+                decoderEngine?.processData(data, direction: .rx)
+                logger?.log(data)
+            }
+            connectionB.dataObservers.append { [weak hexStore, weak decoderEngine, weak logger] data in
+                hexStore?.appendTX(data)
+                decoderEngine?.processData(data, direction: .tx)
+                logger?.log(data)
+            }
+
             connectBoth()
             if config.routerConfig?.autoStart == true {
                 startRouting()
@@ -93,6 +151,8 @@ struct RouterContainerView: View {
         }
         .onDisappear {
             engine.disconnectBoth()
+            logger?.stop()
+            decoderEngine.resetDecoders()
         }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             if connectionA.isConnected {
@@ -191,6 +251,18 @@ struct RouterContainerView: View {
                 }
 
                 Spacer()
+
+                if showHexView {
+                    Text("\(hexStore.totalByteCount) bytes")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if isLogging {
+                    Label("Logging", systemImage: "circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 2)
@@ -297,6 +369,34 @@ struct RouterContainerView: View {
             connectBoth()
         }
         engine.startRouting()
+    }
+
+    private func toggleLogging() {
+        if isLogging {
+            logger?.stop()
+            logger = nil
+            isLogging = false
+        } else {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.plainText]
+            panel.nameFieldStringValue = "\(config.name)-\(formattedDate()).log"
+            if panel.runModal() == .OK, let url = panel.url {
+                let newLogger = SessionLogger(fileURL: url, format: .timestamped)
+                do {
+                    try newLogger.start()
+                    logger = newLogger
+                    isLogging = true
+                } catch {
+                    connectionError = "Failed to start logging: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func formattedDate() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd-HHmmss"
+        return f.string(from: Date())
     }
 
     // MARK: - Formatting

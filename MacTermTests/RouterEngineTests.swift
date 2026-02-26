@@ -300,4 +300,117 @@ final class RouterEngineTests: XCTestCase {
 
         wait(for: [expectation], timeout: 2.0)
     }
+
+    // MARK: - Data Observers (Hex/Decoder/Logger wiring)
+
+    func testDataObserversReceiveAtoB() throws {
+        let connA = SerialConnection(portPath: slavePathA)
+        let connB = SerialConnection(portPath: slavePathB)
+        try connA.connect()
+        try connB.connect()
+        defer { connA.disconnect(); connB.disconnect() }
+
+        var received = Data()
+        let expectation = XCTestExpectation(description: "Observer fires on A")
+        connA.dataObservers.append { data in
+            received.append(data)
+            expectation.fulfill()
+        }
+
+        let testData: [UInt8] = [0x48, 0x49]
+        write(masterA, testData, testData.count)
+
+        wait(for: [expectation], timeout: 2.0)
+        XCTAssertEqual(Array(received), testData)
+    }
+
+    func testDataObserversReceiveBtoA() throws {
+        let connA = SerialConnection(portPath: slavePathA)
+        let connB = SerialConnection(portPath: slavePathB)
+        try connA.connect()
+        try connB.connect()
+        defer { connA.disconnect(); connB.disconnect() }
+
+        var received = Data()
+        let expectation = XCTestExpectation(description: "Observer fires on B")
+        connB.dataObservers.append { data in
+            received.append(data)
+            expectation.fulfill()
+        }
+
+        let testData: [UInt8] = [0x4A, 0x4B]
+        write(masterB, testData, testData.count)
+
+        wait(for: [expectation], timeout: 2.0)
+        XCTAssertEqual(Array(received), testData)
+    }
+
+    func testDataObserversAndRoutingCoexist() throws {
+        let (engine, connA, _) = try makeEngine()
+        defer { engine.disconnectBoth() }
+
+        var observedA = Data()
+        let observerExpectation = XCTestExpectation(description: "Observer fires alongside routing")
+        connA.dataObservers.append { data in
+            observedA.append(data)
+            observerExpectation.fulfill()
+        }
+
+        engine.startRouting()
+
+        let testData: [UInt8] = [0x41, 0x42, 0x43]
+        write(masterA, testData, testData.count)
+
+        // Wait for both observer and forwarding
+        let forwardExpectation = XCTestExpectation(description: "Data forwarded to B")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+            var buf = [UInt8](repeating: 0, count: 128)
+            var flags = fcntl(self.masterB, F_GETFL, 0)
+            flags |= O_NONBLOCK
+            _ = fcntl(self.masterB, F_SETFL, flags)
+
+            let n = read(self.masterB, &buf, buf.count)
+            if n > 0 {
+                XCTAssertEqual(Array(buf[0..<n]), testData)
+            }
+            forwardExpectation.fulfill()
+        }
+
+        wait(for: [observerExpectation, forwardExpectation], timeout: 2.0)
+        XCTAssertEqual(Array(observedA), testData)
+        _ = connA
+    }
+
+    func testHexStorePopulatedViaObservers() throws {
+        let (engine, connA, connB) = try makeEngine()
+        defer { engine.disconnectBoth() }
+
+        let hexStore = HexDataStore()
+
+        connA.dataObservers.append { [weak hexStore] data in
+            hexStore?.appendRX(data)
+        }
+        connB.dataObservers.append { [weak hexStore] data in
+            hexStore?.appendTX(data)
+        }
+
+        engine.startRouting()
+
+        // Write data from both sides
+        let dataA: [UInt8] = [0x01, 0x02, 0x03]
+        let dataB: [UInt8] = [0x04, 0x05]
+        write(masterA, dataA, dataA.count)
+        write(masterB, dataB, dataB.count)
+
+        let expectation = XCTestExpectation(description: "HexStore populated from both")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            hexStore.flushPending()
+            XCTAssertGreaterThan(hexStore.rxByteCount, 0, "RX bytes from connection A observer")
+            XCTAssertGreaterThan(hexStore.txByteCount, 0, "TX bytes from connection B observer")
+            expectation.fulfill()
+        }
+
+        wait(for: [expectation], timeout: 2.0)
+        _ = connA; _ = connB
+    }
 }

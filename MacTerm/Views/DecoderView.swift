@@ -5,6 +5,7 @@ import SwiftUI
 struct DecoderView: View {
     @ObservedObject var engine: DecoderEngine
     @ObservedObject var store: DecoderStore
+    @ObservedObject var appearance = TerminalAppearance.shared
     @State private var autoScroll = true
     @State private var searchText = ""
     @State private var filterDecoder = "All"
@@ -35,6 +36,7 @@ struct DecoderView: View {
                     }
                 }
             }
+            .background(appearance.backgroundColor)
 
             Divider()
 
