@@ -19,4 +19,4 @@ MacTerm/Info.plist
 
 # Claude
 .claude/
-__pycache__/*.pyc
+__pycache__/
