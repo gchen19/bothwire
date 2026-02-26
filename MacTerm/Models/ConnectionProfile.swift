@@ -108,6 +108,11 @@ class ProfileStore: ObservableObject {
         load()
     }
 
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+        load()
+    }
+
     func save(_ profile: ConnectionProfile) {
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
             profiles[index] = profile

@@ -16,6 +16,33 @@ struct Macro: Identifiable, Codable, Hashable {
     var shortcutNumber: Int?  // 1–9 for Cmd+1–9, nil for no shortcut
 }
 
+// MARK: - Import/Export
+
+enum MacroImportError: LocalizedError {
+    case fileUnreadable(String)
+    case invalidJSON(underlying: String)
+    case invalidStructure(String)
+    case validationFailed([String])
+
+    var errorDescription: String? {
+        switch self {
+        case .fileUnreadable(let path):
+            return "Cannot read file: \(path)"
+        case .invalidJSON(let underlying):
+            return "Invalid JSON: \(underlying)"
+        case .invalidStructure(let detail):
+            return "Invalid macro structure: \(detail)"
+        case .validationFailed(let issues):
+            return "Validation failed:\n" + issues.joined(separator: "\n")
+        }
+    }
+}
+
+struct MacroImportResult {
+    let imported: [Macro]
+    let skipped: [String]
+}
+
 /// Persists macros to disk as JSON. Same pattern as ProfileStore.
 class MacroStore: ObservableObject {
     @Published var macros: [Macro] = []
@@ -27,6 +54,11 @@ class MacroStore: ObservableObject {
         let appDir = appSupport.appendingPathComponent("MacTerm", isDirectory: true)
         try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
         self.fileURL = appDir.appendingPathComponent("macros.json")
+        load()
+    }
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
         load()
     }
 
@@ -53,6 +85,99 @@ class MacroStore: ObservableObject {
 
     func macroForShortcut(_ number: Int) -> Macro? {
         macros.first { $0.shortcutNumber == number }
+    }
+
+    // MARK: - Import/Export
+
+    static func parseMacros(from data: Data) throws -> [Macro] {
+        let decoder = JSONDecoder()
+        var macros: [Macro]
+
+        // Try array first, then single macro
+        if let array = try? decoder.decode([Macro].self, from: data) {
+            macros = array
+        } else if let single = try? decoder.decode(Macro.self, from: data) {
+            macros = [single]
+        } else {
+            // Determine if it's invalid JSON or wrong structure
+            do {
+                _ = try JSONSerialization.jsonObject(with: data)
+                throw MacroImportError.invalidStructure("Expected a Macro object or array of Macros")
+            } catch let error as MacroImportError {
+                throw error
+            } catch {
+                throw MacroImportError.invalidJSON(underlying: error.localizedDescription)
+            }
+        }
+
+        if macros.isEmpty {
+            throw MacroImportError.validationFailed(["File contains an empty array — nothing to import"])
+        }
+
+        // Validate each macro
+        var issues: [String] = []
+        for (i, macro) in macros.enumerated() {
+            let label = macro.name.isEmpty ? "Macro #\(i + 1)" : "'\(macro.name)'"
+            if macro.name.trimmingCharacters(in: .whitespaces).isEmpty {
+                issues.append("\(label): name must not be empty")
+            }
+            if macro.actions.isEmpty {
+                issues.append("\(label): must have at least one action")
+            }
+            for (j, action) in macro.actions.enumerated() {
+                if action.text.isEmpty {
+                    issues.append("\(label), action #\(j + 1): text must not be empty")
+                }
+                if action.delayMs < 0 {
+                    issues.append("\(label), action #\(j + 1): delayMs must be >= 0")
+                }
+            }
+            if let num = macro.shortcutNumber, !(1...9).contains(num) {
+                issues.append("\(label): shortcutNumber must be 1–9, got \(num)")
+            }
+        }
+
+        if !issues.isEmpty {
+            throw MacroImportError.validationFailed(issues)
+        }
+
+        return macros
+    }
+
+    func importMacros(from url: URL) throws -> MacroImportResult {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw MacroImportError.fileUnreadable(url.path)
+        }
+
+        let parsed = try Self.parseMacros(from: data)
+
+        var imported: [Macro] = []
+        var skipped: [String] = []
+
+        for var macro in parsed {
+            if macros.contains(where: { $0.name == macro.name }) {
+                skipped.append("Skipped '\(macro.name)' — duplicate name")
+            } else {
+                macro.id = UUID()
+                for i in macro.actions.indices {
+                    macro.actions[i].id = UUID()
+                }
+                save(macro)
+                imported.append(macro)
+            }
+        }
+
+        return MacroImportResult(imported: imported, skipped: skipped)
+    }
+
+    func exportMacros(_ macros: [Macro], to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(macros)
+        try data.write(to: url, options: .atomic)
     }
 
     private func load() {

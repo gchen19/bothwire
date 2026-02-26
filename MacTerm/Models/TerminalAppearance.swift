@@ -10,6 +10,8 @@ import AppKit
 class TerminalAppearance: ObservableObject {
     static let shared = TerminalAppearance()
 
+    private let defaults: UserDefaults
+
     @Published var backgroundColor: Color {
         didSet { saveColor(backgroundColor, key: "backgroundColor") }
     }
@@ -23,19 +25,19 @@ class TerminalAppearance: ObservableObject {
         didSet { saveColor(selectionColor, key: "selectionColor") }
     }
     @Published var fontSize: CGFloat {
-        didSet { UserDefaults.standard.set(Double(fontSize), forKey: "termFontSize") }
+        didSet { defaults.set(Double(fontSize), forKey: "termFontSize") }
     }
     @Published var fontName: String {
-        didSet { UserDefaults.standard.set(fontName, forKey: "termFontName") }
+        didSet { defaults.set(fontName, forKey: "termFontName") }
     }
     @Published var localEcho: Bool {
-        didSet { UserDefaults.standard.set(localEcho, forKey: "termLocalEcho") }
+        didSet { defaults.set(localEcho, forKey: "termLocalEcho") }
     }
     @Published var scrollbackLines: Int {
-        didSet { UserDefaults.standard.set(scrollbackLines, forKey: "termScrollbackLines") }
+        didSet { defaults.set(scrollbackLines, forKey: "termScrollbackLines") }
     }
     @Published var serialLineEnding: LineEnding {
-        didSet { UserDefaults.standard.set(serialLineEnding.rawValue, forKey: "termSerialLineEnding") }
+        didSet { defaults.set(serialLineEnding.rawValue, forKey: "termSerialLineEnding") }
     }
 
     enum LineEnding: String, CaseIterable, Identifiable {
@@ -93,13 +95,14 @@ class TerminalAppearance: ObservableObject {
     ]
 
     private init() {
-        self.backgroundColor = Self.loadColor(key: "backgroundColor")
+        self.defaults = .standard
+        self.backgroundColor = Self.loadColor(from: .standard, key: "backgroundColor")
             ?? Self.themes[0].background
-        self.defaultTextColor = Self.loadColor(key: "defaultTextColor")
+        self.defaultTextColor = Self.loadColor(from: .standard, key: "defaultTextColor")
             ?? Self.themes[0].foreground
-        self.cursorColor = Self.loadColor(key: "cursorColor")
+        self.cursorColor = Self.loadColor(from: .standard, key: "cursorColor")
             ?? Self.themes[0].cursor
-        self.selectionColor = Self.loadColor(key: "selectionColor")
+        self.selectionColor = Self.loadColor(from: .standard, key: "selectionColor")
             ?? Self.themes[0].selection
         let savedSize = CGFloat(UserDefaults.standard.double(forKey: "termFontSize"))
         self.fontSize = savedSize >= 8 ? savedSize : 14
@@ -108,6 +111,26 @@ class TerminalAppearance: ObservableObject {
         let savedScrollback = UserDefaults.standard.integer(forKey: "termScrollbackLines")
         self.scrollbackLines = savedScrollback > 0 ? savedScrollback : 10000
         let savedLineEnding = UserDefaults.standard.string(forKey: "termSerialLineEnding") ?? "CR"
+        self.serialLineEnding = LineEnding(rawValue: savedLineEnding) ?? .cr
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        self.backgroundColor = Self.loadColor(from: defaults, key: "backgroundColor")
+            ?? Self.themes[0].background
+        self.defaultTextColor = Self.loadColor(from: defaults, key: "defaultTextColor")
+            ?? Self.themes[0].foreground
+        self.cursorColor = Self.loadColor(from: defaults, key: "cursorColor")
+            ?? Self.themes[0].cursor
+        self.selectionColor = Self.loadColor(from: defaults, key: "selectionColor")
+            ?? Self.themes[0].selection
+        let savedSize = CGFloat(defaults.double(forKey: "termFontSize"))
+        self.fontSize = savedSize >= 8 ? savedSize : 14
+        self.fontName = defaults.string(forKey: "termFontName") ?? "SF Mono"
+        self.localEcho = defaults.bool(forKey: "termLocalEcho")
+        let savedScrollback = defaults.integer(forKey: "termScrollbackLines")
+        self.scrollbackLines = savedScrollback > 0 ? savedScrollback : 10000
+        let savedLineEnding = defaults.string(forKey: "termSerialLineEnding") ?? "CR"
         self.serialLineEnding = LineEnding(rawValue: savedLineEnding) ?? .cr
     }
 
@@ -134,11 +157,11 @@ class TerminalAppearance: ObservableObject {
     private func saveColor(_ color: Color, key: String) {
         guard let components = color.cgColor?.components, components.count >= 3 else { return }
         let data: [Double] = [Double(components[0]), Double(components[1]), Double(components[2])]
-        UserDefaults.standard.set(data, forKey: "term_\(key)")
+        defaults.set(data, forKey: "term_\(key)")
     }
 
-    private static func loadColor(key: String) -> Color? {
-        guard let data = UserDefaults.standard.array(forKey: "term_\(key)") as? [Double],
+    private static func loadColor(from defaults: UserDefaults, key: String) -> Color? {
+        guard let data = defaults.array(forKey: "term_\(key)") as? [Double],
               data.count >= 3 else { return nil }
         return Color(red: data[0], green: data[1], blue: data[2])
     }

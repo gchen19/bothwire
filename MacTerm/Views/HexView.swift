@@ -357,9 +357,9 @@ class HexDataStore: ObservableObject {
         rxByteCount + txByteCount
     }
 
-    // MARK: - Private
+    // MARK: - Internal (visible for testing)
 
-    private func drainPending(buffer: inout [UInt8], offset: inout Int, direction: HexDirection) {
+    func drainPending(buffer: inout [UInt8], offset: inout Int, direction: HexDirection) {
         while buffer.count >= 16 {
             let lineBytes = Array(buffer.prefix(16))
             lines.append(HexLine(offset: offset, bytes: lineBytes, direction: direction, timestamp: Date()))
@@ -368,7 +368,7 @@ class HexDataStore: ObservableObject {
         }
     }
 
-    private func flushPending() {
+    func flushPending() {
         var changed = false
         if !rxPending.isEmpty {
             lines.append(HexLine(offset: rxOffset, bytes: rxPending, direction: .rx, timestamp: Date()))

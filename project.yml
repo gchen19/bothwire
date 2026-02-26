@@ -41,3 +41,18 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: "Copyright © 2025 George Chen. All rights reserved."
+
+  MacTermTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - MacTermTests
+    dependencies:
+      - target: MacTerm
+    settings:
+      base:
+        SWIFT_VERSION: "5.9"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MacTerm.app/Contents/MacOS/MacTerm"
+        BUNDLE_LOADER: "$(TEST_HOST)"

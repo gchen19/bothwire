@@ -16,6 +16,9 @@ class SessionLogger {
     let format: LogFormat
     private var fileHandle: FileHandle?
     private var lineBuffer = Data()
+    /// Maximum line buffer size before forcing a flush in timestamped mode.
+    /// Prevents unbounded memory growth when logging binary data or very long lines.
+    static let maxLineBufferSize = 16_384  // 16 KB
     private let dateFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -66,6 +69,17 @@ class SessionLogger {
                 }
                 fh.write(lineData)
                 lineBuffer.removeSubrange(lineBuffer.startIndex...newlineIndex)
+            }
+            // Safety flush: if lineBuffer exceeds maxLineBufferSize without a newline,
+            // flush it to prevent unbounded memory growth (e.g., binary data streams).
+            if lineBuffer.count >= Self.maxLineBufferSize {
+                let timestamp = dateFormatter.string(from: Date())
+                if let prefix = "[\(timestamp)] ".data(using: .utf8) {
+                    fh.write(prefix)
+                }
+                fh.write(lineBuffer)
+                fh.write(Data([0x0A]))
+                lineBuffer.removeAll()
             }
         }
     }

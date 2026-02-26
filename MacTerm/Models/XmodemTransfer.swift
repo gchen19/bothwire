@@ -72,6 +72,15 @@ class XmodemTransfer: ObservableObject {
                 await withCheckedContinuation { continuation in
                     self.pendingByteCount = count
                     self.pendingContinuation = continuation
+                    // Re-check: data may have arrived between the outer buffer check
+                    // and setting the continuation, causing a missed wakeup.
+                    if self.receivedBuffer.count >= count {
+                        let result = Data(self.receivedBuffer.prefix(count))
+                        self.receivedBuffer.removeFirst(count)
+                        self.pendingContinuation = nil
+                        self.pendingByteCount = 0
+                        continuation.resume(returning: result)
+                    }
                 }
             }
 
@@ -307,7 +316,7 @@ class XmodemTransfer: ObservableObject {
 
     // MARK: - Helpers
 
-    private func splitIntoBlocks(_ data: Data) -> [Data] {
+    func splitIntoBlocks(_ data: Data) -> [Data] {
         var blocks: [Data] = []
         var offset = 0
         while offset < data.count {
@@ -323,7 +332,7 @@ class XmodemTransfer: ObservableObject {
         return blocks
     }
 
-    private func checksum(_ data: Data) -> UInt8 {
+    func checksum(_ data: Data) -> UInt8 {
         var sum: UInt8 = 0
         for byte in data {
             sum = sum &+ byte

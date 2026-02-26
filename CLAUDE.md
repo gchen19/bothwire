@@ -22,6 +22,42 @@ The built app is at: `~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Prod
 
 ## Testing
 
+### Unit Tests
+
+All unit tests live in `MacTermTests/`. The test target auto-discovers every `.swift` file in that directory.
+
+**Running tests:**
+```bash
+xcodegen generate
+xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
+```
+
+**After implementing a feature, always:**
+1. Add unit tests in `MacTermTests/` — create a new `<Feature>Tests.swift` file or add to an existing one
+2. Run `xcodegen generate` (required if you added/removed any `.swift` files)
+3. Run the full test suite with the `xcodebuild test` command above and verify 0 failures
+
+**Writing tests — patterns used in this codebase:**
+- Import with `@testable import MacTerm` to access internal types
+- For stores that persist to disk (`ProfileStore`, `MacroStore`), use `init(fileURL:)` with a temp directory so tests don't touch real data
+- For `TerminalAppearance`, use `init(defaults:)` with a throwaway `UserDefaults(suiteName:)` to avoid polluting real preferences
+- For `HexDataStore`, call `flushPending()` directly instead of relying on timers
+- Use `setUp()`/`tearDown()` to create and clean up temp directories
+- Async tests (e.g., `runMacro`) use `@MainActor` and `Task.sleep` for timing
+
+**Existing test files:**
+| File | Covers |
+|------|--------|
+| `XmodemTransferTests.swift` | XMODEM checksum, block splitting, protocol loopback, error handling |
+| `SerialPortConfigTests.swift` | DataBits/StopBits/Parity enums, FlowControl legacy accessors, defaults |
+| `SessionConfigTests.swift` | SSH/Shell processInfo, ConnectionType systemImage |
+| `SessionStoreTests.swift` | add/remove sessions, selection behavior |
+| `HexLineTests.swift` | HexLine formatting, HexDataStore buffering/counters/flush |
+| `SessionLoggerTests.swift` | Raw/timestamped logging, buffering, 16KB safety flush, large files |
+| `ConnectionProfileTests.swift` | toSessionConfig, from() round-trip, ProfileStore CRUD, persistence |
+| `MacroTests.swift` | MacroStore CRUD, shortcut conflicts, persistence, runMacro escapes |
+| `TerminalAppearanceTests.swift` | LineEnding bytes, themes, applyTheme |
+
 ### Quick Smoke Test (no hardware needed)
 1. Build and run the app
 2. Click "New Connection" → select "Local Shell" → Connect

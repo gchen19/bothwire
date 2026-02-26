@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Popover listing macros with run, edit, and delete actions.
 struct MacroListView: View {
@@ -7,6 +8,8 @@ struct MacroListView: View {
 
     @State private var showEditor = false
     @State private var editingMacro: Macro?
+    @State private var alertMessage = ""
+    @State private var showAlert = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -56,9 +59,48 @@ struct MacroListView: View {
 
             Divider()
 
-            Button("New Macro...") {
-                editingMacro = nil
-                showEditor = true
+            HStack {
+                Button("New Macro...") {
+                    editingMacro = nil
+                    showEditor = true
+                }
+
+                Spacer()
+
+                Button("Import...") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.allowsMultipleSelection = false
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    do {
+                        let result = try macroStore.importMacros(from: url)
+                        var msg = "Imported \(result.imported.count) macro(s)."
+                        if !result.skipped.isEmpty {
+                            msg += "\n" + result.skipped.joined(separator: "\n")
+                        }
+                        alertMessage = msg
+                        showAlert = true
+                    } catch {
+                        alertMessage = error.localizedDescription
+                        showAlert = true
+                    }
+                }
+
+                Button("Export...") {
+                    let panel = NSSavePanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.nameFieldStringValue = "macros.json"
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    do {
+                        try macroStore.exportMacros(macroStore.macros, to: url)
+                        alertMessage = "Exported \(macroStore.macros.count) macro(s)."
+                        showAlert = true
+                    } catch {
+                        alertMessage = "Export failed: \(error.localizedDescription)"
+                        showAlert = true
+                    }
+                }
+                .disabled(macroStore.macros.isEmpty)
             }
             .padding(8)
         }
@@ -68,6 +110,11 @@ struct MacroListView: View {
         }
         .sheet(item: $editingMacro) { macro in
             MacroEditorView(macroStore: macroStore, macro: macro)
+        }
+        .alert("Macros", isPresented: $showAlert) {
+            Button("OK") {}
+        } message: {
+            Text(alertMessage)
         }
     }
 }
