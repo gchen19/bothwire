@@ -140,7 +140,7 @@ struct DecoderSimulatorView: View {
         .frame(width: 600, height: 500)
         .onAppear {
             decoder = DecoderSimulatorView.createDecoder(id: decoderID, store: store)
-            isHexMode = decoderID.hasPrefix("frame-")
+            isHexMode = decoderID.hasPrefix("frame-") || decoderID == "modbus-rtu"
         }
     }
 
@@ -200,6 +200,10 @@ struct DecoderSimulatorView: View {
             return ATCommandDecoder()
         case "nmea-0183":
             return NMEADecoder()
+        case "modbus-rtu":
+            return ModbusRTUDecoder()
+        case "modbus-ascii":
+            return ModbusASCIIDecoder()
         default:
             if id.hasPrefix("frame-") {
                 let uuidStr = String(id.dropFirst("frame-".count))
@@ -240,6 +244,10 @@ struct DecoderSimulatorView: View {
             return atCommandPresets
         case "nmea-0183":
             return nmeaPresets
+        case "modbus-rtu":
+            return modbusRTUPresets
+        case "modbus-ascii":
+            return modbusASCIIPresets
         default:
             if decoderID.hasPrefix("frame-") {
                 let uuidStr = String(decoderID.dropFirst("frame-".count))
@@ -297,6 +305,91 @@ struct DecoderSimulatorView: View {
             isHex: false
         ),
     ]
+
+    // MARK: - Modbus RTU Presets
+
+    private static var modbusRTUPresets: [SimulatorPreset] {
+        // Helper to build RTU frame with CRC
+        func rtuFrame(_ bytes: [UInt8]) -> String {
+            var frame = bytes
+            let crc = ModbusPDU.crc16(bytes)
+            frame.append(UInt8(crc & 0xFF))
+            frame.append(UInt8((crc >> 8) & 0xFF))
+            return frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+        }
+
+        return [
+            SimulatorPreset(
+                name: "FC03 Read Registers",
+                steps: [
+                    // Request: slave=1, FC=03, start=0x006B, qty=3
+                    (text: rtuFrame([0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]), direction: .tx),
+                    // Response: slave=1, FC=03, byte_count=6, 3 register values
+                    (text: rtuFrame([0x01, 0x03, 0x06, 0x00, 0x64, 0x00, 0x65, 0x00, 0x66]), direction: .rx),
+                ],
+                isHex: true
+            ),
+            SimulatorPreset(
+                name: "FC05 Write Coil",
+                steps: [
+                    // Request: slave=1, FC=05, coil=0x000A, value=0xFF00 (ON)
+                    (text: rtuFrame([0x01, 0x05, 0x00, 0x0A, 0xFF, 0x00]), direction: .tx),
+                    // Response (echo)
+                    (text: rtuFrame([0x01, 0x05, 0x00, 0x0A, 0xFF, 0x00]), direction: .rx),
+                ],
+                isHex: true
+            ),
+            SimulatorPreset(
+                name: "Exception Response",
+                steps: [
+                    // Request: slave=1, FC=03
+                    (text: rtuFrame([0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]), direction: .tx),
+                    // Exception: slave=1, FC=0x83, code=0x02 (Illegal Data Address)
+                    (text: rtuFrame([0x01, 0x83, 0x02]), direction: .rx),
+                ],
+                isHex: true
+            ),
+        ]
+    }
+
+    // MARK: - Modbus ASCII Presets
+
+    private static var modbusASCIIPresets: [SimulatorPreset] {
+        // Helper to build ASCII frame with LRC
+        func asciiFrame(_ bytes: [UInt8]) -> String {
+            var all = bytes
+            let lrc = ModbusPDU.lrc(bytes)
+            all.append(lrc)
+            return ":" + all.map { String(format: "%02X", $0) }.joined() + "\r\n"
+        }
+
+        return [
+            SimulatorPreset(
+                name: "FC03 Read Registers",
+                steps: [
+                    (text: asciiFrame([0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]), direction: .tx),
+                    (text: asciiFrame([0x01, 0x03, 0x06, 0x00, 0x64, 0x00, 0x65, 0x00, 0x66]), direction: .rx),
+                ],
+                isHex: false
+            ),
+            SimulatorPreset(
+                name: "FC05 Write Coil",
+                steps: [
+                    (text: asciiFrame([0x01, 0x05, 0x00, 0x0A, 0xFF, 0x00]), direction: .tx),
+                    (text: asciiFrame([0x01, 0x05, 0x00, 0x0A, 0xFF, 0x00]), direction: .rx),
+                ],
+                isHex: false
+            ),
+            SimulatorPreset(
+                name: "Exception Response",
+                steps: [
+                    (text: asciiFrame([0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]), direction: .tx),
+                    (text: asciiFrame([0x01, 0x83, 0x02]), direction: .rx),
+                ],
+                isHex: false
+            ),
+        ]
+    }
 
     // MARK: - Frame Presets
 

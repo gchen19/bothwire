@@ -22,7 +22,6 @@ struct SessionContainerView: View {
     @State private var isLogging = false
     @State private var logger: SessionLogger?
     @State private var connectionError: String?
-    @State private var showSendFilePanel = false
     @State private var showMacroPopover = false
 
     // Send file state
@@ -121,7 +120,7 @@ struct SessionContainerView: View {
                 .help("Send break signal")
                 .keyboardShortcut("b")
 
-                Button(action: { showSendFilePanel = true }) {
+                Button(action: openSendFilePanel) {
                     Label("Send File", systemImage: "arrow.up.doc")
                 }
                 .help("Send a text file over serial")
@@ -227,11 +226,6 @@ struct SessionContainerView: View {
                       defaultFilename: "received.bin") { result in
             if case .success(let url) = result {
                 startXmodemReceive(url)
-            }
-        }
-        .fileImporter(isPresented: $showSendFilePanel, allowedContentTypes: [.plainText, .data]) { result in
-            if case .success(let url) = result {
-                sendFile(url)
             }
         }
         .fileImporter(isPresented: $showScriptFilePicker, allowedContentTypes: [.pythonScript, .data]) { result in
@@ -438,19 +432,32 @@ struct SessionContainerView: View {
     }
 
     private func sendBreak() {
+        guard connection.isConnected else {
+            connectionError = "Not connected"
+            return
+        }
         connection.sendBreak()
     }
 
-    private func sendFile(_ url: URL) {
-        guard url.startAccessingSecurityScopedResource() else { return }
+    private func openSendFilePanel() {
+        guard connection.isConnected else {
+            connectionError = "Not connected"
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText, .data]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            sendFile(url)
+        }
+    }
 
+    private func sendFile(_ url: URL) {
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-            url.stopAccessingSecurityScopedResource()
             connectionError = "Could not read file"
             return
         }
-
-        url.stopAccessingSecurityScopedResource()
 
         let lines = content.components(separatedBy: .newlines)
         isSendingFile = true

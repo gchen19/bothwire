@@ -4,6 +4,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
     case serial = "Serial"
     case ssh = "SSH"
     case shell = "Local Shell"
+    case router = "Router"
 
     var id: String { rawValue }
 
@@ -12,6 +13,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
         case .serial: return "cable.connector"
         case .ssh: return "network"
         case .shell: return "terminal"
+        case .router: return "arrow.left.arrow.right"
         }
     }
 }
@@ -32,13 +34,17 @@ struct SessionConfig: Identifiable, Hashable {
     var username: String = ""
     var sshIdentityFile: String?
 
+    // Router
+    var routerConfig: RouterConfig?
+
     /// Returns the executable path and arguments for process-based sessions (SSH, Shell).
     /// Serial connections use SerialConnection directly and don't need this.
     var processInfo: (executable: String, args: [String]) {
         switch connectionType {
         case .serial:
-            // Serial now uses direct I/O — this shouldn't be called for serial
             fatalError("Serial connections use SerialConnection, not process wrapping")
+        case .router:
+            fatalError("Router sessions use two SerialConnections, not process wrapping")
         case .ssh:
             var args = ["-p", String(port)]
             if let identityFile = sshIdentityFile, !identityFile.isEmpty {

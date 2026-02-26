@@ -218,6 +218,10 @@ struct SettingsView: View {
                           description: "Classifies modem AT commands, OK/ERROR responses, and URCs")
                 decoderRow(id: "nmea-0183", name: "NMEA 0183",
                           description: "Parses GPS NMEA sentences with checksum validation")
+                decoderRow(id: "modbus-rtu", name: "Modbus RTU",
+                          description: "Passive decoding of binary Modbus RTU frames with CRC16 validation")
+                decoderRow(id: "modbus-ascii", name: "Modbus ASCII",
+                          description: "Passive decoding of text Modbus ASCII frames with LRC validation")
             }
 
             Section("Frame Decoders") {

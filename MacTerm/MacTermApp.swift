@@ -21,6 +21,13 @@ struct MacTermApp: App {
                 .keyboardShortcut("f")
             }
 
+            CommandMenu("Router") {
+                Button("Stop All Routing") {
+                    NotificationCenter.default.post(name: .stopAllRouting, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+            }
+
             CommandMenu("Macros") {
                 ForEach(1...9, id: \.self) { n in
                     if let macro = macroStore.macroForShortcut(n) {

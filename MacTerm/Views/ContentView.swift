@@ -122,6 +122,8 @@ struct ContentView: View {
             SessionContainerView(config: session, macroStore: macroStore)
         case .ssh, .shell:
             ProcessSessionContainerView(config: session, macroStore: macroStore)
+        case .router:
+            RouterContainerView(config: session)
         }
     }
 
@@ -129,6 +131,7 @@ struct ContentView: View {
         switch type {
         case "Serial": return "cable.connector"
         case "SSH": return "network"
+        case "Router": return "arrow.left.arrow.right"
         default: return "terminal"
         }
     }

@@ -24,12 +24,30 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
     var username: String?
     var sshIdentityFile: String?
 
+    // Router settings
+    var routerPortA: String?
+    var routerPortB: String?
+    var routerBaudRateA: Int?
+    var routerBaudRateB: Int?
+    var routerDataBitsA: Int?
+    var routerDataBitsB: Int?
+    var routerStopBitsA: String?
+    var routerStopBitsB: String?
+    var routerParityA: String?
+    var routerParityB: String?
+    var routerFlowControlCTSA: Bool?
+    var routerFlowControlXONA: Bool?
+    var routerFlowControlCTSB: Bool?
+    var routerFlowControlXONB: Bool?
+    var routerAutoStart: Bool?
+
     /// Creates a SessionConfig from this profile.
     func toSessionConfig() -> SessionConfig {
         let type: ConnectionType
         switch connectionType {
         case "Serial": type = .serial
         case "SSH": type = .ssh
+        case "Router": type = .router
         default: type = .shell
         }
 
@@ -60,6 +78,30 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
             config.sshIdentityFile = sshIdentityFile
         case .shell:
             break
+        case .router:
+            var rc = RouterConfig()
+            rc.portA = routerPortA ?? ""
+            rc.portB = routerPortB ?? ""
+            rc.autoStart = routerAutoStart ?? false
+            var cfgA = SerialPortConfig(
+                baudRate: routerBaudRateA ?? 115200,
+                dataBits: SerialPortConfig.DataBits(rawValue: routerDataBitsA ?? 8) ?? .eight,
+                stopBits: SerialPortConfig.StopBits(rawValue: routerStopBitsA ?? "1") ?? .one,
+                parity: SerialPortConfig.Parity(rawValue: routerParityA ?? "None") ?? .none
+            )
+            cfgA.flowControlCTS = routerFlowControlCTSA ?? false
+            cfgA.flowControlXON = routerFlowControlXONA ?? false
+            rc.configA = cfgA
+            var cfgB = SerialPortConfig(
+                baudRate: routerBaudRateB ?? 115200,
+                dataBits: SerialPortConfig.DataBits(rawValue: routerDataBitsB ?? 8) ?? .eight,
+                stopBits: SerialPortConfig.StopBits(rawValue: routerStopBitsB ?? "1") ?? .one,
+                parity: SerialPortConfig.Parity(rawValue: routerParityB ?? "None") ?? .none
+            )
+            cfgB.flowControlCTS = routerFlowControlCTSB ?? false
+            cfgB.flowControlXON = routerFlowControlXONB ?? false
+            rc.configB = cfgB
+            config.routerConfig = rc
         }
 
         return config
@@ -88,6 +130,24 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
             profile.sshIdentityFile = config.sshIdentityFile
         case .shell:
             break
+        case .router:
+            if let rc = config.routerConfig {
+                profile.routerPortA = rc.portA
+                profile.routerPortB = rc.portB
+                profile.routerBaudRateA = rc.configA.baudRate
+                profile.routerBaudRateB = rc.configB.baudRate
+                profile.routerDataBitsA = rc.configA.dataBits.rawValue
+                profile.routerDataBitsB = rc.configB.dataBits.rawValue
+                profile.routerStopBitsA = rc.configA.stopBits.rawValue
+                profile.routerStopBitsB = rc.configB.stopBits.rawValue
+                profile.routerParityA = rc.configA.parity.rawValue
+                profile.routerParityB = rc.configB.parity.rawValue
+                profile.routerFlowControlCTSA = rc.configA.flowControlCTS
+                profile.routerFlowControlXONA = rc.configA.flowControlXON
+                profile.routerFlowControlCTSB = rc.configB.flowControlCTS
+                profile.routerFlowControlXONB = rc.configB.flowControlXON
+                profile.routerAutoStart = rc.autoStart
+            }
         }
 
         return profile
