@@ -14,25 +14,9 @@ struct ScriptOutputView: View {
 
             Divider()
 
-            // Log messages
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(server.logMessages) { msg in
-                            logMessageRow(msg)
-                                .id(msg.id)
-                        }
-                    }
-                    .padding(8)
-                }
-                .onChange(of: server.logMessages.count) { _, _ in
-                    if autoScroll, let last = server.logMessages.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
-            }
-            .font(.system(size: 12, design: .monospaced))
-            .background(Color(nsColor: .textBackgroundColor))
+            // Log messages — NSTextView for full text selection support
+            ScriptLogTextView(messages: server.logMessages, autoScroll: autoScroll)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -52,6 +36,13 @@ struct ScriptOutputView: View {
             .toggleStyle(.button)
             .controlSize(.small)
             .help("Auto-scroll")
+
+            // Copy all
+            Button(action: { copyAllToClipboard() }) {
+                Image(systemName: "doc.on.doc")
+            }
+            .controlSize(.small)
+            .help("Copy all to clipboard")
 
             // Clear button
             Button(action: { server.clearLog() }) {
@@ -140,5 +131,119 @@ struct ScriptOutputView: View {
         case .stderr: return .orange
         default: return .primary
         }
+    }
+
+    private func copyAllToClipboard() {
+        let text = server.logMessages.map { msg in
+            let prefix: String
+            switch msg.level {
+            case .pass: prefix = "[PASS]"
+            case .fail: prefix = "[FAIL]"
+            case .warning: prefix = "[WARN]"
+            case .error: prefix = "[ERROR]"
+            case .info: prefix = "[INFO]"
+            case .stdout: prefix = "[OUT]"
+            case .stderr: prefix = "[ERR]"
+            }
+            return "\(prefix) \(msg.text)"
+        }.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+// MARK: - NSTextView wrapper for selectable, colored log output
+
+/// Wraps an NSTextView to display script log messages with full text
+/// selection, copy support (Cmd+C), and per-line coloring.
+struct ScriptLogTextView: NSViewRepresentable {
+    let messages: [ScriptServer.LogMessage]
+    let autoScroll: Bool
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = true
+        textView.backgroundColor = .textBackgroundColor
+        textView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.autoresizingMask = [.width]
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        context.coordinator.textView = textView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = context.coordinator.textView else { return }
+
+        // Only rebuild when message count changes
+        let newCount = messages.count
+        guard newCount != context.coordinator.lastCount else { return }
+        context.coordinator.lastCount = newCount
+
+        let attributed = NSMutableAttributedString()
+        let defaultFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let defaultParagraph = NSMutableParagraphStyle()
+        defaultParagraph.lineSpacing = 2
+
+        for msg in messages {
+            // Icon prefix
+            let icon: String
+            let color: NSColor
+            switch msg.level {
+            case .info:    icon = "ℹ "; color = .systemBlue
+            case .warning: icon = "⚠ "; color = .systemYellow
+            case .error:   icon = "✘ "; color = .systemRed
+            case .pass:    icon = "✔ "; color = .systemGreen
+            case .fail:    icon = "✘ "; color = .systemRed
+            case .stdout:  icon = "› "; color = .secondaryLabelColor
+            case .stderr:  icon = "! "; color = .systemOrange
+            }
+
+            let iconAttr = NSAttributedString(string: icon, attributes: [
+                .foregroundColor: color,
+                .font: defaultFont,
+                .paragraphStyle: defaultParagraph,
+            ])
+
+            let textColor: NSColor
+            switch msg.level {
+            case .error, .fail: textColor = .systemRed
+            case .stderr: textColor = .systemOrange
+            default: textColor = .labelColor
+            }
+
+            let textAttr = NSAttributedString(string: msg.text + "\n", attributes: [
+                .foregroundColor: textColor,
+                .font: defaultFont,
+                .paragraphStyle: defaultParagraph,
+            ])
+
+            attributed.append(iconAttr)
+            attributed.append(textAttr)
+        }
+
+        textView.textStorage?.setAttributedString(attributed)
+
+        if autoScroll {
+            textView.scrollToEndOfDocument(nil)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    class Coordinator {
+        weak var textView: NSTextView?
+        var lastCount = 0
     }
 }
