@@ -12,6 +12,7 @@ struct SerialTerminalView: NSViewRepresentable {
     @ObservedObject var appearance = TerminalAppearance.shared
     var logger: SessionLogger?
     var hexStore: HexDataStore?
+    var decoderEngine: DecoderEngine?
     var onDisconnected: ((Error?) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -19,6 +20,7 @@ struct SerialTerminalView: NSViewRepresentable {
             connection: connection,
             logger: logger,
             hexStore: hexStore,
+            decoderEngine: decoderEngine,
             onDisconnected: onDisconnected
         )
     }
@@ -60,6 +62,7 @@ struct SerialTerminalView: NSViewRepresentable {
         applyAppearance(to: nsView)
         context.coordinator.logger = logger
         context.coordinator.hexStore = hexStore
+        context.coordinator.decoderEngine = decoderEngine
     }
 
     private func applyAppearance(to view: TerminalView) {
@@ -75,19 +78,28 @@ struct SerialTerminalView: NSViewRepresentable {
         let connection: SerialConnection
         var logger: SessionLogger?
         var hexStore: HexDataStore?
+        var decoderEngine: DecoderEngine?
         var onDisconnected: ((Error?) -> Void)?
 
         init(connection: SerialConnection, logger: SessionLogger?,
-             hexStore: HexDataStore?, onDisconnected: ((Error?) -> Void)?) {
+             hexStore: HexDataStore?, decoderEngine: DecoderEngine?,
+             onDisconnected: ((Error?) -> Void)?) {
             self.connection = connection
             self.logger = logger
             self.hexStore = hexStore
+            self.decoderEngine = decoderEngine
             self.onDisconnected = onDisconnected
             super.init()
 
             connection.onDataReceived = { [weak self] data in
-                let slice = ArraySlice<UInt8>([UInt8](data))
+                // Route through decoder engine for ANSI colorization
+                var feedData = data
+                if let engine = self?.decoderEngine {
+                    feedData = engine.processData(data, direction: .rx)
+                }
+                let slice = ArraySlice<UInt8>([UInt8](feedData))
                 self?.terminalView?.feed(byteArray: slice)
+                // Always log and hex original (un-colorized) bytes
                 self?.logger?.log(data)
                 self?.hexStore?.appendRX(data)
             }
@@ -120,6 +132,7 @@ struct SerialTerminalView: NSViewRepresentable {
 
             try? connection.send(bytes)
             hexStore?.appendTX(bytes)
+            decoderEngine?.processData(bytes, direction: .tx)
 
             // Local echo: feed sent bytes back to the terminal
             if appearance.localEcho {

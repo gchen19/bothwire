@@ -10,6 +10,8 @@ struct MacroListView: View {
     @State private var editingMacro: Macro?
     @State private var alertMessage = ""
     @State private var showAlert = false
+    @State private var importURL: URL?
+    @State private var showImportModeDialog = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -72,18 +74,8 @@ struct MacroListView: View {
                     panel.allowedContentTypes = [.json]
                     panel.allowsMultipleSelection = false
                     guard panel.runModal() == .OK, let url = panel.url else { return }
-                    do {
-                        let result = try macroStore.importMacros(from: url)
-                        var msg = "Imported \(result.imported.count) macro(s)."
-                        if !result.skipped.isEmpty {
-                            msg += "\n" + result.skipped.joined(separator: "\n")
-                        }
-                        alertMessage = msg
-                        showAlert = true
-                    } catch {
-                        alertMessage = error.localizedDescription
-                        showAlert = true
-                    }
+                    importURL = url
+                    showImportModeDialog = true
                 }
 
                 Button("Export...") {
@@ -115,6 +107,44 @@ struct MacroListView: View {
             Button("OK") {}
         } message: {
             Text(alertMessage)
+        }
+        .confirmationDialog("Import Macros", isPresented: $showImportModeDialog) {
+            Button("Skip Duplicates") {
+                performImport(mode: .skip)
+            }
+            Button("Replace Duplicates") {
+                performImport(mode: .replace)
+            }
+            Button("Replace All Macros", role: .destructive) {
+                performImport(mode: .replaceAll)
+            }
+            Button("Cancel", role: .cancel) {
+                importURL = nil
+            }
+        } message: {
+            Text("How should existing macros be handled?")
+        }
+    }
+
+    private func performImport(mode: MacroImportMode) {
+        guard let url = importURL else { return }
+        importURL = nil
+        do {
+            let result = try macroStore.importMacros(from: url, mode: mode)
+            var lines: [String] = []
+            lines.append("Imported \(result.imported.count) macro(s).")
+            lines.append(contentsOf: result.replaced)
+            lines.append(contentsOf: result.skipped)
+            if !result.warnings.isEmpty {
+                lines.append("")
+                lines.append("Warnings:")
+                lines.append(contentsOf: result.warnings)
+            }
+            alertMessage = lines.joined(separator: "\n")
+            showAlert = true
+        } catch {
+            alertMessage = error.localizedDescription
+            showAlert = true
         }
     }
 }

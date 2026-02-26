@@ -1,4 +1,9 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+extension UTType {
+    static let pythonScript = UTType(filenameExtension: "py") ?? .data
+}
 
 /// Container view for a serial session that provides:
 /// - Terminal view (main area)
@@ -10,7 +15,11 @@ struct SessionContainerView: View {
     @ObservedObject var macroStore: MacroStore
     @StateObject private var connection: SerialConnection
     @StateObject private var hexStore = HexDataStore()
+    @StateObject private var decoderEngine = DecoderEngine()
+    @StateObject private var decoderStore = DecoderStore()
     @State private var showHexView = false
+    @State private var showDecoderView = false
+    @State private var showDecoderSettings = false
     @State private var isLogging = false
     @State private var logger: SessionLogger?
     @State private var connectionError: String?
@@ -36,13 +45,24 @@ struct SessionContainerView: View {
     @State private var showXmodemSendPanel = false
     @State private var showXmodemReceivePanel = false
 
+    // Script bridge state
+    @StateObject private var scriptServer: ScriptServer
+    @StateObject private var scriptEngine: ScriptEngine
+    @StateObject private var receiveBuffer = ScriptReceiveBuffer()
+    @State private var showScriptOutput = false
+    @State private var showScriptFilePicker = false
+
     init(config: SessionConfig, macroStore: MacroStore) {
         self.config = config
         self.macroStore = macroStore
-        _connection = StateObject(wrappedValue: SerialConnection(
+        let conn = SerialConnection(
             portPath: config.serialPort,
             config: config.serialPortConfig
-        ))
+        )
+        _connection = StateObject(wrappedValue: conn)
+        let server = ScriptServer(sessionID: config.id)
+        _scriptServer = StateObject(wrappedValue: server)
+        _scriptEngine = StateObject(wrappedValue: ScriptEngine(scriptServer: server))
     }
 
     var body: some View {
@@ -56,6 +76,18 @@ struct SessionContainerView: View {
                     HexView(store: hexStore)
                         .frame(minWidth: 300, idealWidth: 500)
                 }
+
+                if showDecoderView {
+                    Divider()
+                    DecoderView(engine: decoderEngine)
+                        .frame(minWidth: 300, idealWidth: 500)
+                }
+            }
+
+            if showScriptOutput {
+                Divider()
+                ScriptOutputView(server: scriptServer, engine: scriptEngine)
+                    .frame(minHeight: 100, idealHeight: 200, maxHeight: 300)
             }
 
             Divider()
@@ -69,6 +101,21 @@ struct SessionContainerView: View {
                     Label("Hex View", systemImage: showHexView ? "number.square.fill" : "number.square")
                 }
                 .help("Toggle hex byte display")
+
+                Button(action: { showDecoderView.toggle() }) {
+                    Label("Decoder", systemImage: showDecoderView ? "waveform.badge.magnifyingglass" : "waveform")
+                }
+                .help("Toggle protocol decoder pane")
+
+                Button(action: { showDecoderSettings = true }) {
+                    Label("Decoder Settings", systemImage: "gearshape.2")
+                }
+                .help("Configure protocol decoders")
+                .popover(isPresented: $showDecoderSettings) {
+                    DecoderSettingsView(store: decoderStore) {
+                        decoderEngine.rebuildDecoders()
+                    }
+                }
 
                 Button(action: toggleLogging) {
                     Label("Log", systemImage: isLogging ? "doc.text.fill" : "doc.text")
@@ -127,9 +174,50 @@ struct SessionContainerView: View {
                 }
                 .help("XMODEM file transfer")
                 .disabled(!xmodemTransferIdle)
+
+                Divider()
+
+                // Script controls
+                Button(action: { showScriptFilePicker = true }) {
+                    Label("Run Script", systemImage: "play.fill")
+                }
+                .help("Run a Python script")
+                .disabled(!scriptIdle || !xmodemTransferIdle)
+
+                if scriptServer.scriptState == .running {
+                    Button(action: { scriptEngine.pause() }) {
+                        Label("Pause", systemImage: "pause.fill")
+                    }
+                    .help("Pause script execution")
+                }
+
+                if scriptServer.scriptState == .paused {
+                    Button(action: { scriptEngine.resume() }) {
+                        Label("Resume", systemImage: "play.fill")
+                    }
+                    .help("Resume script execution")
+
+                    Button(action: { scriptEngine.step() }) {
+                        Label("Step", systemImage: "forward.frame.fill")
+                    }
+                    .help("Execute one command then pause")
+                }
+
+                if scriptServer.scriptState == .running || scriptServer.scriptState == .paused {
+                    Button(action: { scriptEngine.stop() }) {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                    .help("Stop script execution")
+                }
+
+                Button(action: { showScriptOutput.toggle() }) {
+                    Label("Script Output",
+                          systemImage: showScriptOutput ? "text.below.photo.fill" : "text.below.photo")
+                }
+                .help("Toggle script output panel")
             }
         }
-        .focusedValue(\.sendFunction) { [weak connection] data in
+        .focusedSceneValue(\.sendFunction) { [weak connection] data in
             try? connection?.send(data)
         }
         .overlay(alignment: .center) {
@@ -155,6 +243,11 @@ struct SessionContainerView: View {
                 sendFile(url)
             }
         }
+        .fileImporter(isPresented: $showScriptFilePicker, allowedContentTypes: [.pythonScript, .data]) { result in
+            if case .success(let url) = result {
+                startScript(url)
+            }
+        }
         .alert("Connection Error", isPresented: .init(
             get: { connectionError != nil },
             set: { if !$0 { connectionError = nil } }
@@ -163,11 +256,34 @@ struct SessionContainerView: View {
         } message: {
             Text(connectionError ?? "")
         }
+        .alert("Script Breakpoint", isPresented: .init(
+            get: { scriptServer.breakpointMessage != nil },
+            set: { if !$0 { scriptServer.breakpointMessage = nil } }
+        )) {
+            Button("Continue") { scriptEngine.resume() }
+            Button("Abort", role: .destructive) { scriptEngine.stop() }
+        } message: {
+            Text(scriptServer.breakpointMessage ?? "")
+        }
+        .onAppear {
+            decoderEngine.configure(with: decoderStore)
+            // Wire up scripting bridge
+            scriptServer.connection = connection
+            scriptServer.receiveBuffer = receiveBuffer
+            scriptServer.hexStore = hexStore
+            connection.dataObservers.append { [weak receiveBuffer] data in
+                receiveBuffer?.feed(data)
+            }
+            scriptServer.start()
+        }
         .onDisappear {
             reconnectTask?.cancel()
             sendFileTask?.cancel()
+            scriptEngine.stop()
+            scriptServer.stop()
             connection.disconnect()
             logger?.stop()
+            decoderEngine.resetDecoders()
         }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             if connection.isConnected {
@@ -180,7 +296,8 @@ struct SessionContainerView: View {
         SerialTerminalView(
             connection: connection,
             logger: logger,
-            hexStore: hexStore
+            hexStore: hexStore,
+            decoderEngine: decoderEngine
         ) { error in
             handleDisconnect(error: error)
         }
@@ -250,6 +367,13 @@ struct SessionContainerView: View {
                 Text("\(hexStore.totalByteCount) bytes")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            // Script state indicator
+            if scriptServer.clientConnected {
+                Label("Script", systemImage: "bolt.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
             }
 
             // Logging indicator
@@ -387,6 +511,8 @@ struct SessionContainerView: View {
             connectionError = error.localizedDescription
         }
 
+        decoderEngine.resetDecoders()
+
         if autoReconnect && reconnectAttempt == 0 {
             startReconnecting()
         }
@@ -415,6 +541,26 @@ struct SessionContainerView: View {
             }
             reconnectAttempt = 0
         }
+    }
+
+    private var scriptIdle: Bool {
+        if case .idle = scriptEngine.state { return true }
+        if case .finished = scriptEngine.state { return true }
+        if case .failed = scriptEngine.state { return true }
+        return false
+    }
+
+    private func startScript(_ url: URL) {
+        guard url.startAccessingSecurityScopedResource() else { return }
+        defer { url.stopAccessingSecurityScopedResource() }
+
+        // Reset engine if a previous script finished
+        if case .finished = scriptEngine.state { scriptEngine.reset() }
+        if case .failed = scriptEngine.state { scriptEngine.reset() }
+
+        receiveBuffer.clear()
+        showScriptOutput = true
+        scriptEngine.runScript(at: url, socketPath: scriptServer.socketPath)
     }
 
     private var xmodemTransferIdle: Bool {

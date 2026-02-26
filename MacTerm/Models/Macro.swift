@@ -22,7 +22,7 @@ enum MacroImportError: LocalizedError {
     case fileUnreadable(String)
     case invalidJSON(underlying: String)
     case invalidStructure(String)
-    case validationFailed([String])
+    case noValidMacros([String])
 
     var errorDescription: String? {
         switch self {
@@ -32,15 +32,28 @@ enum MacroImportError: LocalizedError {
             return "Invalid JSON: \(underlying)"
         case .invalidStructure(let detail):
             return "Invalid macro structure: \(detail)"
-        case .validationFailed(let issues):
-            return "Validation failed:\n" + issues.joined(separator: "\n")
+        case .noValidMacros(let issues):
+            return "No valid macros found:\n" + issues.joined(separator: "\n")
         }
     }
 }
 
+struct MacroParseResult {
+    let macros: [Macro]
+    let warnings: [String]
+}
+
+enum MacroImportMode {
+    case skip
+    case replace
+    case replaceAll
+}
+
 struct MacroImportResult {
     let imported: [Macro]
+    let replaced: [String]
     let skipped: [String]
+    let warnings: [String]
 }
 
 /// Persists macros to disk as JSON. Same pattern as ProfileStore.
@@ -89,34 +102,52 @@ class MacroStore: ObservableObject {
 
     // MARK: - Import/Export
 
-    static func parseMacros(from data: Data) throws -> [Macro] {
-        let decoder = JSONDecoder()
-        var macros: [Macro]
+    /// Parse macros from JSON data, gracefully skipping individual invalid entries.
+    /// Throws only for completely invalid JSON, wrong structure, or if zero macros are valid.
+    static func parseMacros(from data: Data) throws -> MacroParseResult {
+        let jsonObject: Any
+        do {
+            jsonObject = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw MacroImportError.invalidJSON(underlying: error.localizedDescription)
+        }
 
-        // Try array first, then single macro
-        if let array = try? decoder.decode([Macro].self, from: data) {
-            macros = array
-        } else if let single = try? decoder.decode(Macro.self, from: data) {
-            macros = [single]
+        let rawElements: [[String: Any]]
+        if let array = jsonObject as? [[String: Any]] {
+            rawElements = array
+        } else if let single = jsonObject as? [String: Any] {
+            rawElements = [single]
         } else {
-            // Determine if it's invalid JSON or wrong structure
+            throw MacroImportError.invalidStructure("Expected a Macro object or array of Macros")
+        }
+
+        if rawElements.isEmpty {
+            throw MacroImportError.noValidMacros(["File contains an empty array — nothing to import"])
+        }
+
+        let decoder = JSONDecoder()
+        var validMacros: [Macro] = []
+        var warnings: [String] = []
+
+        for (i, element) in rawElements.enumerated() {
+            let elementData: Data
             do {
-                _ = try JSONSerialization.jsonObject(with: data)
-                throw MacroImportError.invalidStructure("Expected a Macro object or array of Macros")
-            } catch let error as MacroImportError {
-                throw error
+                elementData = try JSONSerialization.data(withJSONObject: element)
             } catch {
-                throw MacroImportError.invalidJSON(underlying: error.localizedDescription)
+                warnings.append("Macro #\(i + 1): failed to serialize — \(error.localizedDescription)")
+                continue
             }
-        }
 
-        if macros.isEmpty {
-            throw MacroImportError.validationFailed(["File contains an empty array — nothing to import"])
-        }
+            let macro: Macro
+            do {
+                macro = try decoder.decode(Macro.self, from: elementData)
+            } catch {
+                warnings.append("Macro #\(i + 1): failed to parse — \(error.localizedDescription)")
+                continue
+            }
 
-        // Validate each macro
-        var issues: [String] = []
-        for (i, macro) in macros.enumerated() {
+            // Validate
+            var issues: [String] = []
             let label = macro.name.isEmpty ? "Macro #\(i + 1)" : "'\(macro.name)'"
             if macro.name.trimmingCharacters(in: .whitespaces).isEmpty {
                 issues.append("\(label): name must not be empty")
@@ -135,16 +166,22 @@ class MacroStore: ObservableObject {
             if let num = macro.shortcutNumber, !(1...9).contains(num) {
                 issues.append("\(label): shortcutNumber must be 1–9, got \(num)")
             }
+
+            if issues.isEmpty {
+                validMacros.append(macro)
+            } else {
+                warnings.append(contentsOf: issues)
+            }
         }
 
-        if !issues.isEmpty {
-            throw MacroImportError.validationFailed(issues)
+        if validMacros.isEmpty {
+            throw MacroImportError.noValidMacros(warnings)
         }
 
-        return macros
+        return MacroParseResult(macros: validMacros, warnings: warnings)
     }
 
-    func importMacros(from url: URL) throws -> MacroImportResult {
+    func importMacros(from url: URL, mode: MacroImportMode = .skip) throws -> MacroImportResult {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -154,23 +191,43 @@ class MacroStore: ObservableObject {
 
         let parsed = try Self.parseMacros(from: data)
 
+        if mode == .replaceAll {
+            macros.removeAll()
+            persist()
+        }
+
         var imported: [Macro] = []
+        var replaced: [String] = []
         var skipped: [String] = []
 
-        for var macro in parsed {
-            if macros.contains(where: { $0.name == macro.name }) {
-                skipped.append("Skipped '\(macro.name)' — duplicate name")
-            } else {
-                macro.id = UUID()
-                for i in macro.actions.indices {
-                    macro.actions[i].id = UUID()
+        for var macro in parsed.macros {
+            macro.id = UUID()
+            for i in macro.actions.indices {
+                macro.actions[i].id = UUID()
+            }
+
+            if let existingIndex = macros.firstIndex(where: { $0.name == macro.name }) {
+                switch mode {
+                case .skip:
+                    skipped.append("Skipped '\(macro.name)' — duplicate name")
+                case .replace, .replaceAll:
+                    macros.remove(at: existingIndex)
+                    save(macro)
+                    imported.append(macro)
+                    replaced.append("Replaced '\(macro.name)'")
                 }
+            } else {
                 save(macro)
                 imported.append(macro)
             }
         }
 
-        return MacroImportResult(imported: imported, skipped: skipped)
+        return MacroImportResult(
+            imported: imported,
+            replaced: replaced,
+            skipped: skipped,
+            warnings: parsed.warnings
+        )
     }
 
     func exportMacros(_ macros: [Macro], to url: URL) throws {

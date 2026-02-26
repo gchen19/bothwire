@@ -41,7 +41,7 @@ struct ProcessSessionContainerView: View {
                 }
             }
         }
-        .focusedValue(\.sendFunction) { [weak coordinator] data in
+        .focusedSceneValue(\.sendFunction) { [weak coordinator] data in
             coordinator?.sendToProcess(data)
         }
     }

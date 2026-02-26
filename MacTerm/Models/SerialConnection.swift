@@ -92,6 +92,12 @@ class SerialConnection: ObservableObject {
     /// Used by XMODEM to capture raw bytes during file transfer.
     var dataInterceptor: ((Data) -> Void)?
 
+    /// Non-exclusive observers that receive data alongside onDataReceived.
+    /// Used by scripting bridge to tap into received data without disrupting
+    /// terminal view, hex view, or logging. NOT called when dataInterceptor
+    /// is active (XMODEM owns the wire exclusively).
+    var dataObservers: [(Data) -> Void] = []
+
     /// Called on the main queue when the connection is lost or closed.
     var onDisconnected: ((Error?) -> Void)?
 
@@ -342,6 +348,7 @@ class SerialConnection: ObservableObject {
                         interceptor(data)
                     } else {
                         self?.onDataReceived?(data)
+                        self?.dataObservers.forEach { $0(data) }
                     }
                 }
             } else if bytesRead == 0 {

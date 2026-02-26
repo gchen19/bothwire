@@ -1,0 +1,133 @@
+import Foundation
+import Combine
+
+/// Manages the lifecycle of a Python script process for the scripting bridge.
+///
+/// Launches `python3 <script.py>` with the `MACTERM_SOCKET` environment variable
+/// pointing to the per-session Unix domain socket. Captures stdout/stderr via
+/// pipes for display in the script output panel.
+class ScriptEngine: ObservableObject {
+    enum State: Equatable {
+        case idle
+        case running
+        case finished(Int32)  // exit code
+        case failed(String)
+    }
+
+    @Published var state: State = .idle
+    @Published var outputLines: [String] = []
+
+    private var process: Process?
+    private var stdoutPipe: Pipe?
+    private var stderrPipe: Pipe?
+    private weak var scriptServer: ScriptServer?
+
+    init(scriptServer: ScriptServer) {
+        self.scriptServer = scriptServer
+    }
+
+    /// Launches a Python script at the given file URL.
+    func runScript(at url: URL, socketPath: String) {
+        guard case .idle = state else { return }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", url.path]
+        process.environment = ProcessInfo.processInfo.environment
+        process.environment?["MACTERM_SOCKET"] = socketPath
+
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        self.stdoutPipe = stdout
+        self.stderrPipe = stderr
+        self.process = process
+
+        // Read stdout
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            DispatchQueue.main.async {
+                self?.outputLines.append(contentsOf: lines)
+                for line in lines {
+                    self?.scriptServer?.addLog(line, level: .stdout)
+                }
+            }
+        }
+
+        // Read stderr
+        stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            DispatchQueue.main.async {
+                self?.outputLines.append(contentsOf: lines)
+                for line in lines {
+                    self?.scriptServer?.addLog(line, level: .stderr)
+                }
+            }
+        }
+
+        // Termination handler
+        process.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                self?.stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+                self?.stderrPipe?.fileHandleForReading.readabilityHandler = nil
+                self?.state = .finished(proc.terminationStatus)
+                self?.scriptServer?.addLog(
+                    "Script exited with code \(proc.terminationStatus)",
+                    level: proc.terminationStatus == 0 ? .info : .error
+                )
+            }
+        }
+
+        do {
+            try process.run()
+            state = .running
+            scriptServer?.addLog("Script started: \(url.lastPathComponent)", level: .info)
+        } catch {
+            state = .failed(error.localizedDescription)
+            scriptServer?.addLog("Failed to launch script: \(error.localizedDescription)", level: .error)
+        }
+    }
+
+    /// Terminates the running Python process.
+    func stop() {
+        guard let process = process, process.isRunning else { return }
+        process.terminate()
+        scriptServer?.scriptState = .stopped
+        // Give it a moment, then force kill if still running
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak process] in
+            if let p = process, p.isRunning {
+                kill(p.processIdentifier, SIGKILL)
+            }
+        }
+    }
+
+    /// Pauses script execution (pauses at the server command gate).
+    func pause() {
+        scriptServer?.pause()
+    }
+
+    /// Resumes script execution.
+    func resume() {
+        scriptServer?.resume()
+    }
+
+    /// Executes one command then re-pauses.
+    func step() {
+        scriptServer?.step()
+    }
+
+    /// Resets to idle state for running another script.
+    func reset() {
+        process = nil
+        stdoutPipe = nil
+        stderrPipe = nil
+        state = .idle
+        outputLines.removeAll()
+    }
+}

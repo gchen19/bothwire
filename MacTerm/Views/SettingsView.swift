@@ -3,10 +3,15 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var appearance = TerminalAppearance.shared
     @StateObject private var keyManager = SSHKeyManager()
+    @StateObject private var decoderStore = DecoderStore()
     @State private var selectedThemeID: String?
     @State private var showGenerateKeySheet = false
     @State private var showImportKeyPanel = false
+    @State private var showFrameFormatEditor = false
+    @State private var showImportJSONPanel = false
+    @State private var editingFrameFormat = FrameFormat.defaultFormat
     @State private var keyError: String?
+    @State private var decoderError: String?
 
     private let availableFonts: [String] = {
         NSFontManager.shared.availableFontFamilies
@@ -33,8 +38,13 @@ struct SettingsView: View {
                 .tabItem {
                     Label("SSH", systemImage: "key")
                 }
+
+            decodersTab
+                .tabItem {
+                    Label("Decoders", systemImage: "waveform.badge.magnifyingglass")
+                }
         }
-        .frame(width: 520, height: 480)
+        .frame(width: 520, height: 520)
     }
 
     // MARK: - Appearance Tab
@@ -196,6 +206,138 @@ struct SettingsView: View {
             Button("OK") { keyError = nil }
         } message: {
             Text(keyError ?? "")
+        }
+    }
+
+    // MARK: - Decoders Tab
+
+    private var decodersTab: some View {
+        Form {
+            Section("Built-in Decoders") {
+                decoderRow(id: "at-commands", name: "AT Commands",
+                          description: "Classifies modem AT commands, OK/ERROR responses, and URCs")
+                decoderRow(id: "nmea-0183", name: "NMEA 0183",
+                          description: "Parses GPS NMEA sentences with checksum validation")
+            }
+
+            Section("Frame Decoders") {
+                if decoderStore.frameFormats.isEmpty {
+                    Text("No frame formats defined")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(decoderStore.frameFormats) { format in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(format.name).fontWeight(.medium)
+                                Text("Start: \(format.startBytes.map { String(format: "0x%02X", $0) }.joined(separator: " ")), \(format.checksumType.rawValue) checksum")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contextMenu {
+                            Button("Edit") {
+                                editingFrameFormat = format
+                                showFrameFormatEditor = true
+                            }
+                            Button("Delete", role: .destructive) {
+                                decoderStore.deleteFrameFormat(format)
+                            }
+                        }
+                    }
+                }
+
+                Button("Add Frame Format...") {
+                    editingFrameFormat = FrameFormat(name: "", startBytes: [], lengthFieldOffset: 2,
+                                                     lengthFieldSize: 1, lengthIncludesHeader: false,
+                                                     bigEndian: true, checksumType: .none)
+                    showFrameFormatEditor = true
+                }
+            }
+
+            Section("JSON Plugin Decoders") {
+                if decoderStore.jsonDefinitions.isEmpty {
+                    Text("No JSON decoders loaded")
+                        .foregroundStyle(.secondary)
+                    Text("Place .json decoder files in ~/Library/Application Support/MacTerm/decoders/")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(decoderStore.jsonDefinitions) { definition in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(definition.name).fontWeight(.medium)
+                                Text("\(definition.rules.count) rules")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contextMenu {
+                            Button("Delete", role: .destructive) {
+                                decoderStore.deleteJSONDecoder(definition)
+                            }
+                        }
+                    }
+                }
+
+                Button("Import JSON Decoder...") {
+                    showImportJSONPanel = true
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
+        .sheet(isPresented: $showFrameFormatEditor) {
+            FrameFormatEditorView(format: $editingFrameFormat) { format in
+                decoderStore.saveFrameFormat(format)
+            }
+        }
+        .fileImporter(isPresented: $showImportJSONPanel, allowedContentTypes: [.json]) { result in
+            if case .success(let url) = result {
+                do {
+                    try decoderStore.importJSONDecoder(from: url)
+                } catch {
+                    decoderError = error.localizedDescription
+                }
+            }
+        }
+        .alert("Decoder Error", isPresented: .init(
+            get: { decoderError != nil },
+            set: { if !$0 { decoderError = nil } }
+        )) {
+            Button("OK") { decoderError = nil }
+        } message: {
+            Text(decoderError ?? "")
+        }
+    }
+
+    private func decoderRow(id: String, name: String, description: String) -> some View {
+        let config = decoderStore.config(for: id)
+        return VStack(alignment: .leading, spacing: 4) {
+            Toggle(name, isOn: Binding(
+                get: { config.enabled },
+                set: { newValue in
+                    var updated = config
+                    updated.enabled = newValue
+                    decoderStore.updateConfig(updated)
+                }
+            ))
+            Text(description)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if config.enabled {
+                Toggle("ANSI Color Injection", isOn: Binding(
+                    get: { config.ansiInjectionEnabled },
+                    set: { newValue in
+                        var updated = config
+                        updated.ansiInjectionEnabled = newValue
+                        decoderStore.updateConfig(updated)
+                    }
+                ))
+                .font(.caption)
+                .padding(.leading, 16)
+            }
         }
     }
 
