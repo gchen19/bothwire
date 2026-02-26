@@ -20,13 +20,20 @@ struct ContentView: View {
                 sessionStore.add(config)
             }
         }
+        .focusedSceneValue(\.closeSession) {
+            if let id = sessionStore.selectedSessionID {
+                sessionStore.remove(id: id)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(action: { showConnectionSheet = true }) {
                     Label("New Connection", systemImage: "plus")
                 }
-                .keyboardShortcut("n")
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showConnectionSheet)) { _ in
+            showConnectionSheet = true
         }
     }
 
@@ -109,7 +116,6 @@ struct ContentView: View {
                     showConnectionSheet = true
                 }
                 .controlSize(.large)
-                .keyboardShortcut("n")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -50,6 +50,9 @@ struct SessionContainerView: View {
     @State private var showScriptOutput = false
     @State private var showScriptFilePicker = false
 
+    // Drag-and-drop state
+    @State private var isDropTargeted = false
+
     init(config: SessionConfig, macroStore: MacroStore) {
         self.config = config
         self.macroStore = macroStore
@@ -64,8 +67,85 @@ struct SessionContainerView: View {
     }
 
     var body: some View {
+        mainContent
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.accentColor, lineWidth: 3)
+                        .padding(2)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+            .toolbar { toolbarContent }
+            .focusedSceneValue(\.sendFunction) { [weak connection] data in
+                try? connection?.send(data)
+            }
+            .focusedSceneValue(\.toggleHexView, ToggleFocusedAction(isOn: showHexView, toggle: toggleHexView))
+            .focusedSceneValue(\.toggleDecoderView, ToggleFocusedAction(isOn: showDecoderView, toggle: toggleDecoderView))
+            .focusedSceneValue(\.reconnect, toggleConnectionState)
+            .focusedSceneValue(\.sendBreak, sendBreak)
+            .focusedSceneValue(\.sendFile, openSendFilePanel)
+            .focusedSceneValue(\.toggleLogging, ToggleFocusedAction(isOn: isLogging, toggle: toggleLogging))
+            .overlay(alignment: .center) {
+                if !xmodemTransferIdle {
+                    XmodemProgressView(transfer: xmodemTransfer)
+                }
+            }
+            .modifier(SessionSheets(
+                showXmodemSendPanel: $showXmodemSendPanel,
+                showXmodemReceivePanel: $showXmodemReceivePanel,
+                showScriptFilePicker: $showScriptFilePicker,
+                startXmodemSend: startXmodemSend,
+                startXmodemReceive: startXmodemReceive,
+                startScript: startScript
+            ))
+            .alert("Connection Error", isPresented: .init(
+                get: { connectionError != nil },
+                set: { if !$0 { connectionError = nil } }
+            )) {
+                Button("OK") { connectionError = nil }
+            } message: {
+                Text(connectionError ?? "")
+            }
+            .alert("Script Breakpoint", isPresented: .init(
+                get: { scriptServer.breakpointMessage != nil },
+                set: { if !$0 { scriptServer.breakpointMessage = nil } }
+            )) {
+                Button("Continue") { scriptEngine.resume() }
+                Button("Abort", role: .destructive) { scriptEngine.stop() }
+            } message: {
+                Text(scriptServer.breakpointMessage ?? "")
+            }
+            .onAppear {
+                decoderEngine.configure(with: decoderStore)
+                scriptServer.connection = connection
+                scriptServer.receiveBuffer = receiveBuffer
+                scriptServer.hexStore = hexStore
+                connection.dataObservers.append { [weak receiveBuffer] data in
+                    receiveBuffer?.feed(data)
+                }
+                scriptServer.start()
+            }
+            .onDisappear {
+                reconnectTask?.cancel()
+                sendFileTask?.cancel()
+                scriptEngine.stop()
+                scriptServer.stop()
+                connection.disconnect()
+                logger?.stop()
+                decoderEngine.resetDecoders()
+            }
+            .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+                if connection.isConnected {
+                    modemStatus = connection.modemStatus()
+                }
+            }
+    }
+
+    // MARK: - Main Content
+
+    private var mainContent: some View {
         VStack(spacing: 0) {
-            // Main content area — terminal is always mounted to avoid reconnection
             HStack(spacing: 0) {
                 serialTerminal
 
@@ -89,192 +169,125 @@ struct SessionContainerView: View {
             }
 
             Divider()
-
-            // Status bar
             statusBar
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                Button(action: toggleHexView) {
-                    Label("Hex View", systemImage: showHexView ? "number.square.fill" : "number.square")
-                }
-                .help("Toggle hex byte display")
+    }
 
-                Button(action: {
-                    showDecoderView.toggle()
-                    decoderEngine.ansiInjectionActive = showDecoderView
-                }) {
-                    Label("Decoder View", systemImage: showDecoderView ? "waveform.circle.fill" : "waveform")
-                }
-                .help("Toggle protocol decoder pane")
+    // MARK: - Toolbar
 
-
-                Button(action: toggleLogging) {
-                    Label(isLogging ? "Stop Log" : "Start Log", systemImage: isLogging ? "doc.text.fill" : "doc.text")
-                }
-                .help(isLogging ? "Stop logging" : "Start logging to file")
-
-                Button(action: sendBreak) {
-                    Label("Break", systemImage: "exclamationmark.triangle")
-                }
-                .help("Send break signal")
-                .keyboardShortcut("b")
-
-                Button(action: openSendFilePanel) {
-                    Label("Send File", systemImage: "arrow.up.doc")
-                }
-                .help("Send a text file over serial")
-                .disabled(isSendingFile)
-
-                Button(action: toggleConnectionState) {
-                    if connection.isConnected {
-                        Label("Disconnect", systemImage: "xmark.circle")
-                    } else {
-                        Label("Reconnect", systemImage: "cable.connector")
-                    }
-                }
-                .help(connection.isConnected ? "Disconnect from serial port" : "Reconnect to serial port")
-
-                Button(action: toggleAutoReconnect) {
-                    Label("Auto-Reconnect",
-                          systemImage: autoReconnect ? "arrow.counterclockwise.circle.fill" : "arrow.counterclockwise.circle")
-                }
-                .help(autoReconnect ? "Disable auto-reconnect" : "Enable auto-reconnect")
-
-                Button(action: { showMacroPopover = true }) {
-                    Label("Macros", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-                .help("Run macros")
-                .popover(isPresented: $showMacroPopover) {
-                    MacroListView(macroStore: macroStore) { macro in
-                        showMacroPopover = false
-                        runMacro(macro) { data in
-                            try? connection.send(data)
-                        }
-                    }
-                }
-
-                Menu {
-                    Button("XMODEM Send File...") {
-                        showXmodemSendPanel = true
-                    }
-                    Button("XMODEM Receive File...") {
-                        showXmodemReceivePanel = true
-                    }
-                } label: {
-                    Label("XMODEM", systemImage: "arrow.left.arrow.right")
-                }
-                .help("XMODEM file transfer")
-                .disabled(!xmodemTransferIdle)
-
-                // Script controls
-                Button(action: { showScriptFilePicker = true }) {
-                    Label("Run Script", systemImage: "play.fill")
-                }
-                .help("Run a Python script")
-                .disabled(!scriptIdle || !xmodemTransferIdle)
-
-                if scriptServer.scriptState == .running {
-                    Button(action: { scriptEngine.pause() }) {
-                        Label("Pause", systemImage: "pause.fill")
-                    }
-                    .help("Pause script execution")
-                }
-
-                if scriptServer.scriptState == .paused {
-                    Button(action: { scriptEngine.resume() }) {
-                        Label("Resume", systemImage: "play.fill")
-                    }
-                    .help("Resume script execution")
-
-                    Button(action: { scriptEngine.step() }) {
-                        Label("Step", systemImage: "forward.frame.fill")
-                    }
-                    .help("Execute one command then pause")
-                }
-
-                if scriptServer.scriptState == .running || scriptServer.scriptState == .paused {
-                    Button(action: { scriptEngine.stop() }) {
-                        Label("Stop", systemImage: "stop.fill")
-                    }
-                    .help("Stop script execution")
-                }
-
-                Button(action: { showScriptOutput.toggle() }) {
-                    Label("Script Output",
-                          systemImage: showScriptOutput ? "text.below.photo.fill" : "text.below.photo")
-                }
-                .help("Toggle script output panel")
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .automatic) {
+            Button(action: toggleHexView) {
+                Label("Hex View", systemImage: showHexView ? "number.square.fill" : "number.square")
             }
-        }
-        .focusedSceneValue(\.sendFunction) { [weak connection] data in
-            try? connection?.send(data)
-        }
-        .overlay(alignment: .center) {
-            if !xmodemTransferIdle {
-                XmodemProgressView(transfer: xmodemTransfer)
+            .help("Toggle hex byte display")
+
+            Button(action: toggleDecoderView) {
+                Label("Decoder View", systemImage: showDecoderView ? "waveform.circle.fill" : "waveform")
             }
-        }
-        .fileImporter(isPresented: $showXmodemSendPanel, allowedContentTypes: [.data]) { result in
-            if case .success(let url) = result {
-                startXmodemSend(url)
+            .help("Toggle protocol decoder pane")
+
+            Button(action: toggleLogging) {
+                Label(isLogging ? "Stop Log" : "Start Log", systemImage: isLogging ? "doc.text.fill" : "doc.text")
             }
-        }
-        .fileExporter(isPresented: $showXmodemReceivePanel,
-                      document: XmodemReceiveDocument(),
-                      contentType: .data,
-                      defaultFilename: "received.bin") { result in
-            if case .success(let url) = result {
-                startXmodemReceive(url)
+            .help(isLogging ? "Stop logging" : "Start logging to file")
+
+            Button(action: sendBreak) {
+                Label("Break", systemImage: "exclamationmark.triangle")
             }
-        }
-        .fileImporter(isPresented: $showScriptFilePicker, allowedContentTypes: [.pythonScript, .data]) { result in
-            if case .success(let url) = result {
-                startScript(url)
+            .help("Send break signal")
+
+            Button(action: openSendFilePanel) {
+                Label("Send File", systemImage: "arrow.up.doc")
             }
-        }
-        .alert("Connection Error", isPresented: .init(
-            get: { connectionError != nil },
-            set: { if !$0 { connectionError = nil } }
-        )) {
-            Button("OK") { connectionError = nil }
-        } message: {
-            Text(connectionError ?? "")
-        }
-        .alert("Script Breakpoint", isPresented: .init(
-            get: { scriptServer.breakpointMessage != nil },
-            set: { if !$0 { scriptServer.breakpointMessage = nil } }
-        )) {
-            Button("Continue") { scriptEngine.resume() }
-            Button("Abort", role: .destructive) { scriptEngine.stop() }
-        } message: {
-            Text(scriptServer.breakpointMessage ?? "")
-        }
-        .onAppear {
-            decoderEngine.configure(with: decoderStore)
-            // Wire up scripting bridge
-            scriptServer.connection = connection
-            scriptServer.receiveBuffer = receiveBuffer
-            scriptServer.hexStore = hexStore
-            connection.dataObservers.append { [weak receiveBuffer] data in
-                receiveBuffer?.feed(data)
+            .help("Send a text file over serial")
+            .disabled(isSendingFile)
+
+            Button(action: toggleConnectionState) {
+                if connection.isConnected {
+                    Label("Disconnect", systemImage: "xmark.circle")
+                } else {
+                    Label("Reconnect", systemImage: "cable.connector")
+                }
             }
-            scriptServer.start()
-        }
-        .onDisappear {
-            reconnectTask?.cancel()
-            sendFileTask?.cancel()
-            scriptEngine.stop()
-            scriptServer.stop()
-            connection.disconnect()
-            logger?.stop()
-            decoderEngine.resetDecoders()
-        }
-        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
-            if connection.isConnected {
-                modemStatus = connection.modemStatus()
+            .help(connection.isConnected ? "Disconnect from serial port" : "Reconnect to serial port")
+
+            Button(action: toggleAutoReconnect) {
+                Label("Auto-Reconnect",
+                      systemImage: autoReconnect ? "arrow.counterclockwise.circle.fill" : "arrow.counterclockwise.circle")
             }
+            .help(autoReconnect ? "Disable auto-reconnect" : "Enable auto-reconnect")
+
+            Button(action: { showMacroPopover = true }) {
+                Label("Macros", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            .help("Run macros")
+            .popover(isPresented: $showMacroPopover) {
+                MacroListView(macroStore: macroStore) { macro in
+                    showMacroPopover = false
+                    runMacro(macro) { data in
+                        try? connection.send(data)
+                    }
+                }
+            }
+
+            Menu {
+                Button("XMODEM Send File...") {
+                    showXmodemSendPanel = true
+                }
+                Button("XMODEM Receive File...") {
+                    showXmodemReceivePanel = true
+                }
+            } label: {
+                Label("XMODEM", systemImage: "arrow.left.arrow.right")
+            }
+            .help("XMODEM file transfer")
+            .disabled(!xmodemTransferIdle)
+
+            scriptToolbarItems
         }
+    }
+
+    @ViewBuilder
+    private var scriptToolbarItems: some View {
+        Button(action: { showScriptFilePicker = true }) {
+            Label("Run Script", systemImage: "play.fill")
+        }
+        .help("Run a Python script")
+        .disabled(!scriptIdle || !xmodemTransferIdle)
+
+        if scriptServer.scriptState == .running {
+            Button(action: { scriptEngine.pause() }) {
+                Label("Pause", systemImage: "pause.fill")
+            }
+            .help("Pause script execution")
+        }
+
+        if scriptServer.scriptState == .paused {
+            Button(action: { scriptEngine.resume() }) {
+                Label("Resume", systemImage: "play.fill")
+            }
+            .help("Resume script execution")
+
+            Button(action: { scriptEngine.step() }) {
+                Label("Step", systemImage: "forward.frame.fill")
+            }
+            .help("Execute one command then pause")
+        }
+
+        if scriptServer.scriptState == .running || scriptServer.scriptState == .paused {
+            Button(action: { scriptEngine.stop() }) {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .help("Stop script execution")
+        }
+
+        Button(action: { showScriptOutput.toggle() }) {
+            Label("Script Output",
+                  systemImage: showScriptOutput ? "text.below.photo.fill" : "text.below.photo")
+        }
+        .help("Toggle script output panel")
     }
 
     private var serialTerminal: some View {
@@ -409,6 +422,11 @@ struct SessionContainerView: View {
         showHexView.toggle()
     }
 
+    private func toggleDecoderView() {
+        showDecoderView.toggle()
+        decoderEngine.ansiInjectionActive = showDecoderView
+    }
+
     private func toggleLogging() {
         if isLogging {
             logger?.stop()
@@ -437,6 +455,18 @@ struct SessionContainerView: View {
             return
         }
         connection.sendBreak()
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !isSendingFile, xmodemTransferIdle, connection.isConnected else { return false }
+        guard let provider = providers.first else { return false }
+        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else { return }
+            DispatchQueue.main.async {
+                sendFile(url)
+            }
+        }
+        return true
     }
 
     private func openSendFilePanel() {
@@ -613,5 +643,39 @@ struct SessionContainerView: View {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd-HHmmss"
         return f.string(from: Date())
+    }
+}
+
+// MARK: - SessionSheets ViewModifier
+
+/// Extracted file importer/exporter sheets to reduce body complexity.
+private struct SessionSheets: ViewModifier {
+    @Binding var showXmodemSendPanel: Bool
+    @Binding var showXmodemReceivePanel: Bool
+    @Binding var showScriptFilePicker: Bool
+    var startXmodemSend: (URL) -> Void
+    var startXmodemReceive: (URL) -> Void
+    var startScript: (URL) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: $showXmodemSendPanel, allowedContentTypes: [.data]) { result in
+                if case .success(let url) = result {
+                    startXmodemSend(url)
+                }
+            }
+            .fileExporter(isPresented: $showXmodemReceivePanel,
+                          document: XmodemReceiveDocument(),
+                          contentType: .data,
+                          defaultFilename: "received.bin") { result in
+                if case .success(let url) = result {
+                    startXmodemReceive(url)
+                }
+            }
+            .fileImporter(isPresented: $showScriptFilePicker, allowedContentTypes: [.pythonScript, .data]) { result in
+                if case .success(let url) = result {
+                    startScript(url)
+                }
+            }
     }
 }
