@@ -43,6 +43,16 @@ struct SessionContainerView: View {
     @State private var showXmodemSendPanel = false
     @State private var showXmodemReceivePanel = false
 
+    // YMODEM transfer state
+    @StateObject private var ymodemTransfer = YmodemTransfer()
+    @State private var showYmodemSendPanel = false
+    @State private var showYmodemReceiveFolder = false
+
+    // ZMODEM transfer state
+    @StateObject private var zmodemTransfer = ZmodemTransfer()
+    @State private var showZmodemSendPanel = false
+    @State private var showZmodemReceiveFolder = false
+
     // Script bridge state
     @StateObject private var scriptServer: ScriptServer
     @StateObject private var scriptEngine: ScriptEngine
@@ -89,14 +99,40 @@ struct SessionContainerView: View {
             .overlay(alignment: .center) {
                 if !xmodemTransferIdle {
                     XmodemProgressView(transfer: xmodemTransfer)
+                } else if !ymodemTransferIdle {
+                    TransferProgressView(protocol: "YMODEM",
+                                         direction: ymodemTransfer.direction == .send ? "Send" : "Receive",
+                                         progress: ymodemTransfer.progress,
+                                         detail: "Block \(ymodemTransfer.blockNumber)/\(ymodemTransfer.totalBlocks)",
+                                         fileName: ymodemTransfer.currentFileName,
+                                         state: ymodemTransferState,
+                                         onCancel: { ymodemTransfer.cancel() },
+                                         onDismiss: { ymodemTransfer.reset() })
+                } else if !zmodemTransferIdle {
+                    TransferProgressView(protocol: "ZMODEM",
+                                         direction: zmodemTransfer.direction == .send ? "Send" : "Receive",
+                                         progress: zmodemTransfer.progress,
+                                         detail: "\(formatTransferBytes(zmodemTransfer.bytesTransferred)) / \(formatTransferBytes(zmodemTransfer.totalBytes))",
+                                         fileName: zmodemTransfer.currentFileName,
+                                         state: zmodemTransferState,
+                                         onCancel: { zmodemTransfer.cancel() },
+                                         onDismiss: { zmodemTransfer.reset() })
                 }
             }
             .modifier(SessionSheets(
                 showXmodemSendPanel: $showXmodemSendPanel,
                 showXmodemReceivePanel: $showXmodemReceivePanel,
+                showYmodemSendPanel: $showYmodemSendPanel,
+                showYmodemReceiveFolder: $showYmodemReceiveFolder,
+                showZmodemSendPanel: $showZmodemSendPanel,
+                showZmodemReceiveFolder: $showZmodemReceiveFolder,
                 showScriptFilePicker: $showScriptFilePicker,
                 startXmodemSend: startXmodemSend,
                 startXmodemReceive: startXmodemReceive,
+                startYmodemSend: startYmodemSend,
+                startYmodemReceive: startYmodemReceive,
+                startZmodemSend: startZmodemSend,
+                startZmodemReceive: startZmodemReceive,
                 startScript: startScript
             ))
             .alert("Connection Error", isPresented: .init(
@@ -233,17 +269,35 @@ struct SessionContainerView: View {
             }
 
             Menu {
-                Button("XMODEM Send File...") {
-                    showXmodemSendPanel = true
+                Section("XMODEM") {
+                    Button("XMODEM Send...") {
+                        showXmodemSendPanel = true
+                    }
+                    Button("XMODEM Receive...") {
+                        showXmodemReceivePanel = true
+                    }
                 }
-                Button("XMODEM Receive File...") {
-                    showXmodemReceivePanel = true
+                Section("YMODEM") {
+                    Button("YMODEM Send...") {
+                        showYmodemSendPanel = true
+                    }
+                    Button("YMODEM Receive...") {
+                        showYmodemReceiveFolder = true
+                    }
+                }
+                Section("ZMODEM") {
+                    Button("ZMODEM Send...") {
+                        showZmodemSendPanel = true
+                    }
+                    Button("ZMODEM Receive...") {
+                        showZmodemReceiveFolder = true
+                    }
                 }
             } label: {
-                Label("XMODEM", systemImage: "arrow.left.arrow.right")
+                Label("File Transfer", systemImage: "arrow.left.arrow.right")
             }
-            .help("XMODEM file transfer")
-            .disabled(!xmodemTransferIdle)
+            .help("File transfer (XMODEM/YMODEM/ZMODEM)")
+            .disabled(!allTransfersIdle)
 
             scriptToolbarItems
         }
@@ -255,7 +309,7 @@ struct SessionContainerView: View {
             Label("Run Script", systemImage: scriptIsActive ? "play.circle.fill" : "play.fill")
         }
         .help("Run a Python script")
-        .disabled(!scriptIdle || !xmodemTransferIdle)
+        .disabled(!scriptIdle || !allTransfersIdle)
         .tint(scriptTint)
 
         if scriptServer.scriptState == .running {
@@ -464,7 +518,7 @@ struct SessionContainerView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard !isSendingFile, xmodemTransferIdle, connection.isConnected else { return false }
+        guard !isSendingFile, allTransfersIdle, connection.isConnected else { return false }
         guard let provider = providers.first else { return false }
         _ = provider.loadObject(ofClass: URL.self) { url, _ in
             guard let url else { return }
@@ -614,6 +668,40 @@ struct SessionContainerView: View {
         return false
     }
 
+    private var ymodemTransferIdle: Bool {
+        if case .idle = ymodemTransfer.state { return true }
+        return false
+    }
+
+    private var zmodemTransferIdle: Bool {
+        if case .idle = zmodemTransfer.state { return true }
+        return false
+    }
+
+    private var allTransfersIdle: Bool {
+        xmodemTransferIdle && ymodemTransferIdle && zmodemTransferIdle
+    }
+
+    private var ymodemTransferState: TransferProgressState {
+        switch ymodemTransfer.state {
+        case .idle: return .idle
+        case .sending, .receiving: return .active
+        case .completed: return .completed
+        case .failed(let msg): return .failed(msg)
+        case .cancelled: return .cancelled
+        }
+    }
+
+    private var zmodemTransferState: TransferProgressState {
+        switch zmodemTransfer.state {
+        case .idle: return .idle
+        case .sending, .receiving: return .active
+        case .completed: return .completed
+        case .failed(let msg): return .failed(msg)
+        case .cancelled: return .cancelled
+        }
+    }
+
     private func startXmodemSend(_ url: URL) {
         connection.dataInterceptor = { [weak xmodemTransfer] data in
             xmodemTransfer?.feedReceived(data)
@@ -657,6 +745,100 @@ struct SessionContainerView: View {
         }
     }
 
+    // MARK: - YMODEM Transfer
+
+    private func startYmodemSend(_ url: URL) {
+        connection.dataInterceptor = { [weak ymodemTransfer] data in
+            ymodemTransfer?.feedReceived(data)
+        }
+        ymodemTransfer.sendFile(url: url) { [weak connection] data in
+            try connection?.send(data)
+        }
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .milliseconds(200))
+                switch ymodemTransfer.state {
+                case .sending, .receiving:
+                    continue
+                default:
+                    connection.dataInterceptor = nil
+                    return
+                }
+            }
+        }
+    }
+
+    private func startYmodemReceive(_ url: URL) {
+        connection.dataInterceptor = { [weak ymodemTransfer] data in
+            ymodemTransfer?.feedReceived(data)
+        }
+        ymodemTransfer.receiveFile(to: url) { [weak connection] data in
+            try connection?.send(data)
+        }
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .milliseconds(200))
+                switch ymodemTransfer.state {
+                case .sending, .receiving:
+                    continue
+                default:
+                    connection.dataInterceptor = nil
+                    return
+                }
+            }
+        }
+    }
+
+    // MARK: - ZMODEM Transfer
+
+    private func startZmodemSend(_ url: URL) {
+        connection.dataInterceptor = { [weak zmodemTransfer] data in
+            zmodemTransfer?.feedReceived(data)
+        }
+        zmodemTransfer.sendFile(url: url) { [weak connection] data in
+            try connection?.send(data)
+        }
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .milliseconds(200))
+                switch zmodemTransfer.state {
+                case .sending, .receiving:
+                    continue
+                default:
+                    connection.dataInterceptor = nil
+                    return
+                }
+            }
+        }
+    }
+
+    private func startZmodemReceive(_ url: URL) {
+        connection.dataInterceptor = { [weak zmodemTransfer] data in
+            zmodemTransfer?.feedReceived(data)
+        }
+        zmodemTransfer.receiveFile(to: url) { [weak connection] data in
+            try connection?.send(data)
+        }
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .milliseconds(200))
+                switch zmodemTransfer.state {
+                case .sending, .receiving:
+                    continue
+                default:
+                    connection.dataInterceptor = nil
+                    return
+                }
+            }
+        }
+    }
+
+    private func formatTransferBytes(_ count: Int) -> String {
+        if count < 1024 { return "\(count) B" }
+        if count < 1024 * 1024 { return String(format: "%.1f KB", Double(count) / 1024.0) }
+        return String(format: "%.1f MB", Double(count) / (1024.0 * 1024.0))
+    }
+
     private func formattedDate() -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd-HHmmss"
@@ -670,9 +852,17 @@ struct SessionContainerView: View {
 private struct SessionSheets: ViewModifier {
     @Binding var showXmodemSendPanel: Bool
     @Binding var showXmodemReceivePanel: Bool
+    @Binding var showYmodemSendPanel: Bool
+    @Binding var showYmodemReceiveFolder: Bool
+    @Binding var showZmodemSendPanel: Bool
+    @Binding var showZmodemReceiveFolder: Bool
     @Binding var showScriptFilePicker: Bool
     var startXmodemSend: (URL) -> Void
     var startXmodemReceive: (URL) -> Void
+    var startYmodemSend: (URL) -> Void
+    var startYmodemReceive: (URL) -> Void
+    var startZmodemSend: (URL) -> Void
+    var startZmodemReceive: (URL) -> Void
     var startScript: (URL) -> Void
 
     func body(content: Content) -> some View {
@@ -688,6 +878,30 @@ private struct SessionSheets: ViewModifier {
                           defaultFilename: "received.bin") { result in
                 if case .success(let url) = result {
                     startXmodemReceive(url)
+                }
+            }
+            // YMODEM send: pick a file to send
+            .fileImporter(isPresented: $showYmodemSendPanel, allowedContentTypes: [.data]) { result in
+                if case .success(let url) = result {
+                    startYmodemSend(url)
+                }
+            }
+            // YMODEM receive: pick a folder (filename comes from Block 0)
+            .fileImporter(isPresented: $showYmodemReceiveFolder, allowedContentTypes: [.folder]) { result in
+                if case .success(let url) = result {
+                    startYmodemReceive(url)
+                }
+            }
+            // ZMODEM send: pick a file to send
+            .fileImporter(isPresented: $showZmodemSendPanel, allowedContentTypes: [.data]) { result in
+                if case .success(let url) = result {
+                    startZmodemSend(url)
+                }
+            }
+            // ZMODEM receive: pick a folder (filename comes from ZFILE metadata)
+            .fileImporter(isPresented: $showZmodemReceiveFolder, allowedContentTypes: [.folder]) { result in
+                if case .success(let url) = result {
+                    startZmodemReceive(url)
                 }
             }
             .fileImporter(isPresented: $showScriptFilePicker, allowedContentTypes: [.pythonScript, .data]) { result in
