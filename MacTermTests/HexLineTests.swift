@@ -82,7 +82,7 @@ final class HexLineTests: XCTestCase {
         // First part should be the hex for 0x41 with cyan color
         let bytePart = parts.first { $0.text.contains("41") }
         XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, .cyan)
+        XCTAssertEqual(bytePart?.color, LogPalette.bytePrint.color)
     }
 
     func testHexPartsControlIsRed() {
@@ -91,7 +91,7 @@ final class HexLineTests: XCTestCase {
         let parts = line.hexParts
         let bytePart = parts.first { $0.text.contains("01") }
         XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, .red)
+        XCTAssertEqual(bytePart?.color, LogPalette.byteCtrl.color)
     }
 
     func testHexPartsHighByteIsYellow() {
@@ -100,7 +100,7 @@ final class HexLineTests: XCTestCase {
         let parts = line.hexParts
         let bytePart = parts.first { $0.text.contains("80") }
         XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, .yellow)
+        XCTAssertEqual(bytePart?.color, LogPalette.byteHigh.color)
     }
 
     func testHexParts0x7FIsRed() {
@@ -109,7 +109,7 @@ final class HexLineTests: XCTestCase {
         let parts = line.hexParts
         let bytePart = parts.first { $0.text.contains("7F") }
         XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, .red)
+        XCTAssertEqual(bytePart?.color, LogPalette.byteCtrl.color)
     }
 
     // MARK: - HexLine fullString
