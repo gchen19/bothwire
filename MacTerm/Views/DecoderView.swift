@@ -157,12 +157,12 @@ struct DecoderMessageRow: View {
                 // Timestamp
                 Text(Self.timeFormatter.string(from: message.timestamp))
                     .font(.caption2.monospaced())
-                    .foregroundStyle(.gray)
+                    .foregroundStyle(Color(red: 0.75, green: 0.55, blue: 0.85))
 
                 // Decoder name
                 Text(message.decoderName)
                     .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .foregroundStyle(Color(red: 0.75, green: 0.55, blue: 0.85))
                     .lineLimit(1)
 
                 // Summary
