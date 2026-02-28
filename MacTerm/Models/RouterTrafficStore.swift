@@ -71,6 +71,9 @@ class RouterTrafficStore: ObservableObject {
     @Published var entries: [TrafficEntry] = []
     @Published var isPaused = false
 
+    /// Optional callback fired when entries are flushed to the published array. Used by companion logger.
+    var onEntriesFlushed: (([TrafficEntry]) -> Void)?
+
     let maxEntries: Int
     private(set) var evictedCount = 0
     private(set) var bytesAtoB = 0
@@ -146,6 +149,8 @@ class RouterTrafficStore: ObservableObject {
 
         let batch = pendingEntries
         pendingEntries.removeAll()
+
+        onEntriesFlushed?(batch)
 
         entries.append(contentsOf: batch)
 

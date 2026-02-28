@@ -302,6 +302,9 @@ class HexDataStore: ObservableObject {
     @Published var lines: [HexLine] = []
     @Published var isPaused = false
 
+    /// Optional callback fired when new hex lines are produced. Used by companion logger.
+    var onLinesFlushed: (([HexLine]) -> Void)?
+
     private var rxOffset = 0
     private var txOffset = 0
     private var rxPending: [UInt8] = []
@@ -362,27 +365,32 @@ class HexDataStore: ObservableObject {
     func drainPending(buffer: inout [UInt8], offset: inout Int, direction: HexDirection) {
         while buffer.count >= 16 {
             let lineBytes = Array(buffer.prefix(16))
-            lines.append(HexLine(offset: offset, bytes: lineBytes, direction: direction, timestamp: Date()))
+            let line = HexLine(offset: offset, bytes: lineBytes, direction: direction, timestamp: Date())
+            lines.append(line)
+            onLinesFlushed?([line])
             offset += 16
             buffer.removeFirst(16)
         }
     }
 
     func flushPending() {
-        var changed = false
+        var newLines: [HexLine] = []
         if !rxPending.isEmpty {
-            lines.append(HexLine(offset: rxOffset, bytes: rxPending, direction: .rx, timestamp: Date()))
+            let line = HexLine(offset: rxOffset, bytes: rxPending, direction: .rx, timestamp: Date())
+            lines.append(line)
+            newLines.append(line)
             rxOffset += rxPending.count
             rxPending.removeAll()
-            changed = true
         }
         if !txPending.isEmpty {
-            lines.append(HexLine(offset: txOffset, bytes: txPending, direction: .tx, timestamp: Date()))
+            let line = HexLine(offset: txOffset, bytes: txPending, direction: .tx, timestamp: Date())
+            lines.append(line)
+            newLines.append(line)
             txOffset += txPending.count
             txPending.removeAll()
-            changed = true
         }
-        if changed {
+        if !newLines.isEmpty {
+            onLinesFlushed?(newLines)
             objectWillChange.send()
         }
     }

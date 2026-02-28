@@ -21,6 +21,8 @@ struct SessionContainerView: View {
     @State private var showDecoderView = false
     @State private var isLogging = false
     @State private var logger: SessionLogger?
+    @State private var decoderCompanion: CompanionLogger?
+    @State private var hexCompanion: CompanionLogger?
     @State private var connectionError: String?
     @State private var showMacroPopover = false
 
@@ -168,6 +170,7 @@ struct SessionContainerView: View {
                 scriptEngine.stop()
                 scriptServer.stop()
                 connection.disconnect()
+                stopCompanionLoggers()
                 logger?.stop()
                 decoderEngine.resetDecoders()
             }
@@ -489,6 +492,7 @@ struct SessionContainerView: View {
 
     private func toggleLogging() {
         if isLogging {
+            stopCompanionLoggers()
             logger?.stop()
             logger = nil
             isLogging = false
@@ -501,12 +505,42 @@ struct SessionContainerView: View {
                 do {
                     try newLogger.start()
                     logger = newLogger
+                    startCompanionLoggers(baseURL: url)
                     isLogging = true
                 } catch {
                     connectionError = "Failed to start logging: \(error.localizedDescription)"
                 }
             }
         }
+    }
+
+    private func startCompanionLoggers(baseURL: URL) {
+        // Decoder companion
+        let dURL = CompanionLogger.companionURL(baseURL, suffix: "decoder")
+        let dLog = CompanionLogger(fileURL: dURL)
+        try? dLog.start(header: CompanionLogger.makeHeader("Decoder"))
+        decoderCompanion = dLog
+        decoderEngine.onMessagesDecoded = { [weak dLog] messages in
+            for msg in messages { dLog?.log(CompanionLogger.formatDecoderMessage(msg)) }
+        }
+
+        // Hex companion
+        let hURL = CompanionLogger.companionURL(baseURL, suffix: "hex")
+        let hLog = CompanionLogger(fileURL: hURL)
+        try? hLog.start(header: CompanionLogger.makeHeader("Hex"))
+        hexCompanion = hLog
+        hexStore.onLinesFlushed = { [weak hLog] lines in
+            for line in lines { hLog?.log(line.fullString) }
+        }
+    }
+
+    private func stopCompanionLoggers() {
+        decoderEngine.onMessagesDecoded = nil
+        hexStore.onLinesFlushed = nil
+        decoderCompanion?.stop(footer: CompanionLogger.makeFooter("Decoder"))
+        hexCompanion?.stop(footer: CompanionLogger.makeFooter("Hex"))
+        decoderCompanion = nil
+        hexCompanion = nil
     }
 
     private func sendBreak() {

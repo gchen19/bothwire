@@ -20,6 +20,9 @@ struct RouterContainerView: View {
     @State private var showDecoderView = false
     @State private var isLogging = false
     @State private var logger: SessionLogger?
+    @State private var decoderCompanion: CompanionLogger?
+    @State private var hexCompanion: CompanionLogger?
+    @State private var trafficCompanion: CompanionLogger?
 
     init(config: SessionConfig) {
         self.config = config
@@ -151,6 +154,7 @@ struct RouterContainerView: View {
         }
         .onDisappear {
             engine.disconnectBoth()
+            stopCompanionLoggers()
             logger?.stop()
             decoderEngine.resetDecoders()
         }
@@ -373,6 +377,7 @@ struct RouterContainerView: View {
 
     private func toggleLogging() {
         if isLogging {
+            stopCompanionLoggers()
             logger?.stop()
             logger = nil
             isLogging = false
@@ -385,12 +390,54 @@ struct RouterContainerView: View {
                 do {
                     try newLogger.start()
                     logger = newLogger
+                    startCompanionLoggers(baseURL: url)
                     isLogging = true
                 } catch {
                     connectionError = "Failed to start logging: \(error.localizedDescription)"
                 }
             }
         }
+    }
+
+    private func startCompanionLoggers(baseURL: URL) {
+        // Decoder companion
+        let dURL = CompanionLogger.companionURL(baseURL, suffix: "decoder")
+        let dLog = CompanionLogger(fileURL: dURL)
+        try? dLog.start(header: CompanionLogger.makeHeader("Decoder"))
+        decoderCompanion = dLog
+        decoderEngine.onMessagesDecoded = { [weak dLog] messages in
+            for msg in messages { dLog?.log(CompanionLogger.formatDecoderMessage(msg)) }
+        }
+
+        // Hex companion
+        let hURL = CompanionLogger.companionURL(baseURL, suffix: "hex")
+        let hLog = CompanionLogger(fileURL: hURL)
+        try? hLog.start(header: CompanionLogger.makeHeader("Hex"))
+        hexCompanion = hLog
+        hexStore.onLinesFlushed = { [weak hLog] lines in
+            for line in lines { hLog?.log(line.fullString) }
+        }
+
+        // Traffic companion
+        let tURL = CompanionLogger.companionURL(baseURL, suffix: "traffic")
+        let tLog = CompanionLogger(fileURL: tURL)
+        try? tLog.start(header: CompanionLogger.makeHeader("Traffic"))
+        trafficCompanion = tLog
+        trafficStore.onEntriesFlushed = { [weak tLog] entries in
+            for entry in entries { tLog?.log(CompanionLogger.formatTrafficEntry(entry)) }
+        }
+    }
+
+    private func stopCompanionLoggers() {
+        decoderEngine.onMessagesDecoded = nil
+        hexStore.onLinesFlushed = nil
+        trafficStore.onEntriesFlushed = nil
+        decoderCompanion?.stop(footer: CompanionLogger.makeFooter("Decoder"))
+        hexCompanion?.stop(footer: CompanionLogger.makeFooter("Hex"))
+        trafficCompanion?.stop(footer: CompanionLogger.makeFooter("Traffic"))
+        decoderCompanion = nil
+        hexCompanion = nil
+        trafficCompanion = nil
     }
 
     private func formattedDate() -> String {
