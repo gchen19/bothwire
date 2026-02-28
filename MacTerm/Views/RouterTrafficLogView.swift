@@ -116,11 +116,11 @@ struct RouterTrafficLogView: View {
             // Direction legend
             HStack(spacing: 8) {
                 HStack(spacing: 3) {
-                    Circle().fill(.blue).frame(width: 6, height: 6)
+                    Circle().fill(LogPalette.trafficAtoB.color).frame(width: 6, height: 6)
                     Text("A\u{2192}B").font(.caption2)
                 }
                 HStack(spacing: 3) {
-                    Circle().fill(.green).frame(width: 6, height: 6)
+                    Circle().fill(LogPalette.trafficBtoA.color).frame(width: 6, height: 6)
                     Text("B\u{2192}A").font(.caption2)
                 }
             }
@@ -174,11 +174,11 @@ struct RouterTrafficLogView: View {
 
             Text("A\u{2192}B: \(formatBytes(store.bytesAtoB))")
                 .font(.caption)
-                .foregroundStyle(.blue)
+                .foregroundStyle(LogPalette.trafficAtoB.color)
 
             Text("B\u{2192}A: \(formatBytes(store.bytesBtoA))")
                 .font(.caption)
-                .foregroundStyle(.green)
+                .foregroundStyle(LogPalette.trafficBtoA.color)
 
             Spacer()
 
@@ -240,7 +240,7 @@ struct TrafficEntryRow: View {
         HStack(spacing: 0) {
             // Timestamp
             Text(entry.timestampString)
-                .foregroundStyle(.gray)
+                .foregroundStyle(LogPalette.offset.color)
                 .frame(width: 90, alignment: .leading)
 
             // Direction arrow
@@ -256,13 +256,13 @@ struct TrafficEntryRow: View {
                 hexContent
                 Text("  ")
                 Text(entry.asciiString)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(LogPalette.ascii.color)
             case .ascii:
                 Text(entry.asciiString)
                     .foregroundStyle(.primary)
             case .rawHex:
                 Text(entry.hexString)
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(LogPalette.bytePrint.color)
             }
         }
         .padding(.vertical, 1)

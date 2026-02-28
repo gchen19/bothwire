@@ -37,15 +37,7 @@ enum ANSIHighlight: String, Codable, CaseIterable {
     static let reset = "\u{1B}[0m"
 
     var swiftUIColor: Color {
-        switch self {
-        case .red:     return .red
-        case .green:   return .green
-        case .yellow:  return .yellow
-        case .cyan:    return .cyan
-        case .magenta: return .purple
-        case .white:   return .white
-        case .gray:    return .gray
-        }
+        LogPalette.color(for: self).color
     }
 }
 

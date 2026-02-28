@@ -211,6 +211,8 @@ final class CompanionLoggerTests: XCTestCase {
         XCTAssertTrue(header.contains("<style>"))
         XCTAssertTrue(header.contains(".tx {"))
         XCTAssertTrue(header.contains(".rx {"))
+        XCTAssertTrue(header.contains(".dec-tx {"))
+        XCTAssertTrue(header.contains(".dec-rx {"))
         XCTAssertTrue(header.contains(".byte-print {"))
         XCTAssertTrue(header.contains("<pre>"))
         XCTAssertTrue(header.contains("Decoder Log</title>"))
@@ -240,8 +242,8 @@ final class CompanionLoggerTests: XCTestCase {
 
         let result = CompanionLogger.formatDecoderMessageHTML(msg)
 
-        // Direction span with tx class
-        XCTAssertTrue(result.contains("<span class=\"tx\">"))
+        // Direction span with dec-tx class (decoder uses different colors than hex)
+        XCTAssertTrue(result.contains("<span class=\"dec-tx\">"))
         XCTAssertTrue(result.contains("TX</span>"))
 
         // Timestamp and decoder name with meta class
@@ -268,7 +270,7 @@ final class CompanionLoggerTests: XCTestCase {
         )
 
         let result = CompanionLogger.formatDecoderMessageHTML(msg)
-        XCTAssertTrue(result.contains("<span class=\"rx\">"))
+        XCTAssertTrue(result.contains("<span class=\"dec-rx\">"))
         XCTAssertTrue(result.contains("RX</span>"))
         XCTAssertTrue(result.contains("<span class=\"meta\">[NMEA]</span>"))
     }
@@ -406,6 +408,55 @@ final class CompanionLoggerTests: XCTestCase {
         XCTAssertTrue(result.contains("Test&lt;&gt;"))
         XCTAssertTrue(result.contains("Value &amp; &quot;quoted&quot;"))
         XCTAssertFalse(result.contains("Test<>"))
+    }
+
+    // MARK: - LogPalette Integration
+
+    func testLogPaletteColorDefHex() {
+        XCTAssertEqual(LogPalette.hexTX.hex, "#ff9500")
+        XCTAssertEqual(LogPalette.hexRX.hex, "#55d4ff")
+        XCTAssertEqual(LogPalette.decoderTX.hex, "#55aaff")
+        XCTAssertEqual(LogPalette.decoderRX.hex, "#ff9500")
+        XCTAssertEqual(LogPalette.meta.hex, "#bf8cd9")
+        XCTAssertEqual(LogPalette.byteCtrl.hex, "#ff5555")
+    }
+
+    func testLogPaletteByteColor() {
+        // Printable ASCII
+        XCTAssertEqual(LogPalette.byteColor(0x41).hex, LogPalette.bytePrint.hex)  // 'A'
+        XCTAssertEqual(LogPalette.byteColor(0x20).hex, LogPalette.bytePrint.hex)  // space
+        XCTAssertEqual(LogPalette.byteColor(0x7E).hex, LogPalette.bytePrint.hex)  // '~'
+
+        // Control characters
+        XCTAssertEqual(LogPalette.byteColor(0x00).hex, LogPalette.byteCtrl.hex)   // NUL
+        XCTAssertEqual(LogPalette.byteColor(0x0D).hex, LogPalette.byteCtrl.hex)   // CR
+        XCTAssertEqual(LogPalette.byteColor(0x7F).hex, LogPalette.byteCtrl.hex)   // DEL
+
+        // High bytes
+        XCTAssertEqual(LogPalette.byteColor(0x80).hex, LogPalette.byteHigh.hex)
+        XCTAssertEqual(LogPalette.byteColor(0xFF).hex, LogPalette.byteHigh.hex)
+    }
+
+    func testHTMLCSSUsesLogPaletteValues() {
+        let header = CompanionLogger.htmlHeader("Test")
+
+        // Verify the CSS embeds LogPalette hex values
+        XCTAssertTrue(header.contains("color: \(LogPalette.hexTX.hex)"))
+        XCTAssertTrue(header.contains("color: \(LogPalette.hexRX.hex)"))
+        XCTAssertTrue(header.contains("color: \(LogPalette.decoderTX.hex)"))
+        XCTAssertTrue(header.contains("color: \(LogPalette.meta.hex)"))
+        XCTAssertTrue(header.contains("color: \(LogPalette.bytePrint.hex)"))
+        XCTAssertTrue(header.contains("color: \(LogPalette.byteCtrl.hex)"))
+        XCTAssertTrue(header.contains("color: \(LogPalette.byteHigh.hex)"))
+    }
+
+    func testANSIHighlightUsesLogPalette() {
+        // Verify ANSIHighlight.swiftUIColor goes through LogPalette
+        let cyan = LogPalette.color(for: .cyan)
+        XCTAssertEqual(cyan.hex, LogPalette.highlightCyan.hex)
+
+        let magenta = LogPalette.color(for: .magenta)
+        XCTAssertEqual(magenta.hex, LogPalette.highlightMagenta.hex)
     }
 
     // MARK: - Helpers

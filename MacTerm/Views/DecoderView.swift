@@ -151,18 +151,18 @@ struct DecoderMessageRow: View {
                 // Direction indicator
                 Text(message.direction.rawValue)
                     .font(.caption2.monospaced().bold())
-                    .foregroundStyle(message.direction == .tx ? .blue : .orange)
+                    .foregroundStyle(message.direction == .tx ? LogPalette.decoderTX.color : LogPalette.decoderRX.color)
                     .frame(width: 20)
 
                 // Timestamp
                 Text(Self.timeFormatter.string(from: message.timestamp))
                     .font(.caption2.monospaced())
-                    .foregroundStyle(Color(red: 0.75, green: 0.55, blue: 0.85))
+                    .foregroundStyle(LogPalette.meta.color)
 
                 // Decoder name
                 Text(message.decoderName)
                     .font(.caption2)
-                    .foregroundStyle(Color(red: 0.75, green: 0.55, blue: 0.85))
+                    .foregroundStyle(LogPalette.meta.color)
                     .lineLimit(1)
 
                 // Summary

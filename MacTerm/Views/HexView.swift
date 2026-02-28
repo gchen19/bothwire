@@ -87,11 +87,11 @@ struct HexView: View {
             // Direction legend
             HStack(spacing: 8) {
                 HStack(spacing: 3) {
-                    Circle().fill(.cyan).frame(width: 6, height: 6)
+                    Circle().fill(LogPalette.hexRX.color).frame(width: 6, height: 6)
                     Text("RX").font(.caption2)
                 }
                 HStack(spacing: 3) {
-                    Circle().fill(.orange).frame(width: 6, height: 6)
+                    Circle().fill(LogPalette.hexTX.color).frame(width: 6, height: 6)
                     Text("TX").font(.caption2)
                 }
             }
@@ -145,11 +145,11 @@ struct HexView: View {
 
             Text("RX: \(store.rxByteCount)")
                 .font(.caption)
-                .foregroundStyle(.cyan)
+                .foregroundStyle(LogPalette.hexRX.color)
 
             Text("TX: \(store.txByteCount)")
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(LogPalette.hexTX.color)
 
             Spacer()
 
@@ -194,12 +194,12 @@ struct HexLineView: View {
         HStack(spacing: 0) {
             // Direction indicator
             Text(line.direction == .tx ? "TX" : "RX")
-                .foregroundStyle(line.direction == .tx ? .orange : .cyan)
+                .foregroundStyle(line.direction == .tx ? LogPalette.hexTX.color : LogPalette.hexRX.color)
                 .frame(width: 24, alignment: .leading)
 
             // Offset
             Text(line.offsetString)
-                .foregroundStyle(.gray)
+                .foregroundStyle(LogPalette.offset.color)
 
             Text("  ")
 
@@ -210,7 +210,7 @@ struct HexLineView: View {
 
             // ASCII representation
             Text(line.asciiString)
-                .foregroundStyle(.green)
+                .foregroundStyle(LogPalette.ascii.color)
         }
         .padding(.vertical, 1)
     }
@@ -269,14 +269,7 @@ struct HexLine: Identifiable {
             if i < bytes.count {
                 let byte = bytes[i]
                 let hex = String(format: "%02X ", byte)
-                let color: Color
-                if (0x20...0x7E).contains(byte) {
-                    color = .cyan
-                } else if byte < 0x20 || byte == 0x7F {
-                    color = .red        // control characters
-                } else {
-                    color = .yellow     // high bytes (0x80+)
-                }
+                let color = LogPalette.byteColor(byte).color
                 parts.append(HexBytePart(text: hex, color: color))
             } else {
                 parts.append(HexBytePart(text: "   ", color: .clear))

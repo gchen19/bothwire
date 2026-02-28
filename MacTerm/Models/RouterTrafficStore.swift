@@ -28,15 +28,7 @@ struct TrafficEntry: Identifiable {
     var hexParts: [HexBytePart] {
         data.map { byte in
             let hex = String(format: "%02X ", byte)
-            let color: Color
-            if (0x20...0x7E).contains(byte) {
-                color = .cyan
-            } else if byte < 0x20 || byte == 0x7F {
-                color = .red
-            } else {
-                color = .yellow
-            }
-            return HexBytePart(text: hex, color: color)
+            return HexBytePart(text: hex, color: LogPalette.byteColor(byte).color)
         }
     }
 
@@ -49,8 +41,8 @@ struct TrafficEntry: Identifiable {
 
     var directionColor: Color {
         switch direction {
-        case .aToB: return .blue
-        case .bToA: return .green
+        case .aToB: return LogPalette.trafficAtoB.color
+        case .bToA: return LogPalette.trafficBtoA.color
         }
     }
 

@@ -110,6 +110,7 @@ class CompanionLogger {
     // MARK: - HTML Formatting
 
     /// HTML document header with embedded CSS for dark terminal styling.
+    /// Colors are sourced from `LogPalette` so both SwiftUI views and HTML stay in sync.
     static func htmlHeader(_ title: String) -> String {
         """
         <!DOCTYPE html>
@@ -120,25 +121,27 @@ class CompanionLogger {
         <style>
         body { background: #1e1e1e; color: #d4d4d4; margin: 16px; }
         pre { font-family: 'SF Mono', Menlo, monospace; font-size: 12px; line-height: 1.4; }
-        .tx { color: #ff9500; }
-        .rx { color: #55d4ff; }
-        .atob { color: #55aaff; }
-        .btoa { color: #55ff55; }
-        .offset { color: #888888; }
-        .ascii { color: #55ff55; }
-        .byte-print { color: #55d4ff; }
-        .byte-ctrl { color: #ff5555; }
-        .byte-high { color: #ffff55; }
-        .c-red { color: #ff5555; }
-        .c-green { color: #55ff55; }
-        .c-yellow { color: #ffff55; }
-        .c-cyan { color: #55d4ff; }
-        .c-magenta { color: #ff55ff; }
-        .c-white { color: #ffffff; }
-        .c-gray { color: #888888; }
-        .field { color: #888888; }
-        .meta { color: #bf8cd9; }
-        .header { color: #888888; font-style: italic; }
+        .tx { color: \(LogPalette.hexTX.hex); }
+        .rx { color: \(LogPalette.hexRX.hex); }
+        .dec-tx { color: \(LogPalette.decoderTX.hex); }
+        .dec-rx { color: \(LogPalette.decoderRX.hex); }
+        .atob { color: \(LogPalette.trafficAtoB.hex); }
+        .btoa { color: \(LogPalette.trafficBtoA.hex); }
+        .offset { color: \(LogPalette.offset.hex); }
+        .ascii { color: \(LogPalette.ascii.hex); }
+        .byte-print { color: \(LogPalette.bytePrint.hex); }
+        .byte-ctrl { color: \(LogPalette.byteCtrl.hex); }
+        .byte-high { color: \(LogPalette.byteHigh.hex); }
+        .c-red { color: \(LogPalette.highlightRed.hex); }
+        .c-green { color: \(LogPalette.highlightGreen.hex); }
+        .c-yellow { color: \(LogPalette.highlightYellow.hex); }
+        .c-cyan { color: \(LogPalette.highlightCyan.hex); }
+        .c-magenta { color: \(LogPalette.highlightMagenta.hex); }
+        .c-white { color: \(LogPalette.highlightWhite.hex); }
+        .c-gray { color: \(LogPalette.highlightGray.hex); }
+        .field { color: \(LogPalette.field.hex); }
+        .meta { color: \(LogPalette.meta.hex); }
+        .header { color: \(LogPalette.offset.hex); font-style: italic; }
         </style>
         </head>
         <body>
@@ -160,7 +163,7 @@ class CompanionLogger {
     /// Format a `DecodedMessage` as an HTML line with colored spans.
     static func formatDecoderMessageHTML(_ msg: DecodedMessage) -> String {
         let time = timeOnlyFormatter.string(from: msg.timestamp)
-        let dirClass = msg.direction == .tx ? "tx" : "rx"
+        let dirClass = msg.direction == .tx ? "dec-tx" : "dec-rx"
         let colorClass = cssClass(for: msg.color)
 
         var html = "<span class=\"\(dirClass)\">\(msg.direction.rawValue)</span>"
