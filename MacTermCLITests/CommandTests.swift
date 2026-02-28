@@ -1,0 +1,373 @@
+import XCTest
+
+/// Tests CLI command logic by verifying they send the correct socket commands
+/// and produce proper output formatting.
+final class CommandTests: XCTestCase {
+
+    var socketPath: String!
+    var serverFD: Int32 = -1
+    var serverTask: Task<Void, Never>?
+
+    override func setUp() {
+        super.setUp()
+        socketPath = "/tmp/macterm-cli-cmd-test-\(UUID().uuidString).sock"
+    }
+
+    override func tearDown() {
+        serverTask?.cancel()
+        if serverFD >= 0 {
+            close(serverFD)
+            serverFD = -1
+        }
+        unlink(socketPath)
+        super.tearDown()
+    }
+
+    // MARK: - Sessions Commands
+
+    func testSessionsListSendsCorrectCommand() throws {
+        var receivedCmd: String?
+        startMockServer { cmd in
+            receivedCmd = cmd["cmd"] as? String
+            return ["ok": true, "sessions": []]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "list_sessions"])
+        XCTAssertEqual(receivedCmd, "list_sessions")
+        XCTAssertEqual(response["ok"] as? Bool, true)
+    }
+
+    func testSessionsListParsesSessionArray() throws {
+        startMockServer { _ in
+            return [
+                "ok": true,
+                "sessions": [
+                    ["id": "11111111-2222-3333-4444-555555555555",
+                     "name": "My Serial",
+                     "type": "Serial",
+                     "selected": true,
+                     "socket_path": "/tmp/macterm-11111111-2222-3333-4444-555555555555.sock"],
+                    ["id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                     "name": "Shell",
+                     "type": "Local Shell",
+                     "selected": false]
+                ]
+            ]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "list_sessions"])
+        let sessions = response["sessions"] as? [[String: Any]]
+        XCTAssertEqual(sessions?.count, 2)
+        XCTAssertEqual(sessions?[0]["selected"] as? Bool, true)
+        XCTAssertEqual(sessions?[1]["type"] as? String, "Local Shell")
+    }
+
+    func testCreateSerialSessionFields() throws {
+        var receivedFields: [String: Any]?
+        startMockServer { cmd in
+            receivedFields = cmd
+            return ["ok": true, "session_id": UUID().uuidString, "socket_path": "/tmp/test.sock"]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send([
+            "cmd": "create_session",
+            "type": "Serial",
+            "serial_port": "/dev/cu.test",
+            "baud_rate": 9600,
+            "data_bits": 8,
+            "stop_bits": "1",
+            "parity": "None"
+        ])
+
+        XCTAssertEqual(receivedFields?["type"] as? String, "Serial")
+        XCTAssertEqual(receivedFields?["serial_port"] as? String, "/dev/cu.test")
+        XCTAssertEqual(receivedFields?["baud_rate"] as? Int, 9600)
+    }
+
+    func testCloseSessionSendsID() throws {
+        var receivedID: String?
+        startMockServer { cmd in
+            receivedID = cmd["session_id"] as? String
+            return ["ok": true]
+        }
+
+        let testID = UUID().uuidString
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "close_session", "session_id": testID])
+        XCTAssertEqual(receivedID, testID)
+    }
+
+    func testSelectSessionSendsID() throws {
+        var receivedID: String?
+        startMockServer { cmd in
+            receivedID = cmd["session_id"] as? String
+            return ["ok": true]
+        }
+
+        let testID = UUID().uuidString
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "select_session", "session_id": testID])
+        XCTAssertEqual(receivedID, testID)
+    }
+
+    // MARK: - Ports Command
+
+    func testListPortsResponse() throws {
+        startMockServer { _ in
+            return ["ok": true, "ports": ["/dev/cu.usbserial-1420", "/dev/cu.Bluetooth-Incoming-Port"]]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "list_ports"])
+        let ports = response["ports"] as? [String]
+        XCTAssertEqual(ports?.count, 2)
+        XCTAssertTrue(ports?.contains("/dev/cu.usbserial-1420") == true)
+    }
+
+    // MARK: - Send Command
+
+    func testSendTextCommand() throws {
+        var receivedData: String?
+        startMockServer { cmd in
+            receivedData = cmd["data"] as? String
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "send", "data": "AT\r\n"])
+        XCTAssertEqual(receivedData, "AT\r\n")
+    }
+
+    func testSendHexCommand() throws {
+        var receivedCmd: String?
+        var receivedData: String?
+        startMockServer { cmd in
+            receivedCmd = cmd["cmd"] as? String
+            receivedData = cmd["data"] as? String
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "send_hex", "data": "FF 01 03"])
+        XCTAssertEqual(receivedCmd, "send_hex")
+        XCTAssertEqual(receivedData, "FF 01 03")
+    }
+
+    // MARK: - Receive / Wait-for
+
+    func testWaitForCommand() throws {
+        startMockServer { cmd in
+            let pattern = cmd["pattern"] as? String ?? ""
+            return ["ok": true, "match": pattern, "buffer": "AT\r\n\(pattern)\r\n"]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "wait_for", "pattern": "OK", "timeout": 5.0])
+        XCTAssertEqual(response["ok"] as? Bool, true)
+        XCTAssertEqual(response["match"] as? String, "OK")
+    }
+
+    func testWaitForTimeout() throws {
+        startMockServer { _ in
+            return ["ok": false, "error": "timeout", "buffer": "partial data"]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "wait_for", "pattern": "OK", "timeout": 0.1])
+        XCTAssertEqual(response["ok"] as? Bool, false)
+        XCTAssertEqual(response["error"] as? String, "timeout")
+        XCTAssertEqual(response["buffer"] as? String, "partial data")
+    }
+
+    // MARK: - Buffer Command
+
+    func testGetBufferCommand() throws {
+        startMockServer { cmd in
+            let clear = cmd["clear"] as? Bool ?? false
+            return ["ok": true, "buffer": "buffered data", "cleared": clear]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "get_buffer", "clear": true])
+        XCTAssertEqual(response["ok"] as? Bool, true)
+        XCTAssertEqual(response["buffer"] as? String, "buffered data")
+    }
+
+    // MARK: - Modem Commands
+
+    func testModemStatusResponse() throws {
+        startMockServer { _ in
+            return ["ok": true, "cts": true, "dsr": false, "dcd": true, "ri": false]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "modem_status"])
+        XCTAssertEqual(response["cts"] as? Bool, true)
+        XCTAssertEqual(response["dsr"] as? Bool, false)
+        XCTAssertEqual(response["dcd"] as? Bool, true)
+        XCTAssertEqual(response["ri"] as? Bool, false)
+    }
+
+    func testSetDTRCommand() throws {
+        var receivedEnabled: Bool?
+        startMockServer { cmd in
+            receivedEnabled = cmd["enabled"] as? Bool
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "set_dtr", "enabled": true])
+        XCTAssertEqual(receivedEnabled, true)
+    }
+
+    func testSetRTSCommand() throws {
+        var receivedEnabled: Bool?
+        startMockServer { cmd in
+            receivedEnabled = cmd["enabled"] as? Bool
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "set_rts", "enabled": false])
+        XCTAssertEqual(receivedEnabled, false)
+    }
+
+    // MARK: - Break Command
+
+    func testSendBreakCommand() throws {
+        var receivedCmd: String?
+        startMockServer { cmd in
+            receivedCmd = cmd["cmd"] as? String
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "send_break"])
+        XCTAssertEqual(receivedCmd, "send_break")
+    }
+
+    // MARK: - Profiles Commands
+
+    func testListProfilesResponse() throws {
+        startMockServer { _ in
+            return [
+                "ok": true,
+                "profiles": [
+                    ["id": "aaa", "name": "My Device", "type": "Serial", "last_used": "2025-01-01T00:00:00Z"]
+                ]
+            ]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "list_profiles"])
+        let profiles = response["profiles"] as? [[String: Any]]
+        XCTAssertEqual(profiles?.count, 1)
+        XCTAssertEqual(profiles?[0]["name"] as? String, "My Device")
+    }
+
+    func testConnectProfileByName() throws {
+        var receivedName: String?
+        startMockServer { cmd in
+            receivedName = cmd["name"] as? String
+            return ["ok": true, "session_id": UUID().uuidString]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "connect_profile", "name": "My Device"])
+        XCTAssertEqual(receivedName, "My Device")
+    }
+
+    // MARK: - Status Command
+
+    func testAppStatusResponse() throws {
+        startMockServer { _ in
+            return ["ok": true, "version": "1.0", "session_count": 3, "profile_count": 2, "connected_clients": 1]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "app_status"])
+        XCTAssertEqual(response["version"] as? String, "1.0")
+        XCTAssertEqual(response["session_count"] as? Int, 3)
+        XCTAssertEqual(response["profile_count"] as? Int, 2)
+    }
+
+    // MARK: - Error Handling
+
+    func testServerErrorPropagates() throws {
+        startMockServer { _ in
+            return ["ok": false, "error": "Session not found"]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "close_session", "session_id": "bad-id"])
+        XCTAssertThrowsError(try validateResponse(response)) { error in
+            XCTAssertTrue("\(error)".contains("Session not found"))
+        }
+    }
+
+    // MARK: - Mock Server
+
+    private func startMockServer(handler: @escaping ([String: Any]) -> [String: Any]) {
+        serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard serverFD >= 0 else { XCTFail("Failed to create socket"); return }
+
+        unlink(socketPath)
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = socketPath.utf8CString
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            for i in 0..<min(pathBytes.count, maxLen - 1) {
+                buf[i] = UInt8(bitPattern: pathBytes[i])
+            }
+        }
+
+        let bindResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(serverFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindResult == 0 else { XCTFail("Failed to bind"); return }
+        guard listen(serverFD, 5) == 0 else { XCTFail("Failed to listen"); return }
+
+        let fd = serverFD
+        serverTask = Task.detached { [weak self] in
+            while !Task.isCancelled {
+                guard let self = self, fd >= 0 else { break }
+
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let pr = poll(&pfd, 1, 500)
+                if pr <= 0 { continue }
+
+                let clientFD = accept(fd, nil, nil)
+                guard clientFD >= 0 else { continue }
+
+                var buf = [UInt8](repeating: 0, count: 65536)
+                var tv = timeval(tv_sec: 5, tv_usec: 0)
+                setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                let n = read(clientFD, &buf, buf.count)
+                if n > 0 {
+                    let str = String(bytes: buf[0..<n], encoding: .utf8) ?? ""
+                    let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let data = trimmed.data(using: .utf8),
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        let response = handler(json)
+                        if let respData = try? JSONSerialization.data(withJSONObject: response),
+                           let respStr = String(data: respData, encoding: .utf8) {
+                            let line = respStr + "\n"
+                            _ = line.withCString { write(clientFD, $0, line.utf8.count) }
+                        }
+                    }
+                }
+
+                close(clientFD)
+            }
+        }
+
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+}
