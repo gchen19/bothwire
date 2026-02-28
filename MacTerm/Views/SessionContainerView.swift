@@ -510,6 +510,7 @@ struct SessionContainerView: View {
             let stack = NSStackView(views: [timestampCheck, htmlCheck])
             stack.orientation = .vertical
             stack.alignment = .leading
+            stack.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
             panel.accessoryView = stack
 
             if panel.runModal() == .OK, let url = panel.url {
