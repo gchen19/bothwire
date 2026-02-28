@@ -157,6 +157,7 @@ MacTerm/
 │   ├── RouterTrafficStore.swift  # Traffic entry ring buffer with batched flushing and coalescing
 │   ├── LogPalette.swift          # Centralized color palette (ColorDef → SwiftUI Color + HTML hex) for all log views
 │   ├── CompanionLogger.swift     # Companion log file writer (plain text + HTML with colors from LogPalette)
+│   ├── HexDataStore.swift        # HexDirection, HexLine, HexDataStore (extracted from HexView for CLI sharing)
 │   ├── ScriptReceiveBuffer.swift # Accumulates serial RX data for scripting waitFor pattern matching
 │   ├── ScriptServer.swift        # Unix domain socket server, JSON command dispatch, pause gate
 │   └── ScriptEngine.swift        # Python process lifecycle (launch, pause, resume, step, stop)
@@ -178,6 +179,28 @@ MacTerm/
     ├── RouterContainerView.swift  # Router session container (toolbar, alert banner, dual status bars)
     ├── RouterTrafficLogView.swift # Traffic sniffer log (hex+ASCII, direction filter, search, export)
     └── RouterConnectionFields.swift # Side-by-side serial config for router tab in ConnectionSheet
+MacTermCLI/
+├── EntryPoint.swift              # @main CLI entry point
+├── MacTermCLI.swift              # ParsableCommand root, GlobalOptions, subcommand registry
+├── SocketClient.swift            # Unix domain socket client for JSON command/response
+├── OutputFormatter.swift         # JSON/text output formatting, validateResponse helper
+├── HeadlessSession.swift         # Headless serial session wiring (no SwiftUI) — connects SerialConnection, HexDataStore, DecoderEngine, ScriptServer
+└── Commands/
+    ├── DirectCommand.swift       # `macterm direct <port>` — headless serial session (interactive/background)
+    ├── SessionsCommand.swift     # list/create/close/select sessions
+    ├── PortsCommand.swift        # list available serial ports
+    ├── ProfilesCommand.swift     # list/connect/delete profiles
+    ├── SendCommand.swift         # send text/hex data
+    ├── ReceiveCommand.swift      # wait_for pattern matching
+    ├── BufferCommand.swift       # get/clear receive buffer
+    ├── ModemCommand.swift        # modem signals (DTR/RTS/CTS/DSR/DCD)
+    ├── BreakCommand.swift        # send break signal
+    ├── StatusCommand.swift       # app status
+    ├── HexCommand.swift          # hex dump/clear
+    ├── DecodersCommand.swift     # decoder list/enable/disable/messages
+    ├── LogCommand.swift          # start/stop session logging
+    ├── ConfigCommand.swift       # get/update serial config
+    └── InfoCommand.swift         # session info
 ```
 
 **Key design decisions:**
@@ -191,6 +214,10 @@ MacTerm/
 - XMODEM and scripting are mutually exclusive (XMODEM uses `dataInterceptor` which bypasses observers)
 - Router uses `onDataReceived` on two `SerialConnection` instances for bidirectional forwarding (no terminal view)
 - Router is serial-to-serial only (V1); SSH/Shell lack receive data callbacks needed for forwarding
+- CLI shares `MacTerm/Models/` via `project.yml` source entries (not a framework); `FocusedValues.swift` and `TerminalAppearance.swift` are excluded (GUI-only)
+- `#if MACTERM_GUI` compilation condition guards SwiftUI `Color` usage in shared model files (`LogPalette`, `ProtocolDecoder`, `RouterTrafficStore`, `XmodemTransfer`); app/test targets define `MACTERM_GUI`, CLI does not
+- `HeadlessSession` mirrors `SessionContainerView.onAppear` wiring without SwiftUI — connects SerialConnection → HexDataStore + DecoderEngine + ScriptReceiveBuffer + ScriptServer
+- `DirectCommand` interactive mode uses `cfmakeraw` on stdin + `DispatchSource.makeReadSource` for non-blocking stdin; traps SIGINT for clean shutdown
 
 ## Dependencies
 
@@ -273,6 +300,13 @@ MacTerm/
 - [ ] Modbus Slave Simulator mode (respond to requests, configurable data tables)
 - [ ] MBAP header support (Modbus TCP transport)
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
+
+### Phase 6 — Optimization
+- [ ] reduce hex viewer display latency
+- [ ] reduce log display latency
+- [ ] reduce latency for other displays
+- [ ] stress test on serial buses with higher baud rates (2 Mbps +),
+- [ ] stress test on serial buses with ultra-high baud rates (1 Gbps), with consideration of how print display will get handled.
 
 ## Python Scripting Bridge
 
