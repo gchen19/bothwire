@@ -137,6 +137,7 @@ class CompanionLogger {
         .c-white { color: #ffffff; }
         .c-gray { color: #888888; }
         .field { color: #888888; }
+        .meta { color: #bf8cd9; }
         .header { color: #888888; font-style: italic; }
         </style>
         </head>
@@ -162,8 +163,9 @@ class CompanionLogger {
         let dirClass = msg.direction == .tx ? "tx" : "rx"
         let colorClass = cssClass(for: msg.color)
 
-        var html = "<span class=\"\(dirClass)\">[\(escapeHTML(time))] \(msg.direction.rawValue)</span>"
-        html += " <span class=\"\(colorClass)\">[\(escapeHTML(msg.decoderName))]</span>"
+        var html = "<span class=\"\(dirClass)\">\(msg.direction.rawValue)</span>"
+        html += " <span class=\"meta\">[\(escapeHTML(time))]</span>"
+        html += " <span class=\"meta\">[\(escapeHTML(msg.decoderName))]</span>"
         html += " \(escapeHTML(msg.summary))"
 
         for field in msg.fields {

@@ -244,8 +244,9 @@ final class CompanionLoggerTests: XCTestCase {
         XCTAssertTrue(result.contains("<span class=\"tx\">"))
         XCTAssertTrue(result.contains("TX</span>"))
 
-        // Decoder name with its color class
-        XCTAssertTrue(result.contains("<span class=\"c-cyan\">[AT Commands]</span>"))
+        // Timestamp and decoder name with meta class
+        XCTAssertTrue(result.contains("<span class=\"meta\">"))
+        XCTAssertTrue(result.contains("<span class=\"meta\">[AT Commands]</span>"))
 
         // Summary text
         XCTAssertTrue(result.contains("AT+CSQ"))
@@ -269,7 +270,7 @@ final class CompanionLoggerTests: XCTestCase {
         let result = CompanionLogger.formatDecoderMessageHTML(msg)
         XCTAssertTrue(result.contains("<span class=\"rx\">"))
         XCTAssertTrue(result.contains("RX</span>"))
-        XCTAssertTrue(result.contains("<span class=\"c-green\">[NMEA]</span>"))
+        XCTAssertTrue(result.contains("<span class=\"meta\">[NMEA]</span>"))
     }
 
     // MARK: - HTML Hex Line
