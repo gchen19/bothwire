@@ -16,6 +16,11 @@ struct MacTermCLI: ParsableCommand {
             ModemCommand.self,
             BreakCommand.self,
             StatusCommand.self,
+            HexCommand.self,
+            DecodersCommand.self,
+            LogCommand.self,
+            ConfigCommand.self,
+            InfoCommand.self,
         ]
     )
 }

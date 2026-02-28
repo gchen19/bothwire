@@ -49,7 +49,7 @@ struct SocketClient {
         var tv = timeval(tv_sec: 30, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        var buf = [UInt8](repeating: 0, count: 65536)
+        var buf = [UInt8](repeating: 0, count: 262144)
         let bytesRead = read(fd, &buf, buf.count)
         guard bytesRead > 0 else {
             throw CLIError.socketError("No response from server")
