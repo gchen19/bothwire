@@ -7,11 +7,18 @@ struct ScriptOutputView: View {
     @ObservedObject var engine: ScriptEngine
     @ObservedObject var appearance = TerminalAppearance.shared
     @State private var autoScroll = true
+    @State private var showScriptSource = false
 
     var body: some View {
         VStack(spacing: 0) {
             // Header bar
             scriptToolbar
+
+            // Collapsible script source viewer
+            if !engine.scriptSource.isEmpty {
+                Divider()
+                scriptSourcePanel
+            }
 
             Divider()
 
@@ -60,6 +67,48 @@ struct ScriptOutputView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(.bar)
+    }
+
+    // MARK: - Script Source Panel
+
+    private var scriptSourcePanel: some View {
+        VStack(spacing: 0) {
+            // Clickable header to toggle
+            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showScriptSource.toggle() } }) {
+                HStack(spacing: 4) {
+                    Image(systemName: showScriptSource ? "chevron.down" : "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Image(systemName: "doc.text")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(engine.scriptName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(.bar)
+
+            if showScriptSource {
+                ScrollView([.horizontal, .vertical]) {
+                    Text(engine.scriptSource)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 200)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+            }
+        }
     }
 
     private var stateIndicator: some View {

@@ -16,6 +16,8 @@ class ScriptEngine: ObservableObject {
 
     @Published var state: State = .idle
     @Published var outputLines: [String] = []
+    @Published var scriptName: String = ""
+    @Published var scriptSource: String = ""
 
     private var process: Process?
     private var stdoutPipe: Pipe?
@@ -105,6 +107,10 @@ class ScriptEngine: ObservableObject {
             }
         }
 
+        // Load script source for display
+        scriptName = url.lastPathComponent
+        scriptSource = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+
         do {
             try process.run()
             state = .running
@@ -150,5 +156,7 @@ class ScriptEngine: ObservableObject {
         stderrPipe = nil
         state = .idle
         outputLines.removeAll()
+        scriptName = ""
+        scriptSource = ""
     }
 }

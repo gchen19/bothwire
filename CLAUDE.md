@@ -249,7 +249,7 @@ MacTerm/
 - [x] Modbus RTU decoder (passive binary frame decoding with CRC16)
 - [x] Modbus ASCII decoder (passive text frame decoding with LRC)
 - [x] Router/Sniffer (serial-to-serial bridge with bidirectional forwarding, traffic log, throttling, emergency stop)
-- [ ] YMODEM/ZMODEM file transfer
+- [x] YMODEM/ZMODEM file transfer
 - [ ] Keyboard shortcut customization
 - [ ] Menu bar integration (File → New Connection, Edit → Preferences, etc.)
 - [ ] Tab-based UI option (alternative to sidebar)
