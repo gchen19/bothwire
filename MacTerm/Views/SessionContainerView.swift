@@ -502,8 +502,14 @@ struct SessionContainerView: View {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.plainText]
             panel.nameFieldStringValue = "\(config.name)-\(formattedDate()).log"
+
+            let checkbox = NSButton(checkboxWithTitle: "Include timestamps", target: nil, action: nil)
+            checkbox.state = .on
+            panel.accessoryView = checkbox
+
             if panel.runModal() == .OK, let url = panel.url {
-                let newLogger = SessionLogger(fileURL: url, format: .timestamped)
+                let format: LogFormat = checkbox.state == .on ? .timestamped : .raw
+                let newLogger = SessionLogger(fileURL: url, format: format)
                 do {
                     try newLogger.start()
                     logger = newLogger
