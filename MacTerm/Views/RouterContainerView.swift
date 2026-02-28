@@ -389,17 +389,22 @@ struct RouterContainerView: View {
             panel.allowedContentTypes = [.plainText]
             panel.nameFieldStringValue = "\(config.name)-\(formattedDate()).log"
 
-            let checkbox = NSButton(checkboxWithTitle: "Include timestamps", target: nil, action: nil)
-            checkbox.state = .on
-            panel.accessoryView = checkbox
+            let timestampCheck = NSButton(checkboxWithTitle: "Include timestamps", target: nil, action: nil)
+            timestampCheck.state = .on
+            let htmlCheck = NSButton(checkboxWithTitle: "Include HTML color logs", target: nil, action: nil)
+            htmlCheck.state = .on
+            let stack = NSStackView(views: [timestampCheck, htmlCheck])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            panel.accessoryView = stack
 
             if panel.runModal() == .OK, let url = panel.url {
-                let format: LogFormat = checkbox.state == .on ? .timestamped : .raw
+                let format: LogFormat = timestampCheck.state == .on ? .timestamped : .raw
                 let newLogger = SessionLogger(fileURL: url, format: format)
                 do {
                     try newLogger.start()
                     logger = newLogger
-                    startCompanionLoggers(baseURL: url)
+                    startCompanionLoggers(baseURL: url, includeHTML: htmlCheck.state == .on)
                     isLogging = true
                 } catch {
                     connectionError = "Failed to start logging: \(error.localizedDescription)"
@@ -408,7 +413,7 @@ struct RouterContainerView: View {
         }
     }
 
-    private func startCompanionLoggers(baseURL: URL) {
+    private func startCompanionLoggers(baseURL: URL, includeHTML: Bool = true) {
         // Decoder companion (plain text)
         let dURL = CompanionLogger.companionURL(baseURL, suffix: "decoder")
         let dLog = CompanionLogger(fileURL: dURL)
@@ -416,10 +421,14 @@ struct RouterContainerView: View {
         decoderCompanion = dLog
 
         // Decoder companion (HTML)
-        let dhURL = CompanionLogger.companionURL(baseURL, suffix: "decoder", ext: "html")
-        let dhLog = CompanionLogger(fileURL: dhURL)
-        try? dhLog.start(header: CompanionLogger.htmlHeader("Decoder"))
-        decoderHTMLCompanion = dhLog
+        var dhLog: CompanionLogger?
+        if includeHTML {
+            let dhURL = CompanionLogger.companionURL(baseURL, suffix: "decoder", ext: "html")
+            let log = CompanionLogger(fileURL: dhURL)
+            try? log.start(header: CompanionLogger.htmlHeader("Decoder"))
+            decoderHTMLCompanion = log
+            dhLog = log
+        }
 
         decoderEngine.onMessagesDecoded = { [weak dLog, weak dhLog] messages in
             for msg in messages {
@@ -435,10 +444,14 @@ struct RouterContainerView: View {
         hexCompanion = hLog
 
         // Hex companion (HTML)
-        let hhURL = CompanionLogger.companionURL(baseURL, suffix: "hex", ext: "html")
-        let hhLog = CompanionLogger(fileURL: hhURL)
-        try? hhLog.start(header: CompanionLogger.htmlHeader("Hex"))
-        hexHTMLCompanion = hhLog
+        var hhLog: CompanionLogger?
+        if includeHTML {
+            let hhURL = CompanionLogger.companionURL(baseURL, suffix: "hex", ext: "html")
+            let log = CompanionLogger(fileURL: hhURL)
+            try? log.start(header: CompanionLogger.htmlHeader("Hex"))
+            hexHTMLCompanion = log
+            hhLog = log
+        }
 
         hexStore.onLinesFlushed = { [weak hLog, weak hhLog] lines in
             for line in lines {
@@ -454,10 +467,14 @@ struct RouterContainerView: View {
         trafficCompanion = tLog
 
         // Traffic companion (HTML)
-        let thURL = CompanionLogger.companionURL(baseURL, suffix: "traffic", ext: "html")
-        let thLog = CompanionLogger(fileURL: thURL)
-        try? thLog.start(header: CompanionLogger.htmlHeader("Traffic"))
-        trafficHTMLCompanion = thLog
+        var thLog: CompanionLogger?
+        if includeHTML {
+            let thURL = CompanionLogger.companionURL(baseURL, suffix: "traffic", ext: "html")
+            let log = CompanionLogger(fileURL: thURL)
+            try? log.start(header: CompanionLogger.htmlHeader("Traffic"))
+            trafficHTMLCompanion = log
+            thLog = log
+        }
 
         trafficStore.onEntriesFlushed = { [weak tLog, weak thLog] entries in
             for entry in entries {
