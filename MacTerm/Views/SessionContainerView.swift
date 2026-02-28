@@ -23,6 +23,8 @@ struct SessionContainerView: View {
     @State private var logger: SessionLogger?
     @State private var decoderCompanion: CompanionLogger?
     @State private var hexCompanion: CompanionLogger?
+    @State private var decoderHTMLCompanion: CompanionLogger?
+    @State private var hexHTMLCompanion: CompanionLogger?
     @State private var connectionError: String?
     @State private var showMacroPopover = false
 
@@ -515,22 +517,42 @@ struct SessionContainerView: View {
     }
 
     private func startCompanionLoggers(baseURL: URL) {
-        // Decoder companion
+        // Decoder companion (plain text)
         let dURL = CompanionLogger.companionURL(baseURL, suffix: "decoder")
         let dLog = CompanionLogger(fileURL: dURL)
         try? dLog.start(header: CompanionLogger.makeHeader("Decoder"))
         decoderCompanion = dLog
-        decoderEngine.onMessagesDecoded = { [weak dLog] messages in
-            for msg in messages { dLog?.log(CompanionLogger.formatDecoderMessage(msg)) }
+
+        // Decoder companion (HTML)
+        let dhURL = CompanionLogger.companionURL(baseURL, suffix: "decoder", ext: "html")
+        let dhLog = CompanionLogger(fileURL: dhURL)
+        try? dhLog.start(header: CompanionLogger.htmlHeader("Decoder"))
+        decoderHTMLCompanion = dhLog
+
+        decoderEngine.onMessagesDecoded = { [weak dLog, weak dhLog] messages in
+            for msg in messages {
+                dLog?.log(CompanionLogger.formatDecoderMessage(msg))
+                dhLog?.log(CompanionLogger.formatDecoderMessageHTML(msg))
+            }
         }
 
-        // Hex companion
+        // Hex companion (plain text)
         let hURL = CompanionLogger.companionURL(baseURL, suffix: "hex")
         let hLog = CompanionLogger(fileURL: hURL)
         try? hLog.start(header: CompanionLogger.makeHeader("Hex"))
         hexCompanion = hLog
-        hexStore.onLinesFlushed = { [weak hLog] lines in
-            for line in lines { hLog?.log(line.fullString) }
+
+        // Hex companion (HTML)
+        let hhURL = CompanionLogger.companionURL(baseURL, suffix: "hex", ext: "html")
+        let hhLog = CompanionLogger(fileURL: hhURL)
+        try? hhLog.start(header: CompanionLogger.htmlHeader("Hex"))
+        hexHTMLCompanion = hhLog
+
+        hexStore.onLinesFlushed = { [weak hLog, weak hhLog] lines in
+            for line in lines {
+                hLog?.log(line.fullString)
+                hhLog?.log(CompanionLogger.formatHexLineHTML(line))
+            }
         }
     }
 
@@ -539,8 +561,12 @@ struct SessionContainerView: View {
         hexStore.onLinesFlushed = nil
         decoderCompanion?.stop(footer: CompanionLogger.makeFooter("Decoder"))
         hexCompanion?.stop(footer: CompanionLogger.makeFooter("Hex"))
+        decoderHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Decoder"))
+        hexHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Hex"))
         decoderCompanion = nil
         hexCompanion = nil
+        decoderHTMLCompanion = nil
+        hexHTMLCompanion = nil
     }
 
     private func sendBreak() {

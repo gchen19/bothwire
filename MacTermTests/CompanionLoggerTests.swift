@@ -202,6 +202,211 @@ final class CompanionLoggerTests: XCTestCase {
         XCTAssertFalse(callbackInvoked)
     }
 
+    // MARK: - HTML Header/Footer
+
+    func testHTMLHeaderFooter() {
+        let header = CompanionLogger.htmlHeader("Decoder")
+        XCTAssertTrue(header.contains("<!DOCTYPE html>"))
+        XCTAssertTrue(header.contains("<html>"))
+        XCTAssertTrue(header.contains("<style>"))
+        XCTAssertTrue(header.contains(".tx {"))
+        XCTAssertTrue(header.contains(".rx {"))
+        XCTAssertTrue(header.contains(".byte-print {"))
+        XCTAssertTrue(header.contains("<pre>"))
+        XCTAssertTrue(header.contains("Decoder Log</title>"))
+
+        let footer = CompanionLogger.htmlFooter("Decoder")
+        XCTAssertTrue(footer.contains("</pre>"))
+        XCTAssertTrue(footer.contains("</body>"))
+        XCTAssertTrue(footer.contains("</html>"))
+        XCTAssertTrue(footer.contains("Decoder log ended"))
+    }
+
+    // MARK: - HTML Decoder Message
+
+    func testFormatDecoderMessageHTML() {
+        let msg = DecodedMessage(
+            timestamp: makeDate(hour: 14, minute: 30, second: 45, ms: 123),
+            direction: .tx,
+            decoderName: "AT Commands",
+            summary: "AT+CSQ",
+            color: .cyan,
+            fields: [
+                DecodedField(name: "Signal Quality", value: "20", color: .green),
+                DecodedField(name: "BER", value: "0", color: nil)
+            ],
+            rawBytes: Data()
+        )
+
+        let result = CompanionLogger.formatDecoderMessageHTML(msg)
+
+        // Direction span with tx class
+        XCTAssertTrue(result.contains("<span class=\"tx\">"))
+        XCTAssertTrue(result.contains("TX</span>"))
+
+        // Decoder name with its color class
+        XCTAssertTrue(result.contains("<span class=\"c-cyan\">[AT Commands]</span>"))
+
+        // Summary text
+        XCTAssertTrue(result.contains("AT+CSQ"))
+
+        // Fields with colors
+        XCTAssertTrue(result.contains("<span class=\"c-green\">Signal Quality: 20</span>"))
+        XCTAssertTrue(result.contains("<span class=\"field\">BER: 0</span>"))
+    }
+
+    func testFormatDecoderMessageHTMLRXDirection() {
+        let msg = DecodedMessage(
+            timestamp: makeDate(hour: 10, minute: 0, second: 0, ms: 0),
+            direction: .rx,
+            decoderName: "NMEA",
+            summary: "$GPGGA",
+            color: .green,
+            fields: [],
+            rawBytes: Data()
+        )
+
+        let result = CompanionLogger.formatDecoderMessageHTML(msg)
+        XCTAssertTrue(result.contains("<span class=\"rx\">"))
+        XCTAssertTrue(result.contains("RX</span>"))
+        XCTAssertTrue(result.contains("<span class=\"c-green\">[NMEA]</span>"))
+    }
+
+    // MARK: - HTML Hex Line
+
+    func testFormatHexLineHTML() {
+        // Mix of printable, control, and high bytes
+        let bytes: [UInt8] = [0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x0D, 0x0A, 0x00,
+                              0x80, 0xFF, 0x20, 0x7E, 0x7F, 0x01, 0x41, 0x42]
+        let line = HexLine(offset: 0, bytes: bytes, direction: .tx, timestamp: Date())
+
+        let result = CompanionLogger.formatHexLineHTML(line)
+
+        // Direction
+        XCTAssertTrue(result.contains("<span class=\"tx\">TX</span>"))
+
+        // Offset
+        XCTAssertTrue(result.contains("<span class=\"offset\">00000000</span>"))
+
+        // Printable bytes (H, e, l, l, o, space, ~, A, B) → byte-print
+        XCTAssertTrue(result.contains("<span class=\"byte-print\">48</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-print\">65</span>"))
+
+        // Control bytes (CR, LF, NUL, DEL, SOH) → byte-ctrl
+        XCTAssertTrue(result.contains("<span class=\"byte-ctrl\">0D</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-ctrl\">0A</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-ctrl\">00</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-ctrl\">7F</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-ctrl\">01</span>"))
+
+        // High bytes (0x80, 0xFF) → byte-high
+        XCTAssertTrue(result.contains("<span class=\"byte-high\">80</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-high\">FF</span>"))
+
+        // ASCII section
+        XCTAssertTrue(result.contains("<span class=\"ascii\">"))
+        XCTAssertTrue(result.contains("Hello"))
+    }
+
+    func testFormatHexLineHTMLRXDirection() {
+        let line = HexLine(offset: 0x10, bytes: [0x41], direction: .rx, timestamp: Date())
+
+        let result = CompanionLogger.formatHexLineHTML(line)
+        XCTAssertTrue(result.contains("<span class=\"rx\">RX</span>"))
+        XCTAssertTrue(result.contains("<span class=\"offset\">00000010</span>"))
+    }
+
+    // MARK: - HTML Traffic Entry
+
+    func testFormatTrafficEntryHTML() {
+        let entry = TrafficEntry(
+            timestamp: makeDate(hour: 14, minute: 30, second: 45, ms: 200),
+            direction: .aToB,
+            data: Data([0x48, 0x65, 0x6C, 0x6C, 0x6F])
+        )
+
+        let result = CompanionLogger.formatTrafficEntryHTML(entry)
+
+        // Direction span with atob class
+        XCTAssertTrue(result.contains("<span class=\"atob\">"))
+        XCTAssertTrue(result.contains("A\u{2192}B</span>"))
+
+        // Bytes are printable → byte-print
+        XCTAssertTrue(result.contains("<span class=\"byte-print\">48</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-print\">6F</span>"))
+
+        // ASCII
+        XCTAssertTrue(result.contains("<span class=\"ascii\">Hello</span>"))
+    }
+
+    func testFormatTrafficEntryHTMLBtoA() {
+        let entry = TrafficEntry(
+            timestamp: makeDate(hour: 10, minute: 0, second: 0, ms: 0),
+            direction: .bToA,
+            data: Data([0x01, 0xFF])
+        )
+
+        let result = CompanionLogger.formatTrafficEntryHTML(entry)
+        XCTAssertTrue(result.contains("<span class=\"btoa\">"))
+        XCTAssertTrue(result.contains("<span class=\"byte-ctrl\">01</span>"))
+        XCTAssertTrue(result.contains("<span class=\"byte-high\">FF</span>"))
+    }
+
+    // MARK: - Companion URL with Extension Override
+
+    func testCompanionURLWithExt() {
+        let base = URL(fileURLWithPath: "/path/to/MySession.log")
+
+        let htmlURL = CompanionLogger.companionURL(base, suffix: "decoder", ext: "html")
+        XCTAssertEqual(htmlURL.lastPathComponent, "MySession.decoder.html")
+        XCTAssertEqual(htmlURL.deletingLastPathComponent().path, "/path/to")
+
+        let hexHTML = CompanionLogger.companionURL(base, suffix: "hex", ext: "html")
+        XCTAssertEqual(hexHTML.lastPathComponent, "MySession.hex.html")
+
+        let trafficHTML = CompanionLogger.companionURL(base, suffix: "traffic", ext: "html")
+        XCTAssertEqual(trafficHTML.lastPathComponent, "MySession.traffic.html")
+    }
+
+    func testCompanionURLDefaultExt() {
+        let base = URL(fileURLWithPath: "/path/to/MySession.log")
+
+        // Without ext param — should still produce .log extension (backward compatible)
+        let decoderURL = CompanionLogger.companionURL(base, suffix: "decoder")
+        XCTAssertEqual(decoderURL.lastPathComponent, "MySession.decoder.log")
+    }
+
+    // MARK: - CSS Class Mapping
+
+    func testCSSClass() {
+        XCTAssertEqual(CompanionLogger.cssClass(for: .red), "c-red")
+        XCTAssertEqual(CompanionLogger.cssClass(for: .green), "c-green")
+        XCTAssertEqual(CompanionLogger.cssClass(for: .yellow), "c-yellow")
+        XCTAssertEqual(CompanionLogger.cssClass(for: .cyan), "c-cyan")
+        XCTAssertEqual(CompanionLogger.cssClass(for: .magenta), "c-magenta")
+        XCTAssertEqual(CompanionLogger.cssClass(for: .white), "c-white")
+        XCTAssertEqual(CompanionLogger.cssClass(for: .gray), "c-gray")
+    }
+
+    // MARK: - HTML Escaping
+
+    func testHTMLEscapingInDecoderMessage() {
+        let msg = DecodedMessage(
+            timestamp: makeDate(hour: 12, minute: 0, second: 0, ms: 0),
+            direction: .tx,
+            decoderName: "Test<>",
+            summary: "Value & \"quoted\"",
+            color: .cyan,
+            fields: [],
+            rawBytes: Data()
+        )
+
+        let result = CompanionLogger.formatDecoderMessageHTML(msg)
+        XCTAssertTrue(result.contains("Test&lt;&gt;"))
+        XCTAssertTrue(result.contains("Value &amp; &quot;quoted&quot;"))
+        XCTAssertFalse(result.contains("Test<>"))
+    }
+
     // MARK: - Helpers
 
     private func makeDate(hour: Int, minute: Int, second: Int, ms: Int) -> Date {

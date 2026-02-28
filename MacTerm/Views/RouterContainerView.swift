@@ -23,6 +23,9 @@ struct RouterContainerView: View {
     @State private var decoderCompanion: CompanionLogger?
     @State private var hexCompanion: CompanionLogger?
     @State private var trafficCompanion: CompanionLogger?
+    @State private var decoderHTMLCompanion: CompanionLogger?
+    @State private var hexHTMLCompanion: CompanionLogger?
+    @State private var trafficHTMLCompanion: CompanionLogger?
 
     init(config: SessionConfig) {
         self.config = config
@@ -400,31 +403,61 @@ struct RouterContainerView: View {
     }
 
     private func startCompanionLoggers(baseURL: URL) {
-        // Decoder companion
+        // Decoder companion (plain text)
         let dURL = CompanionLogger.companionURL(baseURL, suffix: "decoder")
         let dLog = CompanionLogger(fileURL: dURL)
         try? dLog.start(header: CompanionLogger.makeHeader("Decoder"))
         decoderCompanion = dLog
-        decoderEngine.onMessagesDecoded = { [weak dLog] messages in
-            for msg in messages { dLog?.log(CompanionLogger.formatDecoderMessage(msg)) }
+
+        // Decoder companion (HTML)
+        let dhURL = CompanionLogger.companionURL(baseURL, suffix: "decoder", ext: "html")
+        let dhLog = CompanionLogger(fileURL: dhURL)
+        try? dhLog.start(header: CompanionLogger.htmlHeader("Decoder"))
+        decoderHTMLCompanion = dhLog
+
+        decoderEngine.onMessagesDecoded = { [weak dLog, weak dhLog] messages in
+            for msg in messages {
+                dLog?.log(CompanionLogger.formatDecoderMessage(msg))
+                dhLog?.log(CompanionLogger.formatDecoderMessageHTML(msg))
+            }
         }
 
-        // Hex companion
+        // Hex companion (plain text)
         let hURL = CompanionLogger.companionURL(baseURL, suffix: "hex")
         let hLog = CompanionLogger(fileURL: hURL)
         try? hLog.start(header: CompanionLogger.makeHeader("Hex"))
         hexCompanion = hLog
-        hexStore.onLinesFlushed = { [weak hLog] lines in
-            for line in lines { hLog?.log(line.fullString) }
+
+        // Hex companion (HTML)
+        let hhURL = CompanionLogger.companionURL(baseURL, suffix: "hex", ext: "html")
+        let hhLog = CompanionLogger(fileURL: hhURL)
+        try? hhLog.start(header: CompanionLogger.htmlHeader("Hex"))
+        hexHTMLCompanion = hhLog
+
+        hexStore.onLinesFlushed = { [weak hLog, weak hhLog] lines in
+            for line in lines {
+                hLog?.log(line.fullString)
+                hhLog?.log(CompanionLogger.formatHexLineHTML(line))
+            }
         }
 
-        // Traffic companion
+        // Traffic companion (plain text)
         let tURL = CompanionLogger.companionURL(baseURL, suffix: "traffic")
         let tLog = CompanionLogger(fileURL: tURL)
         try? tLog.start(header: CompanionLogger.makeHeader("Traffic"))
         trafficCompanion = tLog
-        trafficStore.onEntriesFlushed = { [weak tLog] entries in
-            for entry in entries { tLog?.log(CompanionLogger.formatTrafficEntry(entry)) }
+
+        // Traffic companion (HTML)
+        let thURL = CompanionLogger.companionURL(baseURL, suffix: "traffic", ext: "html")
+        let thLog = CompanionLogger(fileURL: thURL)
+        try? thLog.start(header: CompanionLogger.htmlHeader("Traffic"))
+        trafficHTMLCompanion = thLog
+
+        trafficStore.onEntriesFlushed = { [weak tLog, weak thLog] entries in
+            for entry in entries {
+                tLog?.log(CompanionLogger.formatTrafficEntry(entry))
+                thLog?.log(CompanionLogger.formatTrafficEntryHTML(entry))
+            }
         }
     }
 
@@ -435,9 +468,15 @@ struct RouterContainerView: View {
         decoderCompanion?.stop(footer: CompanionLogger.makeFooter("Decoder"))
         hexCompanion?.stop(footer: CompanionLogger.makeFooter("Hex"))
         trafficCompanion?.stop(footer: CompanionLogger.makeFooter("Traffic"))
+        decoderHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Decoder"))
+        hexHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Hex"))
+        trafficHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Traffic"))
         decoderCompanion = nil
         hexCompanion = nil
         trafficCompanion = nil
+        decoderHTMLCompanion = nil
+        hexHTMLCompanion = nil
+        trafficHTMLCompanion = nil
     }
 
     private func formattedDate() -> String {

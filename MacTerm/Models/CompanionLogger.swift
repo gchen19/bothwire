@@ -68,11 +68,12 @@ class CompanionLogger {
 
     /// Derives a companion file URL by inserting a suffix before the extension.
     /// Example: `/path/MySession.log` + `"decoder"` → `/path/MySession.decoder.log`
-    static func companionURL(_ base: URL, suffix: String) -> URL {
+    /// Pass `ext:` to override the file extension (e.g. `ext: "html"` → `.decoder.html`).
+    static func companionURL(_ base: URL, suffix: String, ext: String? = nil) -> URL {
         let name = base.deletingPathExtension().lastPathComponent
-        let ext = base.pathExtension
+        let fileExt = ext ?? base.pathExtension
         return base.deletingLastPathComponent()
-            .appendingPathComponent("\(name).\(suffix).\(ext)")
+            .appendingPathComponent("\(name).\(suffix).\(fileExt)")
     }
 
     // MARK: - Formatting Helpers
@@ -104,5 +105,151 @@ class CompanionLogger {
 
     static func makeFooter(_ kind: String) -> String {
         "--- \(kind) log ended at \(timestampFormatter.string(from: Date())) ---"
+    }
+
+    // MARK: - HTML Formatting
+
+    /// HTML document header with embedded CSS for dark terminal styling.
+    static func htmlHeader(_ title: String) -> String {
+        """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <title>\(escapeHTML(title)) Log</title>
+        <style>
+        body { background: #1e1e1e; color: #d4d4d4; margin: 16px; }
+        pre { font-family: 'SF Mono', Menlo, monospace; font-size: 12px; line-height: 1.4; }
+        .tx { color: #ff9500; }
+        .rx { color: #55d4ff; }
+        .atob { color: #55aaff; }
+        .btoa { color: #55ff55; }
+        .offset { color: #888888; }
+        .ascii { color: #55ff55; }
+        .byte-print { color: #55d4ff; }
+        .byte-ctrl { color: #ff5555; }
+        .byte-high { color: #ffff55; }
+        .c-red { color: #ff5555; }
+        .c-green { color: #55ff55; }
+        .c-yellow { color: #ffff55; }
+        .c-cyan { color: #55d4ff; }
+        .c-magenta { color: #ff55ff; }
+        .c-white { color: #ffffff; }
+        .c-gray { color: #888888; }
+        .field { color: #888888; }
+        .header { color: #888888; font-style: italic; }
+        </style>
+        </head>
+        <body>
+        <pre>
+        <span class="header">\(escapeHTML(makeHeader(title)))</span>
+        """
+    }
+
+    /// HTML document footer.
+    static func htmlFooter(_ kind: String) -> String {
+        """
+        <span class="header">\(escapeHTML(makeFooter(kind)))</span>
+        </pre>
+        </body>
+        </html>
+        """
+    }
+
+    /// Format a `DecodedMessage` as an HTML line with colored spans.
+    static func formatDecoderMessageHTML(_ msg: DecodedMessage) -> String {
+        let time = timeOnlyFormatter.string(from: msg.timestamp)
+        let dirClass = msg.direction == .tx ? "tx" : "rx"
+        let colorClass = cssClass(for: msg.color)
+
+        var html = "<span class=\"\(dirClass)\">[\(escapeHTML(time))] \(msg.direction.rawValue)</span>"
+        html += " <span class=\"\(colorClass)\">[\(escapeHTML(msg.decoderName))]</span>"
+        html += " \(escapeHTML(msg.summary))"
+
+        for field in msg.fields {
+            let fieldColorClass = field.color.map { cssClass(for: $0) } ?? "field"
+            html += "\n  <span class=\"\(fieldColorClass)\">\(escapeHTML(field.name)): \(escapeHTML(field.value))</span>"
+        }
+        return html
+    }
+
+    /// Format a `HexLine` as an HTML line with per-byte coloring.
+    static func formatHexLineHTML(_ line: HexLine) -> String {
+        let dirClass = line.direction == .tx ? "tx" : "rx"
+        let dir = line.direction == .tx ? "TX" : "RX"
+
+        var html = "<span class=\"\(dirClass)\">\(dir)</span>"
+        html += " <span class=\"offset\">\(line.offsetString)</span>  "
+
+        // Hex bytes with per-byte coloring
+        for i in 0..<16 {
+            if i == 8 { html += " " }
+            if i < line.bytes.count {
+                let byte = line.bytes[i]
+                let byteClass = htmlByteClass(byte)
+                html += "<span class=\"\(byteClass)\">\(String(format: "%02X", byte))</span> "
+            } else {
+                html += "   "
+            }
+        }
+
+        // ASCII
+        html += " <span class=\"ascii\">"
+        html += "|"
+        for byte in line.bytes {
+            html += (0x20...0x7E).contains(byte) ? escapeHTML(String(UnicodeScalar(byte))) : "."
+        }
+        html += String(repeating: " ", count: max(0, 16 - line.bytes.count))
+        html += "|</span>"
+        return html
+    }
+
+    /// Format a `TrafficEntry` as an HTML line with direction and byte coloring.
+    static func formatTrafficEntryHTML(_ entry: TrafficEntry) -> String {
+        let dirClass = entry.direction == .aToB ? "atob" : "btoa"
+
+        var html = "<span class=\"\(dirClass)\">[\(escapeHTML(entry.timestampString))] \(escapeHTML(entry.directionLabel))</span>  "
+
+        // Hex bytes with per-byte coloring
+        for byte in entry.data {
+            let byteClass = htmlByteClass(byte)
+            html += "<span class=\"\(byteClass)\">\(String(format: "%02X", byte))</span> "
+        }
+
+        // ASCII
+        html += " <span class=\"ascii\">\(escapeHTML(entry.asciiString))</span>"
+        return html
+    }
+
+    /// Map `ANSIHighlight` to a CSS class name.
+    static func cssClass(for highlight: ANSIHighlight) -> String {
+        switch highlight {
+        case .red:     return "c-red"
+        case .green:   return "c-green"
+        case .yellow:  return "c-yellow"
+        case .cyan:    return "c-cyan"
+        case .magenta: return "c-magenta"
+        case .white:   return "c-white"
+        case .gray:    return "c-gray"
+        }
+    }
+
+    /// CSS class for a byte value based on its type (printable/control/high).
+    private static func htmlByteClass(_ byte: UInt8) -> String {
+        if (0x20...0x7E).contains(byte) {
+            return "byte-print"
+        } else if byte < 0x20 || byte == 0x7F {
+            return "byte-ctrl"
+        } else {
+            return "byte-high"
+        }
+    }
+
+    /// Escape HTML special characters.
+    private static func escapeHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }
