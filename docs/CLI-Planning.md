@@ -181,106 +181,84 @@ In headless mode, the CLI creates its own `SerialConnection` instance and expose
 
 ## Implementation Phases
 
-### Phase 0: App Control Socket (Foundation)
+### Phase 0: App Control Socket (Foundation) ✅ DONE
 
-**New files:**
-- `MacTerm/Models/AppControlServer.swift` — App-level Unix domain socket server
+Commit: `53f5128` — Add app-level control socket for CLI/AI tool integration
 
-**Protocol (extends existing JSON format):**
-```json
-// Request
-{"cmd": "list_sessions"}
-{"cmd": "create_session", "type": "serial", "port": "/dev/cu.usbserial-1420", "config": {"baudRate": 115200}}
-{"cmd": "close_session", "id": "uuid-here"}
-{"cmd": "select_session", "id": "uuid-here"}
-{"cmd": "list_ports"}
-{"cmd": "list_profiles"}
-{"cmd": "connect_profile", "name": "My Device"}
-{"cmd": "app_status"}
+**Files created:**
+- `MacTerm/Models/AppControlServer.swift` — App-level Unix domain socket server at `/tmp/macterm-app.sock`
 
-// Response
-{"ok": true, "sessions": [{"id": "...", "name": "...", "type": "serial", "connected": true}]}
-{"ok": true, "ports": ["/dev/cu.usbserial-1420", "/dev/cu.usbmodem-1410"]}
-```
+**Commands implemented:** `list_sessions`, `create_session` (serial/shell), `close_session`, `select_session`, `list_ports`, `list_profiles`, `connect_profile`, `app_status`
 
 **Changes to existing files:**
-- `MacTermApp.swift` — Start `AppControlServer` on app launch
-- `SessionStore.swift` — Add methods for programmatic session creation (currently only from UI)
-- `ScriptServer.swift` — Extend with new commands (hex store, decoder messages, log control)
+- `MacTermApp.swift` — Starts `AppControlServer` on app launch
+- `SessionStore.swift` — Added methods for programmatic session creation
 
-**Deliverable:** App responds to socket commands for session listing and port enumeration.
+### Phase 1: Swift CLI Binary ✅ DONE
 
-### Phase 1: Swift CLI Binary
+Commit: `5b488b2` — Add macterm CLI tool with session, port, and serial I/O commands
 
-**New target in project.yml:**
-```yaml
-MacTermCLI:
-  type: tool            # Command-line tool
-  platform: macOS
-  sources:
-    - MacTermCLI/
-  dependencies:
-    - package: swift-argument-parser
-```
+**New target added to `project.yml`:** `MacTermCLI` (command-line tool, Swift Argument Parser dependency)
 
-**New files:**
+**Files created:**
 ```
 MacTermCLI/
-├── main.swift              # Entry point, root command
+├── MacTermCLI.swift            # @main entry point, root command with subcommands
+├── SocketClient.swift          # Connects to app/session sockets, JSON request/response
 ├── Commands/
-│   ├── SessionsCommand.swift
-│   ├── PortsCommand.swift
-│   ├── SendCommand.swift
-│   ├── ReceiveCommand.swift
-│   ├── BufferCommand.swift
-│   ├── ModemCommand.swift
-│   ├── HexCommand.swift
-│   ├── DecodersCommand.swift
-│   ├── ProfilesCommand.swift
-│   ├── ScriptCommand.swift
-│   ├── RouterCommand.swift
-│   ├── InteractiveCommand.swift
-│   └── DirectCommand.swift     # Headless mode
-├── SocketClient.swift          # Connects to app/session sockets
-└── OutputFormatter.swift       # Human-readable vs JSON output
+│   ├── SessionsCommand.swift   # sessions list/create/close/select
+│   ├── PortsCommand.swift      # ports list
+│   ├── ProfilesCommand.swift   # profiles list/connect
+│   ├── SendCommand.swift       # send text/hex/file
+│   ├── ReceiveCommand.swift    # receive with --wait-for/--timeout
+│   ├── BufferCommand.swift     # buffer dump/clear
+│   ├── ModemCommand.swift      # modem status/dtr/rts
+│   ├── BreakCommand.swift      # send break signal
+│   └── StatusCommand.swift     # app status
+MacTermCLITests/
+└── CommandTests.swift          # 18 CLI unit tests with mock server
 ```
 
-**Dependency:** Swift Argument Parser (SPM)
+**Global options:** `--session <id>`, `--json`, `--quiet`, `--timeout <seconds>`, `--app-socket <path>`
 
-**Deliverable:** `macterm` binary that can list sessions, send data, read buffers.
+### Phase 2: Extended Session Socket Protocol ✅ DONE
 
-### Phase 2: Extended Session Socket Protocol
+Commit: `6794e28` — Add extended session socket protocol and CLI commands (Phase 2)
+Merged: `9cfb80c` — Merge branch 'cli-phase2'
 
-Extend `ScriptServer.swift` with new commands so the CLI can access all per-session features:
+**11 new socket commands** added to `ScriptServer.swift`:
+`hex_dump`, `hex_clear`, `decoder_list`, `decoder_enable`, `decoder_disable`, `decoder_messages`, `log_start`, `log_stop`, `config_get`, `config_update`, `session_info`
 
-```json
-// New commands added to per-session socket
-{"cmd": "hex_dump", "last": 100}
-{"cmd": "hex_clear"}
-{"cmd": "decoder_list"}
-{"cmd": "decoder_enable", "id": "at-commands"}
-{"cmd": "decoder_disable", "id": "modbus-rtu"}
-{"cmd": "decoder_messages", "since": 0, "limit": 100}
-{"cmd": "log_start", "path": "/tmp/session.log", "timestamped": true}
-{"cmd": "log_stop"}
-{"cmd": "xmodem_send", "path": "/path/to/file"}
-{"cmd": "xmodem_receive", "path": "/path/to/file"}
-{"cmd": "config_get"}
-{"cmd": "config_update", "baudRate": 9600}
+**5 new CLI commands** added:
+```
+MacTermCLI/Commands/
+├── HexCommand.swift        # hex dump [--last N] / hex clear
+├── DecodersCommand.swift   # decoders list/enable/disable/messages
+├── LogCommand.swift        # log start <path> [--timestamped] / log stop
+├── ConfigCommand.swift     # config get / config update [--baud N] [--data-bits N] ...
+└── InfoCommand.swift       # info — session summary
 ```
 
-**Changes:**
-- `ScriptServer.swift` — Add handlers for hex, decoder, log, transfer commands
-- Need references to `HexDataStore`, `DecoderEngine`, `SessionLogger` (some already exist)
+**Modified files:**
+- `ScriptServer.swift` — 5 new dependency properties (`decoderEngine`, `decoderStore`, `sessionConfig`, `sessionLogger`, `onLogStateChanged`) + 11 command handlers
+- `DecoderEngine.swift` — Added `decoderInfo` public accessor
+- `SessionContainerView.swift` — Wired new ScriptServer refs, logging state callback
+- `SocketClient.swift` — Increased read buffer to 256KB
+- `MacTermCLI.swift` — Registered 5 new subcommands
 
-**Deliverable:** Full feature parity between CLI and GUI for per-session operations.
+**Tests:**
+- `ExtendedProtocolTests.swift` — 18 server-side tests covering all 11 commands
+- `CommandTests.swift` — 12 new CLI tests (30 total)
 
-### Phase 3: Headless / Direct Mode
+**Not implemented in Phase 2:** `xmodem_send`, `xmodem_receive`, `subscribe`/`unsubscribe` (deferred to Phase 4)
+
+### Phase 3: Headless / Direct Mode ⬅️ CURRENT
 
 **Goal:** Use MacTerm's serial stack without the GUI app running.
 
 **New files:**
 - `MacTermCLI/HeadlessSession.swift` — Creates `SerialConnection`, `ScriptServer`, `HexDataStore`, `DecoderEngine`, `SessionLogger` without SwiftUI
+- `MacTermCLI/Commands/DirectCommand.swift` — `macterm direct <port> [--baud N] [--databits N] [--stopbits N] [--parity P]`
 
 **Shared code strategy:**
 - Move model code to a shared framework target (`MacTermCore`) that both the app and CLI link against
@@ -296,6 +274,14 @@ MacTermCore:
   dependencies:
     - package: SwiftTerm   # Only for types, not views
 ```
+
+**Key implementation tasks:**
+1. Extract model code into `MacTermCore` framework (or use `#if canImport(SwiftUI)` guards)
+2. Create `HeadlessSession` that wires up `SerialConnection` + `ScriptServer` + `HexDataStore` + `DecoderEngine` + `SessionLogger` without any SwiftUI
+3. Create `DirectCommand` that launches a headless session with raw terminal I/O (stdin→serial, serial→stdout)
+4. Create per-session socket so Python scripts / CLI subcommands work in headless mode
+5. Handle signal trapping (Ctrl+C) for clean disconnect
+6. Add `InteractiveCommand` for attaching to an existing GUI session's terminal
 
 **Deliverable:** `macterm direct /dev/cu.usbserial-1420 --baud 115200` works without MacTerm.app running.
 
@@ -350,33 +336,33 @@ This table shows all commands the per-session socket will support after CLI work
 
 | Command | Parameters | Response | Status |
 |---------|-----------|----------|--------|
-| `send` | `data: string` | `{ok: true}` | **(existing)** |
-| `send_hex` | `data: string` | `{ok: true}` | **(existing)** |
-| `wait_for` | `pattern, timeout` | `{ok, match, buffer}` | **(existing)** |
-| `wait_for_regex` | `pattern, timeout` | `{ok, match, buffer}` | **(existing)** |
-| `get_buffer` | `clear: bool` | `{ok, data}` | **(existing)** |
-| `send_break` | — | `{ok: true}` | **(existing)** |
-| `set_dtr` | `enabled: bool` | `{ok: true}` | **(existing)** |
-| `set_rts` | `enabled: bool` | `{ok: true}` | **(existing)** |
-| `modem_status` | — | `{ok, cts, dsr, dcd, ri}` | **(existing)** |
-| `log` | `message, level` | `{ok: true}` | **(existing)** |
-| `breakpoint` | `message` | `{ok: true}` | **(existing)** |
-| `sleep` | `seconds` | `{ok: true}` | **(existing)** |
-| `hex_dump` | `last?: int` | `{ok, bytes: [int], ascii: string}` | **new** |
-| `hex_clear` | — | `{ok: true}` | **new** |
-| `decoder_list` | — | `{ok, decoders: [{id, name, enabled}]}` | **new** |
-| `decoder_enable` | `id: string` | `{ok: true}` | **new** |
-| `decoder_disable` | `id: string` | `{ok: true}` | **new** |
-| `decoder_messages` | `since?: int, limit?: int` | `{ok, messages: [...]}` | **new** |
-| `log_start` | `path, timestamped?` | `{ok: true}` | **new** |
-| `log_stop` | — | `{ok: true}` | **new** |
-| `config_get` | — | `{ok, config: {...}}` | **new** |
-| `config_update` | `baudRate?, dataBits?, ...` | `{ok: true}` | **new** |
-| `xmodem_send` | `path: string` | `{ok: true}` (on completion) | **new** |
-| `xmodem_receive` | `path: string` | `{ok: true}` (on completion) | **new** |
-| `subscribe` | `channel: string` | streaming events | **new** |
-| `unsubscribe` | `channel: string` | `{ok: true}` | **new** |
-| `session_info` | — | `{ok, id, name, type, connected, bytesSent, bytesReceived}` | **new** |
+| `send` | `data: string` | `{ok: true}` | ✅ Phase 0 |
+| `send_hex` | `data: string` | `{ok: true}` | ✅ Phase 0 |
+| `wait_for` | `pattern, timeout` | `{ok, match, buffer}` | ✅ Phase 0 |
+| `wait_for_regex` | `pattern, timeout` | `{ok, match, buffer}` | ✅ Phase 0 |
+| `get_buffer` | `clear: bool` | `{ok, data}` | ✅ Phase 0 |
+| `send_break` | — | `{ok: true}` | ✅ Phase 0 |
+| `set_dtr` | `enabled: bool` | `{ok: true}` | ✅ Phase 0 |
+| `set_rts` | `enabled: bool` | `{ok: true}` | ✅ Phase 0 |
+| `modem_status` | — | `{ok, cts, dsr, dcd, ri}` | ✅ Phase 0 |
+| `log` | `message, level` | `{ok: true}` | ✅ Phase 0 |
+| `breakpoint` | `message` | `{ok: true}` | ✅ Phase 0 |
+| `sleep` | `seconds` | `{ok: true}` | ✅ Phase 0 |
+| `hex_dump` | `last?: int` | `{ok, entries: [{offset, hex, ascii, direction, timestamp}]}` | ✅ Phase 2 |
+| `hex_clear` | — | `{ok: true}` | ✅ Phase 2 |
+| `decoder_list` | — | `{ok, decoders: [{id, name, enabled, ansi_injection}]}` | ✅ Phase 2 |
+| `decoder_enable` | `id: string` | `{ok: true}` | ✅ Phase 2 |
+| `decoder_disable` | `id: string` | `{ok: true}` | ✅ Phase 2 |
+| `decoder_messages` | `since?: int, limit?: int` | `{ok, messages: [{timestamp, direction, decoder, summary, fields}]}` | ✅ Phase 2 |
+| `log_start` | `path, timestamped?` | `{ok: true}` | ✅ Phase 2 |
+| `log_stop` | — | `{ok: true}` | ✅ Phase 2 |
+| `config_get` | — | `{ok, config: {baud_rate, data_bits, stop_bits, parity, flow_control_cts, flow_control_xon}}` | ✅ Phase 2 |
+| `config_update` | partial config fields | `{ok: true}` | ✅ Phase 2 |
+| `session_info` | — | `{ok, id, name, type, connected, bytes_sent, bytes_received}` | ✅ Phase 2 |
+| `xmodem_send` | `path: string` | `{ok: true}` (on completion) | Phase 4 |
+| `xmodem_receive` | `path: string` | `{ok: true}` (on completion) | Phase 4 |
+| `subscribe` | `channel: string` | streaming events | Phase 4 |
+| `unsubscribe` | `channel: string` | `{ok: true}` | Phase 4 |
 
 ---
 
@@ -607,14 +593,13 @@ Start with **Option B** (source sharing) for Phase 1, using `#if canImport(Swift
 
 ### Unit Tests (per phase)
 
-| Phase | Test File | What's Tested |
-|-------|-----------|---------------|
-| 0 | `AppControlServerTests.swift` | App socket: list sessions, list ports, create/close session |
-| 1 | `CLISocketClientTests.swift` | CLI socket client: connect, send command, parse response |
-| 1 | `CLICommandTests.swift` | Argument parsing, output formatting |
-| 2 | `ExtendedProtocolTests.swift` | New socket commands: hex_dump, decoder_list, config_get, etc. |
-| 3 | `HeadlessSessionTests.swift` | Direct serial session without app, socket creation |
-| 4 | `SubscriptionTests.swift` | Streaming subscriptions, event delivery, unsubscribe |
+| Phase | Test File | What's Tested | Status |
+|-------|-----------|---------------|--------|
+| 0 | `ScriptBridgeTests.swift` | ScriptServer socket lifecycle, JSON commands, pause/resume | ✅ |
+| 1 | `MacTermCLITests/CommandTests.swift` | CLI argument parsing, mock server responses (30 tests) | ✅ |
+| 2 | `ExtendedProtocolTests.swift` | 11 new socket commands: hex, decoder, log, config, info (18 tests) | ✅ |
+| 3 | `HeadlessSessionTests.swift` | Direct serial session without app, socket creation | TODO |
+| 4 | `SubscriptionTests.swift` | Streaming subscriptions, event delivery, unsubscribe | TODO |
 
 ### Integration Tests
 
@@ -650,22 +635,22 @@ macterm receive --wait-for "test" --timeout 2
 ## Milestones & Dependencies
 
 ```
-Phase 0 ──→ Phase 1 ──→ Phase 2 ──→ Phase 3
-  │                        │           │
-  │                        ▼           ▼
-  │                    Phase 4     Phase 5
-  │                                   │
-  ▼                                   ▼
-MCP Server ◄──────────────────── Homebrew
-(can start after Phase 1)        (after Phase 5)
+Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ⬅️ CURRENT
+                                  │                │
+                                  ▼                ▼
+                              Phase 4          Phase 5
+                                                   │
+                                                   ▼
+MCP Server ◄──────────────────────────────── Homebrew
+(can start now)                              (after Phase 5)
 ```
 
-- **Phase 0** is the prerequisite — the app must accept socket commands for session management
-- **Phase 1** can begin immediately after Phase 0 — basic CLI binary with session/send/receive
-- **Phase 2** extends the protocol — can be done incrementally as features are needed
-- **Phase 3** (headless) is independent but benefits from the framework refactor
+- **Phase 0** ✅ — App control socket for session management
+- **Phase 1** ✅ — Swift CLI binary with session/send/receive/modem commands
+- **Phase 2** ✅ — Extended protocol: hex, decoders, logging, config, info (11 commands + 5 CLI commands)
+- **Phase 3** ⬅️ — Headless/direct mode: use serial stack without GUI
 - **Phase 4** (streaming) and **Phase 5** (polish) are independent of each other
-- **MCP Server** can start as early as Phase 1 — it just wraps CLI commands or socket calls
+- **MCP Server** can start now — wraps existing CLI commands or socket calls
 
 ---
 
