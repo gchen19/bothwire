@@ -251,11 +251,11 @@ MacTerm/
 - [x] Router/Sniffer (serial-to-serial bridge with bidirectional forwarding, traffic log, throttling, emergency stop)
 - [x] YMODEM/ZMODEM file transfer
 - [ ] Keyboard shortcut customization
-- [ ] Menu bar integration (File → New Connection, Edit → Preferences, etc.)
+- [ ] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
 - [ ] Tab-based UI option (alternative to sidebar)
 - [ ] Terminal title from escape sequences
 - [ ] Drag-and-drop file sending
-- [ ] Export session log
+- [ ] Export decoder/hex/traffic views (plain text + HTML with color; add export to DecoderView)
 - [ ] Print terminal contents
 - [ ] Localization
 - [ ] App icon and about window
