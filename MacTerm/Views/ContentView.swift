@@ -4,6 +4,7 @@ struct ContentView: View {
     @StateObject private var sessionStore = SessionStore()
     @StateObject private var portManager = SerialPortManager()
     @StateObject private var profileStore = ProfileStore()
+    @StateObject private var appControlServer = AppControlServer()
     @EnvironmentObject private var macroStore: MacroStore
     @State private var showConnectionSheet = false
 
@@ -34,6 +35,15 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .showConnectionSheet)) { _ in
             showConnectionSheet = true
+        }
+        .onAppear {
+            appControlServer.sessionStore = sessionStore
+            appControlServer.portManager = portManager
+            appControlServer.profileStore = profileStore
+            appControlServer.start()
+        }
+        .onDisappear {
+            appControlServer.stop()
         }
     }
 
