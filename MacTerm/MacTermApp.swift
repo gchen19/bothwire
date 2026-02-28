@@ -19,11 +19,11 @@ struct MacTermApp: App {
         }
         .commands {
             // MARK: File Menu
-            CommandGroup(replacing: .newItem) {
+            CommandGroup(after: .newItem) {
                 Button("New Connection") {
                     NotificationCenter.default.post(name: .showConnectionSheet, object: nil)
                 }
-                .keyboardShortcut("n")
+                .keyboardShortcut("n", modifiers: [.command, .shift])
 
                 Button("Close Session") {
                     closeSession?()
