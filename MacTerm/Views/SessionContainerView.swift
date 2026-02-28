@@ -161,6 +161,12 @@ struct SessionContainerView: View {
                 scriptServer.connection = connection
                 scriptServer.receiveBuffer = receiveBuffer
                 scriptServer.hexStore = hexStore
+                scriptServer.decoderEngine = decoderEngine
+                scriptServer.decoderStore = decoderStore
+                scriptServer.sessionConfig = config
+                scriptServer.onLogStateChanged = { isOn, url, format in
+                    handleExternalLogStateChange(isOn: isOn, url: url, format: format)
+                }
                 connection.dataObservers.append { [weak receiveBuffer] data in
                     receiveBuffer?.feed(data)
                 }
@@ -497,6 +503,7 @@ struct SessionContainerView: View {
             stopCompanionLoggers()
             logger?.stop()
             logger = nil
+            scriptServer.sessionLogger = nil
             isLogging = false
         } else {
             let panel = NSSavePanel()
@@ -519,12 +526,30 @@ struct SessionContainerView: View {
                 do {
                     try newLogger.start()
                     logger = newLogger
+                    scriptServer.sessionLogger = newLogger
                     startCompanionLoggers(baseURL: url, includeHTML: htmlCheck.state == .on)
                     isLogging = true
                 } catch {
                     connectionError = "Failed to start logging: \(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    /// Called from ScriptServer when CLI starts/stops logging externally.
+    private func handleExternalLogStateChange(isOn: Bool, url: URL?, format: LogFormat?) {
+        if isOn, let url = url {
+            // CLI started logging — sync our state
+            stopCompanionLoggers()
+            logger?.stop()
+            logger = scriptServer.sessionLogger
+            startCompanionLoggers(baseURL: url)
+            isLogging = true
+        } else {
+            // CLI stopped logging — sync our state
+            stopCompanionLoggers()
+            logger = nil
+            isLogging = false
         }
     }
 

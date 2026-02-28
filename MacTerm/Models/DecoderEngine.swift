@@ -99,6 +99,11 @@ class DecoderEngine: ObservableObject {
         decoders.map(\.name)
     }
 
+    /// Returns ID and name for each registered decoder (for CLI/scripting).
+    var decoderInfo: [(id: String, name: String)] {
+        decoders.map { (id: $0.decoderID, name: $0.name) }
+    }
+
     // MARK: - Private
 
     private func trimMessages() {

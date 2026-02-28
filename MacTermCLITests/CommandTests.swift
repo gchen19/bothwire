@@ -294,6 +294,190 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(response["profile_count"] as? Int, 2)
     }
 
+    // MARK: - Hex Commands
+
+    func testHexDumpCommand() throws {
+        startMockServer { cmd in
+            let last = cmd["last"] as? Int
+            return [
+                "ok": true,
+                "entries": [
+                    ["offset": 0, "hex": "48 65 6C 6C", "ascii": "|Hell|", "direction": "RX", "timestamp": "2025-01-01T00:00:00Z"]
+                ],
+                "rx_bytes": 4,
+                "tx_bytes": 0
+            ]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "hex_dump", "last": 10])
+        XCTAssertEqual(response["ok"] as? Bool, true)
+        let entries = response["entries"] as? [[String: Any]]
+        XCTAssertEqual(entries?.count, 1)
+        XCTAssertEqual(response["rx_bytes"] as? Int, 4)
+    }
+
+    func testHexClearCommand() throws {
+        var receivedCmd: String?
+        startMockServer { cmd in
+            receivedCmd = cmd["cmd"] as? String
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "hex_clear"])
+        XCTAssertEqual(receivedCmd, "hex_clear")
+    }
+
+    // MARK: - Decoder Commands
+
+    func testDecoderListCommand() throws {
+        startMockServer { _ in
+            return [
+                "ok": true,
+                "decoders": [
+                    ["id": "at-commands", "name": "AT Commands", "enabled": true, "ansi_injection": false],
+                    ["id": "nmea-0183", "name": "NMEA 0183", "enabled": false, "ansi_injection": false]
+                ]
+            ]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "decoder_list"])
+        let decoders = response["decoders"] as? [[String: Any]]
+        XCTAssertEqual(decoders?.count, 2)
+        XCTAssertEqual(decoders?[0]["id"] as? String, "at-commands")
+    }
+
+    func testDecoderEnableCommand() throws {
+        var receivedID: String?
+        startMockServer { cmd in
+            receivedID = cmd["id"] as? String
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "decoder_enable", "id": "at-commands"])
+        XCTAssertEqual(receivedID, "at-commands")
+    }
+
+    func testDecoderDisableCommand() throws {
+        var receivedID: String?
+        startMockServer { cmd in
+            receivedID = cmd["id"] as? String
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "decoder_disable", "id": "nmea-0183"])
+        XCTAssertEqual(receivedID, "nmea-0183")
+    }
+
+    func testDecoderMessagesCommand() throws {
+        startMockServer { cmd in
+            return [
+                "ok": true,
+                "messages": [
+                    ["timestamp": "2025-01-01T00:00:00Z", "direction": "TX", "decoder": "AT", "summary": "AT+CSQ", "fields": []]
+                ],
+                "total": 1
+            ]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "decoder_messages", "limit": 10])
+        let messages = response["messages"] as? [[String: Any]]
+        XCTAssertEqual(messages?.count, 1)
+        XCTAssertEqual(response["total"] as? Int, 1)
+    }
+
+    // MARK: - Log Commands
+
+    func testLogStartCommand() throws {
+        var receivedPath: String?
+        var receivedTimestamped: Bool?
+        startMockServer { cmd in
+            receivedPath = cmd["path"] as? String
+            receivedTimestamped = cmd["timestamped"] as? Bool
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "log_start", "path": "/tmp/test.log", "timestamped": true])
+        XCTAssertEqual(receivedPath, "/tmp/test.log")
+        XCTAssertEqual(receivedTimestamped, true)
+    }
+
+    func testLogStopCommand() throws {
+        var receivedCmd: String?
+        startMockServer { cmd in
+            receivedCmd = cmd["cmd"] as? String
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "log_stop"])
+        XCTAssertEqual(receivedCmd, "log_stop")
+    }
+
+    // MARK: - Config Commands
+
+    func testConfigGetCommand() throws {
+        startMockServer { _ in
+            return [
+                "ok": true,
+                "config": [
+                    "baud_rate": 115200,
+                    "data_bits": 8,
+                    "stop_bits": "1",
+                    "parity": "None",
+                    "flow_control_cts": false,
+                    "flow_control_xon": false
+                ]
+            ]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "config_get"])
+        let config = response["config"] as? [String: Any]
+        XCTAssertEqual(config?["baud_rate"] as? Int, 115200)
+        XCTAssertEqual(config?["data_bits"] as? Int, 8)
+    }
+
+    func testConfigUpdateCommand() throws {
+        var receivedBaud: Int?
+        startMockServer { cmd in
+            receivedBaud = cmd["baud_rate"] as? Int
+            return ["ok": true]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        _ = try client.send(["cmd": "config_update", "baud_rate": 9600])
+        XCTAssertEqual(receivedBaud, 9600)
+    }
+
+    // MARK: - Info Command
+
+    func testSessionInfoCommand() throws {
+        startMockServer { _ in
+            return [
+                "ok": true,
+                "id": "test-uuid",
+                "name": "My Serial",
+                "type": "Serial",
+                "connected": true,
+                "bytes_sent": 100,
+                "bytes_received": 250
+            ]
+        }
+
+        let client = SocketClient(socketPath: socketPath)
+        let response = try client.send(["cmd": "session_info"])
+        XCTAssertEqual(response["name"] as? String, "My Serial")
+        XCTAssertEqual(response["connected"] as? Bool, true)
+        XCTAssertEqual(response["bytes_sent"] as? Int, 100)
+    }
+
     // MARK: - Error Handling
 
     func testServerErrorPropagates() throws {

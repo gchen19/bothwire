@@ -41,6 +41,14 @@ class ScriptServer: ObservableObject {
     var hexStore: HexDataStore?
     var terminalFeed: ((Data) -> Void)?
 
+    // Phase 2: Extended protocol dependencies
+    var decoderEngine: DecoderEngine?
+    var decoderStore: DecoderStore?
+    var sessionConfig: SessionConfig?
+    var sessionLogger: SessionLogger?
+    /// Called when CLI starts/stops logging so the view can sync its state.
+    var onLogStateChanged: ((Bool, URL?, LogFormat?) -> Void)?
+
     // MARK: - Private
 
     let socketPath: String
@@ -302,6 +310,29 @@ class ScriptServer: ObservableObject {
             return handleGetBuffer(json)
         case "sleep":
             return await handleSleep(json)
+        // Phase 2: Extended protocol commands
+        case "hex_dump":
+            return await handleHexDump(json)
+        case "hex_clear":
+            return await handleHexClear()
+        case "decoder_list":
+            return await handleDecoderList()
+        case "decoder_enable":
+            return await handleDecoderEnable(json)
+        case "decoder_disable":
+            return await handleDecoderDisable(json)
+        case "decoder_messages":
+            return await handleDecoderMessages(json)
+        case "log_start":
+            return await handleLogStart(json)
+        case "log_stop":
+            return await handleLogStop()
+        case "config_get":
+            return await handleConfigGet()
+        case "config_update":
+            return await handleConfigUpdate(json)
+        case "session_info":
+            return await handleSessionInfo()
         default:
             return errorResponse("Unknown command: \(cmd)")
         }
@@ -438,6 +469,245 @@ class ScriptServer: ObservableObject {
         let seconds = json["seconds"] as? Double ?? 0.5
         try? await Task.sleep(for: .seconds(seconds))
         return okResponse()
+    }
+
+    // MARK: - Phase 2: Extended Protocol Handlers
+
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private func handleHexDump(_ json: [String: Any]) async -> String {
+        guard let store = hexStore else {
+            return errorResponse("No hex store available")
+        }
+        let (lines, rxBytes, txBytes) = await MainActor.run {
+            let allLines = store.lines
+            return (allLines, store.rxByteCount, store.txByteCount)
+        }
+
+        let last = json["last"] as? Int
+        let selected = last != nil ? Array(lines.suffix(last!)) : lines
+
+        let entries: [[String: Any]] = selected.map { line in
+            [
+                "offset": line.offset,
+                "hex": line.hexString,
+                "ascii": line.asciiString,
+                "direction": line.direction == .tx ? "TX" : "RX",
+                "timestamp": Self.isoFormatter.string(from: line.timestamp)
+            ]
+        }
+
+        return okResponseWith([
+            "entries": entries,
+            "rx_bytes": rxBytes,
+            "tx_bytes": txBytes
+        ])
+    }
+
+    private func handleHexClear() async -> String {
+        guard let store = hexStore else {
+            return errorResponse("No hex store available")
+        }
+        await MainActor.run {
+            store.clear()
+        }
+        return okResponse()
+    }
+
+    private func handleDecoderList() async -> String {
+        guard let engine = decoderEngine, let store = decoderStore else {
+            return errorResponse("No decoder engine available")
+        }
+        let decoders = await MainActor.run {
+            engine.decoderInfo.map { info -> [String: Any] in
+                let config = store.config(for: info.id)
+                return [
+                    "id": info.id,
+                    "name": info.name,
+                    "enabled": config.enabled,
+                    "ansi_injection": config.ansiInjectionEnabled
+                ]
+            }
+        }
+        return okResponseWith(["decoders": decoders])
+    }
+
+    private func handleDecoderEnable(_ json: [String: Any]) async -> String {
+        guard let id = json["id"] as? String else {
+            return errorResponse("Missing 'id' field")
+        }
+        guard let engine = decoderEngine, let store = decoderStore else {
+            return errorResponse("No decoder engine available")
+        }
+        await MainActor.run {
+            var config = store.config(for: id)
+            config.enabled = true
+            store.updateConfig(config)
+            engine.rebuildDecoders()
+        }
+        return okResponse()
+    }
+
+    private func handleDecoderDisable(_ json: [String: Any]) async -> String {
+        guard let id = json["id"] as? String else {
+            return errorResponse("Missing 'id' field")
+        }
+        guard let engine = decoderEngine, let store = decoderStore else {
+            return errorResponse("No decoder engine available")
+        }
+        await MainActor.run {
+            var config = store.config(for: id)
+            config.enabled = false
+            store.updateConfig(config)
+            engine.rebuildDecoders()
+        }
+        return okResponse()
+    }
+
+    private func handleDecoderMessages(_ json: [String: Any]) async -> String {
+        guard let engine = decoderEngine else {
+            return errorResponse("No decoder engine available")
+        }
+        let allMessages = await MainActor.run { engine.messages }
+        let total = allMessages.count
+
+        var filtered = allMessages
+
+        // Filter by since (Unix timestamp in milliseconds)
+        if let since = json["since"] as? Int {
+            let sinceDate = Date(timeIntervalSince1970: Double(since) / 1000.0)
+            filtered = filtered.filter { $0.timestamp >= sinceDate }
+        }
+
+        // Apply limit
+        if let limit = json["limit"] as? Int, limit > 0 {
+            filtered = Array(filtered.suffix(limit))
+        }
+
+        let messages: [[String: Any]] = filtered.map { msg in
+            let fields: [[String: String]] = msg.fields.map { field in
+                ["name": field.name, "value": field.value]
+            }
+            return [
+                "timestamp": Self.isoFormatter.string(from: msg.timestamp),
+                "direction": msg.direction.rawValue,
+                "decoder": msg.decoderName,
+                "summary": msg.summary,
+                "fields": fields
+            ]
+        }
+
+        return okResponseWith(["messages": messages, "total": total])
+    }
+
+    private func handleLogStart(_ json: [String: Any]) async -> String {
+        guard let path = json["path"] as? String else {
+            return errorResponse("Missing 'path' field")
+        }
+        let timestamped = json["timestamped"] as? Bool ?? false
+        let format: LogFormat = timestamped ? .timestamped : .raw
+        let url = URL(fileURLWithPath: path)
+
+        let newLogger = SessionLogger(fileURL: url, format: format)
+        do {
+            try newLogger.start()
+            sessionLogger = newLogger
+            await MainActor.run {
+                onLogStateChanged?(true, url, format)
+            }
+            return okResponse()
+        } catch {
+            return errorResponse("Failed to start logging: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleLogStop() async -> String {
+        guard let logger = sessionLogger, logger.isActive else {
+            return errorResponse("Not currently logging")
+        }
+        logger.stop()
+        sessionLogger = nil
+        await MainActor.run {
+            onLogStateChanged?(false, nil, nil)
+        }
+        return okResponse()
+    }
+
+    private func handleConfigGet() async -> String {
+        guard let conn = connection else {
+            return errorResponse("No serial connection")
+        }
+        let config = await MainActor.run { conn.config }
+        let dict: [String: Any] = [
+            "baud_rate": config.baudRate,
+            "data_bits": config.dataBits.rawValue,
+            "stop_bits": config.stopBits.rawValue,
+            "parity": config.parity.rawValue,
+            "flow_control_cts": config.flowControlCTS,
+            "flow_control_xon": config.flowControlXON
+        ]
+        return okResponseWith(["config": dict])
+    }
+
+    private func handleConfigUpdate(_ json: [String: Any]) async -> String {
+        guard let conn = connection else {
+            return errorResponse("No serial connection")
+        }
+        do {
+            try await MainActor.run {
+                var config = conn.config
+
+                if let baud = json["baud_rate"] as? Int {
+                    config.baudRate = baud
+                }
+                if let dataBits = json["data_bits"] as? Int,
+                   let db = SerialPortConfig.DataBits(rawValue: dataBits) {
+                    config.dataBits = db
+                }
+                if let stopBits = json["stop_bits"] as? String,
+                   let sb = SerialPortConfig.StopBits(rawValue: stopBits) {
+                    config.stopBits = sb
+                }
+                if let parity = json["parity"] as? String,
+                   let p = SerialPortConfig.Parity(rawValue: parity) {
+                    config.parity = p
+                }
+                if let cts = json["flow_control_cts"] as? Bool {
+                    config.flowControlCTS = cts
+                }
+                if let xon = json["flow_control_xon"] as? Bool {
+                    config.flowControlXON = xon
+                }
+
+                try conn.updateConfig(config)
+            }
+            return okResponse()
+        } catch {
+            return errorResponse(error.localizedDescription)
+        }
+    }
+
+    private func handleSessionInfo() async -> String {
+        guard let config = sessionConfig else {
+            return errorResponse("No session config available")
+        }
+        let (connected, sent, received) = await MainActor.run {
+            (connection?.isConnected ?? false,
+             connection?.bytesSent ?? 0,
+             connection?.bytesReceived ?? 0)
+        }
+        return okResponseWith([
+            "id": config.id.uuidString,
+            "name": config.name,
+            "type": config.connectionType.rawValue,
+            "connected": connected,
+            "bytes_sent": sent,
+            "bytes_received": received
+        ])
     }
 
     // MARK: - Pause Gate
