@@ -90,6 +90,7 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platfor
 | `ScriptBridgeTests.swift` | ScriptReceiveBuffer (feed/get/clear/waitFor literal+regex/timeout/partial data), ScriptServer (socket lifecycle/client connect/JSON commands/pause-resume-step/logging), ScriptEngine (launch/stop/stdout capture/pause pass-through) |
 | `RouterEngineTests.swift` | PTY-based bidirectional forwarding, state machine transitions, pause suppression, byte counters, config mismatch alerts, disconnect detection, emergency stop, traffic store integration |
 | `RouterTrafficStoreTests.swift` | Append/retrieve entries, byte counters, ring buffer eviction, pause, clear, same-direction coalescing, TrafficEntry hex/ASCII formatting |
+| `CompanionLoggerTests.swift` | File lifecycle, formatting (decoder/hex/traffic plain+HTML), companion URL, HTML header/footer, CSS class mapping, LogPalette integration, HTML escaping |
 
 ### Quick Smoke Test (no hardware needed)
 1. Build and run the app
@@ -154,6 +155,8 @@ MacTerm/
 │   ├── RouterConfig.swift        # Router session config (portA/B, serial configs, autoStart)
 │   ├── RouterEngine.swift        # Bidirectional forwarding engine (state machine, throttling, feedback loop detection)
 │   ├── RouterTrafficStore.swift  # Traffic entry ring buffer with batched flushing and coalescing
+│   ├── LogPalette.swift          # Centralized color palette (ColorDef → SwiftUI Color + HTML hex) for all log views
+│   ├── CompanionLogger.swift     # Companion log file writer (plain text + HTML with colors from LogPalette)
 │   ├── ScriptReceiveBuffer.swift # Accumulates serial RX data for scripting waitFor pattern matching
 │   ├── ScriptServer.swift        # Unix domain socket server, JSON command dispatch, pause gate
 │   └── ScriptEngine.swift        # Python process lifecycle (launch, pause, resume, step, stop)
