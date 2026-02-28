@@ -242,17 +242,44 @@ For Windows, the config struct itself is portable — the translation to `DCB` f
 
 ## 4. Migration Strategy
 
-### Step 1: Define protocols (new files)
+### Relationship to CLI `MacTermCore` Framework
 
-Create the protocol files without changing any existing code:
+The [CLI Planning Document](CLI-Planning.md) Phase 3 calls for extracting a `MacTermCore` shared framework so both the GUI app and CLI binary can link the same model code. The PAL protocols should live **inside** `MacTermCore`, with platform backends as separate source groups:
 
 ```
-MacTerm/Models/Platform/
-├── SerialPortEnumerator.swift      # Protocol definition
-├── SerialPortConnection.swift      # Protocol definition (rename current)
-├── IPCTransport.swift              # Protocol definition
-├── ProcessLauncher.swift           # Protocol definition
-├── PlatformPaths.swift             # Static path resolution
+MacTermCore/                        # Shared framework (CLI Phase 3)
+├── Models/                         # Platform-neutral models (already portable)
+│   ├── SerialPortConfig.swift
+│   ├── Session.swift
+│   ├── ConnectionProfile.swift
+│   ├── all decoders, transfers, stores...
+│   └── ScriptReceiveBuffer.swift
+├── Platform/                       # PAL (Cross-Platform Phase 0)
+│   ├── Protocols/
+│   │   ├── SerialPortEnumerator.swift
+│   │   ├── SerialPortConnectionProtocol.swift
+│   │   ├── IPCTransport.swift
+│   │   └── ProcessLauncher.swift
+│   ├── Darwin/                     # macOS backend
+│   ├── Linux/                      # Linux backend (XP Phase 1)
+│   ├── Windows/                    # Windows backend (XP Phase 2)
+│   ├── PlatformFactory.swift
+│   └── PlatformPaths.swift
+```
+
+This means the CLI `MacTermCore` extraction and the PAL protocol introduction can happen **in the same refactor** or sequentially. The CLI work naturally creates the framework boundary; the PAL adds the platform boundary within it.
+
+### Step 1: Define protocols (new files)
+
+Create the protocol files inside `MacTermCore/Platform/Protocols/`:
+
+```
+MacTermCore/Platform/Protocols/
+├── SerialPortEnumerator.swift
+├── SerialPortConnectionProtocol.swift
+├── IPCTransport.swift
+├── ProcessLauncher.swift
+├── PlatformPaths.swift
 ```
 
 ### Step 2: Conform existing classes
@@ -296,40 +323,83 @@ enum PlatformFactory {
 }
 ```
 
+The CLI's `HeadlessSession` (CLI Phase 3) and the GUI's `SessionContainerView` both use `PlatformFactory` — neither knows which platform backend is active.
+
 ### Step 4: Verify
 
 - All existing unit tests pass without modification
 - No behavioral changes observable by the user
 - `SerialConnectionTests` still work against the protocol-conforming class
+- CLI `macterm direct` still works via `PlatformFactory`
 
 ---
 
 ## 5. File Organization (Post-Refactor)
 
+After both the CLI `MacTermCore` extraction and PAL introduction:
+
 ```
-MacTerm/Models/
+MacTermCore/                               # Shared framework (no SwiftUI/AppKit)
+├── Models/
+│   ├── SerialPortConfig.swift             # Portable config struct
+│   ├── Session.swift                      # ConnectionType, SessionConfig
+│   ├── ConnectionProfile.swift            # Profile model + ProfileStore
+│   ├── Macro.swift                        # Macro model + MacroStore
+│   ├── XmodemTransfer.swift               # XMODEM protocol engine
+│   ├── YmodemTransfer.swift               # YMODEM protocol engine
+│   ├── ZmodemTransfer.swift               # ZMODEM protocol engine
+│   ├── ProtocolDecoder.swift              # Core decoder types
+│   ├── ATCommandDecoder.swift             # AT decoder
+│   ├── NMEADecoder.swift                  # NMEA decoder
+│   ├── FrameDecoder.swift                 # Binary frame decoder
+│   ├── ModbusPDU.swift                    # Modbus utilities
+│   ├── ModbusRTUDecoder.swift             # Modbus RTU decoder
+│   ├── ModbusASCIIDecoder.swift           # Modbus ASCII decoder
+│   ├── JSONPluginDecoder.swift            # JSON rule decoder
+│   ├── DecoderStore.swift                 # Decoder registry
+│   ├── DecoderEngine.swift                # Per-session decoder engine
+│   ├── HexDataStore.swift                 # Hex view data
+│   ├── ScriptReceiveBuffer.swift          # Script RX buffer
+│   ├── ScriptServer.swift                 # Uses IPCTransport protocol
+│   ├── ScriptEngine.swift                 # Uses ProcessLauncher protocol
+│   ├── RouterConfig.swift                 # Router session config
+│   ├── RouterEngine.swift                 # Bidirectional forwarding
+│   └── RouterTrafficStore.swift           # Traffic ring buffer
 ├── Platform/
 │   ├── Protocols/
-│   │   ├── SerialPortEnumerator.swift
-│   │   ├── SerialPortConnectionProtocol.swift
-│   │   ├── IPCTransport.swift
-│   │   └── ProcessLauncher.swift
+│   │   ├── SerialPortEnumerator.swift     # Protocol definition
+│   │   ├── SerialPortConnectionProtocol.swift  # Protocol definition
+│   │   ├── IPCTransport.swift             # Protocol definition
+│   │   └── ProcessLauncher.swift          # Protocol definition
 │   ├── Darwin/
 │   │   ├── DarwinSerialPortEnumerator.swift    # IOKit scanning
 │   │   ├── POSIXSerialConnection.swift         # termios (shared macOS+Linux)
 │   │   └── DarwinCustomBaud.swift              # IOSSIOSPEED
 │   ├── Linux/
-│   │   ├── LinuxSerialPortEnumerator.swift      # /dev/ttyUSB* + sysfs
-│   │   └── LinuxCustomBaud.swift                # termios2 BOTHER
+│   │   ├── LinuxSerialPortEnumerator.swift     # /dev/ttyUSB* + sysfs
+│   │   └── LinuxCustomBaud.swift               # termios2 BOTHER
 │   ├── Windows/
-│   │   ├── WindowsSerialPortEnumerator.swift    # SetupDi COM enumeration
-│   │   └── Win32SerialConnection.swift          # CreateFile/DCB/ReadFile
+│   │   ├── WindowsSerialPortEnumerator.swift   # SetupDi COM enumeration
+│   │   └── Win32SerialConnection.swift         # CreateFile/DCB/ReadFile
 │   ├── PlatformFactory.swift
 │   └── PlatformPaths.swift
-├── SerialPortConfig.swift          # Kept as-is (portable)
-├── ScriptServer.swift              # Uses IPCTransport protocol
-├── ScriptEngine.swift              # Uses ProcessLauncher protocol
-└── ... (all other models unchanged)
+
+MacTerm/                                   # macOS GUI app (links MacTermCore)
+├── MacTermApp.swift
+├── Models/
+│   ├── SessionStore.swift                 # Observable session list (SwiftUI)
+│   ├── AppControlServer.swift             # App-level socket (CLI Phase 0)
+│   └── TerminalAppearance.swift           # NSColor/NSFont (macOS-only)
+└── Views/
+    └── (all SwiftUI views)
+
+MacTermCLI/                                # CLI binary (links MacTermCore)
+├── main.swift
+├── Commands/
+│   └── (Swift Argument Parser commands)
+├── HeadlessSession.swift                  # Direct serial without GUI
+├── SocketClient.swift                     # Connects to app/session sockets
+└── OutputFormatter.swift                  # Human-readable vs JSON
 ```
 
 ---
@@ -390,3 +460,22 @@ Each platform backend should have integration tests that run on real or virtual 
 The PAL is **independent** of the UI decision. Whether the UI is SwiftUI, GTK, Tauri, or Qt, the model layer protocols remain the same. This means Phase 0 can proceed immediately regardless of which UI direction is chosen.
 
 The only UI-adjacent protocol is the terminal emulator integration. Currently, `SerialTerminalView` (SwiftUI) directly creates a `SerialConnection`. Post-refactor, the view will receive a `any SerialPortConnection` from its parent, keeping the view layer thin.
+
+### CLI as a UI-Independent Interface
+
+The CLI planning document introduces an important observation: the **socket-based architecture** (`AppControlServer` + per-session `ScriptServer`) effectively acts as a platform-neutral API layer between any UI and the model core. A cross-platform GUI could communicate with `MacTermCore` either by:
+
+1. **Direct linking** — Import `MacTermCore` as a framework and call APIs directly (same process)
+2. **Socket IPC** — Connect to the same Unix/named-pipe sockets that the CLI uses (separate process)
+
+Option 2 is particularly interesting for the Tauri/web UI path: a Rust backend could connect to the `MacTermCore` process via sockets, avoiding the complexity of Swift-to-Rust FFI entirely. The existing JSON wire protocol (documented in [PythonScriptingBridge.md](PythonScriptingBridge.md) and [CLI-Planning.md](CLI-Planning.md)) becomes the cross-language integration point.
+
+```
+Tauri (Rust) ──socket──→ MacTermCore (Swift process) ──termios──→ Serial Port
+     │                         │
+     ▼                         ▼
+  Web UI                  Decoders, Transfers,
+  (xterm.js)              Stores, ScriptBridge
+```
+
+This "MacTermCore as a service" model means the Swift model layer doesn't need to be rewritten — it just needs to compile and run on each platform, with platform-specific serial backends behind the PAL protocols.
