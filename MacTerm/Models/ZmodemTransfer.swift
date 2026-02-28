@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import Combine
 
 /// ZMODEM file transfer protocol implementation for serial connections.
 ///

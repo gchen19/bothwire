@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Manages active terminal sessions.
 class SessionStore: ObservableObject {

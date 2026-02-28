@@ -1,5 +1,8 @@
 import Foundation
+import Combine
+#if MACTERM_GUI
 import SwiftUI
+#endif
 
 enum RouterDirection {
     case aToB, bToA
@@ -25,12 +28,14 @@ struct TrafficEntry: Identifiable {
         }.joined()
     }
 
+    #if MACTERM_GUI
     var hexParts: [HexBytePart] {
         data.map { byte in
             let hex = String(format: "%02X ", byte)
             return HexBytePart(text: hex, color: LogPalette.byteColor(byte).color)
         }
     }
+    #endif
 
     var directionLabel: String {
         switch direction {
@@ -39,12 +44,14 @@ struct TrafficEntry: Identifiable {
         }
     }
 
+    #if MACTERM_GUI
     var directionColor: Color {
         switch direction {
         case .aToB: return LogPalette.trafficAtoB.color
         case .bToA: return LogPalette.trafficBtoA.color
         }
     }
+    #endif
 
     var timestampString: String {
         Self.timestampFormatter.string(from: timestamp)

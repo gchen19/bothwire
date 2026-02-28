@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Accumulates incoming serial data for the scripting bridge.
 ///

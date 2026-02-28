@@ -164,6 +164,7 @@ struct SessionContainerView: View {
                 scriptServer.decoderEngine = decoderEngine
                 scriptServer.decoderStore = decoderStore
                 scriptServer.sessionConfig = config
+                scriptServer.localEcho = TerminalAppearance.shared.localEcho
                 scriptServer.onLogStateChanged = { isOn, url, format in
                     handleExternalLogStateChange(isOn: isOn, url: url, format: format)
                 }

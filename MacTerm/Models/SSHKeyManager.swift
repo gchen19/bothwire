@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Information about an SSH key found in ~/.ssh/
 struct SSHKeyInfo: Identifiable, Hashable {

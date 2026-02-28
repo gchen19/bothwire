@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Configuration for serial port communication parameters.
 struct SerialPortConfig: Hashable {

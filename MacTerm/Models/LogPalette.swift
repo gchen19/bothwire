@@ -1,4 +1,7 @@
+import Foundation
+#if MACTERM_GUI
 import SwiftUI
+#endif
 
 /// Centralized color palette for log views (hex, decoder, traffic) and HTML companions.
 /// Both SwiftUI views and HTML CSS reference these values, ensuring color changes
@@ -8,9 +11,11 @@ struct LogPalette {
     struct ColorDef {
         let r: UInt8, g: UInt8, b: UInt8
 
+        #if MACTERM_GUI
         var color: Color {
             Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
         }
+        #endif
 
         var hex: String {
             String(format: "#%02x%02x%02x", r, g, b)

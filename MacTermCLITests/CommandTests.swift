@@ -554,4 +554,65 @@ final class CommandTests: XCTestCase {
 
         Thread.sleep(forTimeInterval: 0.05)
     }
+
+    // MARK: - Direct Command
+
+    func testDirectCommandDefaultConfig() throws {
+        let cmd = try DirectCommand.parse(["/dev/cu.test"])
+        XCTAssertEqual(cmd.port, "/dev/cu.test")
+        XCTAssertEqual(cmd.baud, 115200)
+        XCTAssertEqual(cmd.dataBits, 8)
+        XCTAssertEqual(cmd.stopBits, "1")
+        XCTAssertEqual(cmd.parity, "none")
+        XCTAssertFalse(cmd.rtsCts)
+        XCTAssertFalse(cmd.xonXoff)
+        XCTAssertFalse(cmd.echo)
+        XCTAssertFalse(cmd.background)
+    }
+
+    func testDirectCommandCustomBaud() throws {
+        let cmd = try DirectCommand.parse(["/dev/cu.test", "--baud", "9600"])
+        XCTAssertEqual(cmd.baud, 9600)
+    }
+
+    func testDirectCommandAllFlags() throws {
+        let cmd = try DirectCommand.parse([
+            "/dev/cu.test",
+            "--baud", "57600",
+            "--data-bits", "7",
+            "--stop-bits", "2",
+            "--parity", "even",
+            "--rts-cts",
+            "--xon-xoff",
+            "--echo",
+            "--background"
+        ])
+        XCTAssertEqual(cmd.port, "/dev/cu.test")
+        XCTAssertEqual(cmd.baud, 57600)
+        XCTAssertEqual(cmd.dataBits, 7)
+        XCTAssertEqual(cmd.stopBits, "2")
+        XCTAssertEqual(cmd.parity, "even")
+        XCTAssertTrue(cmd.rtsCts)
+        XCTAssertTrue(cmd.xonXoff)
+        XCTAssertTrue(cmd.echo)
+        XCTAssertTrue(cmd.background)
+    }
+
+    func testDirectCommandBuildSerialConfig() throws {
+        let cmd = try DirectCommand.parse([
+            "/dev/cu.test",
+            "--baud", "9600",
+            "--data-bits", "7",
+            "--stop-bits", "1.5",
+            "--parity", "odd",
+            "--rts-cts"
+        ])
+        let config = try cmd.buildSerialConfig()
+        XCTAssertEqual(config.baudRate, 9600)
+        XCTAssertEqual(config.dataBits, .seven)
+        XCTAssertEqual(config.stopBits, .onePointFive)
+        XCTAssertEqual(config.parity, .odd)
+        XCTAssertTrue(config.flowControlCTS)
+        XCTAssertFalse(config.flowControlXON)
+    }
 }

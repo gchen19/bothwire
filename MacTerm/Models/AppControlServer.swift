@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// App-level Unix domain socket server for CLI / AI tool control.
 ///

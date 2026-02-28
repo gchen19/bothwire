@@ -1,6 +1,5 @@
 import Foundation
-import SwiftUI
-import UniformTypeIdentifiers
+import Combine
 
 /// XMODEM file transfer protocol implementation for serial connections.
 ///
@@ -341,6 +340,10 @@ class XmodemTransfer: ObservableObject {
     }
 }
 
+#if MACTERM_GUI
+import SwiftUI
+import UniformTypeIdentifiers
+
 /// A placeholder FileDocument used for the file exporter (XMODEM receive).
 /// The actual file content is written by XmodemTransfer after the transfer completes.
 struct XmodemReceiveDocument: FileDocument {
@@ -358,3 +361,4 @@ struct XmodemReceiveDocument: FileDocument {
         FileWrapper(regularFileWithContents: Data())
     }
 }
+#endif

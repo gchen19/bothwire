@@ -40,6 +40,8 @@ class ScriptServer: ObservableObject {
     var receiveBuffer: ScriptReceiveBuffer?
     var hexStore: HexDataStore?
     var terminalFeed: ((Data) -> Void)?
+    /// Whether to echo sent data back to the terminal feed. Injected by the host.
+    var localEcho: Bool = false
 
     // Phase 2: Extended protocol dependencies
     var decoderEngine: DecoderEngine?
@@ -368,8 +370,7 @@ class ScriptServer: ObservableObject {
                 try conn.send(data)
                 hexStore?.appendTX(data)
                 // Feed to terminal for local echo if needed
-                let appearance = TerminalAppearance.shared
-                if appearance.localEcho {
+                if localEcho {
                     terminalFeed?(data)
                 }
             }

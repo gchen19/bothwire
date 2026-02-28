@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import Combine
 
 /// A single action in a macro sequence.
 struct MacroAction: Identifiable, Codable, Hashable {

@@ -1,5 +1,7 @@
 import Foundation
+#if MACTERM_GUI
 import SwiftUI
+#endif
 
 // MARK: - Data Direction
 
@@ -36,9 +38,11 @@ enum ANSIHighlight: String, Codable, CaseIterable {
     /// ANSI SGR reset code.
     static let reset = "\u{1B}[0m"
 
+    #if MACTERM_GUI
     var swiftUIColor: Color {
         LogPalette.color(for: self).color
     }
+    #endif
 }
 
 // MARK: - Decoded Field

@@ -31,6 +31,7 @@ targets:
         SWIFT_VERSION: "5.9"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
         CODE_SIGN_ENTITLEMENTS: MacTerm/MacTerm.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: MACTERM_GUI
     entitlements:
       path: MacTerm/MacTerm.entitlements
     dependencies:
@@ -50,6 +51,10 @@ targets:
     platform: macOS
     sources:
       - MacTermCLI
+      - path: MacTerm/Models
+        excludes:
+          - FocusedValues.swift
+          - TerminalAppearance.swift
     settings:
       base:
         SWIFT_VERSION: "5.9"
@@ -73,6 +78,7 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MacTerm.app/Contents/MacOS/MacTerm"
         BUNDLE_LOADER: "$(TEST_HOST)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: MACTERM_GUI
 
   MacTermCLITests:
     type: bundle.unit-test
@@ -82,6 +88,10 @@ targets:
       - path: MacTermCLI
         excludes:
           - EntryPoint.swift
+      - path: MacTerm/Models
+        excludes:
+          - FocusedValues.swift
+          - TerminalAppearance.swift
     dependencies:
       - package: swift-argument-parser
         product: ArgumentParser
