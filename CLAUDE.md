@@ -219,9 +219,81 @@ MacTermCLI/
 - `HeadlessSession` mirrors `SessionContainerView.onAppear` wiring without SwiftUI — connects SerialConnection → HexDataStore + DecoderEngine + ScriptReceiveBuffer + ScriptServer
 - `DirectCommand` interactive mode uses `cfmakeraw` on stdin + `DispatchSource.makeReadSource` for non-blocking stdin; traps SIGINT for clean shutdown
 
+## CLI (`macterm`)
+
+**Keep this section updated whenever CLI commands or features are added.**
+
+The `macterm` CLI provides command-line control of serial ports — either by talking to the running MacTerm GUI app (via Unix domain sockets) or standalone in headless mode.
+
+### Building the CLI
+
+```bash
+xcodegen generate
+xcodebuild -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS' build
+```
+
+The built binary is at: `~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/macterm`
+
+### Running CLI Tests
+
+```bash
+xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS'
+```
+
+**CLI test files** (in `MacTermCLITests/`):
+| File | Covers |
+|------|--------|
+| `CommandTests.swift` | Argument parsing for all commands (sessions, ports, send, hex, config, direct, etc.) |
+| `SocketClientTests.swift` | Socket client encoding/availability |
+| `HeadlessSessionTests.swift` | PTY-based headless session wiring — data flow to hex/decoder/buffer, ScriptServer lifecycle, send/receive, logging callbacks, clean shutdown |
+
+### Commands
+
+Two modes of operation:
+
+**App-connected commands** — require the MacTerm GUI app to be running:
+
+| Command | Description |
+|---------|-------------|
+| `macterm sessions list\|create\|close\|select` | Manage GUI sessions |
+| `macterm ports` | List available serial ports |
+| `macterm profiles list\|connect\|delete` | Manage connection profiles |
+| `macterm send <text> [--hex]` | Send data to active session |
+| `macterm receive <pattern> [--timeout N]` | Wait for pattern match |
+| `macterm buffer get\|clear` | Receive buffer operations |
+| `macterm modem get\|set` | Read/write modem signals (DTR/RTS/CTS/DSR/DCD) |
+| `macterm break` | Send break signal |
+| `macterm status` | App status |
+| `macterm hex dump\|clear` | Hex view data |
+| `macterm decoders list\|enable\|disable\|messages` | Protocol decoder control |
+| `macterm log start\|stop` | Session logging |
+| `macterm config get\|update` | Serial port configuration |
+| `macterm info` | Session info |
+
+**Headless mode** — standalone, no GUI required:
+
+| Command | Description |
+|---------|-------------|
+| `macterm direct <port> [--baud N] [--background]` | Open a headless serial session |
+
+All app-connected commands support `--session <id>` (defaults to active session) and `--json` for machine-readable output.
+
+### Source Sharing
+
+The CLI target shares `MacTerm/Models/` via `project.yml` source entries. Two files are excluded (`FocusedValues.swift`, `TerminalAppearance.swift`) because they depend on AppKit/SwiftUI singletons. SwiftUI-only code in shared files is guarded with `#if MACTERM_GUI`.
+
+### Adding a New CLI Command
+
+1. Create `MacTermCLI/Commands/<Name>Command.swift`
+2. Register it in `MacTermCLI.swift` subcommands array
+3. Add argument parsing tests in `MacTermCLITests/CommandTests.swift`
+4. If the command needs a new socket protocol command, add it to `ScriptServer.swift` (per-session) or `AppControlServer.swift` (app-level)
+5. **Update this section of CLAUDE.md** with the new command in the table above
+
 ## Dependencies
 
 - **SwiftTerm** (SPM, from GitHub): Terminal emulation + rendering
+- **ArgumentParser** (SPM, from Apple): CLI argument parsing (MacTermCLI target only)
 - **macOS 14.0+**: Minimum deployment target
 
 ## Roadmap — TeraTerm Feature Parity
@@ -274,6 +346,15 @@ MacTermCLI/
 - [x] Breakpoint support (pauses script, shows alert in MacTerm UI)
 - [x] Python `macterm` client package (pure stdlib, `pip install -e .`)
 - [x] XMODEM / script mutual exclusion
+
+### Phase 3.7 — CLI (DONE)
+- [x] App-level control socket (`/tmp/macterm-app.sock`) with `AppControlServer`
+- [x] Swift CLI binary (`macterm`) with ArgumentParser
+- [x] 14 app-connected commands (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, log, config, info)
+- [x] Extended per-session socket protocol (11 new commands: session_info, hex_dump, hex_clear, decoder_list, etc.)
+- [x] Headless mode (`macterm direct <port>`) — standalone serial session without GUI
+- [x] Interactive terminal (raw stdin, SIGINT trap) and background mode (socket-only)
+- [x] Source sharing via `project.yml` with `#if MACTERM_GUI` guards
 
 ### Phase 4 — Polish (TODO)
 - [x] Modbus RTU decoder (passive binary frame decoding with CRC16)
