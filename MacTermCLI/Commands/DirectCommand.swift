@@ -1,13 +1,27 @@
 import ArgumentParser
 import Foundation
 
+// MARK: - Argument Enums
+
+enum ParityOption: String, CaseIterable, ExpressibleByArgument {
+    case none
+    case odd
+    case even
+}
+
+enum StopBitsOption: String, CaseIterable, ExpressibleByArgument {
+    case one = "1"
+    case onePointFive = "1.5"
+    case two = "2"
+}
+
 struct DirectCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "direct",
         abstract: "Open a headless serial session (no GUI required)"
     )
 
-    @Argument(help: "Serial port path (e.g., /dev/cu.usbserial-1420)")
+    @Argument(help: "Serial port path (e.g., /dev/cu.usbserial-1420)", completion: .file())
     var port: String
 
     @Option(name: .long, help: "Baud rate (default: 115200)")
@@ -17,10 +31,10 @@ struct DirectCommand: ParsableCommand {
     var dataBits: Int = 8
 
     @Option(name: [.customLong("stop-bits")], help: "Stop bits: 1, 1.5, 2 (default: 1)")
-    var stopBits: String = "1"
+    var stopBits: StopBitsOption = .one
 
     @Option(name: .long, help: "Parity: none, odd, even (default: none)")
-    var parity: String = "none"
+    var parity: ParityOption = .none
 
     @Flag(name: [.customLong("rts-cts")], help: "Enable RTS/CTS hardware flow control")
     var rtsCts = false
@@ -75,19 +89,15 @@ struct DirectCommand: ParsableCommand {
         }
 
         switch stopBits {
-        case "1":   config.stopBits = .one
-        case "1.5": config.stopBits = .onePointFive
-        case "2":   config.stopBits = .two
-        default:
-            throw ValidationError("Invalid stop bits: \(stopBits). Must be 1, 1.5, or 2.")
+        case .one:          config.stopBits = .one
+        case .onePointFive: config.stopBits = .onePointFive
+        case .two:          config.stopBits = .two
         }
 
-        switch parity.lowercased() {
-        case "none": config.parity = .none
-        case "odd":  config.parity = .odd
-        case "even": config.parity = .even
-        default:
-            throw ValidationError("Invalid parity: \(parity). Must be none, odd, or even.")
+        switch parity {
+        case .none: config.parity = .none
+        case .odd:  config.parity = .odd
+        case .even: config.parity = .even
         }
 
         config.flowControlCTS = rtsCts

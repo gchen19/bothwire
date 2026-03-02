@@ -23,6 +23,7 @@ struct MacTermCLI: ParsableCommand {
             InfoCommand.self,
             DirectCommand.self,
             FollowCommand.self,
+            CLISettingsCommand.self,
         ]
     )
 }
@@ -40,20 +41,31 @@ struct GlobalOptions: ParsableArguments {
     var appSocket: String = "/tmp/macterm-app.sock"
 }
 
-// MARK: - Helpers
+// MARK: - Effective Values (with CLIConfig fallback)
 
 extension GlobalOptions {
+    private var config: CLIConfig { CLIConfig.load() }
+
+    var effectiveJSON: Bool { json || (config.outputFormat == "json") }
+
+    var effectiveSession: String? { session ?? config.defaultSession }
+
+    var effectiveAppSocket: String {
+        if appSocket != "/tmp/macterm-app.sock" { return appSocket }
+        return config.appSocket ?? "/tmp/macterm-app.sock"
+    }
+
     var formatter: OutputFormatter {
-        OutputFormatter(jsonMode: json)
+        OutputFormatter(jsonMode: effectiveJSON)
     }
 
     var appClient: SocketClient {
-        SocketClient(socketPath: appSocket)
+        SocketClient(socketPath: effectiveAppSocket)
     }
 
     /// Returns the session socket path for the active or specified session.
     func sessionSocketPath() throws -> String {
-        if let sessionID = session {
+        if let sessionID = effectiveSession {
             return "/tmp/macterm-\(sessionID).sock"
         }
 

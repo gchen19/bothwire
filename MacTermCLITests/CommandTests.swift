@@ -562,8 +562,8 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(cmd.port, "/dev/cu.test")
         XCTAssertEqual(cmd.baud, 115200)
         XCTAssertEqual(cmd.dataBits, 8)
-        XCTAssertEqual(cmd.stopBits, "1")
-        XCTAssertEqual(cmd.parity, "none")
+        XCTAssertEqual(cmd.stopBits, .one)
+        XCTAssertEqual(cmd.parity, .none)
         XCTAssertFalse(cmd.rtsCts)
         XCTAssertFalse(cmd.xonXoff)
         XCTAssertFalse(cmd.echo)
@@ -590,8 +590,8 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(cmd.port, "/dev/cu.test")
         XCTAssertEqual(cmd.baud, 57600)
         XCTAssertEqual(cmd.dataBits, 7)
-        XCTAssertEqual(cmd.stopBits, "2")
-        XCTAssertEqual(cmd.parity, "even")
+        XCTAssertEqual(cmd.stopBits, .two)
+        XCTAssertEqual(cmd.parity, .even)
         XCTAssertTrue(cmd.rtsCts)
         XCTAssertTrue(cmd.xonXoff)
         XCTAssertTrue(cmd.echo)
@@ -614,6 +614,24 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(config.parity, .odd)
         XCTAssertTrue(config.flowControlCTS)
         XCTAssertFalse(config.flowControlXON)
+    }
+
+    func testDirectCommandParityEnum() throws {
+        let cmd = try DirectCommand.parse(["/dev/cu.test", "--parity", "even"])
+        XCTAssertEqual(cmd.parity, .even)
+    }
+
+    func testDirectCommandStopBitsEnum() throws {
+        let cmd = try DirectCommand.parse(["/dev/cu.test", "--stop-bits", "1.5"])
+        XCTAssertEqual(cmd.stopBits, .onePointFive)
+    }
+
+    func testDirectCommandInvalidParity() {
+        XCTAssertThrowsError(try DirectCommand.parse(["/dev/cu.test", "--parity", "invalid"]))
+    }
+
+    func testDirectCommandInvalidStopBits() {
+        XCTAssertThrowsError(try DirectCommand.parse(["/dev/cu.test", "--stop-bits", "3"]))
     }
 
     // MARK: - Follow Command
@@ -684,5 +702,33 @@ final class CommandTests: XCTestCase {
         XCTAssertTrue(cmd.follow)
         XCTAssertNil(cmd.waitFor)
         XCTAssertNil(cmd.waitForRegex)
+    }
+
+    // MARK: - Settings Command
+
+    func testSettingsShowParsing() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["settings", "show"])
+        XCTAssertTrue(cmd is CLISettingsCommand.Show)
+    }
+
+    func testSettingsSetParsing() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["settings", "set", "output_format", "json"]) as! CLISettingsCommand.Set
+        XCTAssertEqual(cmd.key, "output_format")
+        XCTAssertEqual(cmd.value, "json")
+    }
+
+    func testSettingsResetParsing() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["settings", "reset"])
+        XCTAssertTrue(cmd is CLISettingsCommand.Reset)
+    }
+
+    func testSettingsPathParsing() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["settings", "path"])
+        XCTAssertTrue(cmd is CLISettingsCommand.Path)
+    }
+
+    func testSettingsDefaultSubcommandIsShow() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["settings"])
+        XCTAssertTrue(cmd is CLISettingsCommand.Show)
     }
 }
