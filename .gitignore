@@ -16,6 +16,7 @@ xcuserdata/
 
 # Xcode generated
 MacTerm/Info.plist
+*.xcodeproj/project.pbxproj
 
 # Claude
 .claude/
