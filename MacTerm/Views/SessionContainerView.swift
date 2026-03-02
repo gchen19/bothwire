@@ -65,6 +65,10 @@ struct SessionContainerView: View {
     @State private var showScriptFilePicker = false
     @State private var scriptOutputHeight: CGFloat = 200
 
+    // Observer tokens for companion loggers
+    @State private var hexObserverToken: UUID?
+    @State private var decoderObserverToken: UUID?
+
     // Drag-and-drop state
     @State private var isDropTargeted = false
 
@@ -600,7 +604,9 @@ struct SessionContainerView: View {
             dhLog = log
         }
 
-        decoderEngine.onMessagesDecoded = { [weak dLog, weak dhLog] messages in
+        let dToken = UUID()
+        decoderObserverToken = dToken
+        decoderEngine.messagesDecodedObservers[dToken] = { [weak dLog, weak dhLog] messages in
             for msg in messages {
                 dLog?.log(CompanionLogger.formatDecoderMessage(msg))
                 dhLog?.log(CompanionLogger.formatDecoderMessageHTML(msg))
@@ -623,7 +629,9 @@ struct SessionContainerView: View {
             hhLog = log
         }
 
-        hexStore.onLinesFlushed = { [weak hLog, weak hhLog] lines in
+        let hToken = UUID()
+        hexObserverToken = hToken
+        hexStore.linesFlushedObservers[hToken] = { [weak hLog, weak hhLog] lines in
             for line in lines {
                 hLog?.log(line.fullString)
                 hhLog?.log(CompanionLogger.formatHexLineHTML(line))
@@ -632,8 +640,14 @@ struct SessionContainerView: View {
     }
 
     private func stopCompanionLoggers() {
-        decoderEngine.onMessagesDecoded = nil
-        hexStore.onLinesFlushed = nil
+        if let token = decoderObserverToken {
+            decoderEngine.messagesDecodedObservers.removeValue(forKey: token)
+            decoderObserverToken = nil
+        }
+        if let token = hexObserverToken {
+            hexStore.linesFlushedObservers.removeValue(forKey: token)
+            hexObserverToken = nil
+        }
         decoderCompanion?.stop(footer: CompanionLogger.makeFooter("Decoder"))
         hexCompanion?.stop(footer: CompanionLogger.makeFooter("Hex"))
         decoderHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Decoder"))

@@ -21,6 +21,8 @@ class HeadlessSession {
 
     private var logger: SessionLogger?
     private var companionLoggers: [CompanionLogger] = []
+    private var hexObserverToken: UUID?
+    private var decoderObserverToken: UUID?
 
     /// Called when the script server starts/stops logging.
     var onLogStateChanged: ((Bool, URL?, LogFormat?) -> Void)?
@@ -120,7 +122,9 @@ class HeadlessSession {
         try? dLog.start(header: CompanionLogger.makeHeader("Decoder"))
         companionLoggers.append(dLog)
 
-        decoderEngine.onMessagesDecoded = { [weak dLog] messages in
+        let dToken = UUID()
+        decoderObserverToken = dToken
+        decoderEngine.messagesDecodedObservers[dToken] = { [weak dLog] messages in
             for msg in messages {
                 dLog?.log(CompanionLogger.formatDecoderMessage(msg))
             }
@@ -132,7 +136,9 @@ class HeadlessSession {
         try? hLog.start(header: CompanionLogger.makeHeader("Hex"))
         companionLoggers.append(hLog)
 
-        hexStore.onLinesFlushed = { [weak hLog] lines in
+        let hToken = UUID()
+        hexObserverToken = hToken
+        hexStore.linesFlushedObservers[hToken] = { [weak hLog] lines in
             for line in lines {
                 hLog?.log(line.fullString)
             }
@@ -140,8 +146,14 @@ class HeadlessSession {
     }
 
     private func stopCompanionLoggers() {
-        decoderEngine.onMessagesDecoded = nil
-        hexStore.onLinesFlushed = nil
+        if let token = decoderObserverToken {
+            decoderEngine.messagesDecodedObservers.removeValue(forKey: token)
+            decoderObserverToken = nil
+        }
+        if let token = hexObserverToken {
+            hexStore.linesFlushedObservers.removeValue(forKey: token)
+            hexObserverToken = nil
+        }
         for logger in companionLoggers {
             logger.stop()
         }

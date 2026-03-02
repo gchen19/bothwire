@@ -52,8 +52,8 @@ class HexDataStore: ObservableObject {
     @Published var lines: [HexLine] = []
     @Published var isPaused = false
 
-    /// Optional callback fired when new hex lines are produced. Used by companion logger.
-    var onLinesFlushed: (([HexLine]) -> Void)?
+    /// Callbacks fired when new hex lines are produced. Keyed by UUID for removal.
+    var linesFlushedObservers: [UUID: ([HexLine]) -> Void] = [:]
 
     private var rxOffset = 0
     private var txOffset = 0
@@ -117,7 +117,7 @@ class HexDataStore: ObservableObject {
             let lineBytes = Array(buffer.prefix(16))
             let line = HexLine(offset: offset, bytes: lineBytes, direction: direction, timestamp: Date())
             lines.append(line)
-            onLinesFlushed?([line])
+            for observer in linesFlushedObservers.values { observer([line]) }
             offset += 16
             buffer.removeFirst(16)
         }
@@ -140,7 +140,7 @@ class HexDataStore: ObservableObject {
             txPending.removeAll()
         }
         if !newLines.isEmpty {
-            onLinesFlushed?(newLines)
+            for observer in linesFlushedObservers.values { observer(newLines) }
             objectWillChange.send()
         }
     }

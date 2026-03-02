@@ -200,4 +200,56 @@ final class DecoderEngineTests: XCTestCase {
         XCTAssertTrue(engine.enabledDecoderIDs.contains("at-commands"))
         XCTAssertTrue(engine.enabledDecoderIDs.contains("nmea-0183"))
     }
+
+    // MARK: - Multi-Observer Tests
+
+    func testMultipleMessagesDecodedObservers() {
+        store.updateConfig(DecoderConfig(id: "at-commands", enabled: true, ansiInjectionEnabled: false))
+        engine.configure(with: store)
+
+        var observer1Messages: [DecodedMessage] = []
+        var observer2Messages: [DecodedMessage] = []
+
+        let token1 = UUID()
+        let token2 = UUID()
+        engine.messagesDecodedObservers[token1] = { msgs in observer1Messages.append(contentsOf: msgs) }
+        engine.messagesDecodedObservers[token2] = { msgs in observer2Messages.append(contentsOf: msgs) }
+
+        let data = "OK\r\n".data(using: .utf8)!
+        engine.processData(data, direction: .rx)
+
+        // Both observers should be called
+        XCTAssertFalse(observer1Messages.isEmpty)
+        XCTAssertFalse(observer2Messages.isEmpty)
+
+        engine.messagesDecodedObservers.removeValue(forKey: token1)
+        engine.messagesDecodedObservers.removeValue(forKey: token2)
+    }
+
+    func testRemoveOneMessagesDecodedObserver() {
+        store.updateConfig(DecoderConfig(id: "at-commands", enabled: true, ansiInjectionEnabled: false))
+        engine.configure(with: store)
+
+        var observer1Count = 0
+        var observer2Count = 0
+
+        let token1 = UUID()
+        let token2 = UUID()
+        engine.messagesDecodedObservers[token1] = { _ in observer1Count += 1 }
+        engine.messagesDecodedObservers[token2] = { _ in observer2Count += 1 }
+
+        // Both fire
+        engine.processData("OK\r\n".data(using: .utf8)!, direction: .rx)
+        XCTAssertEqual(observer1Count, 1)
+        XCTAssertEqual(observer2Count, 1)
+
+        // Remove one
+        engine.messagesDecodedObservers.removeValue(forKey: token1)
+
+        engine.processData("ERROR\r\n".data(using: .utf8)!, direction: .rx)
+        XCTAssertEqual(observer1Count, 1) // unchanged
+        XCTAssertEqual(observer2Count, 2) // still fires
+
+        engine.messagesDecodedObservers.removeValue(forKey: token2)
+    }
 }

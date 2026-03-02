@@ -22,6 +22,7 @@ struct MacTermCLI: ParsableCommand {
             ConfigCommand.self,
             InfoCommand.self,
             DirectCommand.self,
+            FollowCommand.self,
         ]
     )
 }

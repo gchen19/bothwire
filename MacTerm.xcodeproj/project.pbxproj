@@ -88,6 +88,7 @@
 		65F87A2AC4C40BD6A54C1E6D /* FrameDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AEF8D7E97B1242A84C8B856 /* FrameDecoder.swift */; };
 		678D94E2FAC75931EC97333D /* CompanionLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C83E841FFD92C8AB1F82E0 /* CompanionLogger.swift */; };
 		68AE932C06C56DE8E90F8EB0 /* MacTermCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B981E2CC95795370EA64CB7 /* MacTermCLI.swift */; };
+		68C3D4C6A8D1C88A9E003476 /* StreamingSocketClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 235C03AB6A8B9EEEDEA9888D /* StreamingSocketClientTests.swift */; };
 		68F968FF53B3D91D2C76D088 /* TransferCRCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD1FC84F2E14DF610979B246 /* TransferCRCTests.swift */; };
 		692F5673DEC464B82319165B /* FrameFormatEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 346E1E01754C477BD03BCF13 /* FrameFormatEditorView.swift */; };
 		6994EA30FDBAB2B211C34B22 /* ProfilesCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCCDE3B881ABB76C625EF419 /* ProfilesCommand.swift */; };
@@ -101,6 +102,7 @@
 		7026F63E58C8ABE693DEB8BA /* FrameDecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FF3469284E4E5B1514BA405 /* FrameDecoderTests.swift */; };
 		704507D14FE7D8753A7D5CFE /* RouterTrafficStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0810DC982F89AB7ACA630D33 /* RouterTrafficStore.swift */; };
 		70E19564C87720EFB0AF4DD5 /* EntryPoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6502FC0AD1E87E61F38D1C9D /* EntryPoint.swift */; };
+		71F4426317A83607589B8F70 /* StreamingSocketClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE7D3DDF6CC74011A0C4FD3D /* StreamingSocketClient.swift */; };
 		73800FCF9A3D7B9DCD9AD0D6 /* DirectCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 117B01DB7836F39969118055 /* DirectCommand.swift */; };
 		73CC55D1930D1CA76E9F20D0 /* JSONPluginDecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE9AFF47E4E683C6B8BEB94 /* JSONPluginDecoderTests.swift */; };
 		749045DCC9B59034B0DB7AF0 /* MacroTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A618F04584FBBA199797D47 /* MacroTests.swift */; };
@@ -130,6 +132,7 @@
 		8F3D78A9578DAB329E2FAE8B /* DecoderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC54029D8A79AB6C08DE8133 /* DecoderStore.swift */; };
 		8FA747D658FABD7FD00DAC34 /* RouterConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98559CA88AC3B74312F49060 /* RouterConfig.swift */; };
 		8FBEC2EE2A9C41F7CF2D2749 /* TransferCRC.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1719C789B386F375929B934E /* TransferCRC.swift */; };
+		9163499071AE59FCD8CCAA07 /* FollowCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1269ECEE6736EBFEB29E2F6 /* FollowCommand.swift */; };
 		91D3DC8A3BBD91670FDE018F /* CompanionLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C83E841FFD92C8AB1F82E0 /* CompanionLogger.swift */; };
 		9262084353741D63E1E9F793 /* SSHKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08D94004D7E744C074DC955 /* SSHKeyManager.swift */; };
 		9345969826F0590BA350B96B /* ConnectionProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4842611E6EAA84428B20B096 /* ConnectionProfile.swift */; };
@@ -147,6 +150,7 @@
 		A184FEB656308A24A00433C6 /* ConfigCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8719107EDBE6EEF81F3B4788 /* ConfigCommand.swift */; };
 		A2ADA441B30040B9CEB6E81D /* DecoderSimulatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31B719618207B55CBDDEF1BD /* DecoderSimulatorTests.swift */; };
 		A35019D445E11A8BF342A42B /* SessionLoggerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 104ACE891D1EC42279412E89 /* SessionLoggerTests.swift */; };
+		A510C8CE509B52F652EABF4B /* StreamingSocketClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE7D3DDF6CC74011A0C4FD3D /* StreamingSocketClient.swift */; };
 		A5FC669DA33849163D1CDB04 /* CommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D97B9F5F35AA4368ADF3FB4C /* CommandTests.swift */; };
 		A66FC7136902B4CD699907F6 /* ModbusASCIIDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F4DD94F1AF0FD19B3904B97 /* ModbusASCIIDecoder.swift */; };
 		A8219C6185DD32F5F24F9168 /* ConnectionProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4842611E6EAA84428B20B096 /* ConnectionProfile.swift */; };
@@ -159,6 +163,7 @@
 		B131B41209A3716FC5118FF4 /* JSONPluginDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BCD3E5EFC5F3EB1AB31341F /* JSONPluginDecoder.swift */; };
 		B20618BDC85A8E093CD6E6AA /* ConnectionProfileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61B971D2046E8BCB5713BA96 /* ConnectionProfileTests.swift */; };
 		B4330CC0FDD2C92CAD024BA6 /* LogPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55B55659A0435FD150BF45A /* LogPalette.swift */; };
+		B71BA62F8AC61DDA4B6C1598 /* FollowCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1269ECEE6736EBFEB29E2F6 /* FollowCommand.swift */; };
 		BB28BA6F3F3B03B89977A937 /* TerminalWrapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 328B29C960D74A2142C4B848 /* TerminalWrapper.swift */; };
 		BC77753058F9B9E5A650CA64 /* ModemCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06644AADEFBA4216F0853AAA /* ModemCommand.swift */; };
 		BC863BFDBB9D92BCDD8C8D20 /* SerialPortConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 250C399A7C2D83DC76740D71 /* SerialPortConfigTests.swift */; };
@@ -230,6 +235,7 @@
 		1BCD3E5EFC5F3EB1AB31341F /* JSONPluginDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONPluginDecoder.swift; sourceTree = "<group>"; };
 		1DAF448F2C1B4C0441A814AB /* MacTermApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTermApp.swift; sourceTree = "<group>"; };
 		1F464FD19A18E9D3A04D19F7 /* ScriptReceiveBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptReceiveBuffer.swift; sourceTree = "<group>"; };
+		235C03AB6A8B9EEEDEA9888D /* StreamingSocketClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingSocketClientTests.swift; sourceTree = "<group>"; };
 		2506E6341C4594CD517E0879 /* MacroListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacroListView.swift; sourceTree = "<group>"; };
 		250C399A7C2D83DC76740D71 /* SerialPortConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SerialPortConfigTests.swift; sourceTree = "<group>"; };
 		2B981E2CC95795370EA64CB7 /* MacTermCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTermCLI.swift; sourceTree = "<group>"; };
@@ -298,6 +304,7 @@
 		BBC82A2F897D9969B0317D33 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		BCE4D3B8C325C7C45DCD2CAF /* AppControlServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppControlServerTests.swift; sourceTree = "<group>"; };
 		BD97256D134BEED410A5C2B5 /* MacTerm.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MacTerm.entitlements; sourceTree = "<group>"; };
+		BE7D3DDF6CC74011A0C4FD3D /* StreamingSocketClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingSocketClient.swift; sourceTree = "<group>"; };
 		BF3B8D1AEF030338C79E04EB /* CompanionLoggerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionLoggerTests.swift; sourceTree = "<group>"; };
 		C2DAEEB6AF381DD91E792E8A /* YmodemTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YmodemTransfer.swift; sourceTree = "<group>"; };
 		CBE9AFF47E4E683C6B8BEB94 /* JSONPluginDecoderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONPluginDecoderTests.swift; sourceTree = "<group>"; };
@@ -310,6 +317,7 @@
 		D905EF1EAFE9085C4F531E52 /* XmodemTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XmodemTransferTests.swift; sourceTree = "<group>"; };
 		D97B9F5F35AA4368ADF3FB4C /* CommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandTests.swift; sourceTree = "<group>"; };
 		DC54029D8A79AB6C08DE8133 /* DecoderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecoderStore.swift; sourceTree = "<group>"; };
+		E1269ECEE6736EBFEB29E2F6 /* FollowCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FollowCommand.swift; sourceTree = "<group>"; };
 		E22BA55BDEC02287103EE38C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E95A0313132F69C266D6FE4A /* FocusedValues.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusedValues.swift; sourceTree = "<group>"; };
 		EFA06153D3986452272D5D84 /* RouterTrafficLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouterTrafficLogView.swift; sourceTree = "<group>"; };
@@ -362,6 +370,7 @@
 				8719107EDBE6EEF81F3B4788 /* ConfigCommand.swift */,
 				132B36E12887D5EF539D8240 /* DecodersCommand.swift */,
 				117B01DB7836F39969118055 /* DirectCommand.swift */,
+				E1269ECEE6736EBFEB29E2F6 /* FollowCommand.swift */,
 				9B5185464DE4A33DCD47DFFF /* HexCommand.swift */,
 				9AEB11A0D92E4F9E544D19E4 /* InfoCommand.swift */,
 				F17659FD4ED5379E88123263 /* LogCommand.swift */,
@@ -393,6 +402,7 @@
 				D97B9F5F35AA4368ADF3FB4C /* CommandTests.swift */,
 				809FDAF273695ABA34853574 /* HeadlessSessionTests.swift */,
 				4246DF6C4AF42371FF7DEFB4 /* SocketClientTests.swift */,
+				235C03AB6A8B9EEEDEA9888D /* StreamingSocketClientTests.swift */,
 			);
 			path = MacTermCLITests;
 			sourceTree = "<group>";
@@ -466,6 +476,7 @@
 				2B981E2CC95795370EA64CB7 /* MacTermCLI.swift */,
 				7A0AEA1AB9712E9B60B2525E /* OutputFormatter.swift */,
 				7B8BF5A0E85496534878D77A /* SocketClient.swift */,
+				BE7D3DDF6CC74011A0C4FD3D /* StreamingSocketClient.swift */,
 				029E39323FB52269C3C1735C /* Commands */,
 			);
 			path = MacTermCLI;
@@ -740,6 +751,7 @@
 				5B5D5AF281255CCDBBCAF5E7 /* DecoderStore.swift in Sources */,
 				74DCAEE17EBCD81486FDDDD5 /* DecodersCommand.swift in Sources */,
 				73800FCF9A3D7B9DCD9AD0D6 /* DirectCommand.swift in Sources */,
+				9163499071AE59FCD8CCAA07 /* FollowCommand.swift in Sources */,
 				8D38F7CB9A74261B8FF0F227 /* FrameDecoder.swift in Sources */,
 				829B7A48A91193AEE5F49200 /* HeadlessSession.swift in Sources */,
 				367894BDFF32BF3E3F8BFA76 /* HeadlessSessionTests.swift in Sources */,
@@ -778,6 +790,8 @@
 				F10C19EA5A1900BD68E7BF89 /* SocketClient.swift in Sources */,
 				76356A24C2786A94A286B00A /* SocketClientTests.swift in Sources */,
 				0AB1D953973B1DE540DDA656 /* StatusCommand.swift in Sources */,
+				71F4426317A83607589B8F70 /* StreamingSocketClient.swift in Sources */,
+				68C3D4C6A8D1C88A9E003476 /* StreamingSocketClientTests.swift in Sources */,
 				AB087404E7CDD721A25AE60E /* TransferCRC.swift in Sources */,
 				F5D2645355DAF8674C20FE69 /* XmodemTransfer.swift in Sources */,
 				4C7AD8C966CD0F291A154701 /* YmodemTransfer.swift in Sources */,
@@ -801,6 +815,7 @@
 				0CCBCE42D6B42270A54922BD /* DecodersCommand.swift in Sources */,
 				132DDF513666B68BD50E65EC /* DirectCommand.swift in Sources */,
 				70E19564C87720EFB0AF4DD5 /* EntryPoint.swift in Sources */,
+				B71BA62F8AC61DDA4B6C1598 /* FollowCommand.swift in Sources */,
 				39DB55429B1EC0428AE0695F /* FrameDecoder.swift in Sources */,
 				F642C0D425352F03B0452655 /* HeadlessSession.swift in Sources */,
 				313CD87689746472F1F0B5F5 /* HexCommand.swift in Sources */,
@@ -837,6 +852,7 @@
 				8622313AE29F19E624A63B68 /* SessionsCommand.swift in Sources */,
 				C66774938899F43A1AAD7D21 /* SocketClient.swift in Sources */,
 				815004CD5CEF34D8CAF8AA39 /* StatusCommand.swift in Sources */,
+				A510C8CE509B52F652EABF4B /* StreamingSocketClient.swift in Sources */,
 				8FBEC2EE2A9C41F7CF2D2749 /* TransferCRC.swift in Sources */,
 				897D14B29C67E1FCC1EAD1F6 /* XmodemTransfer.swift in Sources */,
 				8970E1B3136E177B03910051 /* YmodemTransfer.swift in Sources */,

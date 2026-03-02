@@ -12,8 +12,8 @@ class DecoderEngine: ObservableObject {
     /// When false, ANSI injection is suppressed (decoder view closed).
     var ansiInjectionActive = false
 
-    /// Optional callback fired when new messages are decoded. Used by companion logger.
-    var onMessagesDecoded: (([DecodedMessage]) -> Void)?
+    /// Callbacks fired when new messages are decoded. Keyed by UUID for removal.
+    var messagesDecodedObservers: [UUID: ([DecodedMessage]) -> Void] = [:]
 
     var maxMessages = 10_000
 
@@ -55,7 +55,7 @@ class DecoderEngine: ObservableObject {
             // Decode for the pane
             let newMessages = decoder.decode(data, direction: direction)
             if !isPaused && !newMessages.isEmpty {
-                onMessagesDecoded?(newMessages)
+                for observer in messagesDecodedObservers.values { observer(newMessages) }
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
                     self.messages.append(contentsOf: newMessages)

@@ -146,10 +146,11 @@ final class CompanionLoggerTests: XCTestCase {
 
     // MARK: - Callback Integration
 
-    func testHexStoreOnLinesFlushed() {
+    func testHexStoreLinesFlushedObservers() {
         let store = HexDataStore()
         var flushedLines: [HexLine] = []
-        store.onLinesFlushed = { lines in
+        let token = UUID()
+        store.linesFlushedObservers[token] = { lines in
             flushedLines.append(contentsOf: lines)
         }
 
@@ -166,7 +167,7 @@ final class CompanionLoggerTests: XCTestCase {
         XCTAssertEqual(flushedLines.count, 1)
         XCTAssertEqual(flushedLines[0].bytes, [0x42, 0x43])
 
-        store.onLinesFlushed = nil
+        store.linesFlushedObservers.removeValue(forKey: token)
     }
 
     func testTrafficStoreOnEntriesFlushed() {
@@ -185,20 +186,21 @@ final class CompanionLoggerTests: XCTestCase {
         store.onEntriesFlushed = nil
     }
 
-    func testDecoderEngineOnMessagesDecoded() {
+    func testDecoderEngineMessagesDecodedObservers() {
         let engine = DecoderEngine()
         var callbackInvoked = false
 
-        engine.onMessagesDecoded = { messages in
+        let token = UUID()
+        engine.messagesDecodedObservers[token] = { messages in
             callbackInvoked = true
         }
 
-        // Verify callback property can be set and cleared
-        XCTAssertNotNil(engine.onMessagesDecoded)
-        engine.onMessagesDecoded = nil
-        XCTAssertNil(engine.onMessagesDecoded)
+        // Verify observer can be set and removed
+        XCTAssertFalse(engine.messagesDecodedObservers.isEmpty)
+        engine.messagesDecodedObservers.removeValue(forKey: token)
+        XCTAssertTrue(engine.messagesDecodedObservers.isEmpty)
 
-        // Verify callback is not invoked when nil
+        // Verify callback is not invoked when empty
         XCTAssertFalse(callbackInvoked)
     }
 

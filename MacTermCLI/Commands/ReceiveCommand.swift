@@ -16,9 +16,18 @@ struct ReceiveCommand: ParsableCommand {
     @Option(name: .long, help: "Timeout in seconds (default: 10)")
     var timeout: Double = 10.0
 
+    @Flag(name: .long, help: "Stream raw received data continuously")
+    var follow = false
+
     @OptionGroup var options: GlobalOptions
 
     func run() throws {
+        // --follow mode (only when no --wait-for pattern)
+        if follow && waitFor == nil && waitForRegex == nil {
+            try runFollow()
+            return
+        }
+
         let client = try options.sessionClient
 
         let cmd: [String: Any]
@@ -62,5 +71,46 @@ struct ReceiveCommand: ParsableCommand {
             }
             throw ExitCode(1)
         }
+    }
+
+    private func runFollow() throws {
+        let socketPath = try options.sessionSocketPath()
+        let streamClient = StreamingSocketClient(socketPath: socketPath)
+        let jsonMode = options.json
+
+        streamClient.onEvent = { event in
+            guard let data = event["data"] as? [String: Any] else { return }
+            if jsonMode {
+                if let jsonData = try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]),
+                   let str = String(data: jsonData, encoding: .utf8) {
+                    print(str)
+                }
+            } else {
+                let text = data["text"] as? String ?? ""
+                if !text.isEmpty {
+                    print(text, terminator: "")
+                }
+            }
+            fflush(stdout)
+        }
+
+        streamClient.onDisconnect = {
+            FileHandle.standardError.write("Connection lost.\n".data(using: .utf8)!)
+            _Exit(1)
+        }
+
+        try streamClient.connect()
+        streamClient.subscribe(channels: ["rx"])
+
+        let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        signal(SIGINT, SIG_IGN)
+        sigintSource.setEventHandler {
+            streamClient.unsubscribe()
+            streamClient.disconnect()
+            _Exit(0)
+        }
+        sigintSource.resume()
+
+        dispatchMain()
     }
 }
