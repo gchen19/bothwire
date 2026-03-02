@@ -191,21 +191,17 @@ struct SessionContainerView: View {
 
     private var mainContent: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                serialTerminal
-
-                if showHexView {
-                    Divider()
+            ResizablePaneLayout(panes: [
+                .pane(id: "terminal", collapsible: false, minWidth: 200, weight: 3) {
+                    serialTerminal
+                },
+                .pane(id: "hex", visible: $showHexView, minWidth: 150, weight: 2) {
                     HexView(store: hexStore)
-                        .frame(minWidth: 300, idealWidth: 500)
-                }
-
-                if showDecoderView {
-                    Divider()
+                },
+                .pane(id: "decoder", visible: $showDecoderView, minWidth: 150, weight: 2) {
                     DecoderView(engine: decoderEngine, store: decoderStore)
-                        .frame(minWidth: 300, idealWidth: 500)
-                }
-            }
+                },
+            ])
 
             if showScriptPanel {
                 // Draggable splitter handle
@@ -478,11 +474,15 @@ struct SessionContainerView: View {
     // MARK: - Actions
 
     private func toggleHexView() {
-        showHexView.toggle()
+        withAnimation(.easeInOut(duration: 0.15)) {
+            showHexView.toggle()
+        }
     }
 
     private func toggleDecoderView() {
-        showDecoderView.toggle()
+        withAnimation(.easeInOut(duration: 0.15)) {
+            showDecoderView.toggle()
+        }
         decoderEngine.ansiInjectionActive = showDecoderView
     }
 

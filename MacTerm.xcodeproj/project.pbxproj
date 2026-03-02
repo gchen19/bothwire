@@ -94,6 +94,7 @@
 		656163BEB66FCAA2BBABEFCE /* SerialConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BBFCF35CBB62C4A03BE406C /* SerialConnection.swift */; };
 		65C50CFDC7CD218E70C9C952 /* RouterConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98559CA88AC3B74312F49060 /* RouterConfig.swift */; };
 		65F87A2AC4C40BD6A54C1E6D /* FrameDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AEF8D7E97B1242A84C8B856 /* FrameDecoder.swift */; };
+		67183D3FBC8325BFBA7C578F /* PaneSplitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 395063837217D9EDB3F54787 /* PaneSplitter.swift */; };
 		678D94E2FAC75931EC97333D /* CompanionLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C83E841FFD92C8AB1F82E0 /* CompanionLogger.swift */; };
 		68AE932C06C56DE8E90F8EB0 /* MacTermCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B981E2CC95795370EA64CB7 /* MacTermCLI.swift */; };
 		68C3D4C6A8D1C88A9E003476 /* StreamingSocketClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 235C03AB6A8B9EEEDEA9888D /* StreamingSocketClientTests.swift */; };
@@ -147,6 +148,7 @@
 		91D3DC8A3BBD91670FDE018F /* CompanionLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C83E841FFD92C8AB1F82E0 /* CompanionLogger.swift */; };
 		9262084353741D63E1E9F793 /* SSHKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08D94004D7E744C074DC955 /* SSHKeyManager.swift */; };
 		9345969826F0590BA350B96B /* ConnectionProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4842611E6EAA84428B20B096 /* ConnectionProfile.swift */; };
+		934EFEAF1D17AEF3377ECEE7 /* ResizablePaneLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = F44C99D7B495BCBBDBEDFA95 /* ResizablePaneLayout.swift */; };
 		94795EF9FDF9D0DCBD4141EF /* SendCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 410FADAEFBD73F8F96856C99 /* SendCommand.swift */; };
 		9496B2A7A023BD8D47CE0DE9 /* ScriptListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 420400D5C71E30B175F1FD1A /* ScriptListView.swift */; };
 		977CB7C51177C1F2DFF4E295 /* DecoderSimulatorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9ABDB25B7EF6F21B96405243 /* DecoderSimulatorView.swift */; };
@@ -265,6 +267,7 @@
 		33A7D61A36297FD855ED2016 /* SessionsCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsCommand.swift; sourceTree = "<group>"; };
 		346E1E01754C477BD03BCF13 /* FrameFormatEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameFormatEditorView.swift; sourceTree = "<group>"; };
 		34CC49EC294D0DC74BE8718F /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
+		395063837217D9EDB3F54787 /* PaneSplitter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneSplitter.swift; sourceTree = "<group>"; };
 		3C455C778B43249E4F385B17 /* SessionStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStoreTests.swift; sourceTree = "<group>"; };
 		3CFD45085ABD27211CEE5663 /* SerialPortManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SerialPortManager.swift; sourceTree = "<group>"; };
 		3E86A245F57A04AE755F3DC5 /* ProtocolDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolDecoder.swift; sourceTree = "<group>"; };
@@ -356,6 +359,7 @@
 		F1C762646702B2A3B3B361E2 /* MacTerm.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MacTerm.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F2A8D780838697AFF4A3E82E /* MacTermTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MacTermTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F353A94085A5329F5017BDF6 /* PortsCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortsCommand.swift; sourceTree = "<group>"; };
+		F44C99D7B495BCBBDBEDFA95 /* ResizablePaneLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResizablePaneLayout.swift; sourceTree = "<group>"; };
 		F55AB0E258B28303AE1569C2 /* CLISettingsCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLISettingsCommand.swift; sourceTree = "<group>"; };
 		F6CB066BA4C81518CBA2AF87 /* DecoderEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecoderEngineTests.swift; sourceTree = "<group>"; };
 		F7FCD339BBE7FF4EC3F65E37 /* DecoderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecoderView.swift; sourceTree = "<group>"; };
@@ -453,7 +457,9 @@
 				8DDE2637ADF033414C456D46 /* HexView.swift */,
 				B6F4D39CB3392DEE07CD465F /* MacroEditorView.swift */,
 				2506E6341C4594CD517E0879 /* MacroListView.swift */,
+				395063837217D9EDB3F54787 /* PaneSplitter.swift */,
 				4C3CD12F0BBE4F9B1E5A2D40 /* ProcessSessionContainerView.swift */,
+				F44C99D7B495BCBBDBEDFA95 /* ResizablePaneLayout.swift */,
 				F0A85136F8C9145D6734CCD7 /* RouterConnectionFields.swift */,
 				9A670D42EB2EB09A0998D388 /* RouterContainerView.swift */,
 				EFA06153D3986452272D5D84 /* RouterTrafficLogView.swift */,
@@ -748,8 +754,10 @@
 				00597FE6A6DE9EB131C2188E /* ModbusPDU.swift in Sources */,
 				7EC2309B32F843ACB48F3E1B /* ModbusRTUDecoder.swift in Sources */,
 				79893BC61EB914E4AE5DA4C0 /* NMEADecoder.swift in Sources */,
+				67183D3FBC8325BFBA7C578F /* PaneSplitter.swift in Sources */,
 				6A4F31C5544E9BFEC14EEB62 /* ProcessSessionContainerView.swift in Sources */,
 				A0636CE32D05DD4B8123D281 /* ProtocolDecoder.swift in Sources */,
+				934EFEAF1D17AEF3377ECEE7 /* ResizablePaneLayout.swift in Sources */,
 				65C50CFDC7CD218E70C9C952 /* RouterConfig.swift in Sources */,
 				2DC2BC338CE87E05A4CCCF2C /* RouterConnectionFields.swift in Sources */,
 				F8BB72EFEB08AF962CBCC116 /* RouterContainerView.swift in Sources */,

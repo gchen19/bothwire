@@ -50,21 +50,17 @@ struct RouterContainerView: View {
             }
 
             // Main content area — traffic log with optional side panes
-            HStack(spacing: 0) {
-                RouterTrafficLogView(store: trafficStore)
-
-                if showHexView {
-                    Divider()
+            ResizablePaneLayout(panes: [
+                .pane(id: "traffic", collapsible: false, minWidth: 200, weight: 3) {
+                    RouterTrafficLogView(store: trafficStore)
+                },
+                .pane(id: "hex", visible: $showHexView, minWidth: 150, weight: 2) {
                     HexView(store: hexStore)
-                        .frame(minWidth: 300, idealWidth: 500)
-                }
-
-                if showDecoderView {
-                    Divider()
+                },
+                .pane(id: "decoder", visible: $showDecoderView, minWidth: 150, weight: 2) {
                     DecoderView(engine: decoderEngine, store: decoderStore)
-                        .frame(minWidth: 300, idealWidth: 500)
-                }
-            }
+                },
+            ])
 
             Divider()
 
@@ -73,13 +69,15 @@ struct RouterContainerView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
-                Button(action: { showHexView.toggle() }) {
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.15)) { showHexView.toggle() }
+                }) {
                     Label("Hex View", systemImage: showHexView ? "number.square.fill" : "number.square")
                 }
                 .help("Toggle hex byte display")
 
                 Button(action: {
-                    showDecoderView.toggle()
+                    withAnimation(.easeInOut(duration: 0.15)) { showDecoderView.toggle() }
                     decoderEngine.ansiInjectionActive = showDecoderView
                 }) {
                     Label("Decoder View", systemImage: showDecoderView ? "waveform.circle.fill" : "waveform")
