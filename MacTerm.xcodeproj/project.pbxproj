@@ -18,6 +18,7 @@
 		0AB1D953973B1DE540DDA656 /* StatusCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6076BABCE704CFC26DD52CE5 /* StatusCommand.swift */; };
 		0CCBCE42D6B42270A54922BD /* DecodersCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 132B36E12887D5EF539D8240 /* DecodersCommand.swift */; };
 		0D4479237612FC25CB636318 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C630E57BA244578E6A8623 /* SessionStore.swift */; };
+		0E20015688FB0689E1B8F78A /* BatchScriptRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04FA402084B1F3B975171B9 /* BatchScriptRunner.swift */; };
 		107741168592A42E8370401B /* ScriptServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0533F38B20AC76F4E2FDC6BB /* ScriptServer.swift */; };
 		11BA527C687B2CD9C4C15818 /* SSHKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08D94004D7E744C074DC955 /* SSHKeyManager.swift */; };
 		11DE43BBC0C6CDA7B287CA63 /* XmodemProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD16406ABCB15BBEFFFC1149 /* XmodemProgressView.swift */; };
@@ -41,6 +42,8 @@
 		2595BFE2FF394C94FEE5611D /* NMEADecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AE46160F9F759D8F1971536 /* NMEADecoder.swift */; };
 		264F68C404D715752182D06E /* ATCommandDecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B932422CF6AF8EA626F78527 /* ATCommandDecoderTests.swift */; };
 		276C313CE9271AD4E707218A /* ScriptServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0533F38B20AC76F4E2FDC6BB /* ScriptServer.swift */; };
+		2A4956154575FA4DCBC58B84 /* BatchScriptRunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565A2E9909BE0AE3F9364F72 /* BatchScriptRunnerTests.swift */; };
+		2B5F4A46F11BA65BBF465A98 /* BatchProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65DF08F1326CF8AB1E91326D /* BatchProgressView.swift */; };
 		2DC2BC338CE87E05A4CCCF2C /* RouterConnectionFields.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A85136F8C9145D6734CCD7 /* RouterConnectionFields.swift */; };
 		2E43222BF873942EED92D909 /* LogPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55B55659A0435FD150BF45A /* LogPalette.swift */; };
 		2E94C6D7AD3692B01BCE9AF7 /* NMEADecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AE46160F9F759D8F1971536 /* NMEADecoder.swift */; };
@@ -66,12 +69,14 @@
 		44384651F40771C232E71D0B /* SerialTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03EB8B4303347A533A6038EC /* SerialTerminalView.swift */; };
 		482591CF6C5D88D86F696E36 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C630E57BA244578E6A8623 /* SessionStore.swift */; };
 		4ADE3E2834B58FC6BE79FE08 /* SessionStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C455C778B43249E4F385B17 /* SessionStoreTests.swift */; };
+		4B9CF6BBBACA8D4436E612D6 /* BatchScriptRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04FA402084B1F3B975171B9 /* BatchScriptRunner.swift */; };
 		4C7AD8C966CD0F291A154701 /* YmodemTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2DAEEB6AF381DD91E792E8A /* YmodemTransfer.swift */; };
 		4D8E3CE3D14ED87B606FFD73 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBC82A2F897D9969B0317D33 /* ContentView.swift */; };
 		51BF889FCF9E009ED0CBEA62 /* ModemCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06644AADEFBA4216F0853AAA /* ModemCommand.swift */; };
 		52AC328DD115A13A2A5D0A31 /* ModbusDecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 159D384338322BCF727E51B7 /* ModbusDecoderTests.swift */; };
 		5358ED1C2E12E15A6DD7CA63 /* CLISettingsCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = F55AB0E258B28303AE1569C2 /* CLISettingsCommand.swift */; };
 		55AF4E3B221C67B929160CAC /* ModbusASCIIDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F4DD94F1AF0FD19B3904B97 /* ModbusASCIIDecoder.swift */; };
+		5712BF53BDC31E361FA813D2 /* BatchSelectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C6E74C0F16B6928457A0A0 /* BatchSelectionSheet.swift */; };
 		572733A8930E508BD6BC63F9 /* ProfilesCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCCDE3B881ABB76C625EF419 /* ProfilesCommand.swift */; };
 		5871088E20144B3D4631548A /* XmodemTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45C5D28473D57BDB0DAF7C61 /* XmodemTransfer.swift */; };
 		5922E5B1F063CD5E6DE03D84 /* DecoderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F36E0FE684CBB8F10661364 /* DecoderEngine.swift */; };
@@ -117,6 +122,7 @@
 		7637D4E2156DC01A2480AB38 /* DecoderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F36E0FE684CBB8F10661364 /* DecoderEngine.swift */; };
 		78D75B0CEB86662A3559248B /* ScriptReceiveBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F464FD19A18E9D3A04D19F7 /* ScriptReceiveBuffer.swift */; };
 		79893BC61EB914E4AE5DA4C0 /* NMEADecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AE46160F9F759D8F1971536 /* NMEADecoder.swift */; };
+		79C411520E4EAE00BF4F821D /* BatchScriptRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04FA402084B1F3B975171B9 /* BatchScriptRunner.swift */; };
 		7D72F1C99BE4D6B7C106D0EC /* RouterEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F9CE1621407FB10F20B605C /* RouterEngine.swift */; };
 		7DEDD8DE1F5480AAD654AF97 /* SerialConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BBFCF35CBB62C4A03BE406C /* SerialConnection.swift */; };
 		7EC2309B32F843ACB48F3E1B /* ModbusRTUDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6551048E69141E65D9145D17 /* ModbusRTUDecoder.swift */; };
@@ -274,7 +280,9 @@
 		4C3CD12F0BBE4F9B1E5A2D40 /* ProcessSessionContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessSessionContainerView.swift; sourceTree = "<group>"; };
 		4F0FE8C702EE234F1796EBB6 /* BufferCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BufferCommand.swift; sourceTree = "<group>"; };
 		4F9CE1621407FB10F20B605C /* RouterEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouterEngine.swift; sourceTree = "<group>"; };
+		51C6E74C0F16B6928457A0A0 /* BatchSelectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchSelectionSheet.swift; sourceTree = "<group>"; };
 		522AC800FB3337E8623A2AFE /* Macro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Macro.swift; sourceTree = "<group>"; };
+		565A2E9909BE0AE3F9364F72 /* BatchScriptRunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchScriptRunnerTests.swift; sourceTree = "<group>"; };
 		57B304F999F11B92617DAEE0 /* ConnectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSheet.swift; sourceTree = "<group>"; };
 		5A618F04584FBBA199797D47 /* MacroTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacroTests.swift; sourceTree = "<group>"; };
 		6076BABCE704CFC26DD52CE5 /* StatusCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusCommand.swift; sourceTree = "<group>"; };
@@ -282,6 +290,7 @@
 		62AA6B0797710CCE572B5A44 /* HeadlessSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadlessSession.swift; sourceTree = "<group>"; };
 		6502FC0AD1E87E61F38D1C9D /* EntryPoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryPoint.swift; sourceTree = "<group>"; };
 		6551048E69141E65D9145D17 /* ModbusRTUDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModbusRTUDecoder.swift; sourceTree = "<group>"; };
+		65DF08F1326CF8AB1E91326D /* BatchProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchProgressView.swift; sourceTree = "<group>"; };
 		6AE46160F9F759D8F1971536 /* NMEADecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NMEADecoder.swift; sourceTree = "<group>"; };
 		6BBFCF35CBB62C4A03BE406C /* SerialConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SerialConnection.swift; sourceTree = "<group>"; };
 		7253F0712AF39818AD61D699 /* MacTermCLI */ = {isa = PBXFileReference; includeInIndex = 0; path = MacTermCLI; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -327,6 +336,7 @@
 		CC33D762283E1D9590F37C41 /* CLIConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIConfig.swift; sourceTree = "<group>"; };
 		CD1FC84F2E14DF610979B246 /* TransferCRCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferCRCTests.swift; sourceTree = "<group>"; };
 		CE716CF6E843CEDECCC52F32 /* ReceiveCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiveCommand.swift; sourceTree = "<group>"; };
+		D04FA402084B1F3B975171B9 /* BatchScriptRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchScriptRunner.swift; sourceTree = "<group>"; };
 		D0CDCBE0F1BFBE38ABA35507 /* SerialConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SerialConnectionTests.swift; sourceTree = "<group>"; };
 		D76152B48547D6DD9251E1B6 /* NMEADecoderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NMEADecoderTests.swift; sourceTree = "<group>"; };
 		D7663DE41BBB73390D604853 /* AppControlServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppControlServer.swift; sourceTree = "<group>"; };
@@ -432,6 +442,8 @@
 		31427A9AB5EE6F1502ACA9A1 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				65DF08F1326CF8AB1E91326D /* BatchProgressView.swift */,
+				51C6E74C0F16B6928457A0A0 /* BatchSelectionSheet.swift */,
 				57B304F999F11B92617DAEE0 /* ConnectionSheet.swift */,
 				BBC82A2F897D9969B0317D33 /* ContentView.swift */,
 				79914F85DB4339467F4DD1F9 /* DecoderSettingsView.swift */,
@@ -464,6 +476,7 @@
 			children = (
 				BCE4D3B8C325C7C45DCD2CAF /* AppControlServerTests.swift */,
 				B932422CF6AF8EA626F78527 /* ATCommandDecoderTests.swift */,
+				565A2E9909BE0AE3F9364F72 /* BatchScriptRunnerTests.swift */,
 				BF3B8D1AEF030338C79E04EB /* CompanionLoggerTests.swift */,
 				61B971D2046E8BCB5713BA96 /* ConnectionProfileTests.swift */,
 				F6CB066BA4C81518CBA2AF87 /* DecoderEngineTests.swift */,
@@ -527,6 +540,7 @@
 			children = (
 				D7663DE41BBB73390D604853 /* AppControlServer.swift */,
 				AF86C88662FD269050813413 /* ATCommandDecoder.swift */,
+				D04FA402084B1F3B975171B9 /* BatchScriptRunner.swift */,
 				D7C83E841FFD92C8AB1F82E0 /* CompanionLogger.swift */,
 				4842611E6EAA84428B20B096 /* ConnectionProfile.swift */,
 				2F36E0FE684CBB8F10661364 /* DecoderEngine.swift */,
@@ -707,6 +721,9 @@
 			files = (
 				FED880E3737A6013484853D8 /* ATCommandDecoder.swift in Sources */,
 				6C558D285B5E377FA16FC9F3 /* AppControlServer.swift in Sources */,
+				2B5F4A46F11BA65BBF465A98 /* BatchProgressView.swift in Sources */,
+				4B9CF6BBBACA8D4436E612D6 /* BatchScriptRunner.swift in Sources */,
+				5712BF53BDC31E361FA813D2 /* BatchSelectionSheet.swift in Sources */,
 				91D3DC8A3BBD91670FDE018F /* CompanionLogger.swift in Sources */,
 				FC5265917E53936A0B29069C /* ConnectionProfile.swift in Sources */,
 				3A52CBB8809614337C495992 /* ConnectionSheet.swift in Sources */,
@@ -773,6 +790,7 @@
 			files = (
 				3DE83E24F00ECCF27805B341 /* ATCommandDecoder.swift in Sources */,
 				130D1528C2F08183E362B3DD /* AppControlServer.swift in Sources */,
+				0E20015688FB0689E1B8F78A /* BatchScriptRunner.swift in Sources */,
 				8882A1548CF97D3725A3DCBB /* BreakCommand.swift in Sources */,
 				5CCE71566C0B13E9EA53BD59 /* BufferCommand.swift in Sources */,
 				743DDA84BCEE1738599DC0D3 /* CLIConfig.swift in Sources */,
@@ -841,6 +859,7 @@
 			files = (
 				426037B926B88BC098C72E66 /* ATCommandDecoder.swift in Sources */,
 				A11480F002ECD43C97581A63 /* AppControlServer.swift in Sources */,
+				79C411520E4EAE00BF4F821D /* BatchScriptRunner.swift in Sources */,
 				C13389CFDD1F24021B501CFE /* BreakCommand.swift in Sources */,
 				DAF1B863DEA6127AC6ECBD28 /* BufferCommand.swift in Sources */,
 				D799AC317CA2D1D39E709010 /* CLIConfig.swift in Sources */,
@@ -905,6 +924,7 @@
 			files = (
 				264F68C404D715752182D06E /* ATCommandDecoderTests.swift in Sources */,
 				DF54FC3EECCDB43AD41A1D03 /* AppControlServerTests.swift in Sources */,
+				2A4956154575FA4DCBC58B84 /* BatchScriptRunnerTests.swift in Sources */,
 				9D5EB903003579003D7C8E40 /* CompanionLoggerTests.swift in Sources */,
 				B20618BDC85A8E093CD6E6AA /* ConnectionProfileTests.swift in Sources */,
 				EB9E2219F12BE75DD1858087 /* DecoderEngineTests.swift in Sources */,

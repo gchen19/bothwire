@@ -88,6 +88,13 @@ class CompanionLogger {
         return line
     }
 
+    /// Format a `ScriptServer.LogMessage` for the script companion log.
+    static func formatScriptLogMessage(_ msg: ScriptServer.LogMessage) -> String {
+        let time = timeOnlyFormatter.string(from: msg.timestamp)
+        let prefix = scriptLevelPrefix(msg.level)
+        return "[\(time)] [\(prefix)] \(msg.text)"
+    }
+
     /// Format a `TrafficEntry` for the traffic companion log.
     static func formatTrafficEntry(_ entry: TrafficEntry) -> String {
         let time = entry.timestampString
@@ -141,6 +148,13 @@ class CompanionLogger {
         .c-gray { color: \(LogPalette.highlightGray.hex); }
         .field { color: \(LogPalette.field.hex); }
         .meta { color: \(LogPalette.meta.hex); }
+        .s-info { color: \(LogPalette.scriptInfo.hex); }
+        .s-warning { color: \(LogPalette.scriptWarning.hex); }
+        .s-error { color: \(LogPalette.scriptError.hex); }
+        .s-pass { color: \(LogPalette.scriptPass.hex); }
+        .s-fail { color: \(LogPalette.scriptFail.hex); }
+        .s-stdout { color: \(LogPalette.scriptStdout.hex); }
+        .s-stderr { color: \(LogPalette.scriptStderr.hex); }
         .header { color: \(LogPalette.offset.hex); font-style: italic; }
         </style>
         </head>
@@ -226,6 +240,41 @@ class CompanionLogger {
         return html
     }
 
+    /// Format a `ScriptServer.LogMessage` as an HTML line with colored spans.
+    static func formatScriptLogMessageHTML(_ msg: ScriptServer.LogMessage) -> String {
+        let time = timeOnlyFormatter.string(from: msg.timestamp)
+        let prefix = scriptLevelPrefix(msg.level)
+        let cls = scriptCSSClass(msg.level)
+        return "<span class=\"\(cls)\">[\(escapeHTML(time))] [\(prefix)]</span> \(escapeHTML(msg.text))"
+    }
+
+    /// HTML document header for script logs, adds script-specific CSS classes.
+    static func scriptHtmlHeader(_ title: String) -> String {
+        """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <title>\(escapeHTML(title)) Script Log</title>
+        <style>
+        body { background: #1e1e1e; color: #d4d4d4; margin: 16px; }
+        pre { font-family: 'SF Mono', Menlo, monospace; font-size: 12px; line-height: 1.4; }
+        .s-info { color: \(LogPalette.scriptInfo.hex); }
+        .s-warning { color: \(LogPalette.scriptWarning.hex); }
+        .s-error { color: \(LogPalette.scriptError.hex); }
+        .s-pass { color: \(LogPalette.scriptPass.hex); }
+        .s-fail { color: \(LogPalette.scriptFail.hex); }
+        .s-stdout { color: \(LogPalette.scriptStdout.hex); }
+        .s-stderr { color: \(LogPalette.scriptStderr.hex); }
+        .header { color: \(LogPalette.offset.hex); font-style: italic; }
+        </style>
+        </head>
+        <body>
+        <pre>
+        <span class="header">\(escapeHTML(makeHeader(title)))</span>
+        """
+    }
+
     /// Map `ANSIHighlight` to a CSS class name.
     static func cssClass(for highlight: ANSIHighlight) -> String {
         switch highlight {
@@ -250,8 +299,34 @@ class CompanionLogger {
         }
     }
 
+    /// Map a script log level to a plain text prefix string.
+    static func scriptLevelPrefix(_ level: ScriptServer.LogLevel) -> String {
+        switch level {
+        case .info:    return "INFO"
+        case .warning: return "WARN"
+        case .error:   return "ERROR"
+        case .pass:    return "PASS"
+        case .fail:    return "FAIL"
+        case .stdout:  return "OUT"
+        case .stderr:  return "ERR"
+        }
+    }
+
+    /// Map a script log level to a CSS class name.
+    static func scriptCSSClass(_ level: ScriptServer.LogLevel) -> String {
+        switch level {
+        case .info:    return "s-info"
+        case .warning: return "s-warning"
+        case .error:   return "s-error"
+        case .pass:    return "s-pass"
+        case .fail:    return "s-fail"
+        case .stdout:  return "s-stdout"
+        case .stderr:  return "s-stderr"
+        }
+    }
+
     /// Escape HTML special characters.
-    private static func escapeHTML(_ text: String) -> String {
+    static func escapeHTML(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

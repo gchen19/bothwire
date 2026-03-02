@@ -10,6 +10,7 @@ struct ScriptPanelView: View {
     @ObservedObject var receiveBuffer: ScriptReceiveBuffer
     @ObservedObject var appearance: TerminalAppearance = .shared
     @StateObject private var scriptStore = ScriptStore()
+    @StateObject private var batchRunner = BatchScriptRunner()
 
     @State private var showSidebar = false
     @State private var selectedScript: ScriptReference?
@@ -20,6 +21,7 @@ struct ScriptPanelView: View {
     @State private var editorWidthFraction: CGFloat = 0.5
     @State private var dragAnchorFraction: CGFloat = 0.5
     @State private var autoScroll = true
+    @State private var showBatchSheet = false
 
     /// Whether file transfer is active (passed from parent to disable run).
     var allTransfersIdle: Bool = true
@@ -37,7 +39,9 @@ struct ScriptPanelView: View {
                             loadScript(ref)
                             showEditor = true
                             runCurrentScript()
-                        }
+                        },
+                        onBatchRun: { showBatchSheet = true },
+                        isBatchRunning: batchRunner.state == .running
                     )
                     Divider()
                 }
@@ -48,6 +52,11 @@ struct ScriptPanelView: View {
             if let ref = newValue {
                 loadScript(ref)
                 showEditor = true
+            }
+        }
+        .sheet(isPresented: $showBatchSheet) {
+            BatchSelectionSheet(scripts: scriptStore.recentScripts) { scripts, options in
+                startBatch(scripts: scripts, options: options)
             }
         }
     }
@@ -139,6 +148,14 @@ struct ScriptPanelView: View {
             .controlSize(.small)
             .help("Auto-scroll log")
 
+            // Save log to file
+            Button(action: saveLogToFile) {
+                Image(systemName: "arrow.down.doc")
+            }
+            .controlSize(.small)
+            .help("Save log to file")
+            .disabled(server.logMessages.isEmpty)
+
             // Copy all log
             Button(action: copyAllToClipboard) {
                 Image(systemName: "doc.on.doc")
@@ -199,7 +216,7 @@ struct ScriptPanelView: View {
         }
         .controlSize(.small)
         .help("Run script")
-        .disabled(!scriptIdle || !allTransfersIdle || selectedScript == nil)
+        .disabled(!scriptIdle || !allTransfersIdle || selectedScript == nil || batchRunner.state == .running)
         .tint(scriptTint)
 
         // Pause (when running)
@@ -271,7 +288,9 @@ struct ScriptPanelView: View {
 
     @ViewBuilder
     private var editorPane: some View {
-        if selectedScript != nil {
+        if batchRunner.state == .running || batchRunner.state == .completed || batchRunner.state == .stopped {
+            BatchProgressView(runner: batchRunner)
+        } else if selectedScript != nil {
             ScriptEditorView(source: $editorSource, isEdited: $isEdited)
         } else {
             editorPlaceholder
@@ -424,19 +443,66 @@ struct ScriptPanelView: View {
 
     private func copyAllToClipboard() {
         let text = server.logMessages.map { msg in
-            let prefix: String
-            switch msg.level {
-            case .pass: prefix = "[PASS]"
-            case .fail: prefix = "[FAIL]"
-            case .warning: prefix = "[WARN]"
-            case .error: prefix = "[ERROR]"
-            case .info: prefix = "[INFO]"
-            case .stdout: prefix = "[OUT]"
-            case .stderr: prefix = "[ERR]"
-            }
-            return "\(prefix) \(msg.text)"
+            CompanionLogger.formatScriptLogMessage(msg)
         }.joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    // MARK: - Batch
+
+    private func startBatch(scripts: [ScriptReference], options: BatchScriptRunner.BatchOptions) {
+        batchRunner.wire(engine: engine, server: server, receiveBuffer: receiveBuffer)
+        batchRunner.options = options
+        batchRunner.configure(scripts: scripts)
+        showLog = true
+        showEditor = true
+        editorWidthFraction = 0.5
+        dragAnchorFraction = 0.5
+        batchRunner.start()
+    }
+
+    // MARK: - Save Log
+
+    private func saveLogToFile() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "script-log.log"
+        panel.allowedContentTypes = [.data]
+
+        // HTML checkbox
+        let checkbox = NSButton(checkboxWithTitle: "Also save HTML companion", target: nil, action: nil)
+        checkbox.state = .off
+        panel.accessoryView = checkbox
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        // Write plain text log
+        let plainText = server.logMessages.map { msg in
+            CompanionLogger.formatScriptLogMessage(msg)
+        }.joined(separator: "\n")
+        do {
+            try plainText.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            server.addLog("Failed to save log: \(error.localizedDescription)", level: .error)
+            return
+        }
+
+        // Optionally write HTML companion
+        if checkbox.state == .on {
+            let htmlURL = CompanionLogger.companionURL(url, suffix: "script", ext: "html")
+            let title = url.deletingPathExtension().lastPathComponent
+            var html = CompanionLogger.scriptHtmlHeader(title)
+            for msg in server.logMessages {
+                html += "\n" + CompanionLogger.formatScriptLogMessageHTML(msg)
+            }
+            html += "\n" + CompanionLogger.htmlFooter(title)
+            do {
+                try html.write(to: htmlURL, atomically: true, encoding: .utf8)
+            } catch {
+                server.addLog("Failed to save HTML log: \(error.localizedDescription)", level: .error)
+            }
+        }
+
+        server.addLog("Log saved to \(url.lastPathComponent)", level: .info)
     }
 }

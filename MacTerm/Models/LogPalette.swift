@@ -50,6 +50,16 @@ struct LogPalette {
     static let byteCtrl = ColorDef(r: 0xFF, g: 0x55, b: 0x55)     // red   — control characters
     static let byteHigh = ColorDef(r: 0xFF, g: 0xFF, b: 0x55)     // yellow — high bytes (0x80+)
 
+    // MARK: - Script Log Levels
+
+    static let scriptInfo = ColorDef(r: 0x55, g: 0xAA, b: 0xFF)     // blue
+    static let scriptWarning = ColorDef(r: 0xFF, g: 0xFF, b: 0x55)   // yellow
+    static let scriptError = ColorDef(r: 0xFF, g: 0x55, b: 0x55)     // red
+    static let scriptPass = ColorDef(r: 0x55, g: 0xFF, b: 0x55)      // green
+    static let scriptFail = ColorDef(r: 0xFF, g: 0x55, b: 0x55)      // red
+    static let scriptStdout = ColorDef(r: 0x88, g: 0x88, b: 0x88)    // gray
+    static let scriptStderr = ColorDef(r: 0xFF, g: 0x95, b: 0x00)    // orange
+
     // MARK: - ANSIHighlight Colors
 
     static let highlightRed = ColorDef(r: 0xFF, g: 0x55, b: 0x55)

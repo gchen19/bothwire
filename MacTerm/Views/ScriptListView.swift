@@ -6,6 +6,8 @@ struct ScriptListView: View {
     @ObservedObject var store: ScriptStore
     @Binding var selection: ScriptReference?
     var onRun: (ScriptReference) -> Void
+    var onBatchRun: () -> Void = {}
+    var isBatchRunning: Bool = false
 
     @State private var showFilePicker = false
 
@@ -53,15 +55,15 @@ struct ScriptListView: View {
 
             Divider()
 
-            // Batch run placeholder
-            Button(action: {}) {
+            // Batch run button
+            Button(action: onBatchRun) {
                 Label("Batch Run...", systemImage: "play.square.stack")
                     .font(.caption)
             }
             .buttonStyle(.plain)
-            .disabled(true)
-            .foregroundStyle(.tertiary)
-            .help("Batch script execution (coming soon)")
+            .disabled(store.scripts.isEmpty || isBatchRunning)
+            .foregroundStyle(store.scripts.isEmpty || isBatchRunning ? .tertiary : .primary)
+            .help("Run multiple scripts sequentially")
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }

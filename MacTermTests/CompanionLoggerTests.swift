@@ -461,6 +461,99 @@ final class CompanionLoggerTests: XCTestCase {
         XCTAssertEqual(magenta.hex, LogPalette.highlightMagenta.hex)
     }
 
+    // MARK: - Script Log Formatting
+
+    func testFormatScriptLogMessage() {
+        let msg = ScriptServer.LogMessage(
+            text: "Test started",
+            level: .info
+        )
+        let result = CompanionLogger.formatScriptLogMessage(msg)
+        // Should contain timestamp, [INFO] prefix, and the text
+        XCTAssertTrue(result.contains("[INFO]"))
+        XCTAssertTrue(result.contains("Test started"))
+        // Timestamp format: [HH:mm:ss.SSS]
+        XCTAssertTrue(result.hasPrefix("["))
+    }
+
+    func testFormatScriptLogMessageAllLevels() {
+        let levels: [(ScriptServer.LogLevel, String)] = [
+            (.info, "INFO"), (.warning, "WARN"), (.error, "ERROR"),
+            (.pass, "PASS"), (.fail, "FAIL"), (.stdout, "OUT"), (.stderr, "ERR")
+        ]
+        for (level, prefix) in levels {
+            let msg = ScriptServer.LogMessage(text: "msg", level: level)
+            let result = CompanionLogger.formatScriptLogMessage(msg)
+            XCTAssertTrue(result.contains("[\(prefix)]"), "Expected [\(prefix)] in result for level \(level)")
+        }
+    }
+
+    func testFormatScriptLogMessageHTML() {
+        let msg = ScriptServer.LogMessage(
+            text: "All checks passed",
+            level: .pass
+        )
+        let result = CompanionLogger.formatScriptLogMessageHTML(msg)
+        XCTAssertTrue(result.contains("<span class=\"s-pass\">"))
+        XCTAssertTrue(result.contains("[PASS]"))
+        XCTAssertTrue(result.contains("All checks passed"))
+        XCTAssertTrue(result.contains("</span>"))
+    }
+
+    func testFormatScriptLogMessageHTMLEscaping() {
+        let msg = ScriptServer.LogMessage(
+            text: "Value <script> & \"alert\"",
+            level: .error
+        )
+        let result = CompanionLogger.formatScriptLogMessageHTML(msg)
+        XCTAssertTrue(result.contains("&lt;script&gt;"))
+        XCTAssertTrue(result.contains("&amp;"))
+        XCTAssertTrue(result.contains("&quot;alert&quot;"))
+        XCTAssertFalse(result.contains("<script>"))
+    }
+
+    func testScriptHtmlHeader() {
+        let header = CompanionLogger.scriptHtmlHeader("MyTest")
+        XCTAssertTrue(header.contains("<!DOCTYPE html>"))
+        XCTAssertTrue(header.contains("MyTest Script Log"))
+        XCTAssertTrue(header.contains(".s-info {"))
+        XCTAssertTrue(header.contains(".s-pass {"))
+        XCTAssertTrue(header.contains(".s-fail {"))
+        XCTAssertTrue(header.contains(".s-stderr {"))
+        XCTAssertTrue(header.contains("<pre>"))
+    }
+
+    func testScriptCSSClassMapping() {
+        XCTAssertEqual(CompanionLogger.scriptCSSClass(.info), "s-info")
+        XCTAssertEqual(CompanionLogger.scriptCSSClass(.warning), "s-warning")
+        XCTAssertEqual(CompanionLogger.scriptCSSClass(.error), "s-error")
+        XCTAssertEqual(CompanionLogger.scriptCSSClass(.pass), "s-pass")
+        XCTAssertEqual(CompanionLogger.scriptCSSClass(.fail), "s-fail")
+        XCTAssertEqual(CompanionLogger.scriptCSSClass(.stdout), "s-stdout")
+        XCTAssertEqual(CompanionLogger.scriptCSSClass(.stderr), "s-stderr")
+    }
+
+    func testScriptLevelPrefix() {
+        XCTAssertEqual(CompanionLogger.scriptLevelPrefix(.info), "INFO")
+        XCTAssertEqual(CompanionLogger.scriptLevelPrefix(.warning), "WARN")
+        XCTAssertEqual(CompanionLogger.scriptLevelPrefix(.error), "ERROR")
+        XCTAssertEqual(CompanionLogger.scriptLevelPrefix(.pass), "PASS")
+        XCTAssertEqual(CompanionLogger.scriptLevelPrefix(.fail), "FAIL")
+        XCTAssertEqual(CompanionLogger.scriptLevelPrefix(.stdout), "OUT")
+        XCTAssertEqual(CompanionLogger.scriptLevelPrefix(.stderr), "ERR")
+    }
+
+    func testLogPaletteScriptColors() {
+        // Verify script-specific palette entries exist and produce valid hex
+        XCTAssertEqual(LogPalette.scriptInfo.hex, "#55aaff")
+        XCTAssertEqual(LogPalette.scriptPass.hex, "#55ff55")
+        XCTAssertEqual(LogPalette.scriptFail.hex, "#ff5555")
+        XCTAssertEqual(LogPalette.scriptStdout.hex, "#888888")
+        XCTAssertEqual(LogPalette.scriptStderr.hex, "#ff9500")
+        XCTAssertEqual(LogPalette.scriptWarning.hex, "#ffff55")
+        XCTAssertEqual(LogPalette.scriptError.hex, "#ff5555")
+    }
+
     // MARK: - Helpers
 
     private func makeDate(hour: Int, minute: Int, second: Int, ms: Int) -> Date {
