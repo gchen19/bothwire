@@ -53,38 +53,59 @@ class ZmodemTransfer: ObservableObject {
     private var pendingContinuation: CheckedContinuation<Data, Never>?
     private var pendingByteCount: Int = 0
     private var transferTask: Task<Void, Never>?
+    private let bufferLock = NSLock()
 
     // MARK: - Data Feed
 
     func feedReceived(_ data: Data) {
-        receivedBuffer.append(data)
+        var continuationToResume: CheckedContinuation<Data, Never>?
+        var resultForContinuation = Data()
 
-        if let continuation = pendingContinuation, receivedBuffer.count >= pendingByteCount {
-            let result = Data(receivedBuffer.prefix(pendingByteCount))
-            receivedBuffer.removeFirst(pendingByteCount)
-            pendingContinuation = nil
-            pendingByteCount = 0
-            continuation.resume(returning: result)
+        bufferLock.withLock {
+            receivedBuffer.append(data)
+
+            if let continuation = pendingContinuation, receivedBuffer.count >= pendingByteCount {
+                resultForContinuation = Data(receivedBuffer.prefix(pendingByteCount))
+                receivedBuffer.removeFirst(pendingByteCount)
+                pendingContinuation = nil
+                pendingByteCount = 0
+                continuationToResume = continuation
+            }
         }
+
+        continuationToResume?.resume(returning: resultForContinuation)
     }
 
     private func waitForBytes(count: Int, timeout: TimeInterval) async -> Data? {
-        if receivedBuffer.count >= count {
-            let result = Data(receivedBuffer.prefix(count))
-            receivedBuffer.removeFirst(count)
-            return result
+        let immediate: Data? = bufferLock.withLock {
+            if receivedBuffer.count >= count {
+                let result = Data(receivedBuffer.prefix(count))
+                receivedBuffer.removeFirst(count)
+                return result
+            }
+            return nil
         }
+        if let immediate { return immediate }
 
         return await withTaskGroup(of: Data?.self) { group in
             group.addTask {
                 await withCheckedContinuation { continuation in
-                    self.pendingByteCount = count
-                    self.pendingContinuation = continuation
-                    if self.receivedBuffer.count >= count {
-                        let result = Data(self.receivedBuffer.prefix(count))
-                        self.receivedBuffer.removeFirst(count)
-                        self.pendingContinuation = nil
-                        self.pendingByteCount = 0
+                    var shouldResume = false
+                    var result = Data()
+
+                    self.bufferLock.withLock {
+                        self.pendingByteCount = count
+                        self.pendingContinuation = continuation
+                        if self.receivedBuffer.count >= count {
+                            result = Data(self.receivedBuffer.prefix(count))
+                            self.receivedBuffer.removeFirst(count)
+                            self.pendingContinuation = nil
+                            self.pendingByteCount = 0
+                            shouldResume = true
+                        }
+                    }
+
+                    if shouldResume {
                         continuation.resume(returning: result)
                     }
                 }
@@ -98,13 +119,20 @@ class ZmodemTransfer: ObservableObject {
             if let result = await group.next() {
                 group.cancelAll()
                 if result == nil {
-                    if let cont = self.pendingContinuation {
-                        self.pendingContinuation = nil
-                        self.pendingByteCount = 0
-                        let partial = Data(self.receivedBuffer.prefix(count))
-                        self.receivedBuffer.removeAll()
-                        cont.resume(returning: partial)
+                    var contToResume: CheckedContinuation<Data, Never>?
+                    var partial = Data()
+
+                    self.bufferLock.withLock {
+                        if let cont = self.pendingContinuation {
+                            self.pendingContinuation = nil
+                            self.pendingByteCount = 0
+                            partial = Data(self.receivedBuffer.prefix(count))
+                            self.receivedBuffer.removeAll()
+                            contToResume = cont
+                        }
                     }
+
+                    contToResume?.resume(returning: partial)
                 }
                 return result
             }
@@ -448,8 +476,10 @@ class ZmodemTransfer: ObservableObject {
                 guard let hexData = await waitForBytes(count: 16, timeout: 5) else { continue }
                 if let header = ZHeader.parseHex(hexData) {
                     // Consume optional XON after hex header
-                    if receivedBuffer.first == Self.XON {
-                        receivedBuffer.removeFirst()
+                    bufferLock.withLock {
+                        if receivedBuffer.first == Self.XON {
+                            receivedBuffer.removeFirst()
+                        }
                     }
                     return header
                 }
