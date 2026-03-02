@@ -1,9 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
-
-extension UTType {
-    static let pythonScript = UTType(filenameExtension: "py") ?? .data
-}
 
 /// Container view for a serial session that provides:
 /// - Terminal view (main area)
@@ -61,9 +56,8 @@ struct SessionContainerView: View {
     @StateObject private var scriptServer: ScriptServer
     @StateObject private var scriptEngine: ScriptEngine
     @StateObject private var receiveBuffer = ScriptReceiveBuffer()
-    @State private var showScriptOutput = false
-    @State private var showScriptFilePicker = false
-    @State private var scriptOutputHeight: CGFloat = 200
+    @State private var showScriptPanel = false
+    @State private var scriptPanelHeight: CGFloat = 250
 
     // Observer tokens for companion loggers
     @State private var hexObserverToken: UUID?
@@ -135,14 +129,12 @@ struct SessionContainerView: View {
                 showYmodemReceiveFolder: $showYmodemReceiveFolder,
                 showZmodemSendPanel: $showZmodemSendPanel,
                 showZmodemReceiveFolder: $showZmodemReceiveFolder,
-                showScriptFilePicker: $showScriptFilePicker,
                 startXmodemSend: startXmodemSend,
                 startXmodemReceive: startXmodemReceive,
                 startYmodemSend: startYmodemSend,
                 startYmodemReceive: startYmodemReceive,
                 startZmodemSend: startZmodemSend,
-                startZmodemReceive: startZmodemReceive,
-                startScript: startScript
+                startZmodemReceive: startZmodemReceive
             ))
             .alert("Connection Error", isPresented: .init(
                 get: { connectionError != nil },
@@ -215,7 +207,7 @@ struct SessionContainerView: View {
                 }
             }
 
-            if showScriptOutput {
+            if showScriptPanel {
                 // Draggable splitter handle
                 Rectangle()
                     .fill(Color(nsColor: .separatorColor))
@@ -233,8 +225,8 @@ struct SessionContainerView: View {
                 .gesture(
                     DragGesture(minimumDistance: 1)
                         .onChanged { value in
-                            let newHeight = scriptOutputHeight - value.translation.height
-                            scriptOutputHeight = min(max(newHeight, 80), 600)
+                            let newHeight = scriptPanelHeight - value.translation.height
+                            scriptPanelHeight = min(max(newHeight, 80), 600)
                         }
                 )
                 .onHover { hovering in
@@ -245,8 +237,13 @@ struct SessionContainerView: View {
                     }
                 }
 
-                ScriptOutputView(server: scriptServer, engine: scriptEngine)
-                    .frame(height: scriptOutputHeight)
+                ScriptPanelView(
+                    server: scriptServer,
+                    engine: scriptEngine,
+                    receiveBuffer: receiveBuffer,
+                    allTransfersIdle: allTransfersIdle
+                )
+                .frame(height: scriptPanelHeight)
             }
 
             Divider()
@@ -344,55 +341,12 @@ struct SessionContainerView: View {
             .help("File transfer (XMODEM/YMODEM/ZMODEM)")
             .disabled(!allTransfersIdle)
 
-            scriptToolbarItems
-        }
-    }
-
-    @ViewBuilder
-    private var scriptToolbarItems: some View {
-        Button(action: { showScriptFilePicker = true }) {
-            Label("Run Script", systemImage: scriptIsActive ? "play.circle.fill" : "play.fill")
-        }
-        .help("Run a Python script")
-        .disabled(!scriptIdle || !allTransfersIdle)
-        .tint(scriptTint)
-
-        if scriptServer.scriptState == .running {
-            Button(action: { scriptEngine.pause() }) {
-                Label("Pause", systemImage: "pause.fill")
+            Button(action: { showScriptPanel.toggle() }) {
+                Label("Script", systemImage: showScriptPanel ? "applescript.fill" : "applescript")
             }
-            .help("Pause script execution")
-            .tint(scriptTint)
+            .help("Toggle script panel")
+            .tint(scriptIsActive ? scriptTint : nil)
         }
-
-        if scriptServer.scriptState == .paused {
-            Button(action: { scriptEngine.resume() }) {
-                Label("Resume", systemImage: "play.fill")
-            }
-            .help("Resume script execution")
-            .tint(scriptTint)
-
-            Button(action: { scriptEngine.step() }) {
-                Label("Step", systemImage: "forward.frame.fill")
-            }
-            .help("Execute one command then pause")
-            .tint(scriptTint)
-        }
-
-        if scriptServer.scriptState == .running || scriptServer.scriptState == .paused {
-            Button(action: { scriptEngine.stop() }) {
-                Label("Stop", systemImage: "stop.fill")
-            }
-            .help("Stop script execution")
-            .tint(scriptTint)
-        }
-
-        Button(action: { showScriptOutput.toggle() }) {
-            Label("Script Output",
-                  systemImage: showScriptOutput ? "text.below.photo.fill" : "text.below.photo")
-        }
-        .help("Toggle script output panel")
-        .tint(scriptIsActive ? scriptTint : nil)
     }
 
     private var serialTerminal: some View {
@@ -792,26 +746,6 @@ struct SessionContainerView: View {
         }
     }
 
-    private var scriptIdle: Bool {
-        if case .idle = scriptEngine.state { return true }
-        if case .finished = scriptEngine.state { return true }
-        if case .failed = scriptEngine.state { return true }
-        return false
-    }
-
-    private func startScript(_ url: URL) {
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
-
-        // Reset engine if a previous script finished
-        if case .finished = scriptEngine.state { scriptEngine.reset() }
-        if case .failed = scriptEngine.state { scriptEngine.reset() }
-
-        receiveBuffer.clear()
-        showScriptOutput = true
-        scriptEngine.runScript(at: url, socketPath: scriptServer.socketPath)
-    }
-
     private var xmodemTransferIdle: Bool {
         if case .idle = xmodemTransfer.state { return true }
         return false
@@ -1005,14 +939,12 @@ private struct SessionSheets: ViewModifier {
     @Binding var showYmodemReceiveFolder: Bool
     @Binding var showZmodemSendPanel: Bool
     @Binding var showZmodemReceiveFolder: Bool
-    @Binding var showScriptFilePicker: Bool
     var startXmodemSend: (URL) -> Void
     var startXmodemReceive: (URL) -> Void
     var startYmodemSend: (URL) -> Void
     var startYmodemReceive: (URL) -> Void
     var startZmodemSend: (URL) -> Void
     var startZmodemReceive: (URL) -> Void
-    var startScript: (URL) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -1051,11 +983,6 @@ private struct SessionSheets: ViewModifier {
             .fileImporter(isPresented: $showZmodemReceiveFolder, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result {
                     startZmodemReceive(url)
-                }
-            }
-            .fileImporter(isPresented: $showScriptFilePicker, allowedContentTypes: [.pythonScript, .data]) { result in
-                if case .success(let url) = result {
-                    startScript(url)
                 }
             }
     }
