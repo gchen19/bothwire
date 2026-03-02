@@ -95,36 +95,17 @@ class ScriptEngine: ObservableObject {
             }
         }
 
-        // Termination handler — drain remaining pipe data before updating state
-        // so Python tracebacks are fully captured.
+        // Termination handler — use asyncAfter to let any pending readability
+        // handler dispatches land on main first, then stop handlers and set state.
+        // Do NOT call readDataToEndOfFile() here — it races with in-flight
+        // readability handler callbacks on the same FileHandle.
         process.terminationHandler = { [weak self] proc in
-            // Stop readability handlers (runs on background thread)
-            self?.stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-            self?.stderrPipe?.fileHandleForReading.readabilityHandler = nil
-
-            // Drain any remaining data (safe — process has exited, EOF is available)
-            let remainingOut = self?.stdoutPipe?.fileHandleForReading.readDataToEndOfFile()
-            let remainingErr = self?.stderrPipe?.fileHandleForReading.readDataToEndOfFile()
-
-            DispatchQueue.main.async {
-                if let data = remainingOut, !data.isEmpty,
-                   let text = String(data: data, encoding: .utf8) {
-                    let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-                    self?.outputLines.append(contentsOf: lines)
-                    for line in lines {
-                        self?.scriptServer?.addLog(line, level: .stdout)
-                    }
-                }
-                if let data = remainingErr, !data.isEmpty,
-                   let text = String(data: data, encoding: .utf8) {
-                    let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-                    self?.outputLines.append(contentsOf: lines)
-                    for line in lines {
-                        self?.scriptServer?.addLog(line, level: .stderr)
-                    }
-                }
-                self?.state = .finished(proc.terminationStatus)
-                self?.scriptServer?.addLog(
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard let self = self, self.process === proc else { return }
+                self.stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+                self.stderrPipe?.fileHandleForReading.readabilityHandler = nil
+                self.state = .finished(proc.terminationStatus)
+                self.scriptServer?.addLog(
                     "Script exited with code \(proc.terminationStatus)",
                     level: proc.terminationStatus == 0 ? .info : .error
                 )
@@ -192,6 +173,8 @@ class ScriptEngine: ObservableObject {
 
     /// Resets to idle state for running another script.
     func reset() {
+        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+        stderrPipe?.fileHandleForReading.readabilityHandler = nil
         process = nil
         stdoutPipe = nil
         stderrPipe = nil
