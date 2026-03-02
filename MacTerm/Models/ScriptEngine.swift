@@ -95,11 +95,34 @@ class ScriptEngine: ObservableObject {
             }
         }
 
-        // Termination handler
+        // Termination handler — drain remaining pipe data before updating state
+        // so Python tracebacks are fully captured.
         process.terminationHandler = { [weak self] proc in
+            // Stop readability handlers (runs on background thread)
+            self?.stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+            self?.stderrPipe?.fileHandleForReading.readabilityHandler = nil
+
+            // Drain any remaining data (safe — process has exited, EOF is available)
+            let remainingOut = self?.stdoutPipe?.fileHandleForReading.readDataToEndOfFile()
+            let remainingErr = self?.stderrPipe?.fileHandleForReading.readDataToEndOfFile()
+
             DispatchQueue.main.async {
-                self?.stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-                self?.stderrPipe?.fileHandleForReading.readabilityHandler = nil
+                if let data = remainingOut, !data.isEmpty,
+                   let text = String(data: data, encoding: .utf8) {
+                    let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+                    self?.outputLines.append(contentsOf: lines)
+                    for line in lines {
+                        self?.scriptServer?.addLog(line, level: .stdout)
+                    }
+                }
+                if let data = remainingErr, !data.isEmpty,
+                   let text = String(data: data, encoding: .utf8) {
+                    let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+                    self?.outputLines.append(contentsOf: lines)
+                    for line in lines {
+                        self?.scriptServer?.addLog(line, level: .stderr)
+                    }
+                }
                 self?.state = .finished(proc.terminationStatus)
                 self?.scriptServer?.addLog(
                     "Script exited with code \(proc.terminationStatus)",
