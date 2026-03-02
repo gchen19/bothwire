@@ -277,48 +277,54 @@ Commit: `b093ea0` — Add headless serial session and `macterm direct` command (
 
 **Deliverable:** `macterm direct /dev/cu.usbserial-1420 --baud 115200` works without MacTerm.app running. Interactive mode (raw terminal) and background mode (socket-only) both supported.
 
-### Phase 4: Streaming & Follow Mode
+### Phase 4: Streaming & Follow Mode ✅ DONE
+
+Commit: `72fdea0` — Add CLI streaming & follow mode (subscribe/unsubscribe, StreamingSocketClient, multi-observer)
 
 **Goal:** Real-time data streaming over CLI.
 
-```bash
-# Stream serial data to stdout
-macterm receive --follow
+**New protocol commands** added to `ScriptServer.swift`:
+- `subscribe` — subscribe to hex, decoder, and/or rx channels; server pushes newline-delimited JSON events through the same socket
+- `unsubscribe` — stop streaming
 
-# Pipe serial data to another tool
-macterm receive --follow | grep "ERROR"
+**Files created:**
+- `MacTermCLI/StreamingSocketClient.swift` — Persistent socket client with `DispatchSource.makeReadSource` for non-blocking reads; line-buffered JSON parsing; routes events vs responses via separate callbacks
+- `MacTermCLI/Commands/FollowCommand.swift` — `macterm follow [--hex] [--decoder] [--rx]` streams live data (all channels by default)
 
-# Stream decoded protocol messages
-macterm decoders messages --follow
+**Modified files:**
+- `HexDataStore.swift` — `linesFlushedObservers` dictionary (`[UUID: callback]`) for multi-observer support
+- `DecoderEngine.swift` — `messagesDecodedObservers` dictionary for multi-observer support
+- `ScriptServer.swift` — `subscribe`/`unsubscribe` command handlers, event push through socket
+- `HexCommand.swift`, `DecodersCommand.swift`, `ReceiveCommand.swift` — Added `--follow` flag for streaming mode
 
-# Stream router traffic
-macterm router traffic --follow
-```
+**Tests:**
+- `MacTermCLITests/StreamingSocketClientTests.swift` — 4 tests: connect/receive, event vs response routing, disconnect handling, partial line buffering
+- `MacTermCLITests/CommandTests.swift` — 7 new tests: follow command channels, `--follow` flags on hex/decoders/receive
 
-**Implementation:** Use long-lived socket connections with server-sent events (newline-delimited JSON streaming).
+**Deliverable:** `macterm follow --hex --decoder` streams hex and decoder data in real time. `macterm hex dump --follow`, `macterm decoders messages --follow`, and `macterm receive --follow` also stream via subscribe/unsubscribe protocol.
 
-**New protocol addition:**
-```json
-// Subscribe to a data stream
-{"cmd": "subscribe", "channel": "rx"}       // Raw RX data
-{"cmd": "subscribe", "channel": "tx"}       // Raw TX data
-{"cmd": "subscribe", "channel": "decoder"}  // Decoded messages
-{"cmd": "subscribe", "channel": "traffic"}  // Router traffic
+### Phase 5: Shell Completions & Polish ✅ DONE
 
-// Server pushes events
-{"event": "data", "channel": "rx", "data": "OK\r\n", "hex": "4F4B0D0A"}
-{"event": "message", "channel": "decoder", "decoder": "at-commands", "summary": "OK", "direction": "RX"}
-```
+Commit: `850728e` — Add CLI config, settings command, shell completions, and install scripts
 
-**Deliverable:** `macterm receive --follow` streams serial data in real time.
+**Files created:**
+- `MacTermCLI/CLIConfig.swift` — Persistent config at `~/.config/macterm/cli.json` (Codable, snake_case JSON keys)
+- `MacTermCLI/Commands/CLISettingsCommand.swift` — `macterm settings show|set|reset|path` subcommands
+- `scripts/generate-manpage.sh` — Generates roff man page from `--experimental-dump-help` JSON (with static fallback)
+- `scripts/install-cli.sh` — Builds Release, installs binary + bash/zsh/fish completions + man page
+- `scripts/uninstall-cli.sh` — Removes binary + completions + man page (preserves `~/.config/macterm/`)
+- `docs/macterm.1` — Man page with all 17 commands, global options, configuration, examples
+- `HomebrewFormula/macterm-cli.rb` — Homebrew formula for source-based install
 
-### Phase 5: Shell Completions & Polish
+**Modified files:**
+- `MacTermCLI/MacTermCLI.swift` — Registered `CLISettingsCommand`; added `effectiveJSON`, `effectiveSession`, `effectiveAppSocket` computed properties to `GlobalOptions` that merge CLI flags with `CLIConfig` fallbacks
+- `MacTermCLI/Commands/DirectCommand.swift` — Refactored `parity`/`stopBits` from `String` to `ParityOption`/`StopBitsOption` enums (`CaseIterable, ExpressibleByArgument`) for automatic shell completion; added `completion: .file()` to port argument
 
-- **Shell completions** — Swift Argument Parser generates bash/zsh/fish completions automatically
-- **Man page** — generated from argument parser metadata
-- **Homebrew formula** — `brew install macterm-cli`
-- **Install script** — copies binary to `/usr/local/bin/macterm`
-- **Config file** — `~/.config/macterm/cli.json` for default session, output format, etc.
+**Tests:**
+- `MacTermCLITests/CLIConfigTests.swift` — 8 tests: missing/corrupted file defaults, round-trip save/load, partial config, coding keys, effective value fallback, command-line override
+- `MacTermCLITests/CommandTests.swift` — 7 new tests: settings show/set/reset/path parsing, parity/stopBits enum parsing, invalid value rejection
+
+**Deliverable:** `macterm settings set output_format json` persists defaults. `macterm direct --parity <TAB>` suggests `none`, `odd`, `even`. `scripts/install-cli.sh` builds + installs binary + completions + man page.
 
 ---
 
@@ -351,10 +357,10 @@ This table shows all commands the per-session socket will support after CLI work
 | `config_get` | — | `{ok, config: {baud_rate, data_bits, stop_bits, parity, flow_control_cts, flow_control_xon}}` | ✅ Phase 2 |
 | `config_update` | partial config fields | `{ok: true}` | ✅ Phase 2 |
 | `session_info` | — | `{ok, id, name, type, connected, bytes_sent, bytes_received}` | ✅ Phase 2 |
-| `xmodem_send` | `path: string` | `{ok: true}` (on completion) | Phase 4 |
-| `xmodem_receive` | `path: string` | `{ok: true}` (on completion) | Phase 4 |
-| `subscribe` | `channel: string` | streaming events | Phase 4 |
-| `unsubscribe` | `channel: string` | `{ok: true}` | Phase 4 |
+| `subscribe` | `channels: [string]` | streaming events (newline-delimited JSON) | ✅ Phase 4 |
+| `unsubscribe` | — | `{ok: true}` | ✅ Phase 4 |
+| `xmodem_send` | `path: string` | `{ok: true}` (on completion) | Not planned (XMODEM uses `dataInterceptor`, incompatible with CLI socket model) |
+| `xmodem_receive` | `path: string` | `{ok: true}` (on completion) | Not planned |
 
 ---
 
@@ -627,22 +633,21 @@ macterm receive --wait-for "test" --timeout 2
 ## Milestones & Dependencies
 
 ```
-Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ✅
-                                  │                │
-                                  ▼                ▼
-                              Phase 4          Phase 5
-                                                   │
-                                                   ▼
-MCP Server ◄──────────────────────────────── Homebrew
-(can start now)                              (after Phase 5)
+Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ✅ ──→ Phase 4 ✅ ──→ Phase 5 ✅
+                                                                                │
+                                                                                ▼
+                                                                          MCP Server
+                                                                          Homebrew tap
 ```
 
 - **Phase 0** ✅ — App control socket for session management
 - **Phase 1** ✅ — Swift CLI binary with session/send/receive/modem commands
 - **Phase 2** ✅ — Extended protocol: hex, decoders, logging, config, info (11 commands + 5 CLI commands)
 - **Phase 3** ✅ — Headless/direct mode: use serial stack without GUI (source sharing via `project.yml`, `#if MACTERM_GUI` guards)
-- **Phase 4** (streaming) and **Phase 5** (polish) are independent of each other
-- **MCP Server** can start now — wraps existing CLI commands or socket calls
+- **Phase 4** ✅ — Streaming & follow mode: subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries
+- **Phase 5** ✅ — Shell completions, CLI config, settings command, install/uninstall scripts, man page, Homebrew formula
+
+**All CLI phases are complete.** Future work: MCP server integration, Homebrew tap publishing.
 
 ---
 

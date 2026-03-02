@@ -402,6 +402,8 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] Print terminal contents
 - [ ] Localization
 - [ ] App icon and about window
+- [ ] Batch script runner (queue multiple test scripts, run sequentially, aggregate pass/fail results) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
+- [ ] Script test log export (save batch run results to log files with timestamps, pass/fail counts, and per-script output) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
 
 ### Phase 5 — Modbus Master/Slave System (TODO)
 - [ ] `ModbusTransport` protocol + Serial RTU / Modbus TCP / TCP Tunnel transports
