@@ -615,4 +615,74 @@ final class CommandTests: XCTestCase {
         XCTAssertTrue(config.flowControlCTS)
         XCTAssertFalse(config.flowControlXON)
     }
+
+    // MARK: - Follow Command
+
+    func testFollowCommandDefaultChannels() throws {
+        let cmd = try FollowCommand.parse([])
+        XCTAssertFalse(cmd.hex)
+        XCTAssertFalse(cmd.decoder)
+        XCTAssertFalse(cmd.rx)
+        // When no flags set, all channels are subscribed (handled in run())
+    }
+
+    func testFollowCommandHexOnly() throws {
+        let cmd = try FollowCommand.parse(["--hex"])
+        XCTAssertTrue(cmd.hex)
+        XCTAssertFalse(cmd.decoder)
+        XCTAssertFalse(cmd.rx)
+    }
+
+    func testFollowCommandMultipleChannels() throws {
+        let cmd = try FollowCommand.parse(["--hex", "--decoder"])
+        XCTAssertTrue(cmd.hex)
+        XCTAssertTrue(cmd.decoder)
+        XCTAssertFalse(cmd.rx)
+    }
+
+    func testFollowCommandAllChannels() throws {
+        let cmd = try FollowCommand.parse(["--hex", "--decoder", "--rx"])
+        XCTAssertTrue(cmd.hex)
+        XCTAssertTrue(cmd.decoder)
+        XCTAssertTrue(cmd.rx)
+    }
+
+    func testFollowCommandWithSessionAndJson() throws {
+        let cmd = try FollowCommand.parse(["--hex", "--session", "test-uuid", "--json"])
+        XCTAssertTrue(cmd.hex)
+        XCTAssertEqual(cmd.options.session, "test-uuid")
+        XCTAssertTrue(cmd.options.json)
+    }
+
+    // MARK: - --follow Flag on Existing Commands
+
+    func testHexDumpFollowFlag() throws {
+        let cmd = try HexCommand.Dump.parse(["--follow"])
+        XCTAssertTrue(cmd.follow)
+        XCTAssertNil(cmd.last)
+    }
+
+    func testHexDumpFollowWithLast() throws {
+        let cmd = try HexCommand.Dump.parse(["--follow", "--last", "20"])
+        XCTAssertTrue(cmd.follow)
+        XCTAssertEqual(cmd.last, 20)
+    }
+
+    func testDecodersMessagesFollowFlag() throws {
+        let cmd = try DecodersCommand.Messages.parse(["--follow"])
+        XCTAssertTrue(cmd.follow)
+    }
+
+    func testDecodersMessagesFollowWithLimit() throws {
+        let cmd = try DecodersCommand.Messages.parse(["--follow", "--limit", "50"])
+        XCTAssertTrue(cmd.follow)
+        XCTAssertEqual(cmd.limit, 50)
+    }
+
+    func testReceiveFollowFlag() throws {
+        let cmd = try ReceiveCommand.parse(["--follow"])
+        XCTAssertTrue(cmd.follow)
+        XCTAssertNil(cmd.waitFor)
+        XCTAssertNil(cmd.waitForRegex)
+    }
 }

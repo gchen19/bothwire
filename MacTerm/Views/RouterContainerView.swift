@@ -26,6 +26,8 @@ struct RouterContainerView: View {
     @State private var decoderHTMLCompanion: CompanionLogger?
     @State private var hexHTMLCompanion: CompanionLogger?
     @State private var trafficHTMLCompanion: CompanionLogger?
+    @State private var hexObserverToken: UUID?
+    @State private var decoderObserverToken: UUID?
 
     init(config: SessionConfig) {
         self.config = config
@@ -431,7 +433,9 @@ struct RouterContainerView: View {
             dhLog = log
         }
 
-        decoderEngine.onMessagesDecoded = { [weak dLog, weak dhLog] messages in
+        let dToken = UUID()
+        decoderObserverToken = dToken
+        decoderEngine.messagesDecodedObservers[dToken] = { [weak dLog, weak dhLog] messages in
             for msg in messages {
                 dLog?.log(CompanionLogger.formatDecoderMessage(msg))
                 dhLog?.log(CompanionLogger.formatDecoderMessageHTML(msg))
@@ -454,7 +458,9 @@ struct RouterContainerView: View {
             hhLog = log
         }
 
-        hexStore.onLinesFlushed = { [weak hLog, weak hhLog] lines in
+        let hToken = UUID()
+        hexObserverToken = hToken
+        hexStore.linesFlushedObservers[hToken] = { [weak hLog, weak hhLog] lines in
             for line in lines {
                 hLog?.log(line.fullString)
                 hhLog?.log(CompanionLogger.formatHexLineHTML(line))
@@ -486,8 +492,14 @@ struct RouterContainerView: View {
     }
 
     private func stopCompanionLoggers() {
-        decoderEngine.onMessagesDecoded = nil
-        hexStore.onLinesFlushed = nil
+        if let token = decoderObserverToken {
+            decoderEngine.messagesDecodedObservers.removeValue(forKey: token)
+            decoderObserverToken = nil
+        }
+        if let token = hexObserverToken {
+            hexStore.linesFlushedObservers.removeValue(forKey: token)
+            hexObserverToken = nil
+        }
         trafficStore.onEntriesFlushed = nil
         decoderCompanion?.stop(footer: CompanionLogger.makeFooter("Decoder"))
         hexCompanion?.stop(footer: CompanionLogger.makeFooter("Hex"))

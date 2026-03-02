@@ -466,7 +466,189 @@ final class ScriptServerTests: XCTestCase {
         XCTAssertTrue(server.logMessages.isEmpty)
     }
 
+    // MARK: - Subscribe / Unsubscribe
+
+    func testSubscribeReturnsChannels() async {
+        server.start()
+
+        let clientFD = connectClient()
+        guard clientFD >= 0 else { return }
+        defer { close(clientFD) }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        let cmd = "{\"cmd\":\"subscribe\",\"channels\":[\"hex\",\"decoder\"]}\n"
+        _ = cmd.withCString { write(clientFD, $0, cmd.utf8.count) }
+
+        let response = readResponse(fd: clientFD)
+        XCTAssertTrue(response.contains("\"ok\""))
+        XCTAssertTrue(response.contains("subscribed"))
+    }
+
+    func testSubscribeInvalidChannel() async {
+        server.start()
+
+        let clientFD = connectClient()
+        guard clientFD >= 0 else { return }
+        defer { close(clientFD) }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        let cmd = "{\"cmd\":\"subscribe\",\"channels\":[\"invalid\"]}\n"
+        _ = cmd.withCString { write(clientFD, $0, cmd.utf8.count) }
+
+        let response = readResponse(fd: clientFD)
+        XCTAssertTrue(response.contains("Invalid channels"))
+    }
+
+    func testUnsubscribeReturnsOK() async {
+        server.start()
+
+        let clientFD = connectClient()
+        guard clientFD >= 0 else { return }
+        defer { close(clientFD) }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // Subscribe first
+        let sub = "{\"cmd\":\"subscribe\",\"channels\":[\"hex\"]}\n"
+        _ = sub.withCString { write(clientFD, $0, sub.utf8.count) }
+        _ = readResponse(fd: clientFD)
+
+        // Then unsubscribe
+        let unsub = "{\"cmd\":\"unsubscribe\"}\n"
+        _ = unsub.withCString { write(clientFD, $0, unsub.utf8.count) }
+
+        let response = readResponse(fd: clientFD)
+        XCTAssertTrue(response.contains("\"ok\""))
+    }
+
+    func testSubscribeHexPushesEvents() async {
+        let hexStore = HexDataStore()
+        server.hexStore = hexStore
+        server.start()
+
+        let clientFD = connectClient()
+        guard clientFD >= 0 else { return }
+        defer { close(clientFD) }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // Subscribe to hex
+        let sub = "{\"cmd\":\"subscribe\",\"channels\":[\"hex\"]}\n"
+        _ = sub.withCString { write(clientFD, $0, sub.utf8.count) }
+        _ = readResponse(fd: clientFD)
+
+        // Feed data to hex store (16 bytes triggers drainPending)
+        await MainActor.run {
+            hexStore.appendRX(Data(repeating: 0x41, count: 16))
+        }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // Read pushed event
+        let event = readResponse(fd: clientFD)
+        XCTAssertTrue(event.contains("\"event\":\"hex\"") || event.contains("\"event\" : \"hex\""),
+                       "Expected hex event, got: \(event)")
+    }
+
+    func testSubscribeDecoderPushesEvents() async {
+        let decEngine = DecoderEngine()
+        let decStore = DecoderStore()
+        decEngine.configure(with: decStore)
+        // Enable AT decoder
+        decStore.updateConfig(DecoderConfig(id: "at-commands", enabled: true, ansiInjectionEnabled: false))
+        decEngine.rebuildDecoders()
+        server.decoderEngine = decEngine
+        server.start()
+
+        let clientFD = connectClient()
+        guard clientFD >= 0 else { return }
+        defer { close(clientFD) }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // Subscribe to decoder
+        let sub = "{\"cmd\":\"subscribe\",\"channels\":[\"decoder\"]}\n"
+        _ = sub.withCString { write(clientFD, $0, sub.utf8.count) }
+        _ = readResponse(fd: clientFD)
+
+        // Process data through decoder — "OK\r\n" should trigger a decoded message
+        await MainActor.run {
+            let _ = decEngine.processData("OK\r\n".data(using: .utf8)!, direction: .rx)
+        }
+
+        try? await Task.sleep(for: .milliseconds(300))
+
+        // Read pushed event
+        let event = readResponse(fd: clientFD)
+        XCTAssertTrue(event.contains("\"event\":\"decoder\"") || event.contains("\"event\" : \"decoder\""),
+                       "Expected decoder event, got: \(event)")
+    }
+
+    func testCommandsDuringSubscription() async {
+        server.start()
+
+        let clientFD = connectClient()
+        guard clientFD >= 0 else { return }
+        defer { close(clientFD) }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // Subscribe first
+        let sub = "{\"cmd\":\"subscribe\",\"channels\":[\"hex\"]}\n"
+        _ = sub.withCString { write(clientFD, $0, sub.utf8.count) }
+        _ = readResponse(fd: clientFD)
+
+        // Send a normal command while subscribed
+        let cmd = "{\"cmd\":\"log\",\"message\":\"test\",\"level\":\"info\"}\n"
+        _ = cmd.withCString { write(clientFD, $0, cmd.utf8.count) }
+
+        let response = readResponse(fd: clientFD)
+        XCTAssertTrue(response.contains("\"ok\""), "Normal command should work during subscription")
+    }
+
+    func testDisconnectCleansUpObservers() async {
+        let hexStore = HexDataStore()
+        server.hexStore = hexStore
+        server.start()
+
+        let clientFD = connectClient()
+        guard clientFD >= 0 else { return }
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // Subscribe to hex
+        let sub = "{\"cmd\":\"subscribe\",\"channels\":[\"hex\"]}\n"
+        _ = sub.withCString { write(clientFD, $0, sub.utf8.count) }
+        _ = readResponse(fd: clientFD)
+
+        // Verify observer was added
+        await MainActor.run {
+            XCTAssertFalse(hexStore.linesFlushedObservers.isEmpty)
+        }
+
+        // Disconnect
+        close(clientFD)
+
+        try? await Task.sleep(for: .milliseconds(500))
+
+        // After disconnect, observer should be cleaned up
+        await MainActor.run {
+            XCTAssertTrue(hexStore.linesFlushedObservers.isEmpty)
+        }
+    }
+
     // MARK: - Helpers
+
+    private func readResponse(fd: Int32) -> String {
+        var buf = [UInt8](repeating: 0, count: 65536)
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let n = read(fd, &buf, buf.count)
+        guard n > 0 else { return "" }
+        return String(bytes: buf[0..<n], encoding: .utf8) ?? ""
+    }
 
     private func connectClient() -> Int32 {
         let clientFD = socket(AF_UNIX, SOCK_STREAM, 0)

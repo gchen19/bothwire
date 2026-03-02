@@ -219,4 +219,50 @@ final class HexLineTests: XCTestCase {
         XCTAssertEqual(store.lines[0].direction, .rx)
         XCTAssertEqual(store.lines[1].direction, .tx)
     }
+
+    // MARK: - Multi-Observer Tests
+
+    func testMultipleLinesFlushedObservers() {
+        let store = HexDataStore()
+        var observer1Lines: [HexLine] = []
+        var observer2Lines: [HexLine] = []
+
+        let token1 = UUID()
+        let token2 = UUID()
+        store.linesFlushedObservers[token1] = { lines in observer1Lines.append(contentsOf: lines) }
+        store.linesFlushedObservers[token2] = { lines in observer2Lines.append(contentsOf: lines) }
+
+        store.appendRX(Data(repeating: 0x41, count: 16))
+
+        XCTAssertEqual(observer1Lines.count, 1)
+        XCTAssertEqual(observer2Lines.count, 1)
+
+        store.linesFlushedObservers.removeValue(forKey: token1)
+        store.linesFlushedObservers.removeValue(forKey: token2)
+    }
+
+    func testRemoveOneLinesFlushedObserver() {
+        let store = HexDataStore()
+        var observer1Count = 0
+        var observer2Count = 0
+
+        let token1 = UUID()
+        let token2 = UUID()
+        store.linesFlushedObservers[token1] = { _ in observer1Count += 1 }
+        store.linesFlushedObservers[token2] = { _ in observer2Count += 1 }
+
+        // Both fire
+        store.appendRX(Data(repeating: 0x41, count: 16))
+        XCTAssertEqual(observer1Count, 1)
+        XCTAssertEqual(observer2Count, 1)
+
+        // Remove one
+        store.linesFlushedObservers.removeValue(forKey: token1)
+
+        store.appendRX(Data(repeating: 0x42, count: 16))
+        XCTAssertEqual(observer1Count, 1) // unchanged
+        XCTAssertEqual(observer2Count, 2) // still fires
+
+        store.linesFlushedObservers.removeValue(forKey: token2)
+    }
 }

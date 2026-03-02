@@ -63,6 +63,13 @@ class ScriptServer: ObservableObject {
     private var pauseContinuation: CheckedContinuation<Void, Never>?
     private var isPausedGate = false
 
+    // Streaming subscriptions
+    private var subscribedChannels: Set<String> = []
+    private var hexObserverToken: UUID?
+    private var decoderObserverToken: UUID?
+    private var rxObserverIndex: Int?
+    private let writeLock = NSLock()
+
     init(sessionID: UUID) {
         self.socketPath = "/tmp/macterm-\(sessionID.uuidString).sock"
     }
@@ -125,6 +132,7 @@ class ScriptServer: ObservableObject {
         isRunning = false
         listenTask?.cancel()
         clientTask?.cancel()
+        teardownSubscriptions()
 
         // Release pause gate if held
         if let cont = pauseContinuation {
@@ -220,6 +228,7 @@ class ScriptServer: ObservableObject {
 
             addLog("Script connected", level: .info)
             await handleClient(fd: newClient)
+            teardownSubscriptions()
 
             await MainActor.run {
                 clientConnected = false
@@ -259,10 +268,7 @@ class ScriptServer: ObservableObject {
                       !line.isEmpty else { continue }
 
                 let response = await processCommand(line)
-                let responseData = (response + "\n").data(using: .utf8)!
-                _ = responseData.withUnsafeBytes { buf in
-                    write(fd, buf.baseAddress!, buf.count)
-                }
+                writeToClient(fd: fd, string: response + "\n")
             }
         }
     }
@@ -335,6 +341,10 @@ class ScriptServer: ObservableObject {
             return await handleConfigUpdate(json)
         case "session_info":
             return await handleSessionInfo()
+        case "subscribe":
+            return await handleSubscribe(json)
+        case "unsubscribe":
+            return handleUnsubscribe()
         default:
             return errorResponse("Unknown command: \(cmd)")
         }
@@ -711,6 +721,158 @@ class ScriptServer: ObservableObject {
         ])
     }
 
+    // MARK: - Subscribe / Unsubscribe
+
+    private static let eventFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private func handleSubscribe(_ json: [String: Any]) async -> String {
+        guard let channels = json["channels"] as? [String], !channels.isEmpty else {
+            return errorResponse("Missing or empty 'channels' array")
+        }
+
+        let validChannels: Set<String> = ["hex", "decoder", "rx"]
+        let requested = Set(channels)
+        let invalid = requested.subtracting(validChannels)
+        if !invalid.isEmpty {
+            return errorResponse("Invalid channels: \(invalid.sorted().joined(separator: ", ")). Valid: hex, decoder, rx")
+        }
+
+        // Clean up previous subscriptions
+        teardownSubscriptions()
+        subscribedChannels = requested
+
+        let fd = clientFD
+
+        if requested.contains("hex") {
+            let token = UUID()
+            hexObserverToken = token
+            await MainActor.run { [weak self] in
+                self?.hexStore?.linesFlushedObservers[token] = { [weak self] lines in
+                    self?.pushHexEvents(lines, fd: fd)
+                }
+            }
+        }
+
+        if requested.contains("decoder") {
+            let token = UUID()
+            decoderObserverToken = token
+            await MainActor.run { [weak self] in
+                self?.decoderEngine?.messagesDecodedObservers[token] = { [weak self] messages in
+                    self?.pushDecoderEvents(messages, fd: fd)
+                }
+            }
+        }
+
+        if requested.contains("rx") {
+            await MainActor.run { [weak self] in
+                guard let self, let conn = self.connection else { return }
+                let index = conn.dataObservers.count
+                self.rxObserverIndex = index
+                conn.dataObservers.append { [weak self] data in
+                    self?.pushRXEvent(data, fd: fd)
+                }
+            }
+        }
+
+        return okResponseWith(["subscribed": Array(requested.sorted())])
+    }
+
+    private func handleUnsubscribe() -> String {
+        teardownSubscriptions()
+        return okResponse()
+    }
+
+    private func teardownSubscriptions() {
+        if let token = hexObserverToken {
+            hexStore?.linesFlushedObservers.removeValue(forKey: token)
+            hexObserverToken = nil
+        }
+        if let token = decoderObserverToken {
+            decoderEngine?.messagesDecodedObservers.removeValue(forKey: token)
+            decoderObserverToken = nil
+        }
+        if let index = rxObserverIndex {
+            // Remove by setting to no-op (can't remove by index safely; set to empty closure)
+            if let conn = connection, index < conn.dataObservers.count {
+                conn.dataObservers[index] = { _ in }
+            }
+            rxObserverIndex = nil
+        }
+        subscribedChannels.removeAll()
+    }
+
+    // MARK: - Event Push Methods
+
+    private func pushHexEvents(_ lines: [HexLine], fd: Int32) {
+        for line in lines {
+            let event: [String: Any] = [
+                "event": "hex",
+                "data": [
+                    "offset": line.offset,
+                    "hex": line.hexString,
+                    "ascii": line.asciiString,
+                    "direction": line.direction == .tx ? "TX" : "RX",
+                    "timestamp": Self.eventFormatter.string(from: line.timestamp)
+                ]
+            ]
+            if let str = jsonEncodeOptional(event) {
+                writeToClient(fd: fd, string: str + "\n")
+            }
+        }
+    }
+
+    private func pushDecoderEvents(_ messages: [DecodedMessage], fd: Int32) {
+        for msg in messages {
+            let fields: [[String: String]] = msg.fields.map { ["name": $0.name, "value": $0.value] }
+            let event: [String: Any] = [
+                "event": "decoder",
+                "data": [
+                    "timestamp": Self.eventFormatter.string(from: msg.timestamp),
+                    "direction": msg.direction.rawValue,
+                    "decoder": msg.decoderName,
+                    "summary": msg.summary,
+                    "fields": fields
+                ]
+            ]
+            if let str = jsonEncodeOptional(event) {
+                writeToClient(fd: fd, string: str + "\n")
+            }
+        }
+    }
+
+    private func pushRXEvent(_ data: Data, fd: Int32) {
+        let hexStr = data.map { String(format: "%02X", $0) }.joined()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        let event: [String: Any] = [
+            "event": "rx",
+            "data": [
+                "bytes": hexStr,
+                "text": text,
+                "length": data.count,
+                "timestamp": Self.eventFormatter.string(from: Date())
+            ]
+        ]
+        if let str = jsonEncodeOptional(event) {
+            writeToClient(fd: fd, string: str + "\n")
+        }
+    }
+
+    // MARK: - Thread-safe Write
+
+    private func writeToClient(fd: Int32, string: String) {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard fd >= 0 else { return }
+        let data = string.data(using: .utf8)!
+        _ = data.withUnsafeBytes { buf in
+            write(fd, buf.baseAddress!, buf.count)
+        }
+    }
+
     // MARK: - Pause Gate
 
     private func waitForPauseGate() async {
@@ -752,6 +914,14 @@ class ScriptServer: ObservableObject {
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
               let str = String(data: data, encoding: .utf8) else {
             return "{\"ok\":false,\"error\":\"JSON encoding failed\"}"
+        }
+        return str
+    }
+
+    private func jsonEncodeOptional(_ dict: [String: Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let str = String(data: data, encoding: .utf8) else {
+            return nil
         }
         return str
     }

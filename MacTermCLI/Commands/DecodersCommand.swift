@@ -107,6 +107,9 @@ struct DecodersCommand: ParsableCommand {
         @Option(name: .long, help: "Only show messages since this Unix timestamp (ms)")
         var since: Int?
 
+        @Flag(name: .long, help: "Stream new decoded messages as they arrive")
+        var follow = false
+
         @OptionGroup var options: GlobalOptions
 
         func run() throws {
@@ -124,7 +127,7 @@ struct DecodersCommand: ParsableCommand {
             try validateResponse(response)
 
             let fmt = options.formatter
-            if fmt.jsonMode {
+            if fmt.jsonMode && !follow {
                 fmt.printResult(response)
                 return
             }
@@ -132,39 +135,79 @@ struct DecodersCommand: ParsableCommand {
             let messages = response["messages"] as? [[String: Any]] ?? []
             let total = response["total"] as? Int ?? 0
 
-            if messages.isEmpty {
-                print("No decoded messages. (\(total) total)")
-                return
-            }
-
-            for msg in messages {
-                let timestamp = msg["timestamp"] as? String ?? ""
-                let direction = msg["direction"] as? String ?? ""
-                let decoder = msg["decoder"] as? String ?? ""
-                let summary = msg["summary"] as? String ?? ""
-
-                // Extract just time portion from ISO timestamp
-                let timePart: String
-                if let tIndex = timestamp.firstIndex(of: "T"),
-                   let dotIndex = timestamp.firstIndex(of: ".") ?? timestamp.firstIndex(of: "Z") {
-                    timePart = String(timestamp[timestamp.index(after: tIndex)..<dotIndex])
-                } else {
-                    timePart = timestamp
+            if !messages.isEmpty || !follow {
+                for msg in messages {
+                    Self.printDecoderMessage(msg)
                 }
 
-                print("[\(timePart)] \(direction) [\(decoder)] \(summary)")
-
-                if let fields = msg["fields"] as? [[String: String]] {
-                    for field in fields {
-                        let name = field["name"] ?? ""
-                        let value = field["value"] ?? ""
-                        print("  \(name): \(value)")
+                if !follow {
+                    if messages.isEmpty {
+                        print("No decoded messages. (\(total) total)")
+                    } else if messages.count < total {
+                        print("\nShowing \(messages.count) of \(total) messages.")
                     }
+                    return
                 }
             }
 
-            if messages.count < total {
-                print("\nShowing \(messages.count) of \(total) messages.")
+            // --follow mode: switch to streaming
+            let socketPath = try options.sessionSocketPath()
+            let streamClient = StreamingSocketClient(socketPath: socketPath)
+            let jsonMode = fmt.jsonMode
+
+            streamClient.onEvent = { event in
+                guard let data = event["data"] as? [String: Any] else { return }
+                if jsonMode {
+                    if let jsonData = try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]),
+                       let str = String(data: jsonData, encoding: .utf8) {
+                        print(str)
+                    }
+                } else {
+                    Self.printDecoderMessage(data)
+                }
+                fflush(stdout)
+            }
+
+            streamClient.onDisconnect = {
+                FileHandle.standardError.write("Connection lost.\n".data(using: .utf8)!)
+                _Exit(1)
+            }
+
+            try streamClient.connect()
+            streamClient.subscribe(channels: ["decoder"])
+
+            let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+            signal(SIGINT, SIG_IGN)
+            sigintSource.setEventHandler {
+                streamClient.unsubscribe()
+                streamClient.disconnect()
+                _Exit(0)
+            }
+            sigintSource.resume()
+
+            dispatchMain()
+        }
+
+        static func printDecoderMessage(_ msg: [String: Any]) {
+            let timestamp = msg["timestamp"] as? String ?? ""
+            let direction = msg["direction"] as? String ?? ""
+            let decoder = msg["decoder"] as? String ?? ""
+            let summary = msg["summary"] as? String ?? ""
+
+            let timePart: String
+            if let tIndex = timestamp.firstIndex(of: "T"),
+               let dotIndex = timestamp.firstIndex(of: ".") ?? timestamp.firstIndex(of: "Z") {
+                timePart = String(timestamp[timestamp.index(after: tIndex)..<dotIndex])
+            } else {
+                timePart = timestamp
+            }
+
+            print("[\(timePart)] \(direction) [\(decoder)] \(summary)")
+
+            if let fields = msg["fields"] as? [[String: String]] {
+                for field in fields {
+                    print("  \(field["name"] ?? ""): \(field["value"] ?? "")")
+                }
             }
         }
     }
