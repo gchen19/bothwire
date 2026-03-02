@@ -15,16 +15,14 @@ struct ScriptPanelView: View {
     @State private var selectedScript: ScriptReference?
     @State private var editorSource: String = ""
     @State private var isEdited: Bool = false
-    @State private var activeTab: PanelTab = .log
+    @State private var showEditor = true
+    @State private var showLog = true
+    @State private var editorWidthFraction: CGFloat = 0.5
+    @State private var dragAnchorFraction: CGFloat = 0.5
     @State private var autoScroll = true
 
     /// Whether file transfer is active (passed from parent to disable run).
     var allTransfersIdle: Bool = true
-
-    enum PanelTab: String, CaseIterable {
-        case editor = "Editor"
-        case log = "Log"
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,19 +35,19 @@ struct ScriptPanelView: View {
                         selection: $selectedScript,
                         onRun: { ref in
                             loadScript(ref)
-                            activeTab = .editor
+                            showEditor = true
                             runCurrentScript()
                         }
                     )
                     Divider()
                 }
-                tabContent
+                splitContent
             }
         }
         .onChange(of: selectedScript) { _, newValue in
             if let ref = newValue {
                 loadScript(ref)
-                activeTab = .editor
+                showEditor = true
             }
         }
     }
@@ -80,6 +78,15 @@ struct ScriptPanelView: View {
                 }
             }
 
+            // Save button
+            Button(action: saveScript) {
+                Image(systemName: "square.and.arrow.down")
+            }
+            .controlSize(.small)
+            .help("Save (⌘S)")
+            .disabled(!isEdited || selectedScript == nil)
+            .keyboardShortcut("s")
+
             // Open file button
             Button(action: openFile) {
                 Image(systemName: "folder")
@@ -98,19 +105,23 @@ struct ScriptPanelView: View {
 
             Spacer()
 
-            // Tab picker
-            Picker("", selection: $activeTab) {
-                ForEach(PanelTab.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
+            // Pane toggles
+            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showEditor.toggle() } }) {
+                Image(systemName: showEditor ? "doc.text.fill" : "doc.text")
             }
-            .pickerStyle(.segmented)
-            .frame(width: 130)
+            .controlSize(.small)
+            .help("Toggle editor pane")
+
+            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showLog.toggle() } }) {
+                Image(systemName: showLog ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
+            }
+            .controlSize(.small)
+            .help("Toggle log pane")
 
             Divider()
                 .frame(height: 14)
 
-            // Auto-scroll (log tab)
+            // Auto-scroll (log pane)
             Toggle(isOn: $autoScroll) {
                 Image(systemName: "arrow.down.to.line")
             }
@@ -219,26 +230,73 @@ struct ScriptPanelView: View {
         }
     }
 
-    // MARK: - Tab Content
+    // MARK: - Split Content
 
     @ViewBuilder
-    private var tabContent: some View {
-        switch activeTab {
-        case .editor:
-            if selectedScript != nil {
-                ScriptEditorView(source: $editorSource, isEdited: $isEdited)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                editorPlaceholder
+    private var splitContent: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                if showEditor {
+                    editorPane
+                        .frame(width: showLog ? geo.size.width * editorWidthFraction : nil)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if showEditor && showLog {
+                    verticalSplitter(totalWidth: geo.size.width)
+                }
+                if showLog {
+                    logPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
-        case .log:
-            ScriptLogTextView(
-                messages: server.logMessages,
-                autoScroll: autoScroll,
-                backgroundColor: appearance.nsBackground,
-                defaultTextColor: appearance.nsForeground
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var editorPane: some View {
+        if selectedScript != nil {
+            ScriptEditorView(source: $editorSource, isEdited: $isEdited)
+        } else {
+            editorPlaceholder
+        }
+    }
+
+    private var logPane: some View {
+        ScriptLogTextView(
+            messages: server.logMessages,
+            autoScroll: autoScroll,
+            backgroundColor: appearance.nsBackground,
+            defaultTextColor: appearance.nsForeground
+        )
+    }
+
+    private func verticalSplitter(totalWidth: CGFloat) -> some View {
+        ZStack {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(width: 1)
+            VStack {
+                Spacer()
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(Color.secondary.opacity(0.5))
+                    .frame(width: 3, height: 36)
+                Spacer()
+            }
+        }
+        .frame(width: 8)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in
+                    let newFraction = dragAnchorFraction + value.translation.width / totalWidth
+                    editorWidthFraction = min(max(newFraction, 0.15), 0.85)
+                }
+                .onEnded { _ in
+                    dragAnchorFraction = editorWidthFraction
+                }
+        )
+        .onHover { hovering in
+            if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
         }
     }
 
@@ -289,6 +347,19 @@ struct ScriptPanelView: View {
         scriptStore.touch(ref)
     }
 
+    private func saveScript() {
+        guard let ref = selectedScript, isEdited else { return }
+        let url = ref.url
+        _ = url.startAccessingSecurityScopedResource()
+        defer { url.stopAccessingSecurityScopedResource() }
+        do {
+            try editorSource.write(to: url, atomically: true, encoding: .utf8)
+            isEdited = false
+        } catch {
+            server.addLog("Failed to save: \(error.localizedDescription)", level: .error)
+        }
+    }
+
     private func openFile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [
@@ -311,18 +382,17 @@ struct ScriptPanelView: View {
         if case .failed = engine.state { engine.reset() }
 
         receiveBuffer.clear()
-        activeTab = .log
+        showLog = true
+
+        // Auto-save before running so the script runs from its original
+        // directory (preserving PYTHONPATH auto-discovery).
+        if isEdited { saveScript() }
 
         let url = ref.url
-        if isEdited {
-            // Write unsaved edits to a temp file and run that
-            engine.runScriptFromSource(editorSource, originalURL: url, socketPath: server.socketPath)
-        } else {
-            _ = url.startAccessingSecurityScopedResource()
-            defer { url.stopAccessingSecurityScopedResource() }
-            engine.scriptURL = url
-            engine.runScript(at: url, socketPath: server.socketPath)
-        }
+        _ = url.startAccessingSecurityScopedResource()
+        defer { url.stopAccessingSecurityScopedResource() }
+        engine.scriptURL = url
+        engine.runScript(at: url, socketPath: server.socketPath)
     }
 
     private func copyAllToClipboard() {
