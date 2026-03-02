@@ -75,7 +75,7 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platfor
 | `SerialPortConfigTests.swift` | DataBits/StopBits/Parity enums, FlowControl legacy accessors, defaults |
 | `SessionConfigTests.swift` | SSH/Shell processInfo, ConnectionType systemImage |
 | `SessionStoreTests.swift` | add/remove sessions, selection behavior |
-| `HexLineTests.swift` | HexLine formatting, HexDataStore buffering/counters/flush |
+| `HexLineTests.swift` | HexLine formatting, HexDataStore buffering/counters/flush, multi-observer registration/removal |
 | `SessionLoggerTests.swift` | Raw/timestamped logging, buffering, 16KB safety flush, large files |
 | `ConnectionProfileTests.swift` | toSessionConfig, from() round-trip, ProfileStore CRUD, persistence |
 | `MacroTests.swift` | MacroStore CRUD, shortcut conflicts, persistence, runMacro escapes |
@@ -85,12 +85,12 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platfor
 | `NMEADecoderTests.swift` | Sentence parsing, checksum validation/failure, buffering, field names |
 | `FrameDecoderTests.swift` | Frame detection, length field parsing, XOR/Sum8 checksum, incomplete frames |
 | `JSONPluginDecoderTests.swift` | Regex/hex pattern matching, direction filtering, ANSI colorize, invalid regex |
-| `DecoderEngineTests.swift` | Multi-decoder processing, ANSI injection toggle, pause/clear, message trimming |
+| `DecoderEngineTests.swift` | Multi-decoder processing, ANSI injection toggle, pause/clear, message trimming, multi-observer registration/removal |
 | `ModbusDecoderTests.swift` | CRC16/LRC computation, FC name lookup, RTU framing/CRC validation, ASCII framing/LRC validation, PDU field parsing, request/response heuristics |
-| `ScriptBridgeTests.swift` | ScriptReceiveBuffer (feed/get/clear/waitFor literal+regex/timeout/partial data), ScriptServer (socket lifecycle/client connect/JSON commands/pause-resume-step/logging), ScriptEngine (launch/stop/stdout capture/pause pass-through) |
+| `ScriptBridgeTests.swift` | ScriptReceiveBuffer (feed/get/clear/waitFor literal+regex/timeout/partial data), ScriptServer (socket lifecycle/client connect/JSON commands/pause-resume-step/logging/subscribe-unsubscribe/event push), ScriptEngine (launch/stop/stdout capture/pause pass-through) |
 | `RouterEngineTests.swift` | PTY-based bidirectional forwarding, state machine transitions, pause suppression, byte counters, config mismatch alerts, disconnect detection, emergency stop, traffic store integration |
 | `RouterTrafficStoreTests.swift` | Append/retrieve entries, byte counters, ring buffer eviction, pause, clear, same-direction coalescing, TrafficEntry hex/ASCII formatting |
-| `CompanionLoggerTests.swift` | File lifecycle, formatting (decoder/hex/traffic plain+HTML), companion URL, HTML header/footer, CSS class mapping, LogPalette integration, HTML escaping |
+| `CompanionLoggerTests.swift` | File lifecycle, formatting (decoder/hex/traffic plain+HTML), companion URL, HTML header/footer, CSS class mapping, LogPalette integration, HTML escaping, multi-observer dictionary API |
 
 ### Quick Smoke Test (no hardware needed)
 1. Build and run the app
@@ -151,15 +151,15 @@ MacTerm/
 │   ├── ModbusRTUDecoder.swift    # Modbus RTU binary frame decoder with CRC16 validation
 │   ├── ModbusASCIIDecoder.swift  # Modbus ASCII text frame decoder with LRC validation
 │   ├── DecoderStore.swift        # Decoder registry, config persistence, JSON plugin loading
-│   ├── DecoderEngine.swift       # Per-session decoder engine (routes data, ANSI injection, message cap)
+│   ├── DecoderEngine.swift       # Per-session decoder engine (routes data, ANSI injection, message cap, multi-observer)
 │   ├── RouterConfig.swift        # Router session config (portA/B, serial configs, autoStart)
 │   ├── RouterEngine.swift        # Bidirectional forwarding engine (state machine, throttling, feedback loop detection)
 │   ├── RouterTrafficStore.swift  # Traffic entry ring buffer with batched flushing and coalescing
 │   ├── LogPalette.swift          # Centralized color palette (ColorDef → SwiftUI Color + HTML hex) for all log views
 │   ├── CompanionLogger.swift     # Companion log file writer (plain text + HTML with colors from LogPalette)
-│   ├── HexDataStore.swift        # HexDirection, HexLine, HexDataStore (extracted from HexView for CLI sharing)
+│   ├── HexDataStore.swift        # HexDirection, HexLine, HexDataStore (multi-observer, extracted from HexView for CLI sharing)
 │   ├── ScriptReceiveBuffer.swift # Accumulates serial RX data for scripting waitFor pattern matching
-│   ├── ScriptServer.swift        # Unix domain socket server, JSON command dispatch, pause gate
+│   ├── ScriptServer.swift        # Unix domain socket server, JSON command dispatch, pause gate, subscribe/unsubscribe streaming
 │   └── ScriptEngine.swift        # Python process lifecycle (launch, pause, resume, step, stop)
 └── Views/
     ├── ContentView.swift         # NavigationSplitView (sidebar + detail), routes .router to RouterContainerView
@@ -182,22 +182,24 @@ MacTerm/
 MacTermCLI/
 ├── EntryPoint.swift              # @main CLI entry point
 ├── MacTermCLI.swift              # ParsableCommand root, GlobalOptions, subcommand registry
-├── SocketClient.swift            # Unix domain socket client for JSON command/response
+├── SocketClient.swift            # Unix domain socket client for JSON command/response (one-shot)
+├── StreamingSocketClient.swift   # Persistent socket client for streaming events (DispatchSource read loop, line-buffered JSON)
 ├── OutputFormatter.swift         # JSON/text output formatting, validateResponse helper
 ├── HeadlessSession.swift         # Headless serial session wiring (no SwiftUI) — connects SerialConnection, HexDataStore, DecoderEngine, ScriptServer
 └── Commands/
     ├── DirectCommand.swift       # `macterm direct <port>` — headless serial session (interactive/background)
+    ├── FollowCommand.swift       # `macterm follow` — stream live hex/decoder/rx data (like tail -f)
     ├── SessionsCommand.swift     # list/create/close/select sessions
     ├── PortsCommand.swift        # list available serial ports
     ├── ProfilesCommand.swift     # list/connect/delete profiles
     ├── SendCommand.swift         # send text/hex data
-    ├── ReceiveCommand.swift      # wait_for pattern matching
+    ├── ReceiveCommand.swift      # wait_for pattern matching, --follow streaming
     ├── BufferCommand.swift       # get/clear receive buffer
     ├── ModemCommand.swift        # modem signals (DTR/RTS/CTS/DSR/DCD)
     ├── BreakCommand.swift        # send break signal
     ├── StatusCommand.swift       # app status
-    ├── HexCommand.swift          # hex dump/clear
-    ├── DecodersCommand.swift     # decoder list/enable/disable/messages
+    ├── HexCommand.swift          # hex dump/clear, --follow streaming
+    ├── DecodersCommand.swift     # decoder list/enable/disable/messages, --follow streaming
     ├── LogCommand.swift          # start/stop session logging
     ├── ConfigCommand.swift       # get/update serial config
     └── InfoCommand.swift         # session info
@@ -218,6 +220,9 @@ MacTermCLI/
 - `#if MACTERM_GUI` compilation condition guards SwiftUI `Color` usage in shared model files (`LogPalette`, `ProtocolDecoder`, `RouterTrafficStore`, `XmodemTransfer`); app/test targets define `MACTERM_GUI`, CLI does not
 - `HeadlessSession` mirrors `SessionContainerView.onAppear` wiring without SwiftUI — connects SerialConnection → HexDataStore + DecoderEngine + ScriptReceiveBuffer + ScriptServer
 - `DirectCommand` interactive mode uses `cfmakeraw` on stdin + `DispatchSource.makeReadSource` for non-blocking stdin; traps SIGINT for clean shutdown
+- Observer callbacks (`HexDataStore.linesFlushedObservers`, `DecoderEngine.messagesDecodedObservers`) use `[UUID: callback]` dictionaries to support multiple simultaneous observers (companion loggers + streaming)
+- ScriptServer subscribe/unsubscribe protocol pushes newline-delimited JSON events through the same socket alongside normal command responses; events have `"event"` key, responses have `"ok"` key
+- `StreamingSocketClient` keeps socket open with `DispatchSource.makeReadSource` for non-blocking reads; line-buffered JSON parsing handles partial reads; routes events vs responses via separate callbacks
 
 ## CLI (`macterm`)
 
@@ -243,8 +248,9 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'plat
 **CLI test files** (in `MacTermCLITests/`):
 | File | Covers |
 |------|--------|
-| `CommandTests.swift` | Argument parsing for all commands (sessions, ports, send, hex, config, direct, etc.) |
+| `CommandTests.swift` | Argument parsing for all commands (sessions, ports, send, hex, config, direct, follow, --follow flags, etc.) |
 | `SocketClientTests.swift` | Socket client encoding/availability |
+| `StreamingSocketClientTests.swift` | Connect/receive events, event vs response routing, disconnect handling, partial line buffering |
 | `HeadlessSessionTests.swift` | PTY-based headless session wiring — data flow to hex/decoder/buffer, ScriptServer lifecycle, send/receive, logging callbacks, clean shutdown |
 
 ### Commands
@@ -259,13 +265,14 @@ Two modes of operation:
 | `macterm ports` | List available serial ports |
 | `macterm profiles list\|connect\|delete` | Manage connection profiles |
 | `macterm send <text> [--hex]` | Send data to active session |
-| `macterm receive <pattern> [--timeout N]` | Wait for pattern match |
+| `macterm receive [--wait-for P] [--timeout N] [--follow]` | Wait for pattern match or stream raw RX data |
 | `macterm buffer get\|clear` | Receive buffer operations |
 | `macterm modem get\|set` | Read/write modem signals (DTR/RTS/CTS/DSR/DCD) |
 | `macterm break` | Send break signal |
 | `macterm status` | App status |
-| `macterm hex dump\|clear` | Hex view data |
-| `macterm decoders list\|enable\|disable\|messages` | Protocol decoder control |
+| `macterm hex dump [--follow]\|clear` | Hex view data (snapshot or live stream) |
+| `macterm decoders list\|enable\|disable\|messages [--follow]` | Protocol decoder control |
+| `macterm follow [--hex] [--decoder] [--rx]` | Stream live data (all channels by default) |
 | `macterm log start\|stop` | Session logging |
 | `macterm config get\|update` | Serial port configuration |
 | `macterm info` | Session info |
@@ -350,17 +357,19 @@ The CLI target shares `MacTerm/Models/` via `project.yml` source entries. Two fi
 ### Phase 3.7 — CLI (DONE)
 - [x] App-level control socket (`/tmp/macterm-app.sock`) with `AppControlServer`
 - [x] Swift CLI binary (`macterm`) with ArgumentParser
-- [x] 14 app-connected commands (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, log, config, info)
-- [x] Extended per-session socket protocol (11 new commands: session_info, hex_dump, hex_clear, decoder_list, etc.)
+- [x] 15 app-connected commands (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, log, config, info, follow)
+- [x] Extended per-session socket protocol (13 commands: session_info, hex_dump, hex_clear, decoder_list, subscribe, unsubscribe, etc.)
 - [x] Headless mode (`macterm direct <port>`) — standalone serial session without GUI
 - [x] Interactive terminal (raw stdin, SIGINT trap) and background mode (socket-only)
 - [x] Source sharing via `project.yml` with `#if MACTERM_GUI` guards
+- [x] Streaming follow mode (`macterm follow`, `--follow` on hex dump/decoders messages/receive) via subscribe/unsubscribe protocol and StreamingSocketClient
 
 ### Phase 4 — Polish (TODO)
 - [x] Modbus RTU decoder (passive binary frame decoding with CRC16)
 - [x] Modbus ASCII decoder (passive text frame decoding with LRC)
 - [x] Router/Sniffer (serial-to-serial bridge with bidirectional forwarding, traffic log, throttling, emergency stop)
 - [x] YMODEM/ZMODEM file transfer
+- [x] CLI streaming & follow mode (`macterm follow`, `--follow` on hex/decoders/receive; subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries)
 - [ ] Keyboard shortcut customization
 - [ ] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
 - [ ] Tab-based UI option (alternative to sidebar)
