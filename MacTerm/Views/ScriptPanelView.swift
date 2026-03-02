@@ -106,13 +106,23 @@ struct ScriptPanelView: View {
             Spacer()
 
             // Pane toggles
-            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showEditor.toggle() } }) {
+            Button(action: {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showEditor.toggle()
+                    if showEditor { editorWidthFraction = 0.5; dragAnchorFraction = 0.5 }
+                }
+            }) {
                 Image(systemName: showEditor ? "doc.text.fill" : "doc.text")
             }
             .controlSize(.small)
             .help("Toggle editor pane")
 
-            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showLog.toggle() } }) {
+            Button(action: {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showLog.toggle()
+                    if showLog { editorWidthFraction = 0.5; dragAnchorFraction = 0.5 }
+                }
+            }) {
                 Image(systemName: showLog ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
             }
             .controlSize(.small)
@@ -232,14 +242,21 @@ struct ScriptPanelView: View {
 
     // MARK: - Split Content
 
+    private static let splitterWidth: CGFloat = 8
+
     @ViewBuilder
     private var splitContent: some View {
         GeometryReader { geo in
+            let available = geo.size.width - (showEditor && showLog ? Self.splitterWidth : 0)
             HStack(spacing: 0) {
                 if showEditor {
                     editorPane
-                        .frame(width: showLog ? geo.size.width * editorWidthFraction : nil)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(
+                            width: showLog ? available * editorWidthFraction : nil,
+                            height: geo.size.height
+                        )
+                        .frame(maxWidth: showLog ? nil : .infinity)
+                        .clipped()
                 }
                 if showEditor && showLog {
                     verticalSplitter(totalWidth: geo.size.width)
@@ -283,16 +300,26 @@ struct ScriptPanelView: View {
                 Spacer()
             }
         }
-        .frame(width: 8)
+        .frame(width: Self.splitterWidth)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { value in
                     let newFraction = dragAnchorFraction + value.translation.width / totalWidth
-                    editorWidthFraction = min(max(newFraction, 0.15), 0.85)
+                    editorWidthFraction = min(max(newFraction, 0.03), 0.97)
                 }
                 .onEnded { _ in
-                    dragAnchorFraction = editorWidthFraction
+                    if editorWidthFraction < 0.08 {
+                        withAnimation(.easeInOut(duration: 0.15)) { showEditor = false }
+                        editorWidthFraction = 0.5
+                        dragAnchorFraction = 0.5
+                    } else if editorWidthFraction > 0.92 {
+                        withAnimation(.easeInOut(duration: 0.15)) { showLog = false }
+                        editorWidthFraction = 0.5
+                        dragAnchorFraction = 0.5
+                    } else {
+                        dragAnchorFraction = editorWidthFraction
+                    }
                 }
         )
         .onHover { hovering in
