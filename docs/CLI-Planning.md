@@ -252,38 +252,30 @@ MacTermCLI/Commands/
 
 **Not implemented in Phase 2:** `xmodem_send`, `xmodem_receive`, `subscribe`/`unsubscribe` (deferred to Phase 4)
 
-### Phase 3: Headless / Direct Mode ⬅️ CURRENT
+### Phase 3: Headless / Direct Mode ✅ DONE
 
-**Goal:** Use MacTerm's serial stack without the GUI app running.
+Commit: `b093ea0` — Add headless serial session and `macterm direct` command (CLI Phase 3)
 
-**New files:**
-- `MacTermCLI/HeadlessSession.swift` — Creates `SerialConnection`, `ScriptServer`, `HexDataStore`, `DecoderEngine`, `SessionLogger` without SwiftUI
-- `MacTermCLI/Commands/DirectCommand.swift` — `macterm direct <port> [--baud N] [--databits N] [--stopbits N] [--parity P]`
+**Shared code strategy:** Source sharing via `project.yml` (Option B). `MacTerm/Models/` added to CLI target sources, excluding `FocusedValues.swift` and `TerminalAppearance.swift` (GUI-only). `#if MACTERM_GUI` compilation condition guards SwiftUI `Color` usage in shared files (`LogPalette`, `ProtocolDecoder`, `RouterTrafficStore`, `XmodemTransfer`).
 
-**Shared code strategy:**
-- Move model code to a shared framework target (`MacTermCore`) that both the app and CLI link against
-- Or keep models in the app target and use `@testable import` / conditional compilation
+**Files created:**
+- `MacTerm/Models/HexDataStore.swift` — Extracted from `HexView.swift` (Foundation/Combine only) for CLI sharing
+- `MacTermCLI/HeadlessSession.swift` — Wires `SerialConnection` + `HexDataStore` + `DecoderEngine` + `DecoderStore` + `ScriptServer` + `ScriptReceiveBuffer` without SwiftUI
+- `MacTermCLI/Commands/DirectCommand.swift` — `macterm direct <port> [--baud N] [--data-bits N] [--stop-bits S] [--parity P] [--rts-cts] [--xon-xoff] [--echo] [--background]`
 
-```yaml
-# project.yml addition
-MacTermCore:
-  type: framework
-  platform: macOS
-  sources:
-    - MacTerm/Models/
-  dependencies:
-    - package: SwiftTerm   # Only for types, not views
-```
+**Modified files:**
+- `LogPalette.swift`, `ProtocolDecoder.swift`, `RouterTrafficStore.swift` — Added `#if MACTERM_GUI` guards around SwiftUI `Color` usage
+- `XmodemTransfer.swift`, `YmodemTransfer.swift`, `ZmodemTransfer.swift`, `Macro.swift` — Changed `import SwiftUI` → `import Combine`
+- `SerialConnection.swift`, `DecoderStore.swift`, `ScriptReceiveBuffer.swift`, `ConnectionProfile.swift`, `SessionStore.swift`, `SSHKeyManager.swift`, `AppControlServer.swift` — Added `import Combine`
+- `ScriptServer.swift` — Added `localEcho` property (replaces `TerminalAppearance.shared` reference)
+- `SessionContainerView.swift` — Sets `scriptServer.localEcho` from `TerminalAppearance.shared`
+- `project.yml` — Added `MACTERM_GUI` compilation condition to app/test targets; added `MacTerm/Models` sources to CLI targets
 
-**Key implementation tasks:**
-1. Extract model code into `MacTermCore` framework (or use `#if canImport(SwiftUI)` guards)
-2. Create `HeadlessSession` that wires up `SerialConnection` + `ScriptServer` + `HexDataStore` + `DecoderEngine` + `SessionLogger` without any SwiftUI
-3. Create `DirectCommand` that launches a headless session with raw terminal I/O (stdin→serial, serial→stdout)
-4. Create per-session socket so Python scripts / CLI subcommands work in headless mode
-5. Handle signal trapping (Ctrl+C) for clean disconnect
-6. Add `InteractiveCommand` for attaching to an existing GUI session's terminal
+**Tests:**
+- `MacTermCLITests/HeadlessSessionTests.swift` — 10 PTY-based tests (data flow, socket lifecycle, send/receive, logging, shutdown)
+- `MacTermCLITests/CommandTests.swift` — 4 new DirectCommand parsing tests
 
-**Deliverable:** `macterm direct /dev/cu.usbserial-1420 --baud 115200` works without MacTerm.app running.
+**Deliverable:** `macterm direct /dev/cu.usbserial-1420 --baud 115200` works without MacTerm.app running. Interactive mode (raw terminal) and background mode (socket-only) both supported.
 
 ### Phase 4: Streaming & Follow Mode
 
@@ -598,7 +590,7 @@ Start with **Option B** (source sharing) for Phase 1, using `#if canImport(Swift
 | 0 | `ScriptBridgeTests.swift` | ScriptServer socket lifecycle, JSON commands, pause/resume | ✅ |
 | 1 | `MacTermCLITests/CommandTests.swift` | CLI argument parsing, mock server responses (30 tests) | ✅ |
 | 2 | `ExtendedProtocolTests.swift` | 11 new socket commands: hex, decoder, log, config, info (18 tests) | ✅ |
-| 3 | `HeadlessSessionTests.swift` | Direct serial session without app, socket creation | TODO |
+| 3 | `HeadlessSessionTests.swift` | PTY-based headless session wiring, data flow, socket lifecycle, send/receive, logging, shutdown (10 tests) | ✅ |
 | 4 | `SubscriptionTests.swift` | Streaming subscriptions, event delivery, unsubscribe | TODO |
 
 ### Integration Tests
@@ -624,7 +616,7 @@ macterm receive --wait-for "test" --timeout 2
 
 | Risk | Mitigation |
 |------|-----------|
-| SwiftUI dependencies in model files block CLI compilation | Use `#if canImport(SwiftUI)` conditionals; long-term, extract to framework |
+| SwiftUI dependencies in model files block CLI compilation | ✅ Resolved: `#if MACTERM_GUI` compilation condition (not `canImport(SwiftUI)` which is always true on macOS). 4 files guarded. |
 | Socket path collisions between headless and GUI instances | Use different socket naming: `/tmp/macterm-app.sock` (GUI) vs `/tmp/macterm-cli-{pid}.sock` (headless) |
 | CLI binary size bloat from SwiftTerm dependency | SwiftTerm is only needed for terminal emulation (views); CLI can exclude it if using framework target |
 | Backward compatibility of socket protocol | Version the protocol: `{"version": 2, "cmd": "..."}`. Server handles both v1 and v2. |
@@ -635,7 +627,7 @@ macterm receive --wait-for "test" --timeout 2
 ## Milestones & Dependencies
 
 ```
-Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ⬅️ CURRENT
+Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ✅
                                   │                │
                                   ▼                ▼
                               Phase 4          Phase 5
@@ -648,7 +640,7 @@ MCP Server ◄──────────────────────
 - **Phase 0** ✅ — App control socket for session management
 - **Phase 1** ✅ — Swift CLI binary with session/send/receive/modem commands
 - **Phase 2** ✅ — Extended protocol: hex, decoders, logging, config, info (11 commands + 5 CLI commands)
-- **Phase 3** ⬅️ — Headless/direct mode: use serial stack without GUI
+- **Phase 3** ✅ — Headless/direct mode: use serial stack without GUI (source sharing via `project.yml`, `#if MACTERM_GUI` guards)
 - **Phase 4** (streaming) and **Phase 5** (polish) are independent of each other
 - **MCP Server** can start now — wraps existing CLI commands or socket calls
 
