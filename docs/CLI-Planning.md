@@ -597,7 +597,10 @@ Start with **Option B** (source sharing) for Phase 1, using `#if canImport(Swift
 | 1 | `MacTermCLITests/CommandTests.swift` | CLI argument parsing, mock server responses (30 tests) | ✅ |
 | 2 | `ExtendedProtocolTests.swift` | 11 new socket commands: hex, decoder, log, config, info (18 tests) | ✅ |
 | 3 | `HeadlessSessionTests.swift` | PTY-based headless session wiring, data flow, socket lifecycle, send/receive, logging, shutdown (10 tests) | ✅ |
-| 4 | `SubscriptionTests.swift` | Streaming subscriptions, event delivery, unsubscribe | TODO |
+| 4 | `StreamingSocketClientTests.swift` | Connect/receive events, event vs response routing, disconnect handling, partial line buffering (4 tests) | ✅ |
+| 4 | `CommandTests.swift` | Follow command channels, `--follow` flags on hex/decoders/receive (7 tests) | ✅ |
+| 5 | `CLIConfigTests.swift` | Config load/save round-trip, missing/corrupted defaults, partial config, coding keys, effective values (8 tests) | ✅ |
+| 5 | `CommandTests.swift` | Settings show/set/reset/path parsing, parity/stopBits enum parsing, invalid value rejection (7 tests) | ✅ |
 
 ### Integration Tests
 

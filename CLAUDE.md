@@ -417,6 +417,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 
 ### Phase 6 — Optimization
+- [ ] Enable user custom font size, coloring support for each viewer.
 - [ ] reduce hex viewer display latency
 - [ ] reduce log display latency
 - [ ] reduce latency for other displays
