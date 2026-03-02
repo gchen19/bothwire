@@ -63,6 +63,7 @@ struct SessionContainerView: View {
     @StateObject private var receiveBuffer = ScriptReceiveBuffer()
     @State private var showScriptOutput = false
     @State private var showScriptFilePicker = false
+    @State private var scriptOutputHeight: CGFloat = 200
 
     // Drag-and-drop state
     @State private var isDropTargeted = false
@@ -211,9 +212,37 @@ struct SessionContainerView: View {
             }
 
             if showScriptOutput {
-                Divider()
+                // Draggable splitter handle
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(height: 1)
+                HStack {
+                    Spacer()
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.secondary.opacity(0.5))
+                        .frame(width: 36, height: 3)
+                    Spacer()
+                }
+                .frame(height: 8)
+                .background(.bar)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { value in
+                            let newHeight = scriptOutputHeight - value.translation.height
+                            scriptOutputHeight = min(max(newHeight, 80), 600)
+                        }
+                )
+                .onHover { hovering in
+                    if hovering {
+                        NSCursor.resizeUpDown.push()
+                    } else {
+                        NSCursor.pop()
+                    }
+                }
+
                 ScriptOutputView(server: scriptServer, engine: scriptEngine)
-                    .frame(minHeight: 100, idealHeight: 200, maxHeight: 300)
+                    .frame(height: scriptOutputHeight)
             }
 
             Divider()

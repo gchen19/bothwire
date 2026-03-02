@@ -8,28 +8,31 @@ struct ScriptOutputView: View {
     @ObservedObject var appearance = TerminalAppearance.shared
     @State private var autoScroll = true
     @State private var showScriptSource = false
+    @State private var scriptSourceWidth: CGFloat = 350
 
     var body: some View {
         VStack(spacing: 0) {
             // Header bar
             scriptToolbar
 
-            // Collapsible script source viewer
-            if !engine.scriptSource.isEmpty {
-                Divider()
-                scriptSourcePanel
-            }
-
             Divider()
 
-            // Log messages — NSTextView for full text selection support
-            ScriptLogTextView(
-                messages: server.logMessages,
-                autoScroll: autoScroll,
-                backgroundColor: appearance.nsBackground,
-                defaultTextColor: appearance.nsForeground
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Main content: log on left, optional script source on right
+            HStack(spacing: 0) {
+                // Log messages — NSTextView for full text selection support
+                ScriptLogTextView(
+                    messages: server.logMessages,
+                    autoScroll: autoScroll,
+                    backgroundColor: appearance.nsBackground,
+                    defaultTextColor: appearance.nsForeground
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Script source: collapsed tab or expanded pane
+                if !engine.scriptSource.isEmpty {
+                    scriptSourcePane
+                }
+            }
         }
     }
 
@@ -41,6 +44,15 @@ struct ScriptOutputView: View {
             stateIndicator
 
             Spacer()
+
+            // Show/hide script source toggle
+            if !engine.scriptSource.isEmpty {
+                Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showScriptSource.toggle() } }) {
+                    Label(engine.scriptName, systemImage: "doc.text")
+                }
+                .controlSize(.small)
+                .help(showScriptSource ? "Hide script source" : "Show script source")
+            }
 
             // Auto-scroll toggle
             Toggle(isOn: $autoScroll) {
@@ -69,17 +81,44 @@ struct ScriptOutputView: View {
         .background(.bar)
     }
 
-    // MARK: - Script Source Panel
+    // MARK: - Script Source Pane (right side, horizontal split)
 
-    private var scriptSourcePanel: some View {
-        VStack(spacing: 0) {
-            // Clickable header to toggle
-            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showScriptSource.toggle() } }) {
+    @ViewBuilder
+    private var scriptSourcePane: some View {
+        if showScriptSource {
+            // Draggable vertical divider
+            ZStack {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(width: 1)
+                VStack {
+                    Spacer()
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.secondary.opacity(0.5))
+                        .frame(width: 3, height: 36)
+                    Spacer()
+                }
+            }
+            .frame(width: 8)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        let newWidth = scriptSourceWidth - value.translation.width
+                        scriptSourceWidth = min(max(newWidth, 150), 800)
+                    }
+            )
+            .onHover { hovering in
+                if hovering {
+                    NSCursor.resizeLeftRight.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+
+            // Script source text
+            VStack(spacing: 0) {
                 HStack(spacing: 4) {
-                    Image(systemName: showScriptSource ? "chevron.down" : "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12)
                     Image(systemName: "doc.text")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -88,15 +127,19 @@ struct ScriptOutputView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer()
+                    Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showScriptSource = false } }) {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .background(.bar)
+                .padding(.vertical, 4)
+                .background(.bar)
 
-            if showScriptSource {
+                Divider()
+
                 ScrollView([.horizontal, .vertical]) {
                     Text(engine.scriptSource)
                         .font(.system(size: 11, design: .monospaced))
@@ -105,9 +148,29 @@ struct ScriptOutputView: View {
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 200)
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
             }
+            .frame(width: scriptSourceWidth)
+        } else {
+            // Collapsed tab on the right edge
+            Divider()
+            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showScriptSource = true } }) {
+                VStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.caption2)
+                    Text(engine.scriptName.isEmpty ? "Source" : engine.scriptName)
+                        .font(.caption2)
+                        .fixedSize()
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 14, height: 50)
+                }
+                .padding(.vertical, 8)
+                .frame(width: 20)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Show script source")
         }
     }
 
