@@ -115,6 +115,21 @@ class ScriptReceiveBuffer: ObservableObject {
         lock.unlock()
     }
 
+    /// Cancel any pending `waitFor` by resuming its continuation with a timeout result.
+    /// Called when a script is stopped to unblock the server's handleClient loop.
+    func cancelPendingWait() {
+        lock.lock()
+        if let cont = pendingContinuation {
+            let result = WaitResult.timeout(buffer: buffer)
+            pendingContinuation = nil
+            pendingPattern = nil
+            lock.unlock()
+            cont.resume(returning: result)
+        } else {
+            lock.unlock()
+        }
+    }
+
     // MARK: - Private
 
     /// Check if pattern matches in the buffer. Must be called with lock held.

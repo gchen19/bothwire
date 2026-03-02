@@ -147,7 +147,7 @@ class ScriptEngine: ObservableObject {
     func stop() {
         guard let process = process, process.isRunning else { return }
         process.terminate()
-        scriptServer?.scriptState = .stopped
+        scriptServer?.abortCurrentScript()
         // Give it a moment, then force kill if still running
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak process] in
             if let p = process, p.isRunning {

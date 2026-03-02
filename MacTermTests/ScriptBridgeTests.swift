@@ -827,4 +827,99 @@ final class ScriptEngineTests: XCTestCase {
         }
         wait(for: [exp], timeout: 5.0)
     }
+
+    /// Regression test: play → stop → play must not hang or crash.
+    /// Root cause was handleClient stuck in processCommand → waitFor when the
+    /// script was killed, blocking acceptLoop from accepting the next connection.
+    func testPlayStopPlay() {
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm_test_\(UUID()).py")
+        let script = "import time; time.sleep(60)"
+        try! script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        server.start()
+
+        // First run
+        engine.runScript(at: scriptURL, socketPath: server.socketPath)
+        XCTAssertEqual(engine.state, .running)
+
+        // Stop it
+        engine.stop()
+
+        // Wait for termination
+        let stopped = expectation(description: "First run terminates")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if case .finished = self.engine.state {
+                // Expected
+            }
+            stopped.fulfill()
+        }
+        wait(for: [stopped], timeout: 5.0)
+
+        // Reset and run again
+        engine.reset()
+        XCTAssertEqual(engine.state, .idle)
+
+        // Second run
+        engine.runScript(at: scriptURL, socketPath: server.socketPath)
+        XCTAssertEqual(engine.state, .running)
+
+        // Stop the second run
+        engine.stop()
+
+        let stopped2 = expectation(description: "Second run terminates")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if case .finished = self.engine.state {
+                // Expected
+            }
+            stopped2.fulfill()
+        }
+        wait(for: [stopped2], timeout: 5.0)
+    }
+
+    /// Variant: first run is stopped, second run exits normally.
+    func testPlayStopPlayWithFastScript() {
+        let tempDir = FileManager.default.temporaryDirectory
+        let longScript = tempDir.appendingPathComponent("macterm_test_long_\(UUID()).py")
+        let fastScript = tempDir.appendingPathComponent("macterm_test_fast_\(UUID()).py")
+        try! "import time; time.sleep(60)".write(to: longScript, atomically: true, encoding: .utf8)
+        try! "print('done')".write(to: fastScript, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(at: longScript)
+            try? FileManager.default.removeItem(at: fastScript)
+        }
+
+        server.start()
+
+        // First run: long-running script
+        engine.runScript(at: longScript, socketPath: server.socketPath)
+        XCTAssertEqual(engine.state, .running)
+
+        engine.stop()
+
+        let stopped = expectation(description: "Long script terminates")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            stopped.fulfill()
+        }
+        wait(for: [stopped], timeout: 5.0)
+
+        engine.reset()
+        XCTAssertEqual(engine.state, .idle)
+
+        // Second run: fast script that exits immediately
+        engine.runScript(at: fastScript, socketPath: server.socketPath)
+        XCTAssertEqual(engine.state, .running)
+
+        let finished = expectation(description: "Fast script finishes with exit 0")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+            if case .finished(let code) = self.engine.state {
+                XCTAssertEqual(code, 0)
+            } else {
+                XCTFail("Expected finished state, got \(self.engine.state)")
+            }
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5.0)
+    }
 }

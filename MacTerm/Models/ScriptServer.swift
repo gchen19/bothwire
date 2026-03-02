@@ -128,6 +128,29 @@ class ScriptServer: ObservableObject {
         }
     }
 
+    /// Aborts the current script session without stopping the server.
+    /// Called by ScriptEngine.stop() to unblock handleClient so the
+    /// acceptLoop can accept the next script's connection.
+    func abortCurrentScript() {
+        scriptState = .stopped
+
+        // Cancel any pending waitFor so processCommand can return
+        receiveBuffer?.cancelPendingWait()
+
+        // Release pause gate if held
+        isPausedGate = false
+        if let cont = pauseContinuation {
+            pauseContinuation = nil
+            cont.resume()
+        }
+
+        // Close the client fd so handleClient's poll/read detects disconnect
+        if clientFD >= 0 {
+            Darwin.close(clientFD)
+            clientFD = -1
+        }
+    }
+
     func stop() {
         isRunning = false
         listenTask?.cancel()
