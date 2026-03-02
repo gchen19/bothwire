@@ -39,6 +39,28 @@
         "panel": "shared"
       },
       "problemMatcher": []
+    },
+    {
+      "label": "Build & Test CLI",
+      "type": "shell",
+      "command": "${workspaceFolder}/.vscode/test-cli.sh",
+      "group": "test",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build & Test All",
+      "type": "shell",
+      "command": "${workspaceFolder}/.vscode/test-all.sh",
+      "group": "test",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
     }
   ]
 }
