@@ -18,6 +18,7 @@ class ScriptEngine: ObservableObject {
     @Published var outputLines: [String] = []
     @Published var scriptName: String = ""
     @Published var scriptSource: String = ""
+    @Published var scriptURL: URL?
 
     private var process: Process?
     private var stdoutPipe: Pipe?
@@ -110,6 +111,7 @@ class ScriptEngine: ObservableObject {
         // Load script source for display
         scriptName = url.lastPathComponent
         scriptSource = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        scriptURL = url
 
         do {
             try process.run()
@@ -119,6 +121,22 @@ class ScriptEngine: ObservableObject {
             state = .failed(error.localizedDescription)
             scriptServer?.addLog("Failed to launch script: \(error.localizedDescription)", level: .error)
         }
+    }
+
+    /// Launches a script from in-memory source code by writing to a temp file.
+    /// Used when the editor has unsaved changes that should be run.
+    func runScriptFromSource(_ source: String, originalURL: URL, socketPath: String) {
+        let tempDir = FileManager.default.temporaryDirectory
+        let tempFile = tempDir.appendingPathComponent("macterm-\(UUID().uuidString).py")
+        do {
+            try source.write(to: tempFile, atomically: true, encoding: .utf8)
+        } catch {
+            state = .failed("Failed to write temp file: \(error.localizedDescription)")
+            scriptServer?.addLog("Failed to write temp file: \(error.localizedDescription)", level: .error)
+            return
+        }
+        scriptURL = originalURL
+        runScript(at: tempFile, socketPath: socketPath)
     }
 
     /// Terminates the running Python process.
@@ -158,5 +176,6 @@ class ScriptEngine: ObservableObject {
         outputLines.removeAll()
         scriptName = ""
         scriptSource = ""
+        scriptURL = nil
     }
 }
