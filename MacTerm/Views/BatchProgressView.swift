@@ -1,171 +1,233 @@
 import SwiftUI
 
-/// Shows batch execution progress with per-script status and summary.
+/// Compact bottom-strip view showing batch execution progress with per-script status pills.
+/// Sits below the editor/log split so both panes remain visible during batch execution.
 struct BatchProgressView: View {
     @ObservedObject var runner: BatchScriptRunner
+    @State private var isExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header with progress
-            batchHeader
-            Divider()
-
-            // Per-script status list
-            ScrollViewReader { proxy in
-                List(Array(runner.entries.enumerated()), id: \.element.id) { index, entry in
-                    scriptStatusRow(entry, index: index)
-                        .id(entry.id)
-                }
-                .listStyle(.plain)
-                .onChange(of: runner.currentIndex) { _, newIndex in
-                    if newIndex < runner.entries.count {
-                        withAnimation {
-                            proxy.scrollTo(runner.entries[newIndex].id, anchor: .center)
-                        }
-                    }
-                }
-            }
-
-            // Summary footer (when completed or stopped)
-            if runner.state == .completed || runner.state == .stopped {
+            // Main header strip
+            headerStrip
+            // Horizontal status pills
+            statusPills
+            // Expandable per-script detail list
+            if isExpanded {
                 Divider()
-                summaryFooter
+                detailList
+            }
+            // Summary line when done
+            if runner.state == .completed || runner.state == .stopped {
+                summaryLine
             }
         }
+        .background(.bar)
     }
 
-    // MARK: - Header
+    // MARK: - Header Strip
 
-    private var batchHeader: some View {
-        HStack(spacing: 8) {
+    private var headerStrip: some View {
+        HStack(spacing: 6) {
+            // Disclosure toggle
+            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() } }) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2)
+                    .frame(width: 12)
+            }
+            .buttonStyle(.plain)
+            .help(isExpanded ? "Collapse details" : "Expand details")
+
             if runner.state == .running {
-                let current = runner.currentIndex + 1
+                let current = min(runner.currentIndex + 1, runner.entries.count)
                 let total = runner.entries.count
-                let name = runner.entries[runner.currentIndex].script.name
 
                 Text("Batch: \(current)/\(total)")
                     .font(.caption)
                     .fontWeight(.semibold)
 
-                Text("[\(name).py]")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if runner.currentIndex < runner.entries.count {
+                    Text("[\(runner.entries[runner.currentIndex].script.name).py]")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
                 ProgressView(value: runner.progress)
-                    .frame(maxWidth: 120)
+                    .frame(maxWidth: 100)
 
                 Text("\(Int(runner.progress * 100))%")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, alignment: .trailing)
+                    .frame(width: 30, alignment: .trailing)
 
                 Spacer()
 
-                Button("Stop All") {
-                    runner.stopAll()
-                }
-                .controlSize(.small)
-                .tint(.red)
+                Button("Stop All") { runner.stopAll() }
+                    .controlSize(.mini)
+                    .tint(.red)
             } else if runner.state == .completed {
                 Image(systemName: runner.failedCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .foregroundStyle(runner.failedCount > 0 ? .orange : .green)
+                    .font(.caption)
                 Text("Batch Complete")
                     .font(.caption)
                     .fontWeight(.semibold)
                 Spacer()
+                Button("Dismiss") { runner.reset() }
+                    .controlSize(.mini)
             } else if runner.state == .stopped {
                 Image(systemName: "stop.circle.fill")
                     .foregroundStyle(.red)
+                    .font(.caption)
                 Text("Batch Stopped")
                     .font(.caption)
                     .fontWeight(.semibold)
                 Spacer()
+                Button("Dismiss") { runner.reset() }
+                    .controlSize(.mini)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.bar)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
     }
 
-    // MARK: - Script Status Row
+    // MARK: - Status Pills
 
-    private func scriptStatusRow(_ entry: BatchScriptRunner.ScriptEntry, index: Int) -> some View {
-        HStack(spacing: 6) {
-            statusIcon(entry.status)
-                .frame(width: 16)
-
-            Text(entry.script.name + ".py")
-                .font(.caption)
-                .lineLimit(1)
-
-            Spacer()
-
-            statusDetail(entry.status)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var statusPills: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(runner.entries) { entry in
+                    pillView(entry)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
         }
-        .padding(.vertical, 2)
     }
 
-    private func statusIcon(_ status: BatchScriptRunner.ScriptStatus) -> some View {
+    private func pillView(_ entry: BatchScriptRunner.ScriptEntry) -> some View {
+        HStack(spacing: 3) {
+            pillIcon(entry.status)
+            Text(entry.script.name)
+                .font(.caption2)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(pillBackground(entry.status))
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    private func pillIcon(_ status: BatchScriptRunner.ScriptStatus) -> some View {
         Group {
             switch status {
             case .pending:
                 Text("\u{00B7}")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             case .running:
                 Image(systemName: "play.fill")
+                    .font(.system(size: 7))
                     .foregroundStyle(.blue)
-                    .font(.caption2)
             case .passed:
                 Image(systemName: "checkmark")
+                    .font(.system(size: 7))
                     .foregroundStyle(.green)
-                    .font(.caption2)
             case .failed:
                 Image(systemName: "xmark")
+                    .font(.system(size: 7))
                     .foregroundStyle(.red)
-                    .font(.caption2)
             case .skipped:
                 Text("\u{2014}")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func statusDetail(_ status: BatchScriptRunner.ScriptStatus) -> some View {
-        Group {
-            switch status {
-            case .pending:
-                Text("pending")
-            case .running:
-                Text("running...")
-            case .passed(let exitCode, let duration):
-                Text("exit \(exitCode) (\(String(format: "%.1f", duration))s)")
-            case .failed(let exitCode, let duration):
-                Text("exit \(exitCode) (\(String(format: "%.1f", duration))s)")
-                    .foregroundStyle(.red)
-            case .skipped:
-                Text("skipped")
+    private func pillBackground(_ status: BatchScriptRunner.ScriptStatus) -> Color {
+        switch status {
+        case .pending: return Color.secondary.opacity(0.08)
+        case .running: return Color.blue.opacity(0.12)
+        case .passed: return Color.green.opacity(0.12)
+        case .failed: return Color.red.opacity(0.12)
+        case .skipped: return Color.secondary.opacity(0.08)
+        }
+    }
+
+    // MARK: - Detail List (expandable)
+
+    private var detailList: some View {
+        ScrollViewReader { proxy in
+            List(runner.entries) { entry in
+                detailRow(entry)
+                    .id(entry.id)
+            }
+            .listStyle(.plain)
+            .frame(maxHeight: 150)
+            .onChange(of: runner.currentIndex) { _, newIndex in
+                if newIndex < runner.entries.count {
+                    withAnimation { proxy.scrollTo(runner.entries[newIndex].id, anchor: .center) }
+                }
             }
         }
     }
 
-    // MARK: - Summary Footer
-
-    private var summaryFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Batch \(runner.state == .stopped ? "stopped" : "complete"): \(runner.passedCount) passed, \(runner.failedCount) failed, \(runner.skippedCount) skipped")
+    private func detailRow(_ entry: BatchScriptRunner.ScriptEntry) -> some View {
+        HStack(spacing: 6) {
+            detailIcon(entry.status)
+                .frame(width: 14)
+            Text(entry.script.name + ".py")
                 .font(.caption)
-                .fontWeight(.medium)
-
-            Text("Total time: \(String(format: "%.1f", runner.totalDuration)) seconds")
+                .lineLimit(1)
+            Spacer()
+            detailStatus(entry.status)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
+        .padding(.vertical, 1)
+    }
+
+    private func detailIcon(_ status: BatchScriptRunner.ScriptStatus) -> some View {
+        Group {
+            switch status {
+            case .pending:
+                Text("\u{00B7}").foregroundStyle(.secondary)
+            case .running:
+                Image(systemName: "play.fill").foregroundStyle(.blue).font(.caption2)
+            case .passed:
+                Image(systemName: "checkmark").foregroundStyle(.green).font(.caption2)
+            case .failed:
+                Image(systemName: "xmark").foregroundStyle(.red).font(.caption2)
+            case .skipped:
+                Text("\u{2014}").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func detailStatus(_ status: BatchScriptRunner.ScriptStatus) -> some View {
+        Group {
+            switch status {
+            case .pending: Text("pending")
+            case .running: Text("running...")
+            case .passed(let code, let dur): Text("exit \(code) (\(String(format: "%.1f", dur))s)")
+            case .failed(let code, let dur): Text("exit \(code) (\(String(format: "%.1f", dur))s)").foregroundStyle(.red)
+            case .skipped: Text("skipped")
+            }
+        }
+    }
+
+    // MARK: - Summary
+
+    private var summaryLine: some View {
+        HStack(spacing: 4) {
+            Text("\(runner.passedCount) passed, \(runner.failedCount) failed\(runner.skippedCount > 0 ? ", \(runner.skippedCount) skipped" : "") — \(String(format: "%.1f", runner.totalDuration))s")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
     }
 }

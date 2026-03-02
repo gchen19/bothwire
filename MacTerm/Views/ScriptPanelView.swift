@@ -11,6 +11,7 @@ struct ScriptPanelView: View {
     @ObservedObject var appearance: TerminalAppearance = .shared
     @StateObject private var scriptStore = ScriptStore()
     @StateObject private var batchRunner = BatchScriptRunner()
+    @StateObject private var batchConfigStore = BatchConfigStore()
 
     @State private var showSidebar = false
     @State private var selectedScript: ScriptReference?
@@ -47,6 +48,11 @@ struct ScriptPanelView: View {
                 }
                 splitContent
             }
+            // Batch progress strip at bottom (editor/log stay visible)
+            if batchRunner.state != .idle {
+                Divider()
+                BatchProgressView(runner: batchRunner)
+            }
         }
         .onChange(of: selectedScript) { _, newValue in
             if let ref = newValue {
@@ -55,7 +61,7 @@ struct ScriptPanelView: View {
             }
         }
         .sheet(isPresented: $showBatchSheet) {
-            BatchSelectionSheet(scripts: scriptStore.recentScripts) { scripts, options in
+            BatchSelectionSheet(store: batchConfigStore) { scripts, options in
                 startBatch(scripts: scripts, options: options)
             }
         }
@@ -232,7 +238,7 @@ struct ScriptPanelView: View {
         // Resume + Step (when paused)
         if server.scriptState == .paused {
             Button(action: { engine.resume() }) {
-                Image(systemName: "play.fill")
+                Image(systemName: "play.circle.fill")
             }
             .controlSize(.small)
             .help("Resume")
@@ -288,9 +294,7 @@ struct ScriptPanelView: View {
 
     @ViewBuilder
     private var editorPane: some View {
-        if batchRunner.state == .running || batchRunner.state == .completed || batchRunner.state == .stopped {
-            BatchProgressView(runner: batchRunner)
-        } else if selectedScript != nil {
+        if selectedScript != nil {
             ScriptEditorView(source: $editorSource, isEdited: $isEdited)
         } else {
             editorPlaceholder
