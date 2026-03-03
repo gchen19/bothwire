@@ -394,12 +394,12 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [x] YMODEM/ZMODEM file transfer
 - [x] CLI streaming & follow mode (`macterm follow`, `--follow` on hex/decoders/receive; subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries)
 - [ ] Keyboard shortcut customization
-- [ ] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
+- [x] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
 - [ ] Tab-based UI option (alternative to sidebar)
 - [x] Terminal title from escape sequences
-- [ ] Drag-and-drop file sending
+- [x] Drag-and-drop file sending
 - [x] Export decoder/hex/traffic views (plain text + HTML with color; add export to DecoderView)
-- [ ] Print terminal contents
+- [ ] Print-friendly HTML export (`@media print` CSS: light background, proper page breaks, print-safe colors)
 - [ ] App icon and about window
 - [ ] Batch script runner (queue multiple test scripts, run sequentially, aggregate pass/fail results) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
 - [ ] Script test log export (save batch run results to log files with timestamps, pass/fail counts, and per-script output) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
@@ -416,6 +416,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 
 ### Phase 6 — Optimization
+- [ ] Option to echo serial tx as gray-colored text
 - [ ] Localization support
 - [ ] Enable user custom font size, coloring support for each viewer.
 - [ ] reduce hex viewer display latency
