@@ -55,7 +55,7 @@ struct ContentView: View {
             // Active sessions
             Section("Sessions") {
                 ForEach(sessionStore.sessions) { session in
-                    Label(session.name, systemImage: session.connectionType.systemImage)
+                    Label(sessionStore.displayName(for: session), systemImage: session.connectionType.systemImage)
                         .tag(session.id)
                         .contextMenu {
                             Button("Save as Profile") {
@@ -136,8 +136,10 @@ struct ContentView: View {
         switch session.connectionType {
         case .serial:
             SessionContainerView(config: session, macroStore: macroStore)
+                .environmentObject(sessionStore)
         case .ssh, .shell:
             ProcessSessionContainerView(config: session, macroStore: macroStore)
+                .environmentObject(sessionStore)
         case .router:
             RouterContainerView(config: session)
         }

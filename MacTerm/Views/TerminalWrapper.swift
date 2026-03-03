@@ -7,9 +7,10 @@ struct TerminalWrapper: NSViewRepresentable {
     @ObservedObject var appearance = TerminalAppearance.shared
     var onCoordinatorReady: ((Coordinator) -> Void)?
     var onProcessExit: ((Int32) -> Void)?
+    var onTitleChanged: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onProcessExit: onProcessExit)
+        Coordinator(onProcessExit: onProcessExit, onTitleChanged: onTitleChanged)
     }
 
     func makeNSView(context: Context) -> LocalProcessTerminalView {
@@ -67,9 +68,11 @@ struct TerminalWrapper: NSViewRepresentable {
     class Coordinator: NSObject, LocalProcessTerminalViewDelegate {
         weak var terminalView: LocalProcessTerminalView?
         var onProcessExit: ((Int32) -> Void)?
+        var onTitleChanged: ((String) -> Void)?
 
-        init(onProcessExit: ((Int32) -> Void)?) {
+        init(onProcessExit: ((Int32) -> Void)?, onTitleChanged: ((String) -> Void)?) {
             self.onProcessExit = onProcessExit
+            self.onTitleChanged = onTitleChanged
         }
 
         /// Sends data to the running process (used by macros).
@@ -80,7 +83,11 @@ struct TerminalWrapper: NSViewRepresentable {
 
         func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
 
-        func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
+        func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+            DispatchQueue.main.async { [weak self] in
+                self?.onTitleChanged?(title)
+            }
+        }
 
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 
