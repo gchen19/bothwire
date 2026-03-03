@@ -64,22 +64,21 @@ struct ScriptPanelView: View {
         HStack(spacing: 6) {
             // Sidebar toggle
             Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showSidebar.toggle() } }) {
-                Image(systemName: "sidebar.left")
+                Image(systemName: "list.bullet.rectangle")
             }
-            .controlSize(.small)
             .help(showSidebar ? "Hide batch scripts" : "Show batch scripts")
 
             // Current file name
             if let ref = selectedScript {
                 Text(ref.name + ".py")
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
                 if isEdited {
                     Circle()
                         .fill(Color.orange)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 7, height: 7)
                         .help("Unsaved changes")
                 }
             }
@@ -88,7 +87,6 @@ struct ScriptPanelView: View {
             Button(action: saveScript) {
                 Image(systemName: "square.and.arrow.down")
             }
-            .controlSize(.small)
             .help("Save (⌘S)")
             .disabled(!isEdited || selectedScript == nil)
             .keyboardShortcut("s")
@@ -97,11 +95,10 @@ struct ScriptPanelView: View {
             Button(action: openFile) {
                 Image(systemName: "doc")
             }
-            .controlSize(.small)
             .help("Open a script file")
 
             Divider()
-                .frame(height: 14)
+                .frame(height: 18)
 
             // State indicator
             stateIndicator
@@ -120,7 +117,6 @@ struct ScriptPanelView: View {
             }) {
                 Image(systemName: showEditor ? "doc.text.fill" : "doc.text")
             }
-            .controlSize(.small)
             .help("Toggle editor pane")
 
             Button(action: {
@@ -131,25 +127,22 @@ struct ScriptPanelView: View {
             }) {
                 Image(systemName: showLog ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
             }
-            .controlSize(.small)
             .help("Toggle log pane")
 
             Divider()
-                .frame(height: 14)
+                .frame(height: 18)
 
             // Auto-scroll (log pane)
             Toggle(isOn: $autoScroll) {
                 Image(systemName: "arrow.down.to.line")
             }
             .toggleStyle(.button)
-            .controlSize(.small)
             .help("Auto-scroll log")
 
             // Save log to file
             Button(action: saveLogToFile) {
                 Image(systemName: "arrow.down.doc")
             }
-            .controlSize(.small)
             .help("Save log to file")
             .disabled(server.logMessages.isEmpty)
 
@@ -157,18 +150,16 @@ struct ScriptPanelView: View {
             Button(action: copyAllToClipboard) {
                 Image(systemName: "doc.on.doc")
             }
-            .controlSize(.small)
             .help("Copy log to clipboard")
 
             // Clear log
             Button(action: { server.clearLog() }) {
                 Image(systemName: "trash")
             }
-            .controlSize(.small)
             .help("Clear log")
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 5)
         .background(.bar)
     }
 
@@ -180,7 +171,7 @@ struct ScriptPanelView: View {
                 .fill(stateColor)
                 .frame(width: 8, height: 8)
             Text(stateText)
-                .font(.caption)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
     }
@@ -211,7 +202,6 @@ struct ScriptPanelView: View {
         Button(action: runCurrentScript) {
             Image(systemName: "play.fill")
         }
-        .controlSize(.small)
         .help("Run script")
         .disabled(!scriptIdle || !allTransfersIdle || selectedScript == nil || batchRunner.state == .running)
         .tint(scriptTint)
@@ -221,7 +211,6 @@ struct ScriptPanelView: View {
             Button(action: { engine.pause() }) {
                 Image(systemName: "pause.fill")
             }
-            .controlSize(.small)
             .help("Pause")
             .tint(scriptTint)
         }
@@ -231,14 +220,12 @@ struct ScriptPanelView: View {
             Button(action: { engine.resume() }) {
                 Image(systemName: "play.circle.fill")
             }
-            .controlSize(.small)
             .help("Resume")
             .tint(scriptTint)
 
             Button(action: { engine.step() }) {
                 Image(systemName: "forward.frame.fill")
             }
-            .controlSize(.small)
             .help("Step")
             .tint(scriptTint)
         }
@@ -248,7 +235,6 @@ struct ScriptPanelView: View {
             Button(action: { engine.stop() }) {
                 Image(systemName: "stop.fill")
             }
-            .controlSize(.small)
             .help("Stop")
             .tint(scriptTint)
         }
@@ -342,19 +328,22 @@ struct ScriptPanelView: View {
     }
 
     private var editorPlaceholder: some View {
-        VStack(spacing: 8) {
+        let fg = Color(nsColor: appearance.nsForeground).opacity(0.4)
+        return VStack(spacing: 8) {
             Spacer()
             Image(systemName: "applescript")
                 .font(.largeTitle)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(fg)
             Text("Open a script to edit")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(fg)
             Button("Open...") { openFile() }
+                .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: appearance.nsBackground))
     }
 
     // MARK: - Script Helpers

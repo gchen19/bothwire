@@ -396,11 +396,10 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] Keyboard shortcut customization
 - [ ] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
 - [ ] Tab-based UI option (alternative to sidebar)
-- [ ] Terminal title from escape sequences
+- [x] Terminal title from escape sequences
 - [ ] Drag-and-drop file sending
-- [ ] Export decoder/hex/traffic views (plain text + HTML with color; add export to DecoderView)
+- [x] Export decoder/hex/traffic views (plain text + HTML with color; add export to DecoderView)
 - [ ] Print terminal contents
-- [ ] Localization
 - [ ] App icon and about window
 - [ ] Batch script runner (queue multiple test scripts, run sequentially, aggregate pass/fail results) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
 - [ ] Script test log export (save batch run results to log files with timestamps, pass/fail counts, and per-script output) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
@@ -417,6 +416,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 
 ### Phase 6 — Optimization
+- [ ] Localization support
 - [ ] Enable user custom font size, coloring support for each viewer.
 - [ ] reduce hex viewer display latency
 - [ ] reduce log display latency
