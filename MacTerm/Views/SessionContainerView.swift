@@ -108,7 +108,6 @@ struct SessionContainerView: View {
             } message: {
                 Text("This file appears to contain binary data. Choose a transfer method.")
             }
-    }
             .overlay(alignment: .center) {
                 if !xmodemTransferIdle {
                     XmodemProgressView(transfer: xmodemTransfer)
