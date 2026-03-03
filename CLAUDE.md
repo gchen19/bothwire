@@ -162,6 +162,7 @@ MacTerm/
 │   ├── ScriptServer.swift        # Unix domain socket server, JSON command dispatch, pause gate, subscribe/unsubscribe streaming
 │   └── ScriptEngine.swift        # Python process lifecycle (launch, pause, resume, step, stop)
 └── Views/
+    ├── AboutView.swift            # About MacTerm window (version, copyright, website link)
     ├── ContentView.swift         # NavigationSplitView (sidebar + detail), routes .router to RouterContainerView
     ├── ConnectionSheet.swift     # New connection dialog (serial/SSH/shell/router)
     ├── SettingsView.swift        # Preferences: appearance, terminal, SSH tabs
@@ -400,7 +401,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [x] Drag-and-drop file sending
 - [x] Export decoder/hex/traffic views (plain text + HTML with color; add export to DecoderView)
 - [ ] Print-friendly HTML export (`@media print` CSS: light background, proper page breaks, print-safe colors)
-- [ ] App icon and about window
+- [x] App icon and about window
 - [ ] Batch script runner (queue multiple test scripts, run sequentially, aggregate pass/fail results) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
 - [ ] Script test log export (save batch run results to log files with timestamps, pass/fail counts, and per-script output) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
 

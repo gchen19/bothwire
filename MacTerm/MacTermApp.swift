@@ -74,6 +74,7 @@ struct MacTermApp: App {
     @FocusedValue(\.toggleAutoReconnect) var toggleAutoReconnect
     @FocusedValue(\.fileTransfer) var fileTransfer
     @FocusedValue(\.isTransferIdle) var isTransferIdle
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup {
@@ -85,6 +86,13 @@ struct MacTermApp: App {
                 }
         }
         .commands {
+            // MARK: About
+            CommandGroup(replacing: .appInfo) {
+                Button("About MacTerm") {
+                    openWindow(id: "about")
+                }
+            }
+
             // MARK: File Menu
             CommandGroup(after: .newItem) {
                 Button("New Connection") {
@@ -219,6 +227,12 @@ struct MacTermApp: App {
         Settings {
             SettingsView()
         }
+
+        Window("About MacTerm", id: "about") {
+            AboutView()
+        }
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
     }
 }
 
