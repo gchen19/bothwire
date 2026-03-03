@@ -12,6 +12,7 @@ struct ProcessSessionContainerView: View {
     @State private var processGeneration = 0
     @State private var processExited = false
     @State private var isDropTargeted = false
+    @State private var showBinaryDropWarning = false
 
     var body: some View {
         TerminalWrapper(config: config, onCoordinatorReady: { coord in
@@ -35,13 +36,22 @@ struct ProcessSessionContainerView: View {
             guard let provider = providers.first else { return false }
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
                 guard let url else { return }
-                let content = try? String(contentsOf: url, encoding: .utf8)
-                guard let content, let data = content.data(using: .utf8) else { return }
+                if isFileBinary(at: url) {
+                    DispatchQueue.main.async { showBinaryDropWarning = true }
+                    return
+                }
+                guard let content = try? String(contentsOf: url, encoding: .utf8),
+                      let data = content.data(using: .utf8) else { return }
                 DispatchQueue.main.async {
                     coordinator.sendToProcess(data)
                 }
             }
             return true
+        }
+        .alert("Binary File", isPresented: $showBinaryDropWarning) {
+            Button("OK") {}
+        } message: {
+            Text("Binary files cannot be sent directly to a terminal session. Use scp or sftp to transfer binary files over SSH.")
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {

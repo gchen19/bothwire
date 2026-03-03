@@ -1,0 +1,4 @@
+Hello, MacTerm!
+This is a plain ASCII text file.
+It uses Unix line endings (LF).
+ATZ

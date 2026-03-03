@@ -66,6 +66,8 @@ struct SessionContainerView: View {
 
     // Drag-and-drop state
     @State private var isDropTargeted = false
+    @State private var pendingDropURL: URL?
+    @State private var showDropMethodPicker = false
 
     init(config: SessionConfig, macroStore: MacroStore) {
         self.config = config
@@ -82,6 +84,30 @@ struct SessionContainerView: View {
 
     var body: some View {
         contentWithFocusedValues
+            .confirmationDialog(
+                "Send \"\(pendingDropURL?.lastPathComponent ?? "File")\"",
+                isPresented: $showDropMethodPicker,
+                titleVisibility: .visible
+            ) {
+                Button("Send as Text (Line by Line)") {
+                    if let url = pendingDropURL { sendFile(url) }
+                }
+                Button("Send Raw Bytes") {
+                    if let url = pendingDropURL { sendRawFile(url) }
+                }
+                Button("XMODEM") {
+                    if let url = pendingDropURL { startXmodemSend(url) }
+                }
+                Button("YMODEM") {
+                    if let url = pendingDropURL { startYmodemSend(url) }
+                }
+                Button("ZMODEM") {
+                    if let url = pendingDropURL { startZmodemSend(url) }
+                }
+                Button("Cancel", role: .cancel) { pendingDropURL = nil }
+            } message: {
+                Text("This file appears to contain binary data. Choose a transfer method.")
+            }
             .overlay(alignment: .center) {
                 if !xmodemTransferIdle {
                     XmodemProgressView(transfer: xmodemTransfer)
@@ -652,8 +678,16 @@ struct SessionContainerView: View {
         guard let provider = providers.first else { return false }
         _ = provider.loadObject(ofClass: URL.self) { url, _ in
             guard let url else { return }
+            // Perform the binary check on the background callback thread while
+            // the NSItemProvider still holds access to the file URL.
+            let binary = isFileBinary(at: url)
             DispatchQueue.main.async {
-                sendFile(url)
+                if binary {
+                    self.pendingDropURL = url
+                    self.showDropMethodPicker = true
+                } else {
+                    self.sendFile(url)
+                }
             }
         }
         return true
@@ -669,13 +703,20 @@ struct SessionContainerView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
-            sendFile(url)
+            if isFileBinary(at: url) {
+                pendingDropURL = url
+                showDropMethodPicker = true
+            } else {
+                sendFile(url)
+            }
         }
     }
 
     private func sendFile(_ url: URL) {
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-            connectionError = "Could not read file"
+            // UTF-8 read failed — fall back to the method picker instead of erroring
+            pendingDropURL = url
+            showDropMethodPicker = true
             return
         }
 
@@ -692,6 +733,41 @@ struct SessionContainerView: View {
                 }
                 sendFileProgress = index + 1
                 try? await Task.sleep(for: .milliseconds(50))
+            }
+            isSendingFile = false
+        }
+    }
+
+    /// Sends raw binary data from `url` in 256-byte chunks with a 10 ms inter-chunk delay.
+    private func sendRawFile(_ url: URL) {
+        guard let data = try? Data(contentsOf: url) else {
+            connectionError = "Could not read file"
+            return
+        }
+
+        let chunkSize = 256
+        var chunks: [Data] = []
+        var offset = 0
+        while offset < data.count {
+            let end = min(offset + chunkSize, data.count)
+            chunks.append(data[offset..<end])
+            offset = end
+        }
+        // A zero-byte file produces no chunks; treat as a no-op.
+        guard !chunks.isEmpty else { return }
+
+        isSendingFile = true
+        sendFileTotal = chunks.count
+        sendFileProgress = 0
+
+        sendFileTask = Task {
+            for (index, chunk) in chunks.enumerated() {
+                guard !Task.isCancelled else { break }
+                try? connection.send(Data(chunk))
+                sendFileProgress = index + 1
+                if index < chunks.count - 1 {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
             }
             isSendingFile = false
         }
@@ -1013,4 +1089,17 @@ private struct SessionSheets: ViewModifier {
                 }
             }
     }
+}
+
+// MARK: - File Detection Utilities
+
+/// Returns `true` when the file at `url` cannot be decoded as UTF-8,
+/// indicating it contains binary data. Used to route dropped/selected
+/// files to the appropriate transfer method.
+func isFileBinary(at url: URL) -> Bool {
+    guard let data = try? Data(contentsOf: url) else { return true }
+    // Null bytes are valid UTF-8 (U+0000) but almost never appear in text files;
+    // treat them as a binary indicator before attempting full UTF-8 decode.
+    if data.contains(0x00) { return true }
+    return String(data: data, encoding: .utf8) == nil
 }
