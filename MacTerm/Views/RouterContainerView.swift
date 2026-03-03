@@ -124,6 +124,15 @@ struct RouterContainerView: View {
                 .help("Reconnect both ports")
             }
         }
+        .focusedSceneValue(\.toggleHexView, ToggleFocusedAction(isOn: showHexView, toggle: {
+            withAnimation(.easeInOut(duration: 0.15)) { showHexView.toggle() }
+        }))
+        .focusedSceneValue(\.toggleDecoderView, ToggleFocusedAction(isOn: showDecoderView, toggle: {
+            withAnimation(.easeInOut(duration: 0.15)) { showDecoderView.toggle() }
+            decoderEngine.ansiInjectionActive = !showDecoderView
+        }))
+        .focusedSceneValue(\.toggleLogging, ToggleFocusedAction(isOn: isLogging, toggle: toggleLogging))
+        .focusedSceneValue(\.reconnect) { engine.disconnectBoth(); connectBoth() }
         .alert("Connection Error", isPresented: .init(
             get: { connectionError != nil },
             set: { if !$0 { connectionError = nil } }
