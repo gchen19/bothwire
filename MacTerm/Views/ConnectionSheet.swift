@@ -348,6 +348,7 @@ struct ConnectionSheet: View {
 
         var config = SessionConfig(
             name: sessionName,
+            hasCustomName: !name.isEmpty,
             connectionType: connectionType
         )
 

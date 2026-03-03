@@ -256,8 +256,9 @@ class AppControlServer: ObservableObject {
         }
 
         let name = json["name"] as? String ?? typeStr
+        let hasCustomName = json["name"] != nil
 
-        var config = SessionConfig(name: name, connectionType: type)
+        var config = SessionConfig(name: name, hasCustomName: hasCustomName, connectionType: type)
 
         switch type {
         case .serial:

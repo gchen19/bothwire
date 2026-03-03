@@ -156,4 +156,26 @@ final class SessionStoreTests: XCTestCase {
 
         XCTAssertEqual(store.displayName(for: session), "My Shell")
     }
+
+    func testSetTerminalTitleIgnoredForCustomName() {
+        let store = SessionStore()
+        let session = SessionConfig(name: "My Custom Name", hasCustomName: true, connectionType: .shell)
+        store.add(session)
+
+        store.setTerminalTitle("user@host:~", for: session.id)
+
+        XCTAssertNil(store.terminalTitles[session.id])
+        XCTAssertEqual(store.displayName(for: session), "My Custom Name")
+    }
+
+    func testSetTerminalTitleAllowedForAutoName() {
+        let store = SessionStore()
+        let session = SessionConfig(name: "Local Shell", hasCustomName: false, connectionType: .shell)
+        store.add(session)
+
+        store.setTerminalTitle("user@host:~", for: session.id)
+
+        XCTAssertEqual(store.terminalTitles[session.id], "user@host:~")
+        XCTAssertEqual(store.displayName(for: session), "user@host:~")
+    }
 }

@@ -52,7 +52,7 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
         default: type = .shell
         }
 
-        var config = SessionConfig(name: name, connectionType: type)
+        var config = SessionConfig(name: name, hasCustomName: true, connectionType: type)
 
         switch type {
         case .serial:
