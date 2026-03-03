@@ -561,7 +561,9 @@ struct SessionContainerView: View {
             timestampCheck.state = .on
             let htmlCheck = NSButton(checkboxWithTitle: "Include HTML color logs", target: nil, action: nil)
             htmlCheck.state = .on
-            let stack = NSStackView(views: [timestampCheck, htmlCheck])
+            let companionCheck = NSButton(checkboxWithTitle: "Include companion logs (hex/decoder)", target: nil, action: nil)
+            companionCheck.state = .on
+            let stack = NSStackView(views: [timestampCheck, htmlCheck, companionCheck])
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
@@ -574,7 +576,7 @@ struct SessionContainerView: View {
                     try newLogger.start()
                     logger = newLogger
                     scriptServer.sessionLogger = newLogger
-                    startCompanionLoggers(baseURL: url, includeHTML: htmlCheck.state == .on)
+                    startCompanionLoggers(baseURL: url, includeHTML: htmlCheck.state == .on, includeCompanion: companionCheck.state == .on)
                     isLogging = true
                 } catch {
                     connectionError = "Failed to start logging: \(error.localizedDescription)"
@@ -600,54 +602,56 @@ struct SessionContainerView: View {
         }
     }
 
-    private func startCompanionLoggers(baseURL: URL, includeHTML: Bool = true) {
-        // Decoder companion (plain text)
-        let dURL = CompanionLogger.companionURL(baseURL, suffix: "decoder")
-        let dLog = CompanionLogger(fileURL: dURL)
-        try? dLog.start(header: CompanionLogger.makeHeader("Decoder"))
-        decoderCompanion = dLog
+    private func startCompanionLoggers(baseURL: URL, includeHTML: Bool = true, includeCompanion: Bool = true) {
+        if includeCompanion {
+            // Decoder companion (plain text)
+            let dURL = CompanionLogger.companionURL(baseURL, suffix: "decoder")
+            let dLog = CompanionLogger(fileURL: dURL)
+            try? dLog.start(header: CompanionLogger.makeHeader("Decoder"))
+            decoderCompanion = dLog
 
-        // Decoder companion (HTML)
-        var dhLog: CompanionLogger?
-        if includeHTML {
-            let dhURL = CompanionLogger.companionURL(baseURL, suffix: "decoder", ext: "html")
-            let log = CompanionLogger(fileURL: dhURL)
-            try? log.start(header: CompanionLogger.htmlHeader("Decoder"))
-            decoderHTMLCompanion = log
-            dhLog = log
-        }
-
-        let dToken = UUID()
-        decoderObserverToken = dToken
-        decoderEngine.messagesDecodedObservers[dToken] = { [weak dLog, weak dhLog] messages in
-            for msg in messages {
-                dLog?.log(CompanionLogger.formatDecoderMessage(msg))
-                dhLog?.log(CompanionLogger.formatDecoderMessageHTML(msg))
+            // Decoder companion (HTML)
+            var dhLog: CompanionLogger?
+            if includeHTML {
+                let dhURL = CompanionLogger.companionURL(baseURL, suffix: "decoder", ext: "html")
+                let log = CompanionLogger(fileURL: dhURL)
+                try? log.start(header: CompanionLogger.htmlHeader("Decoder"))
+                decoderHTMLCompanion = log
+                dhLog = log
             }
-        }
 
-        // Hex companion (plain text)
-        let hURL = CompanionLogger.companionURL(baseURL, suffix: "hex")
-        let hLog = CompanionLogger(fileURL: hURL)
-        try? hLog.start(header: CompanionLogger.makeHeader("Hex"))
-        hexCompanion = hLog
+            let dToken = UUID()
+            decoderObserverToken = dToken
+            decoderEngine.messagesDecodedObservers[dToken] = { [weak dLog, weak dhLog] messages in
+                for msg in messages {
+                    dLog?.log(CompanionLogger.formatDecoderMessage(msg))
+                    dhLog?.log(CompanionLogger.formatDecoderMessageHTML(msg))
+                }
+            }
 
-        // Hex companion (HTML)
-        var hhLog: CompanionLogger?
-        if includeHTML {
-            let hhURL = CompanionLogger.companionURL(baseURL, suffix: "hex", ext: "html")
-            let log = CompanionLogger(fileURL: hhURL)
-            try? log.start(header: CompanionLogger.htmlHeader("Hex"))
-            hexHTMLCompanion = log
-            hhLog = log
-        }
+            // Hex companion (plain text)
+            let hURL = CompanionLogger.companionURL(baseURL, suffix: "hex")
+            let hLog = CompanionLogger(fileURL: hURL)
+            try? hLog.start(header: CompanionLogger.makeHeader("Hex"))
+            hexCompanion = hLog
 
-        let hToken = UUID()
-        hexObserverToken = hToken
-        hexStore.linesFlushedObservers[hToken] = { [weak hLog, weak hhLog] lines in
-            for line in lines {
-                hLog?.log(line.fullString)
-                hhLog?.log(CompanionLogger.formatHexLineHTML(line))
+            // Hex companion (HTML)
+            var hhLog: CompanionLogger?
+            if includeHTML {
+                let hhURL = CompanionLogger.companionURL(baseURL, suffix: "hex", ext: "html")
+                let log = CompanionLogger(fileURL: hhURL)
+                try? log.start(header: CompanionLogger.htmlHeader("Hex"))
+                hexHTMLCompanion = log
+                hhLog = log
+            }
+
+            let hToken = UUID()
+            hexObserverToken = hToken
+            hexStore.linesFlushedObservers[hToken] = { [weak hLog, weak hhLog] lines in
+                for line in lines {
+                    hLog?.log(line.fullString)
+                    hhLog?.log(CompanionLogger.formatHexLineHTML(line))
+                }
             }
         }
 
