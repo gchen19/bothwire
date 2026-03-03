@@ -660,20 +660,19 @@ struct SessionContainerView: View {
         guard let provider = providers.first else { return false }
         _ = provider.loadObject(ofClass: URL.self) { url, _ in
             guard let url else { return }
+            // Perform the binary check on the background callback thread while
+            // the NSItemProvider still holds access to the file URL.
+            let binary = isFileBinary(at: url)
             DispatchQueue.main.async {
-                dispatchDroppedFile(url)
+                if binary {
+                    self.pendingDropURL = url
+                    self.showDropMethodPicker = true
+                } else {
+                    self.sendFile(url)
+                }
             }
         }
         return true
-    }
-
-    private func dispatchDroppedFile(_ url: URL) {
-        if isFileBinary(at: url) {
-            pendingDropURL = url
-            showDropMethodPicker = true
-        } else {
-            sendFile(url)
-        }
     }
 
     private func openSendFilePanel() {
@@ -686,13 +685,20 @@ struct SessionContainerView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
-            dispatchDroppedFile(url)
+            if isFileBinary(at: url) {
+                pendingDropURL = url
+                showDropMethodPicker = true
+            } else {
+                sendFile(url)
+            }
         }
     }
 
     private func sendFile(_ url: URL) {
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-            connectionError = "Could not read file"
+            // UTF-8 read failed — fall back to the method picker instead of erroring
+            pendingDropURL = url
+            showDropMethodPicker = true
             return
         }
 
@@ -1073,7 +1079,7 @@ private struct SessionSheets: ViewModifier {
 /// indicating it contains binary data. Used to route dropped/selected
 /// files to the appropriate transfer method.
 func isFileBinary(at url: URL) -> Bool {
-    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+    guard let data = try? Data(contentsOf: url) else { return true }
     // Null bytes are valid UTF-8 (U+0000) but almost never appear in text files;
     // treat them as a binary indicator before attempting full UTF-8 decode.
     if data.contains(0x00) { return true }

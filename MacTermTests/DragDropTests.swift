@@ -106,10 +106,11 @@ final class DragDropTests: XCTestCase {
         XCTAssertTrue(isFileBinary(at: url))
     }
 
-    func testNonExistentFileReturnsFalse() {
-        // Unreadable/missing file: default to non-binary (will fail gracefully later)
+    func testNonExistentFileReturnsBinary() {
+        // Unreadable/missing file: default to binary so the method picker is shown
+        // rather than attempting a doomed text send.
         let url = tmpDir.appendingPathComponent("does-not-exist.bin")
-        XCTAssertFalse(isFileBinary(at: url))
+        XCTAssertTrue(isFileBinary(at: url))
     }
 
     // MARK: - sendRawFile chunk calculation
