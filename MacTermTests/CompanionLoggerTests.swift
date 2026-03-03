@@ -226,6 +226,75 @@ final class CompanionLoggerTests: XCTestCase {
         XCTAssertTrue(footer.contains("Decoder log ended"))
     }
 
+    // MARK: - Print Media CSS
+
+    func testHTMLHeaderContainsPrintMediaCSS() {
+        let header = CompanionLogger.htmlHeader("Test")
+        XCTAssertTrue(header.contains("@media print"))
+        XCTAssertTrue(header.contains("background: #fff"))
+        XCTAssertTrue(header.contains(".tx { color: #cc6600; }"))
+        XCTAssertTrue(header.contains(".rx { color: #0077aa; }"))
+        XCTAssertTrue(header.contains(".byte-high { color: #886600; }"))
+        XCTAssertTrue(header.contains(".c-green { color: #008800; }"))
+        XCTAssertTrue(header.contains(".c-yellow { color: #886600; }"))
+    }
+
+    func testScriptHtmlHeaderContainsPrintMediaCSS() {
+        let header = CompanionLogger.scriptHtmlHeader("Test")
+        XCTAssertTrue(header.contains("@media print"))
+        XCTAssertTrue(header.contains("background: #fff"))
+        XCTAssertTrue(header.contains(".s-pass { color: #008800; }"))
+        XCTAssertTrue(header.contains(".s-fail { color: #cc0000; }"))
+    }
+
+    func testSessionHtmlHeaderContainsPrintMediaCSS() {
+        let header = CompanionLogger.sessionHtmlHeader("Test")
+        XCTAssertTrue(header.contains("@media print"))
+        XCTAssertTrue(header.contains("background: #fff"))
+        XCTAssertTrue(header.contains(".ansi-fg9 { color: #cc0000; }"))
+        XCTAssertTrue(header.contains(".ansi-fg15 { color: #222; }"))
+    }
+
+    func testPrintMediaCSSSharedBetweenHeaders() {
+        let css = CompanionLogger.printMediaCSS()
+        XCTAssertTrue(css.contains("@media print"))
+        // Verify the shared method is used in all HTML headers
+        let main = CompanionLogger.htmlHeader("Test")
+        let script = CompanionLogger.scriptHtmlHeader("Test")
+        let session = CompanionLogger.sessionHtmlHeader("Test")
+        for header in [main, script, session] {
+            XCTAssertTrue(header.contains("@media print"))
+        }
+    }
+
+    // MARK: - Session HTML Header
+
+    func testSessionHtmlHeader() {
+        let header = CompanionLogger.sessionHtmlHeader("MySession")
+        XCTAssertTrue(header.contains("<!DOCTYPE html>"))
+        XCTAssertTrue(header.contains("MySession Session Log</title>"))
+        XCTAssertTrue(header.contains(".ansi-fg0 {"))
+        XCTAssertTrue(header.contains(".ansi-fg15 {"))
+        XCTAssertTrue(header.contains(".ansi-bg0 {"))
+        XCTAssertTrue(header.contains(".ansi-bg15 {"))
+        XCTAssertTrue(header.contains("<pre>"))
+        XCTAssertTrue(header.contains("pre-wrap"))
+    }
+
+    // MARK: - logRaw
+
+    func testLogRawWritesWithoutNewline() throws {
+        let url = tempDir.appendingPathComponent("raw.html")
+        let logger = CompanionLogger(fileURL: url)
+        try logger.start(header: "<html>")
+        logger.logRaw("chunk1")
+        logger.logRaw("chunk2")
+        logger.stop()
+
+        let content = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(content.contains("chunk1chunk2"))
+    }
+
     // MARK: - HTML Decoder Message
 
     func testFormatDecoderMessageHTML() {

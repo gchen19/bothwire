@@ -64,6 +64,10 @@ struct SessionContainerView: View {
     @State private var hexObserverToken: UUID?
     @State private var decoderObserverToken: UUID?
 
+    // Session HTML log (ANSI-to-HTML)
+    @State private var sessionHTMLCompanion: CompanionLogger?
+    @State private var ansiConverter: ANSIHTMLConverter?
+
     // Drag-and-drop state
     @State private var isDropTargeted = false
     @State private var pendingDropURL: URL?
@@ -400,6 +404,8 @@ struct SessionContainerView: View {
             logger: logger,
             hexStore: hexStore,
             decoderEngine: decoderEngine,
+            sessionHTMLLogger: sessionHTMLCompanion,
+            ansiConverter: ansiConverter,
             onDisconnected: { error in
                 handleDisconnect(error: error)
             },
@@ -644,6 +650,15 @@ struct SessionContainerView: View {
                 hhLog?.log(CompanionLogger.formatHexLineHTML(line))
             }
         }
+
+        // Session HTML companion (ANSI-to-HTML)
+        if includeHTML {
+            let shURL = CompanionLogger.companionURL(baseURL, suffix: "session", ext: "html")
+            let shLog = CompanionLogger(fileURL: shURL)
+            try? shLog.start(header: CompanionLogger.sessionHtmlHeader("Session"))
+            sessionHTMLCompanion = shLog
+            ansiConverter = ANSIHTMLConverter()
+        }
     }
 
     private func stopCompanionLoggers() {
@@ -659,10 +674,17 @@ struct SessionContainerView: View {
         hexCompanion?.stop(footer: CompanionLogger.makeFooter("Hex"))
         decoderHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Decoder"))
         hexHTMLCompanion?.stop(footer: CompanionLogger.htmlFooter("Hex"))
+        // Flush ANSI converter and close session HTML companion
+        if let converter = ansiConverter, let shLog = sessionHTMLCompanion {
+            shLog.logRaw(converter.flush())
+            shLog.stop(footer: CompanionLogger.htmlFooter("Session"))
+        }
         decoderCompanion = nil
         hexCompanion = nil
         decoderHTMLCompanion = nil
         hexHTMLCompanion = nil
+        sessionHTMLCompanion = nil
+        ansiConverter = nil
     }
 
     private func sendBreak() {
