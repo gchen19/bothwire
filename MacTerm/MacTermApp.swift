@@ -11,6 +11,11 @@ struct MacTermApp: App {
     @FocusedValue(\.sendBreak) var sendBreak
     @FocusedValue(\.sendFile) var sendFile
     @FocusedValue(\.toggleLogging) var toggleLogging
+    @FocusedValue(\.toggleScriptPanel) var toggleScriptPanel
+    @FocusedValue(\.isSessionConnected) var isSessionConnected
+    @FocusedValue(\.toggleAutoReconnect) var toggleAutoReconnect
+    @FocusedValue(\.fileTransfer) var fileTransfer
+    @FocusedValue(\.isTransferIdle) var isTransferIdle
 
     var body: some Scene {
         WindowGroup {
@@ -53,11 +58,19 @@ struct MacTermApp: App {
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(toggleDecoderView == nil)
+
+                Divider()
+
+                Button(toggleScriptPanel?.isOn == true ? "Hide Script Panel" : "Show Script Panel") {
+                    toggleScriptPanel?.toggle()
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(toggleScriptPanel == nil)
             }
 
             // MARK: Session Menu
             CommandMenu("Session") {
-                Button("Reconnect") {
+                Button(isSessionConnected == true ? "Disconnect" : "Reconnect") {
                     reconnect?()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -76,11 +89,57 @@ struct MacTermApp: App {
 
                 Divider()
 
+                Button(toggleAutoReconnect?.isOn == true ? "Disable Auto-Reconnect" : "Enable Auto-Reconnect") {
+                    toggleAutoReconnect?.toggle()
+                }
+                .disabled(toggleAutoReconnect == nil)
+
+                Divider()
+
                 Button(toggleLogging?.isOn == true ? "Stop Logging" : "Start Logging") {
                     toggleLogging?.toggle()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(toggleLogging == nil)
+            }
+
+            // MARK: Transfer Menu
+            CommandMenu("Transfer") {
+                Section("XMODEM") {
+                    Button("XMODEM Send…") {
+                        fileTransfer?(.xmodemSend)
+                    }
+                    .disabled(fileTransfer == nil || isTransferIdle != true)
+
+                    Button("XMODEM Receive…") {
+                        fileTransfer?(.xmodemReceive)
+                    }
+                    .disabled(fileTransfer == nil || isTransferIdle != true)
+                }
+
+                Section("YMODEM") {
+                    Button("YMODEM Send…") {
+                        fileTransfer?(.ymodemSend)
+                    }
+                    .disabled(fileTransfer == nil || isTransferIdle != true)
+
+                    Button("YMODEM Receive…") {
+                        fileTransfer?(.ymodemReceive)
+                    }
+                    .disabled(fileTransfer == nil || isTransferIdle != true)
+                }
+
+                Section("ZMODEM") {
+                    Button("ZMODEM Send…") {
+                        fileTransfer?(.zmodemSend)
+                    }
+                    .disabled(fileTransfer == nil || isTransferIdle != true)
+
+                    Button("ZMODEM Receive…") {
+                        fileTransfer?(.zmodemReceive)
+                    }
+                    .disabled(fileTransfer == nil || isTransferIdle != true)
+                }
             }
 
             // MARK: Router Menu

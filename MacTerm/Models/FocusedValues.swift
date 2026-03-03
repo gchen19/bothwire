@@ -41,6 +41,32 @@ struct ToggleLoggingKey: FocusedValueKey {
     typealias Value = ToggleFocusedAction
 }
 
+struct ToggleScriptPanelKey: FocusedValueKey {
+    typealias Value = ToggleFocusedAction
+}
+
+struct IsSessionConnectedKey: FocusedValueKey {
+    typealias Value = Bool
+}
+
+struct ToggleAutoReconnectKey: FocusedValueKey {
+    typealias Value = ToggleFocusedAction
+}
+
+enum FileTransferAction {
+    case xmodemSend, xmodemReceive
+    case ymodemSend, ymodemReceive
+    case zmodemSend, zmodemReceive
+}
+
+struct FileTransferKey: FocusedValueKey {
+    typealias Value = (FileTransferAction) -> Void
+}
+
+struct IsTransferIdleKey: FocusedValueKey {
+    typealias Value = Bool
+}
+
 // MARK: - FocusedValues Extension
 
 extension FocusedValues {
@@ -82,5 +108,30 @@ extension FocusedValues {
     var toggleLogging: ToggleLoggingKey.Value? {
         get { self[ToggleLoggingKey.self] }
         set { self[ToggleLoggingKey.self] = newValue }
+    }
+
+    var toggleScriptPanel: ToggleScriptPanelKey.Value? {
+        get { self[ToggleScriptPanelKey.self] }
+        set { self[ToggleScriptPanelKey.self] = newValue }
+    }
+
+    var isSessionConnected: IsSessionConnectedKey.Value? {
+        get { self[IsSessionConnectedKey.self] }
+        set { self[IsSessionConnectedKey.self] = newValue }
+    }
+
+    var toggleAutoReconnect: ToggleAutoReconnectKey.Value? {
+        get { self[ToggleAutoReconnectKey.self] }
+        set { self[ToggleAutoReconnectKey.self] = newValue }
+    }
+
+    var fileTransfer: FileTransferKey.Value? {
+        get { self[FileTransferKey.self] }
+        set { self[FileTransferKey.self] = newValue }
+    }
+
+    var isTransferIdle: IsTransferIdleKey.Value? {
+        get { self[IsTransferIdleKey.self] }
+        set { self[IsTransferIdleKey.self] = newValue }
     }
 }
