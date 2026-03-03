@@ -25,6 +25,8 @@ class SessionStore: ObservableObject {
     }
 
     func setTerminalTitle(_ title: String, for sessionID: UUID) {
+        guard let session = sessions.first(where: { $0.id == sessionID }),
+              !session.hasCustomName else { return }
         if title.isEmpty {
             terminalTitles.removeValue(forKey: sessionID)
         } else {

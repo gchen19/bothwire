@@ -83,7 +83,7 @@ struct SessionContainerView: View {
     }
 
     var body: some View {
-        coreView
+        contentWithFocusedValues
             .confirmationDialog(
                 "Send \"\(pendingDropURL?.lastPathComponent ?? "File")\"",
                 isPresented: $showDropMethodPicker,
@@ -109,27 +109,6 @@ struct SessionContainerView: View {
                 Text("This file appears to contain binary data. Choose a transfer method.")
             }
     }
-
-    private var coreView: some View {
-        mainContent
-            .overlay {
-                if isDropTargeted {
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.accentColor, lineWidth: 3)
-                        .padding(2)
-                }
-            }
-            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
-            .toolbar { toolbarContent }
-            .focusedSceneValue(\.sendFunction) { [weak connection] data in
-                try? connection?.send(data)
-            }
-            .focusedSceneValue(\.toggleHexView, ToggleFocusedAction(isOn: showHexView, toggle: toggleHexView))
-            .focusedSceneValue(\.toggleDecoderView, ToggleFocusedAction(isOn: showDecoderView, toggle: toggleDecoderView))
-            .focusedSceneValue(\.reconnect, toggleConnectionState)
-            .focusedSceneValue(\.sendBreak, sendBreak)
-            .focusedSceneValue(\.sendFile, openSendFilePanel)
-            .focusedSceneValue(\.toggleLogging, ToggleFocusedAction(isOn: isLogging, toggle: toggleLogging))
             .overlay(alignment: .center) {
                 if !xmodemTransferIdle {
                     XmodemProgressView(transfer: xmodemTransfer)
@@ -216,6 +195,46 @@ struct SessionContainerView: View {
                     modemStatus = connection.modemStatus()
                 }
             }
+    }
+
+    // MARK: - Focused Values
+
+    private var contentWithFocusedValues: some View {
+        mainContent
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.accentColor, lineWidth: 3)
+                        .padding(2)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+            .toolbar { toolbarContent }
+            .focusedSceneValue(\.sendFunction) { [weak connection] data in
+                try? connection?.send(data)
+            }
+            .focusedSceneValue(\.toggleHexView, ToggleFocusedAction(isOn: showHexView, toggle: toggleHexView))
+            .focusedSceneValue(\.toggleDecoderView, ToggleFocusedAction(isOn: showDecoderView, toggle: toggleDecoderView))
+            .focusedSceneValue(\.reconnect, toggleConnectionState)
+            .focusedSceneValue(\.sendBreak, sendBreak)
+            .focusedSceneValue(\.sendFile, openSendFilePanel)
+            .focusedSceneValue(\.toggleLogging, ToggleFocusedAction(isOn: isLogging, toggle: toggleLogging))
+            .focusedSceneValue(\.toggleScriptPanel, ToggleFocusedAction(isOn: showScriptPanel, toggle: { showScriptPanel.toggle() }))
+            .focusedSceneValue(\.isSessionConnected, connection.isConnected)
+            .focusedSceneValue(\.toggleAutoReconnect, ToggleFocusedAction(isOn: autoReconnect, toggle: toggleAutoReconnect))
+            .focusedSceneValue(\.fileTransfer, handleFileTransfer)
+            .focusedSceneValue(\.isTransferIdle, allTransfersIdle)
+    }
+
+    private func handleFileTransfer(_ action: FileTransferAction) {
+        switch action {
+        case .xmodemSend: showXmodemSendPanel = true
+        case .xmodemReceive: showXmodemReceivePanel = true
+        case .ymodemSend: showYmodemSendPanel = true
+        case .ymodemReceive: showYmodemReceiveFolder = true
+        case .zmodemSend: showZmodemSendPanel = true
+        case .zmodemReceive: showZmodemReceiveFolder = true
+        }
     }
 
     // MARK: - Main Content

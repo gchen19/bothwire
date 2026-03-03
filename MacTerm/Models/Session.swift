@@ -21,6 +21,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
 struct SessionConfig: Identifiable, Hashable {
     let id = UUID()
     var name: String
+    var hasCustomName: Bool = false
     var connectionType: ConnectionType
 
     // Serial
