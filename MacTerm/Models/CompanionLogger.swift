@@ -45,6 +45,13 @@ class CompanionLogger {
         writeLine(line)
     }
 
+    /// Append raw text without trailing newline (for incremental/chunk-based logging).
+    func logRaw(_ text: String) {
+        guard let fh = fileHandle,
+              let data = text.data(using: .utf8) else { return }
+        fh.write(data)
+    }
+
     /// Write footer, close file handle.
     func stop(footer: String = "") {
         if !footer.isEmpty {
@@ -116,6 +123,61 @@ class CompanionLogger {
 
     // MARK: - HTML Formatting
 
+    /// Shared `@media print` CSS block for all HTML exports.
+    /// Overrides dark terminal colors with paper-safe variants.
+    static func printMediaCSS() -> String {
+        """
+        @media print {
+        body { background: #fff; color: #222; }
+        pre { font-size: 10px; }
+        .tx { color: #cc6600; }
+        .rx { color: #0077aa; }
+        .dec-tx { color: #0055aa; }
+        .dec-rx { color: #cc6600; }
+        .atob { color: #0055aa; }
+        .btoa { color: #008800; }
+        .offset { color: #666; }
+        .ascii { color: #008800; }
+        .byte-print { color: #0077aa; }
+        .byte-ctrl { color: #cc0000; }
+        .byte-high { color: #886600; }
+        .c-red { color: #cc0000; }
+        .c-green { color: #008800; }
+        .c-yellow { color: #886600; }
+        .c-cyan { color: #0077aa; }
+        .c-magenta { color: #880088; }
+        .c-white { color: #222; }
+        .c-gray { color: #666; }
+        .field { color: #666; }
+        .meta { color: #6633aa; }
+        .header { color: #666; }
+        .s-info { color: #0055aa; }
+        .s-warning { color: #886600; }
+        .s-error { color: #cc0000; }
+        .s-pass { color: #008800; }
+        .s-fail { color: #cc0000; }
+        .s-stdout { color: #666; }
+        .s-stderr { color: #cc6600; }
+        .ansi-fg0 { color: #000; }
+        .ansi-fg1 { color: #aa0000; }
+        .ansi-fg2 { color: #007700; }
+        .ansi-fg3 { color: #886600; }
+        .ansi-fg4 { color: #0000aa; }
+        .ansi-fg5 { color: #880088; }
+        .ansi-fg6 { color: #007777; }
+        .ansi-fg7 { color: #444; }
+        .ansi-fg8 { color: #555; }
+        .ansi-fg9 { color: #cc0000; }
+        .ansi-fg10 { color: #008800; }
+        .ansi-fg11 { color: #886600; }
+        .ansi-fg12 { color: #0000cc; }
+        .ansi-fg13 { color: #880088; }
+        .ansi-fg14 { color: #007777; }
+        .ansi-fg15 { color: #222; }
+        }
+        """
+    }
+
     /// HTML document header with embedded CSS for dark terminal styling.
     /// Colors are sourced from `LogPalette` so both SwiftUI views and HTML stay in sync.
     static func htmlHeader(_ title: String) -> String {
@@ -156,6 +218,7 @@ class CompanionLogger {
         .s-stdout { color: \(LogPalette.scriptStdout.hex); }
         .s-stderr { color: \(LogPalette.scriptStderr.hex); }
         .header { color: \(LogPalette.offset.hex); font-style: italic; }
+        \(printMediaCSS())
         </style>
         </head>
         <body>
@@ -267,6 +330,60 @@ class CompanionLogger {
         .s-stdout { color: \(LogPalette.scriptStdout.hex); }
         .s-stderr { color: \(LogPalette.scriptStderr.hex); }
         .header { color: \(LogPalette.offset.hex); font-style: italic; }
+        \(printMediaCSS())
+        </style>
+        </head>
+        <body>
+        <pre>
+        <span class="header">\(escapeHTML(makeHeader(title)))</span>
+        """
+    }
+
+    /// HTML document header for session logs with ANSI color classes.
+    static func sessionHtmlHeader(_ title: String) -> String {
+        """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <title>\(escapeHTML(title)) Session Log</title>
+        <style>
+        body { background: #1e1e1e; color: #d4d4d4; margin: 16px; }
+        pre { font-family: 'SF Mono', Menlo, monospace; font-size: 12px; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word; }
+        .ansi-fg0 { color: #000; }
+        .ansi-fg1 { color: #aa0000; }
+        .ansi-fg2 { color: #00aa00; }
+        .ansi-fg3 { color: #aa5500; }
+        .ansi-fg4 { color: #0000aa; }
+        .ansi-fg5 { color: #aa00aa; }
+        .ansi-fg6 { color: #00aaaa; }
+        .ansi-fg7 { color: #aaaaaa; }
+        .ansi-fg8 { color: #555555; }
+        .ansi-fg9 { color: #ff5555; }
+        .ansi-fg10 { color: #55ff55; }
+        .ansi-fg11 { color: #ffff55; }
+        .ansi-fg12 { color: #5555ff; }
+        .ansi-fg13 { color: #ff55ff; }
+        .ansi-fg14 { color: #55ffff; }
+        .ansi-fg15 { color: #ffffff; }
+        .ansi-bg0 { background: #000; }
+        .ansi-bg1 { background: #aa0000; }
+        .ansi-bg2 { background: #00aa00; }
+        .ansi-bg3 { background: #aa5500; }
+        .ansi-bg4 { background: #0000aa; }
+        .ansi-bg5 { background: #aa00aa; }
+        .ansi-bg6 { background: #00aaaa; }
+        .ansi-bg7 { background: #aaaaaa; }
+        .ansi-bg8 { background: #555555; }
+        .ansi-bg9 { background: #ff5555; }
+        .ansi-bg10 { background: #55ff55; }
+        .ansi-bg11 { background: #ffff55; }
+        .ansi-bg12 { background: #5555ff; }
+        .ansi-bg13 { background: #ff55ff; }
+        .ansi-bg14 { background: #55ffff; }
+        .ansi-bg15 { background: #ffffff; }
+        .header { color: #888888; font-style: italic; }
+        \(printMediaCSS())
         </style>
         </head>
         <body>

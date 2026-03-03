@@ -13,6 +13,8 @@ struct SerialTerminalView: NSViewRepresentable {
     var logger: SessionLogger?
     var hexStore: HexDataStore?
     var decoderEngine: DecoderEngine?
+    var sessionHTMLLogger: CompanionLogger?
+    var ansiConverter: ANSIHTMLConverter?
     var onDisconnected: ((Error?) -> Void)?
     var onTitleChanged: ((String) -> Void)?
 
@@ -22,6 +24,8 @@ struct SerialTerminalView: NSViewRepresentable {
             logger: logger,
             hexStore: hexStore,
             decoderEngine: decoderEngine,
+            sessionHTMLLogger: sessionHTMLLogger,
+            ansiConverter: ansiConverter,
             onDisconnected: onDisconnected,
             onTitleChanged: onTitleChanged
         )
@@ -65,6 +69,8 @@ struct SerialTerminalView: NSViewRepresentable {
         context.coordinator.logger = logger
         context.coordinator.hexStore = hexStore
         context.coordinator.decoderEngine = decoderEngine
+        context.coordinator.sessionHTMLLogger = sessionHTMLLogger
+        context.coordinator.ansiConverter = ansiConverter
     }
 
     private func applyAppearance(to view: TerminalView) {
@@ -81,17 +87,23 @@ struct SerialTerminalView: NSViewRepresentable {
         var logger: SessionLogger?
         var hexStore: HexDataStore?
         var decoderEngine: DecoderEngine?
+        var sessionHTMLLogger: CompanionLogger?
+        var ansiConverter: ANSIHTMLConverter?
         var onDisconnected: ((Error?) -> Void)?
         var onTitleChanged: ((String) -> Void)?
 
         init(connection: SerialConnection, logger: SessionLogger?,
              hexStore: HexDataStore?, decoderEngine: DecoderEngine?,
+             sessionHTMLLogger: CompanionLogger?,
+             ansiConverter: ANSIHTMLConverter?,
              onDisconnected: ((Error?) -> Void)?,
              onTitleChanged: ((String) -> Void)?) {
             self.connection = connection
             self.logger = logger
             self.hexStore = hexStore
             self.decoderEngine = decoderEngine
+            self.sessionHTMLLogger = sessionHTMLLogger
+            self.ansiConverter = ansiConverter
             self.onDisconnected = onDisconnected
             self.onTitleChanged = onTitleChanged
             super.init()
@@ -107,6 +119,10 @@ struct SerialTerminalView: NSViewRepresentable {
                 // Always log and hex original (un-colorized) bytes
                 self?.logger?.log(data)
                 self?.hexStore?.appendRX(data)
+                // Session HTML log: convert ANSI to colored HTML
+                if let converter = self?.ansiConverter, let htmlLog = self?.sessionHTMLLogger {
+                    htmlLog.logRaw(converter.convert(data))
+                }
             }
 
             connection.onDisconnected = { [weak self] error in
