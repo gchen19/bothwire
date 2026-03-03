@@ -75,7 +75,7 @@ enum DragDropFixtures {
 
     /// ASCII control codes + ANSI escape — valid UTF-8 but non-printable.
     static var controlChars: Data {
-        Data([0x01, 0x07, 0x1B]) + Data("[31mRed\x1B[0m\n".utf8)
+        Data([0x01, 0x07, 0x1B]) + Data("[31mRed".utf8) + Data([0x1B]) + Data("[0m\n".utf8)
     }
 
     /// Large text (~82 KB) — useful for testing progress advancement.
