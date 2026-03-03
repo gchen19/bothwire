@@ -1,15 +1,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Self-contained mini IDE panel combining script browsing, Python editor,
-/// execution controls, and log output. Replaces the old ScriptOutputView +
-/// scattered toolbar buttons.
+/// Self-contained mini IDE panel combining batch script browsing, Python editor,
+/// execution controls, and log output. Two-pane layout: batch scripts on the left,
+/// editor + log on the right, each with their own toolbar.
 struct ScriptPanelView: View {
     @ObservedObject var server: ScriptServer
     @ObservedObject var engine: ScriptEngine
     @ObservedObject var receiveBuffer: ScriptReceiveBuffer
     @ObservedObject var appearance: TerminalAppearance = .shared
-    @StateObject private var scriptStore = ScriptStore()
     @StateObject private var batchRunner = BatchScriptRunner()
     @StateObject private var batchConfigStore = BatchConfigStore()
 
@@ -22,31 +21,34 @@ struct ScriptPanelView: View {
     @State private var editorWidthFraction: CGFloat = 0.5
     @State private var dragAnchorFraction: CGFloat = 0.5
     @State private var autoScroll = true
-    @State private var showBatchSheet = false
 
     /// Whether file transfer is active (passed from parent to disable run).
     var allTransfersIdle: Bool = true
 
     var body: some View {
         VStack(spacing: 0) {
-            panelToolbar
-            Divider()
             HStack(spacing: 0) {
                 if showSidebar {
-                    ScriptListView(
-                        store: scriptStore,
-                        selection: $selectedScript,
-                        onRun: { ref in
+                    BatchScriptListView(
+                        store: batchConfigStore,
+                        onDoubleClick: { ref in
+                            selectedScript = ref
                             loadScript(ref)
                             showEditor = true
-                            runCurrentScript()
                         },
-                        onBatchRun: { showBatchSheet = true },
-                        isBatchRunning: batchRunner.state == .running
+                        onRunBatch: { scripts, options in
+                            startBatch(scripts: scripts, options: options)
+                        },
+                        isBatchRunning: batchRunner.state == .running,
+                        allTransfersIdle: allTransfersIdle
                     )
                     Divider()
                 }
-                splitContent
+                VStack(spacing: 0) {
+                    editorToolbar
+                    Divider()
+                    splitContent
+                }
             }
             // Batch progress strip at bottom (editor/log stay visible)
             if batchRunner.state != .idle {
@@ -54,29 +56,18 @@ struct ScriptPanelView: View {
                 BatchProgressView(runner: batchRunner)
             }
         }
-        .onChange(of: selectedScript) { _, newValue in
-            if let ref = newValue {
-                loadScript(ref)
-                showEditor = true
-            }
-        }
-        .sheet(isPresented: $showBatchSheet) {
-            BatchSelectionSheet(store: batchConfigStore) { scripts, options in
-                startBatch(scripts: scripts, options: options)
-            }
-        }
     }
 
-    // MARK: - Toolbar
+    // MARK: - Editor Toolbar
 
-    private var panelToolbar: some View {
+    private var editorToolbar: some View {
         HStack(spacing: 6) {
             // Sidebar toggle
             Button(action: { withAnimation(.easeInOut(duration: 0.15)) { showSidebar.toggle() } }) {
                 Image(systemName: "sidebar.left")
             }
             .controlSize(.small)
-            .help(showSidebar ? "Hide script list" : "Show script list")
+            .help(showSidebar ? "Hide batch scripts" : "Show batch scripts")
 
             // Current file name
             if let ref = selectedScript {
@@ -104,7 +95,7 @@ struct ScriptPanelView: View {
 
             // Open file button
             Button(action: openFile) {
-                Image(systemName: "folder")
+                Image(systemName: "doc")
             }
             .controlSize(.small)
             .help("Open a script file")
@@ -394,7 +385,6 @@ struct ScriptPanelView: View {
 
         editorSource = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         isEdited = false
-        scriptStore.touch(ref)
     }
 
     private func saveScript() {
@@ -419,8 +409,11 @@ struct ScriptPanelView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
-            scriptStore.add(url)
-            selectedScript = scriptStore.scripts.first(where: { $0.url == url })
+            let name = url.deletingPathExtension().lastPathComponent
+            let ref = ScriptReference(name: name, url: url, lastOpened: Date())
+            selectedScript = ref
+            loadScript(ref)
+            showEditor = true
         }
     }
 
