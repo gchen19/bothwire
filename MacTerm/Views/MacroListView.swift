@@ -32,7 +32,7 @@ struct MacroListView: View {
                             }
                             Spacer()
                             if let num = macro.shortcutNumber {
-                                Text("⌘\(num)")
+                                Text("⌃\(num)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 6)

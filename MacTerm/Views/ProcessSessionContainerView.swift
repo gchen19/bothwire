@@ -70,6 +70,14 @@ struct ProcessSessionContainerView: View {
             coordinator?.sendToProcess(data)
         }
         .focusedSceneValue(\.reconnect, reconnectProcess)
+        .onReceive(NotificationCenter.default.publisher(for: .runMacroShortcut)) { note in
+            guard let digit = note.object as? Int,
+                  let macro = macroStore.macroForShortcut(digit),
+                  let coordinator else { return }
+            runMacro(macro) { data in
+                coordinator.sendToProcess(data)
+            }
+        }
     }
 
     private func reconnectProcess() {

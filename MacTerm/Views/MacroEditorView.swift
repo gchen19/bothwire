@@ -45,7 +45,7 @@ struct MacroEditorView: View {
                     Picker("Keyboard Shortcut", selection: $shortcutNumber) {
                         Text("None").tag(0)
                         ForEach(1...9, id: \.self) { n in
-                            Text("⌘\(n)").tag(n)
+                            Text("⌃\(n)").tag(n)
                         }
                     }
                 }

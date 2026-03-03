@@ -168,6 +168,13 @@ struct SessionContainerView: View {
                     modemStatus = connection.modemStatus()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .runMacroShortcut)) { note in
+                guard let digit = note.object as? Int,
+                      let macro = macroStore.macroForShortcut(digit) else { return }
+                runMacro(macro) { data in
+                    try? connection.send(data)
+                }
+            }
     }
 
     // MARK: - Focused Values

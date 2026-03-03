@@ -1,7 +1,65 @@
 import SwiftUI
 
+/// Handles Ctrl+1–9 macro shortcuts via NSEvent local key monitor.
+/// Ctrl+1-9 is used instead of Cmd+1-9 to avoid conflicts with macOS
+/// Mission Control desktop switching shortcuts, and for cross-platform
+/// compatibility (Ctrl is the universal modifier on Windows/Linux).
+class AppDelegate: NSObject, NSApplicationDelegate {
+    private var keyMonitor: Any?
+    weak var macroStore: MacroStore?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = false
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags == .control,
+                  let chars = event.charactersIgnoringModifiers,
+                  let digit = Int(chars), (1...9).contains(digit) else {
+                return event
+            }
+            NotificationCenter.default.post(name: .runMacroShortcut, object: digit)
+            return nil
+        }
+    }
+
+    /// Builds an AppKit Macros menu with Ctrl+N key equivalents.
+    func buildMacrosMenu() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+
+        if let idx = mainMenu.items.firstIndex(where: { $0.submenu?.title == "Macros" }) {
+            mainMenu.removeItem(at: idx)
+        }
+
+        let macrosMenu = NSMenu(title: "Macros")
+        macrosMenu.autoenablesItems = false
+        for n in 1...9 {
+            guard let name = macroStore?.macroForShortcut(n)?.name else { continue }
+            let item = NSMenuItem(title: "Run: \(name)", action: #selector(macroMenuAction(_:)), keyEquivalent: String(n))
+            item.keyEquivalentModifierMask = .control
+            item.tag = n
+            item.target = self
+            macrosMenu.addItem(item)
+        }
+        guard !macrosMenu.items.isEmpty else { return }
+
+        let macrosItem = NSMenuItem()
+        macrosItem.submenu = macrosMenu
+        if let windowIdx = mainMenu.items.firstIndex(where: { $0.submenu?.title == "Window" }) {
+            mainMenu.insertItem(macrosItem, at: windowIdx)
+        } else {
+            mainMenu.addItem(macrosItem)
+        }
+    }
+
+    @objc func macroMenuAction(_ sender: NSMenuItem) {
+        NotificationCenter.default.post(name: .runMacroShortcut, object: sender.tag)
+    }
+}
+
 @main
 struct MacTermApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var macroStore = MacroStore()
     @FocusedValue(\.sendFunction) var sendFunction
     @FocusedValue(\.closeSession) var closeSession
@@ -21,6 +79,10 @@ struct MacTermApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(macroStore)
+                .onAppear {
+                    appDelegate.macroStore = macroStore
+                    appDelegate.buildMacrosMenu()
+                }
         }
         .commands {
             // MARK: File Menu
@@ -150,20 +212,8 @@ struct MacTermApp: App {
                 .keyboardShortcut("k", modifiers: [.command, .shift])
             }
 
-            // MARK: Macros Menu
-            CommandMenu("Macros") {
-                ForEach(1...9, id: \.self) { n in
-                    if let macro = macroStore.macroForShortcut(n) {
-                        Button("Run: \(macro.name)") {
-                            if let send = sendFunction {
-                                runMacro(macro, send: send)
-                            }
-                        }
-                        .keyboardShortcut(KeyEquivalent(Character(String(n))), modifiers: .command)
-                        .disabled(sendFunction == nil)
-                    }
-                }
-            }
+            // Macros menu is built via AppKit in AppDelegate.buildMacrosMenu()
+            // (Ctrl+1-9 shortcuts handled by local key monitor + AppKit menu)
         }
 
         Settings {
@@ -176,4 +226,5 @@ struct MacTermApp: App {
 
 extension Notification.Name {
     static let showConnectionSheet = Notification.Name("showConnectionSheet")
+    static let runMacroShortcut = Notification.Name("runMacroShortcut")
 }
