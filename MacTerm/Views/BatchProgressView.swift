@@ -32,8 +32,9 @@ struct BatchProgressView: View {
             // Disclosure toggle
             Button(action: { withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() } }) {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.caption2)
-                    .frame(width: 12)
+                    .font(.caption)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(isExpanded ? "Collapse details" : "Expand details")
