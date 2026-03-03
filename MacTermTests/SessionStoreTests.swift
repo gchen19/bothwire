@@ -104,4 +104,56 @@ final class SessionStoreTests: XCTestCase {
 
         XCTAssertNil(store.selectedSession)
     }
+
+    // MARK: - Terminal Titles
+
+    func testSetTerminalTitleStoresTitle() {
+        let store = SessionStore()
+        let session = SessionConfig(name: "Shell", connectionType: .shell)
+        store.add(session)
+
+        store.setTerminalTitle("user@host:~", for: session.id)
+
+        XCTAssertEqual(store.terminalTitles[session.id], "user@host:~")
+    }
+
+    func testSetTerminalTitleEmptyClearsTitle() {
+        let store = SessionStore()
+        let session = SessionConfig(name: "Shell", connectionType: .shell)
+        store.add(session)
+
+        store.setTerminalTitle("user@host:~", for: session.id)
+        store.setTerminalTitle("", for: session.id)
+
+        XCTAssertNil(store.terminalTitles[session.id])
+    }
+
+    func testRemoveCleansUpTerminalTitle() {
+        let store = SessionStore()
+        let session = SessionConfig(name: "Shell", connectionType: .shell)
+        store.add(session)
+        store.setTerminalTitle("user@host:~", for: session.id)
+
+        store.remove(id: session.id)
+
+        XCTAssertNil(store.terminalTitles[session.id])
+    }
+
+    func testDisplayNameReturnsTerminalTitleWhenSet() {
+        let store = SessionStore()
+        let session = SessionConfig(name: "My Shell", connectionType: .shell)
+        store.add(session)
+
+        store.setTerminalTitle("user@host:~/projects", for: session.id)
+
+        XCTAssertEqual(store.displayName(for: session), "user@host:~/projects")
+    }
+
+    func testDisplayNameFallsBackToSessionName() {
+        let store = SessionStore()
+        let session = SessionConfig(name: "My Shell", connectionType: .shell)
+        store.add(session)
+
+        XCTAssertEqual(store.displayName(for: session), "My Shell")
+    }
 }

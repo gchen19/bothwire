@@ -8,6 +8,7 @@ import SwiftUI
 struct SessionContainerView: View {
     let config: SessionConfig
     @ObservedObject var macroStore: MacroStore
+    @EnvironmentObject private var sessionStore: SessionStore
     @StateObject private var connection: SerialConnection
     @StateObject private var hexStore = HexDataStore()
     @StateObject private var decoderEngine = DecoderEngine()
@@ -350,10 +351,14 @@ struct SessionContainerView: View {
             connection: connection,
             logger: logger,
             hexStore: hexStore,
-            decoderEngine: decoderEngine
-        ) { error in
-            handleDisconnect(error: error)
-        }
+            decoderEngine: decoderEngine,
+            onDisconnected: { error in
+                handleDisconnect(error: error)
+            },
+            onTitleChanged: { title in
+                sessionStore.setTerminalTitle(title, for: config.id)
+            }
+        )
     }
 
     // MARK: - Status Bar

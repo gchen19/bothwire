@@ -5,6 +5,7 @@ import Combine
 class SessionStore: ObservableObject {
     @Published var sessions: [SessionConfig] = []
     @Published var selectedSessionID: UUID?
+    @Published var terminalTitles: [UUID: String] = [:]
 
     func add(_ config: SessionConfig) {
         sessions.append(config)
@@ -13,6 +14,7 @@ class SessionStore: ObservableObject {
 
     func remove(id: UUID) {
         sessions.removeAll { $0.id == id }
+        terminalTitles.removeValue(forKey: id)
         if selectedSessionID == id {
             selectedSessionID = sessions.last?.id
         }
@@ -20,5 +22,17 @@ class SessionStore: ObservableObject {
 
     var selectedSession: SessionConfig? {
         sessions.first { $0.id == selectedSessionID }
+    }
+
+    func setTerminalTitle(_ title: String, for sessionID: UUID) {
+        if title.isEmpty {
+            terminalTitles.removeValue(forKey: sessionID)
+        } else {
+            terminalTitles[sessionID] = title
+        }
+    }
+
+    func displayName(for session: SessionConfig) -> String {
+        terminalTitles[session.id] ?? session.name
     }
 }

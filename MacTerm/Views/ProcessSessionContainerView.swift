@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ProcessSessionContainerView: View {
     let config: SessionConfig
     @ObservedObject var macroStore: MacroStore
+    @EnvironmentObject private var sessionStore: SessionStore
     @State private var showMacroPopover = false
     @State private var coordinator: TerminalWrapper.Coordinator?
     @State private var processGeneration = 0
@@ -15,10 +16,12 @@ struct ProcessSessionContainerView: View {
     var body: some View {
         TerminalWrapper(config: config, onCoordinatorReady: { coord in
             coordinator = coord
-        }) { exitCode in
+        }, onProcessExit: { exitCode in
             print("Session \(config.name) exited with code \(exitCode)")
             processExited = true
-        }
+        }, onTitleChanged: { title in
+            sessionStore.setTerminalTitle(title, for: config.id)
+        })
         .id(processGeneration)
         .overlay {
             if isDropTargeted {

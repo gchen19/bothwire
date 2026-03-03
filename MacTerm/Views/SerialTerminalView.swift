@@ -14,6 +14,7 @@ struct SerialTerminalView: NSViewRepresentable {
     var hexStore: HexDataStore?
     var decoderEngine: DecoderEngine?
     var onDisconnected: ((Error?) -> Void)?
+    var onTitleChanged: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -21,7 +22,8 @@ struct SerialTerminalView: NSViewRepresentable {
             logger: logger,
             hexStore: hexStore,
             decoderEngine: decoderEngine,
-            onDisconnected: onDisconnected
+            onDisconnected: onDisconnected,
+            onTitleChanged: onTitleChanged
         )
     }
 
@@ -80,15 +82,18 @@ struct SerialTerminalView: NSViewRepresentable {
         var hexStore: HexDataStore?
         var decoderEngine: DecoderEngine?
         var onDisconnected: ((Error?) -> Void)?
+        var onTitleChanged: ((String) -> Void)?
 
         init(connection: SerialConnection, logger: SessionLogger?,
              hexStore: HexDataStore?, decoderEngine: DecoderEngine?,
-             onDisconnected: ((Error?) -> Void)?) {
+             onDisconnected: ((Error?) -> Void)?,
+             onTitleChanged: ((String) -> Void)?) {
             self.connection = connection
             self.logger = logger
             self.hexStore = hexStore
             self.decoderEngine = decoderEngine
             self.onDisconnected = onDisconnected
+            self.onTitleChanged = onTitleChanged
             super.init()
 
             connection.onDataReceived = { [weak self] data in
@@ -143,7 +148,11 @@ struct SerialTerminalView: NSViewRepresentable {
 
         func scrolled(source: TerminalView, position: Double) {}
 
-        func setTerminalTitle(source: TerminalView, title: String) {}
+        func setTerminalTitle(source: TerminalView, title: String) {
+            DispatchQueue.main.async { [weak self] in
+                self?.onTitleChanged?(title)
+            }
+        }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
 
