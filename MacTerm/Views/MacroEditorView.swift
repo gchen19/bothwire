@@ -63,83 +63,8 @@ struct MacroEditorView: View {
                 }
 
                 Section("Actions") {
-                    ForEach($actions) { $action in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Picker("", selection: $action.type) {
-                                    Text("Text").tag(MacroActionType.text)
-                                    Text("File").tag(MacroActionType.file)
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 120)
-
-                                Spacer()
-
-                                Stepper("Delay: \(action.delayMs)ms", value: $action.delayMs, in: 0...10000, step: 50)
-                                    .frame(width: 180)
-                            }
-
-                            if action.type == .text {
-                                HStack {
-                                    if hexToggleActionID == action.id {
-                                        // Hex view: show processed bytes
-                                        Text(hexString(for: action.text))
-                                            .font(.system(.body, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(4)
-                                            .background(.quaternary)
-                                            .cornerRadius(4)
-                                    } else {
-                                        TextField("Text to send", text: $action.text)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(.body, design: .monospaced))
-                                    }
-                                    Button {
-                                        if hexToggleActionID == action.id {
-                                            hexToggleActionID = nil
-                                        } else {
-                                            hexToggleActionID = action.id
-                                        }
-                                    } label: {
-                                        Image(systemName: "number")
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help("Toggle hex view")
-                                }
-                            } else {
-                                // File mode
-                                HStack {
-                                    if let path = action.filePath, !path.isEmpty {
-                                        Text(URL(fileURLWithPath: path).lastPathComponent)
-                                            .font(.system(.body, design: .monospaced))
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    } else {
-                                        Text("No file selected")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button("Choose File...") {
-                                        let panel = NSOpenPanel()
-                                        panel.allowsMultipleSelection = false
-                                        panel.canChooseDirectories = false
-                                        guard panel.runModal() == .OK, let url = panel.url else { return }
-                                        action.filePath = url.path
-                                        action.fileBookmark = try? url.bookmarkData(
-                                            options: .withSecurityScope,
-                                            includingResourceValuesForKeys: nil,
-                                            relativeTo: nil
-                                        )
-                                    }
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    .onDelete { indices in
-                        actions.remove(atOffsets: indices)
+                    ForEach(actions.indices, id: \.self) { index in
+                        actionRow(index: index)
                     }
                     .onMove { from, to in
                         actions.move(fromOffsets: from, toOffset: to)
@@ -156,11 +81,8 @@ struct MacroEditorView: View {
                             .font(.caption)
                             .fontWeight(.medium)
                         Group {
-                            Text("\\r  →  Carriage Return (0x0D)")
-                            Text("\\n  →  Line Feed (0x0A)")
-                            Text("\\t  →  Tab (0x09)")
-                            Text("\\\\  →  Literal backslash")
-                            Text("\\xNN  →  Hex byte (e.g. \\x1B for ESC)")
+                            Text("\\r  →  CR (0x0D)    \\n  →  LF (0x0A)    \\t  →  Tab (0x09)")
+                            Text("\\\\  →  Literal backslash    \\xNN  →  Hex byte (e.g. \\x1B for ESC)")
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -187,7 +109,7 @@ struct MacroEditorView: View {
             }
             .padding()
         }
-        .frame(width: 540, height: 500)
+        .frame(width: 560, height: 520)
         .alert("Delete Macro", isPresented: $showDeleteConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
@@ -199,6 +121,101 @@ struct MacroEditorView: View {
         } message: {
             Text("Are you sure you want to delete \"\(name)\"?")
         }
+    }
+
+    // MARK: - Action Row
+
+    @ViewBuilder
+    private func actionRow(index: Int) -> some View {
+        let action = actions[index]
+        VStack(alignment: .leading, spacing: 6) {
+            // Top bar: type picker, delay, delete button
+            HStack(spacing: 8) {
+                Picker("", selection: $actions[index].type) {
+                    Text("Text").tag(MacroActionType.text)
+                    Text("File").tag(MacroActionType.file)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 120)
+                .labelsHidden()
+
+                Spacer()
+
+                Stepper("Delay: \(action.delayMs)ms", value: $actions[index].delayMs, in: 0...10000, step: 50)
+                    .frame(width: 180)
+
+                Button {
+                    withAnimation {
+                        _ = actions.remove(at: index)
+                    }
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.borderless)
+                .help("Remove action")
+                .disabled(actions.count <= 1)
+            }
+
+            // Content row
+            if action.type == .text {
+                HStack(spacing: 4) {
+                    if hexToggleActionID == action.id {
+                        Text(hexString(for: action.text))
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(5)
+                            .background(.quaternary)
+                            .cornerRadius(5)
+                    } else {
+                        TextField("Text to send", text: $actions[index].text)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.body, design: .monospaced))
+                    }
+                    Button {
+                        if hexToggleActionID == action.id {
+                            hexToggleActionID = nil
+                        } else {
+                            hexToggleActionID = action.id
+                        }
+                    } label: {
+                        Image(systemName: "number")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Toggle hex preview")
+                }
+            } else {
+                // File mode
+                HStack(spacing: 8) {
+                    if let path = action.filePath, !path.isEmpty {
+                        Text(URL(fileURLWithPath: path).lastPathComponent)
+                            .font(.system(.body, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text("No file selected")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Button("Choose File...") {
+                        let panel = NSOpenPanel()
+                        panel.allowsMultipleSelection = false
+                        panel.canChooseDirectories = false
+                        guard panel.runModal() == .OK, let url = panel.url else { return }
+                        actions[index].filePath = url.path
+                        actions[index].fileBookmark = try? url.bookmarkData(
+                            options: .withSecurityScope,
+                            includingResourceValuesForKeys: nil,
+                            relativeTo: nil
+                        )
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private func hexString(for text: String) -> String {
