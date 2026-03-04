@@ -12,6 +12,8 @@ struct MacroListView: View {
     @State private var showAlert = false
     @State private var importURL: URL?
     @State private var showImportModeDialog = false
+    @State private var macroToDelete: Macro?
+    @State private var showDeleteConfirmation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -40,6 +42,21 @@ struct MacroListView: View {
                                     .background(.quaternary)
                                     .cornerRadius(4)
                             }
+                            Button {
+                                editingMacro = macro
+                            } label: {
+                                Image(systemName: "pencil")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Edit")
+                            Button {
+                                macroToDelete = macro
+                                showDeleteConfirmation = true
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Delete")
                             Button("Run") {
                                 onRun(macro)
                             }
@@ -51,7 +68,8 @@ struct MacroListView: View {
                             }
                             Divider()
                             Button("Delete", role: .destructive) {
-                                macroStore.delete(macro)
+                                macroToDelete = macro
+                                showDeleteConfirmation = true
                             }
                         }
                     }
@@ -107,6 +125,19 @@ struct MacroListView: View {
             Button("OK") {}
         } message: {
             Text(alertMessage)
+        }
+        .alert("Delete Macro", isPresented: $showDeleteConfirmation) {
+            Button("Cancel", role: .cancel) {
+                macroToDelete = nil
+            }
+            Button("Delete", role: .destructive) {
+                if let macro = macroToDelete {
+                    macroStore.delete(macro)
+                }
+                macroToDelete = nil
+            }
+        } message: {
+            Text("Are you sure you want to delete \"\(macroToDelete?.name ?? "")\"?")
         }
         .confirmationDialog("Import Macros", isPresented: $showImportModeDialog) {
             Button("Skip Duplicates") {

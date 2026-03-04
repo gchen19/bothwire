@@ -357,6 +357,32 @@ final class MacroImportExportTests: XCTestCase {
         XCTAssertEqual(decoded[1].name, "M2")
     }
 
+    // MARK: - File action validation
+
+    func testParseFileActionWithoutPathRejected() throws {
+        let json = """
+        [
+          {"id":"00000000-0000-0000-0000-000000000001","name":"Good","actions":[{"id":"00000000-0000-0000-0000-000000000010","text":"cmd","delayMs":100}]},
+          {"id":"00000000-0000-0000-0000-000000000002","name":"BadFile","actions":[{"id":"00000000-0000-0000-0000-000000000020","text":"","delayMs":100,"type":"file"}]}
+        ]
+        """
+        let result = try MacroStore.parseMacros(from: Data(json.utf8))
+        XCTAssertEqual(result.macros.count, 1)
+        XCTAssertEqual(result.macros[0].name, "Good")
+        XCTAssertTrue(result.warnings.contains(where: { $0.contains("filePath must not be empty") }))
+    }
+
+    func testParseFileActionWithPathAccepted() throws {
+        let json = """
+        {"id":"00000000-0000-0000-0000-000000000001","name":"FileAction","actions":[{"id":"00000000-0000-0000-0000-000000000010","text":"","delayMs":100,"type":"file","filePath":"/tmp/test.bin"}]}
+        """
+        let result = try MacroStore.parseMacros(from: Data(json.utf8))
+        XCTAssertEqual(result.macros.count, 1)
+        XCTAssertEqual(result.macros[0].actions[0].type, .file)
+        XCTAssertEqual(result.macros[0].actions[0].filePath, "/tmp/test.bin")
+        XCTAssertTrue(result.warnings.isEmpty)
+    }
+
     func testExportImportRoundTrip() throws {
         let store1 = MacroStore(fileURL: macrosFileURL)
         store1.save(Macro(name: "Alpha", actions: [MacroAction(text: "a\\r", delayMs: 50)], shortcutNumber: 1))
