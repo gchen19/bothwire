@@ -41,6 +41,44 @@ struct MacroEditorView: View {
         }
     }
 
+    /// Shortcuts used by other macros (not the one being edited).
+    private var usedShortcuts: [Int: String] {
+        var map: [Int: String] = [:]
+        for m in macroStore.macros {
+            if m.id == editingID { continue }
+            if let n = m.shortcutNumber {
+                map[n] = m.name
+            }
+        }
+        return map
+    }
+
+    private var shortcutPicker: some View {
+        let used = usedShortcuts
+        let available = (1...9).filter { used[$0] == nil }
+        let inUse = (1...9).filter { used[$0] != nil }
+
+        return Picker("", selection: $shortcutNumber) {
+            Text("None").tag(0)
+            if !available.isEmpty {
+                Section("Available") {
+                    ForEach(available, id: \.self) { n in
+                        Text("⌃\(n)").tag(n)
+                    }
+                }
+            }
+            if !inUse.isEmpty {
+                Section("In Use (will reassign)") {
+                    ForEach(inUse, id: \.self) { n in
+                        Text("⌃\(n) — \(used[n]!)").tag(n)
+                    }
+                }
+            }
+        }
+        .labelsHidden()
+        .fixedSize()
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Text(editingID == nil ? "New Macro" : "Edit Macro")
@@ -62,14 +100,7 @@ struct MacroEditorView: View {
                         GridRow {
                             Text("Shortcut")
                                 .gridColumnAlignment(.trailing)
-                            Picker("", selection: $shortcutNumber) {
-                                Text("None").tag(0)
-                                ForEach(1...9, id: \.self) { n in
-                                    Text("⌃\(n)").tag(n)
-                                }
-                            }
-                            .labelsHidden()
-                            .fixedSize()
+                            shortcutPicker
                         }
                     }
 
