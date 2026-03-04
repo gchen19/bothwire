@@ -1,0 +1,43 @@
+{
+  "type": "protocol-dictionary",
+  "name": "Custom Sensor",
+  "description": "Example custom sensor protocol with regex extraction",
+  "version": "1.0",
+  "vendor": "SensorCorp",
+  "framing": { "method": "newline" },
+  "categories": {
+    "sensor": { "label": "Sensor", "color": "green" },
+    "system": { "label": "System", "color": "yellow" }
+  },
+  "messageTypes": [
+    { "id": "temp", "label": "Temperature", "pattern": "^TEMP:", "category": "sensor",
+      "summaryTemplate": "Temp: {value}{unit}",
+      "extraction": { "method": "regex", "pattern": "TEMP:\\s*(?<value>[\\d.]+)\\s*(?<unit>[CF])" },
+      "fields": [
+        { "name": "value", "label": "Value" },
+        { "name": "unit", "label": "Unit", "values": { "C": "Celsius", "F": "Fahrenheit" } }
+      ]
+    },
+    { "id": "humidity", "label": "Humidity", "pattern": "^HUM:", "category": "sensor",
+      "summaryTemplate": "Humidity: {value}%",
+      "extraction": { "method": "regex", "pattern": "HUM:\\s*(?<value>[\\d.]+)%" },
+      "fields": [
+        { "name": "value", "label": "Relative Humidity (%)" }
+      ]
+    },
+    { "id": "pressure", "label": "Pressure", "pattern": "^PRES:", "category": "sensor",
+      "summaryTemplate": "Pressure: {value} hPa",
+      "extraction": { "method": "regex", "pattern": "PRES:\\s*(?<value>[\\d.]+)" },
+      "fields": [
+        { "name": "value", "label": "Pressure (hPa)" }
+      ]
+    },
+    { "id": "status", "label": "Status", "pattern": "^STATUS:", "category": "system",
+      "extraction": { "method": "regex", "pattern": "STATUS:\\s*(?<code>\\d+)\\s+(?<msg>.*)" },
+      "fields": [
+        { "name": "code", "label": "Code", "values": { "0": "OK", "1": "Warning", "2": "Error" } },
+        { "name": "msg", "label": "Message" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "type": "protocol-dictionary",
+  "name": "MQTT 3.1.1",
+  "description": "MQTT packet type identification with varint remaining length",
+  "version": "1.0",
+  "framing": {
+    "method": "lengthField",
+    "lengthField": { "headerSize": 1, "lengthOffset": 1, "lengthEncoding": "varint" }
+  },
+  "categories": {
+    "connect": { "label": "Connection", "color": "green" },
+    "publish": { "label": "Publish", "color": "cyan" },
+    "subscribe": { "label": "Subscribe", "color": "yellow" }
+  },
+  "messageTypes": [
+    { "id": "connect", "label": "CONNECT", "pattern": "^10", "category": "connect",
+      "summaryTemplate": "CONNECT: {ClientID}",
+      "extraction": { "method": "sequential" },
+      "fields": [
+        { "name": "fixedHeader", "encoding": "skip", "byteCount": 1 },
+        { "name": "remainLen", "encoding": "varint" },
+        { "name": "protocolName", "label": "Protocol", "encoding": "utf8_prefixed" },
+        { "name": "protocolLevel", "label": "Level", "encoding": "uint8" },
+        { "name": "connectFlags", "label": "Flags", "encoding": "uint8", "format": "hex" },
+        { "name": "keepAlive", "label": "Keep Alive", "encoding": "uint16be" },
+        { "name": "ClientID", "label": "Client ID", "encoding": "utf8_prefixed" }
+      ]
+    },
+    { "id": "connack", "label": "CONNACK", "pattern": "^20", "category": "connect",
+      "extraction": { "method": "sequential" },
+      "fields": [
+        { "name": "fixedHeader", "encoding": "skip", "byteCount": 1 },
+        { "name": "remainLen", "encoding": "varint" },
+        { "name": "ackFlags", "label": "Ack Flags", "encoding": "uint8" },
+        { "name": "returnCode", "label": "Return Code", "encoding": "uint8",
+          "values": { "0": "Accepted", "1": "Bad Protocol", "2": "ID Rejected", "3": "Server Unavailable", "4": "Bad Credentials", "5": "Not Authorized" } }
+      ]
+    },
+    { "id": "publish", "label": "PUBLISH", "pattern": "^3", "category": "publish",
+      "summaryTemplate": "PUBLISH: {topic}" },
+    { "id": "subscribe", "label": "SUBSCRIBE", "pattern": "^82", "category": "subscribe" },
+    { "id": "suback", "label": "SUBACK", "pattern": "^90", "category": "subscribe" },
+    { "id": "pingreq", "label": "PINGREQ", "pattern": "^C0", "color": "gray" },
+    { "id": "pingresp", "label": "PINGRESP", "pattern": "^D0", "color": "gray" },
+    { "id": "disconnect", "label": "DISCONNECT", "pattern": "^E0", "color": "red" }
+  ]
+}

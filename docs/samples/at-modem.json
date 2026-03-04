@@ -1,0 +1,60 @@
+{
+  "type": "protocol-dictionary",
+  "name": "Generic AT Modem",
+  "description": "Basic Hayes AT command set common to most modems",
+  "version": "1.0",
+  "vendor": "Generic",
+  "framing": { "method": "newline" },
+  "protocol": { "delimiter": ",", "quoteChar": "\"", "caseSensitive": false },
+  "categories": {
+    "basic": { "label": "Basic", "color": "cyan" },
+    "config": { "label": "Config", "color": "yellow" },
+    "network": { "label": "Network", "color": "green" },
+    "sms": { "label": "SMS", "color": "magenta" }
+  },
+  "messageTypes": [
+    { "id": "csq-resp", "label": "Signal Quality", "pattern": "^\\+CSQ:\\s*", "direction": "rx", "category": "network",
+      "summaryTemplate": "Signal: RSSI={RSSI}, BER={BER}",
+      "extraction": { "method": "delimiter", "prefixPattern": "^\\+CSQ:\\s*" },
+      "fields": [
+        { "name": "RSSI", "index": 0, "description": "Received signal strength", "values": { "0": "≤ -113 dBm", "31": "≥ -51 dBm", "99": "Unknown" } },
+        { "name": "BER", "index": 1, "description": "Bit error rate", "values": { "99": "Unknown" } }
+      ]
+    },
+    { "id": "creg-resp", "label": "Network Registration", "pattern": "^\\+CREG:\\s*", "direction": "rx", "category": "network",
+      "summaryTemplate": "URC: +CREG status={Stat}",
+      "extraction": { "method": "delimiter", "prefixPattern": "^\\+CREG:\\s*" },
+      "fields": [
+        { "name": "Stat", "index": 0, "values": { "0": "Not registered", "1": "Registered, home", "2": "Searching", "3": "Denied", "5": "Roaming" } }
+      ]
+    },
+    { "id": "cpin-resp", "label": "PIN Status", "pattern": "^\\+CPIN:\\s*", "direction": "rx", "category": "config",
+      "extraction": { "method": "delimiter", "prefixPattern": "^\\+CPIN:\\s*" },
+      "fields": [
+        { "name": "Code", "index": 0, "values": { "READY": "SIM ready", "SIM PIN": "PIN required" } }
+      ]
+    },
+    { "id": "cmgf-write", "label": "SMS Format", "pattern": "^AT\\+CMGF=", "direction": "tx", "category": "sms",
+      "extraction": { "method": "delimiter", "prefixPattern": "^AT\\+CMGF=" },
+      "fields": [
+        { "name": "Mode", "index": 0, "values": { "0": "PDU mode", "1": "Text mode" } }
+      ]
+    },
+    { "id": "creg-write", "label": "Set CREG", "pattern": "^AT\\+CREG=", "direction": "tx", "category": "network",
+      "extraction": { "method": "delimiter", "prefixPattern": "^AT\\+CREG=" },
+      "fields": [
+        { "name": "Mode", "index": 0, "values": { "0": "Disable URC", "1": "Enable URC" } }
+      ]
+    },
+    { "id": "rx-ok", "label": "OK", "pattern": "^OK$", "direction": "rx", "color": "green", "summaryTemplate": "OK" },
+    { "id": "rx-cme-error", "label": "CME Error", "pattern": "^\\+CME ERROR:\\s*", "direction": "rx", "color": "red",
+      "extraction": { "method": "delimiter", "prefixPattern": "^\\+CME ERROR:\\s*" },
+      "fields": [{ "name": "Code", "index": 0 }]
+    },
+    { "id": "rx-error", "label": "ERROR", "pattern": "^ERROR$", "direction": "rx", "color": "red", "summaryTemplate": "Error: ERROR" },
+    { "id": "tx-at", "label": "AT Command", "pattern": "^AT", "direction": "tx", "color": "cyan" }
+  ],
+  "errors": {
+    "CME": { "0": "Phone failure", "10": "SIM not inserted", "11": "SIM PIN required", "30": "No network service" }
+  }
+}

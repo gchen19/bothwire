@@ -1,0 +1,50 @@
+{
+  "type": "protocol-dictionary",
+  "name": "Digi XBee API",
+  "description": "XBee API mode frame types with byte stuffing",
+  "version": "1.0",
+  "vendor": "Digi International",
+  "framing": {
+    "method": "byteFlag",
+    "flagByte": "0x7E",
+    "byteStuffing": { "escapeChar": "0x7D", "xorMask": "0x20" }
+  },
+  "messageTypes": [
+    { "id": "tx-req", "label": "TX Request", "pattern": "^10",
+      "extraction": { "method": "delimiter", "delimiter": " " },
+      "fields": [
+        { "name": "FrameType", "index": 0, "values": { "10": "TX Request" } },
+        { "name": "FrameID", "index": 1 }
+      ]
+    },
+    { "id": "tx-status", "label": "TX Status", "pattern": "^8B",
+      "extraction": { "method": "delimiter", "delimiter": " " },
+      "fields": [
+        { "name": "FrameType", "index": 0, "values": { "8B": "TX Status" } },
+        { "name": "FrameID", "index": 1 },
+        { "name": "Status", "index": 4, "values": { "00": "Success", "01": "MAC ACK Failure", "21": "Network ACK Failure" } }
+      ]
+    },
+    { "id": "rx-packet", "label": "RX Packet", "pattern": "^90",
+      "extraction": { "method": "delimiter", "delimiter": " " },
+      "fields": [
+        { "name": "FrameType", "index": 0, "values": { "90": "RX Indicator" } }
+      ]
+    },
+    { "id": "at-cmd", "label": "AT Command", "pattern": "^08",
+      "extraction": { "method": "delimiter", "delimiter": " " },
+      "fields": [
+        { "name": "FrameType", "index": 0, "values": { "08": "AT Command" } },
+        { "name": "FrameID", "index": 1 }
+      ]
+    },
+    { "id": "at-resp", "label": "AT Response", "pattern": "^88",
+      "extraction": { "method": "delimiter", "delimiter": " " },
+      "fields": [
+        { "name": "FrameType", "index": 0, "values": { "88": "AT Response" } },
+        { "name": "FrameID", "index": 1 },
+        { "name": "Status", "index": 4, "values": { "00": "OK", "01": "ERROR", "02": "Invalid Command", "03": "Invalid Parameter" } }
+      ]
+    }
+  ]
+}

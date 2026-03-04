@@ -9,6 +9,9 @@ struct SettingsView: View {
     @State private var showImportKeyPanel = false
     @State private var showFrameFormatEditor = false
     @State private var showImportJSONPanel = false
+    @State private var showImportProtoDictPanel = false
+    @State private var showExportProtoDictPanel = false
+    @State private var exportingProtoDict: ProtocolDictionaryDefinition?
     @State private var editingFrameFormat = FrameFormat.defaultFormat
     @State private var keyError: String?
     @State private var decoderError: String?
@@ -289,6 +292,47 @@ struct SettingsView: View {
                     showImportJSONPanel = true
                 }
             }
+
+            Section("Protocol Dictionaries") {
+                if decoderStore.protocolDictionaries.isEmpty {
+                    Text("No protocol dictionaries loaded")
+                        .foregroundStyle(.secondary)
+                    Text("Import JSON dictionary files with protocol-specific message definitions.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(decoderStore.protocolDictionaries) { definition in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(definition.name).fontWeight(.medium)
+                                HStack(spacing: 8) {
+                                    Text("\(definition.messageTypes.count) message types")
+                                    if let vendor = definition.vendor {
+                                        Text(vendor)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contextMenu {
+                            Button("Export...") {
+                                exportingProtoDict = definition
+                                showExportProtoDictPanel = true
+                            }
+                            Button("Delete", role: .destructive) {
+                                decoderStore.deleteProtocolDictionary(definition)
+                            }
+                        }
+                    }
+                }
+
+                Button("Import Protocol Dictionary...") {
+                    showImportProtoDictPanel = true
+                }
+            }
         }
         .formStyle(.grouped)
         .padding()
@@ -305,6 +349,24 @@ struct SettingsView: View {
                     decoderError = error.localizedDescription
                 }
             }
+        }
+        .fileImporter(isPresented: $showImportProtoDictPanel, allowedContentTypes: [.json]) { result in
+            if case .success(let url) = result {
+                do {
+                    try decoderStore.importProtocolDictionary(from: url)
+                } catch {
+                    decoderError = error.localizedDescription
+                }
+            }
+        }
+        .fileExporter(isPresented: $showExportProtoDictPanel,
+                      document: exportingProtoDict.map { ProtocolDictionaryDocument(definition: $0) },
+                      contentType: .json,
+                      defaultFilename: exportingProtoDict?.name.replacingOccurrences(of: " ", with: "-").lowercased().appending(".json")) { result in
+            if case .failure(let error) = result {
+                decoderError = error.localizedDescription
+            }
+            exportingProtoDict = nil
         }
         .alert("Decoder Error", isPresented: .init(
             get: { decoderError != nil },
@@ -469,5 +531,33 @@ struct GenerateKeySheet: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Protocol Dictionary Document (for export)
+
+import UniformTypeIdentifiers
+
+struct ProtocolDictionaryDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    let definition: ProtocolDictionaryDefinition
+
+    init(definition: ProtocolDictionaryDefinition) {
+        self.definition = definition
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.definition = try JSONDecoder().decode(ProtocolDictionaryDefinition.self, from: data)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(definition)
+        return FileWrapper(regularFileWithContents: data)
     }
 }
