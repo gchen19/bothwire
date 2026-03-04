@@ -45,54 +45,71 @@ struct MacroEditorView: View {
         VStack(spacing: 0) {
             Text(editingID == nil ? "New Macro" : "Edit Macro")
                 .font(.headline)
-                .padding()
+                .padding(.vertical, 10)
 
             Divider()
 
-            Form {
-                Section {
-                    TextField("Name", text: $name)
-                        .textFieldStyle(.roundedBorder)
-
-                    Picker("Keyboard Shortcut", selection: $shortcutNumber) {
-                        Text("None").tag(0)
-                        ForEach(1...9, id: \.self) { n in
-                            Text("⌃\(n)").tag(n)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Name + Shortcut
+                    Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+                        GridRow {
+                            Text("Name")
+                                .gridColumnAlignment(.trailing)
+                            TextField("", text: $name)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        GridRow {
+                            Text("Shortcut")
+                                .gridColumnAlignment(.trailing)
+                            Picker("", selection: $shortcutNumber) {
+                                Text("None").tag(0)
+                                ForEach(1...9, id: \.self) { n in
+                                    Text("⌃\(n)").tag(n)
+                                }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
                         }
                     }
-                }
 
-                Section("Actions") {
-                    ForEach(actions.indices, id: \.self) { index in
-                        actionRow(index: index)
-                    }
-                    .onMove { from, to in
-                        actions.move(fromOffsets: from, toOffset: to)
+                    Divider()
+
+                    // Actions header
+                    Text("Actions")
+                        .font(.headline)
+
+                    // Action rows
+                    VStack(spacing: 8) {
+                        ForEach(actions.indices, id: \.self) { index in
+                            actionRow(index: index)
+                            if index < actions.count - 1 {
+                                Divider()
+                            }
+                        }
                     }
 
                     Button("Add Action") {
                         actions.append(MacroAction(text: "", delayMs: 100))
                     }
-                }
 
-                Section {
+                    Divider()
+
+                    // Escape help
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Escape sequences:")
+                            .font(.caption).fontWeight(.medium)
+                        Text("\\r CR   \\n LF   \\t Tab   \\\\ Backslash   \\xNN Hex byte")
                             .font(.caption)
-                            .fontWeight(.medium)
-                        Group {
-                            Text("\\r  →  CR (0x0D)    \\n  →  LF (0x0A)    \\t  →  Tab (0x09)")
-                            Text("\\\\  →  Literal backslash    \\xNN  →  Hex byte (e.g. \\x1B for ESC)")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .padding(16)
             }
-            .padding()
 
             Divider()
 
+            // Bottom bar
             HStack {
                 if editingID != nil {
                     Button("Delete Macro", role: .destructive) {
@@ -107,9 +124,10 @@ struct MacroEditorView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(!isSaveEnabled)
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
-        .frame(width: 560, height: 520)
+        .frame(width: 520, height: 440)
         .alert("Delete Macro", isPresented: $showDeleteConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
@@ -129,7 +147,7 @@ struct MacroEditorView: View {
     private func actionRow(index: Int) -> some View {
         let action = actions[index]
         VStack(alignment: .leading, spacing: 6) {
-            // Top bar: type picker, delay, delete button
+            // Top bar: type picker, delay, delete
             HStack(spacing: 8) {
                 Picker("", selection: $actions[index].type) {
                     Text("Text").tag(MacroActionType.text)
@@ -142,12 +160,10 @@ struct MacroEditorView: View {
                 Spacer()
 
                 Stepper("Delay: \(action.delayMs)ms", value: $actions[index].delayMs, in: 0...10000, step: 50)
-                    .frame(width: 180)
+                    .fixedSize()
 
                 Button {
-                    withAnimation {
-                        _ = actions.remove(at: index)
-                    }
+                    withAnimation { _ = actions.remove(at: index) }
                 } label: {
                     Image(systemName: "minus.circle.fill")
                         .foregroundStyle(.red)
@@ -157,7 +173,7 @@ struct MacroEditorView: View {
                 .disabled(actions.count <= 1)
             }
 
-            // Content row
+            // Content
             if action.type == .text {
                 HStack(spacing: 4) {
                     if hexToggleActionID == action.id {
@@ -167,7 +183,7 @@ struct MacroEditorView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(5)
                             .background(.quaternary)
-                            .cornerRadius(5)
+                            .cornerRadius(4)
                     } else {
                         TextField("Text to send", text: $actions[index].text)
                             .textFieldStyle(.roundedBorder)
@@ -186,7 +202,6 @@ struct MacroEditorView: View {
                     .help("Toggle hex preview")
                 }
             } else {
-                // File mode
                 HStack(spacing: 8) {
                     if let path = action.filePath, !path.isEmpty {
                         Text(URL(fileURLWithPath: path).lastPathComponent)
@@ -215,7 +230,6 @@ struct MacroEditorView: View {
                 }
             }
         }
-        .padding(.vertical, 4)
     }
 
     private func hexString(for text: String) -> String {
@@ -225,7 +239,6 @@ struct MacroEditorView: View {
     }
 
     private func save() {
-        // Filter out empty actions based on type
         let nonEmpty = actions.filter { action in
             switch action.type {
             case .text: return !action.text.isEmpty
