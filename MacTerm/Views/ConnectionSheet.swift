@@ -26,6 +26,10 @@ struct ConnectionSheet: View {
     // Router fields
     @State private var routerConfig = RouterConfig()
 
+    // Modbus Master fields
+    @State private var modbusConfig = ModbusMasterConfig()
+    @State private var modbusSelectedPort: String = ""
+
     // SSH fields
     @State private var host: String = ""
     @State private var port: Int = 22
@@ -69,6 +73,8 @@ struct ConnectionSheet: View {
                         .font(.caption)
                 case .router:
                     RouterConnectionFields(portManager: portManager, routerConfig: $routerConfig)
+                case .modbusMaster:
+                    modbusMasterFields
                 }
             }
             .padding()
@@ -321,6 +327,13 @@ struct ConnectionSheet: View {
             return true
         case .router:
             return !routerConfig.portA.isEmpty && !routerConfig.portB.isEmpty && routerConfig.portA != routerConfig.portB
+        case .modbusMaster:
+            switch modbusConfig.transportType {
+            case .serialRTU, .serialASCII:
+                return !modbusConfig.serialPort.isEmpty
+            case .tcp:
+                return !modbusConfig.tcpHost.isEmpty
+            }
         }
     }
 
@@ -341,6 +354,14 @@ struct ConnectionSheet: View {
                 let shortA = routerConfig.portA.components(separatedBy: "/").last ?? "A"
                 let shortB = routerConfig.portB.components(separatedBy: "/").last ?? "B"
                 sessionName = "Router: \(shortA) \u{2194} \(shortB)"
+            case .modbusMaster:
+                switch modbusConfig.transportType {
+                case .serialRTU, .serialASCII:
+                    let shortPort = modbusConfig.serialPort.components(separatedBy: "/").last ?? "Modbus"
+                    sessionName = "Modbus: \(shortPort)"
+                case .tcp:
+                    sessionName = "Modbus: \(modbusConfig.tcpHost):\(modbusConfig.tcpPort)"
+                }
             }
         } else {
             sessionName = name
@@ -373,6 +394,9 @@ struct ConnectionSheet: View {
             break
         case .router:
             config.routerConfig = routerConfig
+        case .modbusMaster:
+            modbusConfig.serialPort = modbusSelectedPort
+            config.modbusConfig = modbusConfig
         }
 
         if saveProfile {
@@ -382,5 +406,79 @@ struct ConnectionSheet: View {
 
         onConnect(config)
         dismiss()
+    }
+
+    // MARK: - Modbus Master Fields
+
+    @ViewBuilder
+    private var modbusMasterFields: some View {
+        Picker("Transport", selection: $modbusConfig.transportType) {
+            ForEach(ModbusTransportType.allCases) { type in
+                Text(type.rawValue).tag(type)
+            }
+        }
+
+        switch modbusConfig.transportType {
+        case .serialRTU, .serialASCII:
+            if portManager.availablePorts.isEmpty {
+                HStack {
+                    Label("No serial devices found.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .font(.caption)
+                    Spacer()
+                    Button {
+                        portManager.refresh()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            } else {
+                HStack {
+                    Picker("Port", selection: $modbusSelectedPort) {
+                        ForEach(portManager.availablePorts, id: \.self) { port in
+                            Text(port).tag(port)
+                        }
+                    }
+                    Button {
+                        portManager.refresh()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                Picker("Baud Rate", selection: $modbusConfig.serialConfig.baudRate) {
+                    ForEach(SerialPortManager.defaultBaudRates, id: \.self) { rate in
+                        Text(String(rate)).tag(rate)
+                    }
+                }
+            }
+        case .tcp:
+            TextField("Host", text: $modbusConfig.tcpHost)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Text("Port")
+                TextField("", value: $modbusConfig.tcpPort, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+            }
+        }
+
+        HStack {
+            Text("Slave Address")
+            TextField("", value: $modbusConfig.slaveAddress, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 60)
+        }
+
+        HStack {
+            Text("Timeout (s)")
+            TextField("", value: $modbusConfig.timeout, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 60)
+        }
+
+        Stepper("Retries: \(modbusConfig.retries)", value: $modbusConfig.retries, in: 0...10)
     }
 }

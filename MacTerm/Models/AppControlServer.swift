@@ -299,6 +299,19 @@ class AppControlServer: ObservableObject {
             if let baud = json["baud_rate_a"] as? Int { rc.configA.baudRate = baud }
             if let baud = json["baud_rate_b"] as? Int { rc.configB.baudRate = baud }
             config.routerConfig = rc
+        case .modbusMaster:
+            var mc = ModbusMasterConfig()
+            if let transport = json["transport"] as? String {
+                mc.transportType = ModbusTransportType(rawValue: transport) ?? .serialRTU
+            }
+            mc.serialPort = json["serial_port"] as? String ?? ""
+            if let baud = json["baud_rate"] as? Int { mc.serialConfig.baudRate = baud }
+            mc.tcpHost = json["tcp_host"] as? String ?? ""
+            if let p = json["tcp_port"] as? Int { mc.tcpPort = UInt16(p) }
+            if let slave = json["slave_address"] as? Int { mc.slaveAddress = UInt8(slave) }
+            if let t = json["timeout"] as? Double { mc.timeout = t }
+            if let r = json["retries"] as? Int { mc.retries = r }
+            config.modbusConfig = mc
         }
 
         let sessionID = config.id

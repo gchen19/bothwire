@@ -42,6 +42,16 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
     var routerFlowControlXONB: Bool?
     var routerAutoStart: Bool?
 
+    // Modbus Master settings
+    var modbusTransportType: String?
+    var modbusSerialPort: String?
+    var modbusBaudRate: Int?
+    var modbusTcpHost: String?
+    var modbusTcpPort: Int?
+    var modbusSlaveAddress: Int?
+    var modbusTimeout: Double?
+    var modbusRetries: Int?
+
     /// Creates a SessionConfig from this profile.
     func toSessionConfig() -> SessionConfig {
         let type: ConnectionType
@@ -49,6 +59,7 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
         case "Serial": type = .serial
         case "SSH": type = .ssh
         case "Router": type = .router
+        case "Modbus Master": type = .modbusMaster
         default: type = .shell
         }
 
@@ -103,6 +114,17 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
             cfgB.flowControlXON = routerFlowControlXONB ?? false
             rc.configB = cfgB
             config.routerConfig = rc
+        case .modbusMaster:
+            var mc = ModbusMasterConfig()
+            mc.transportType = ModbusTransportType(rawValue: modbusTransportType ?? "Serial RTU") ?? .serialRTU
+            mc.serialPort = modbusSerialPort ?? ""
+            mc.serialConfig.baudRate = modbusBaudRate ?? 9600
+            mc.tcpHost = modbusTcpHost ?? ""
+            mc.tcpPort = UInt16(modbusTcpPort ?? 502)
+            mc.slaveAddress = UInt8(modbusSlaveAddress ?? 1)
+            mc.timeout = modbusTimeout ?? 1.0
+            mc.retries = modbusRetries ?? 0
+            config.modbusConfig = mc
         }
 
         return config
@@ -148,6 +170,17 @@ struct ConnectionProfile: Identifiable, Codable, Hashable {
                 profile.routerFlowControlCTSB = rc.configB.flowControlCTS
                 profile.routerFlowControlXONB = rc.configB.flowControlXON
                 profile.routerAutoStart = rc.autoStart
+            }
+        case .modbusMaster:
+            if let mc = config.modbusConfig {
+                profile.modbusTransportType = mc.transportType.rawValue
+                profile.modbusSerialPort = mc.serialPort
+                profile.modbusBaudRate = mc.serialConfig.baudRate
+                profile.modbusTcpHost = mc.tcpHost
+                profile.modbusTcpPort = Int(mc.tcpPort)
+                profile.modbusSlaveAddress = Int(mc.slaveAddress)
+                profile.modbusTimeout = mc.timeout
+                profile.modbusRetries = mc.retries
             }
         }
 
