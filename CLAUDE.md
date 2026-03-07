@@ -394,7 +394,6 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [x] Router/Sniffer (serial-to-serial bridge with bidirectional forwarding, traffic log, throttling, emergency stop)
 - [x] YMODEM/ZMODEM file transfer
 - [x] CLI streaming & follow mode (`macterm follow`, `--follow` on hex/decoders/receive; subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries)
-- [ ] Keyboard shortcut customization
 - [x] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
 - [x] Terminal title from escape sequences
 - [x] Drag-and-drop file sending
@@ -417,6 +416,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 
 ### Phase 6 — Optimization
+- [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)
 - [ ] Tab-based UI option (alternative to sidebar)
 - [ ] Option to echo serial tx as gray-colored text
 - [ ] Localization support
