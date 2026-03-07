@@ -4,7 +4,7 @@ import Foundation
 
 /// Response from a Modbus transport layer.
 struct ModbusResponse {
-    let slaveAddress: UInt8
+    let unitID: UInt8
     let functionCode: UInt8
     let data: [UInt8]
 }
@@ -42,7 +42,7 @@ enum ModbusTransportError: LocalizedError {
     }
 }
 
-/// Modbus exception returned by a slave device.
+/// Modbus exception returned by a server device.
 struct ModbusException: LocalizedError {
     let functionCode: UInt8
     let exceptionCode: UInt8
@@ -58,12 +58,12 @@ struct ModbusException: LocalizedError {
 protocol ModbusTransport: AnyObject {
     /// Send a Modbus PDU and wait for a response.
     /// - Parameters:
-    ///   - slaveAddress: Target slave address (1-247, or 0 for broadcast).
+    ///   - unitID: Target unit ID (1-247, or 0 for broadcast).
     ///   - functionCode: Modbus function code.
     ///   - data: PDU data (after function code, before checksum).
     ///   - timeout: Response timeout in seconds.
     /// - Returns: The parsed response.
-    func sendRequest(slaveAddress: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse
+    func sendRequest(unitID: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse
 
     /// Whether the transport is currently connected.
     var isConnected: Bool { get }
@@ -73,7 +73,7 @@ protocol ModbusTransport: AnyObject {
 
 /// Modbus RTU transport over a serial connection.
 ///
-/// Frames: [Slave(1)] [FC(1)] [Data(N)] [CRC16(2)]
+/// Frames: [Unit ID(1)] [FC(1)] [Data(N)] [CRC16(2)]
 /// Uses timer-based framing (3.5 character silence = frame boundary).
 class ModbusSerialRTUTransport: ModbusTransport {
     private let connection: SerialConnection
@@ -95,13 +95,13 @@ class ModbusSerialRTUTransport: ModbusTransport {
         self.framingDelay = framingDelay
     }
 
-    func sendRequest(slaveAddress: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
+    func sendRequest(unitID: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
         guard connection.isConnected else {
             throw ModbusTransportError.notConnected
         }
 
-        // Build RTU frame: slave + FC + data + CRC16
-        var frame: [UInt8] = [slaveAddress, functionCode] + data
+        // Build RTU frame: unit ID + FC + data + CRC16
+        var frame: [UInt8] = [unitID, functionCode] + data
         let crc = ModbusPDU.crc16(frame)
         frame.append(UInt8(crc & 0xFF))         // CRC low byte
         frame.append(UInt8((crc >> 8) & 0xFF))  // CRC high byte
@@ -171,7 +171,7 @@ class ModbusSerialRTUTransport: ModbusTransport {
 
         onFrameReceived?(bytes)
 
-        // Minimum RTU frame: slave(1) + FC(1) + CRC(2) = 4 bytes
+        // Minimum RTU frame: unit ID(1) + FC(1) + CRC(2) = 4 bytes
         guard bytes.count >= 4 else {
             continuation.resume(throwing: ModbusTransportError.frameTooShort(count: bytes.count))
             return
@@ -187,11 +187,11 @@ class ModbusSerialRTUTransport: ModbusTransport {
             return
         }
 
-        let slave = bytes[0]
+        let unitID = bytes[0]
         let fc = bytes[1]
         let pduData = Array(bytes[2..<(bytes.count - 2)])
 
-        continuation.resume(returning: ModbusResponse(slaveAddress: slave, functionCode: fc, data: pduData))
+        continuation.resume(returning: ModbusResponse(unitID: unitID, functionCode: fc, data: pduData))
     }
 }
 
@@ -199,7 +199,7 @@ class ModbusSerialRTUTransport: ModbusTransport {
 
 /// Modbus ASCII transport over a serial connection.
 ///
-/// Frames: ':' [Hex-encoded: Slave(1) FC(1) Data(N) LRC(1)] CR LF
+/// Frames: ':' [Hex-encoded: Unit ID(1) FC(1) Data(N) LRC(1)] CR LF
 class ModbusSerialASCIITransport: ModbusTransport {
     private let connection: SerialConnection
     private var responseBuffer = Data()
@@ -216,13 +216,13 @@ class ModbusSerialASCIITransport: ModbusTransport {
         self.connection = connection
     }
 
-    func sendRequest(slaveAddress: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
+    func sendRequest(unitID: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
         guard connection.isConnected else {
             throw ModbusTransportError.notConnected
         }
 
-        // Build ASCII frame: ':' + hex(slave + FC + data + LRC) + CRLF
-        var payload: [UInt8] = [slaveAddress, functionCode] + data
+        // Build ASCII frame: ':' + hex(unit ID + FC + data + LRC) + CRLF
+        var payload: [UInt8] = [unitID, functionCode] + data
         let lrc = ModbusPDU.lrc(payload)
         payload.append(lrc)
 
@@ -313,11 +313,11 @@ class ModbusSerialASCIITransport: ModbusTransport {
             return
         }
 
-        let slave = bytes[0]
+        let unitID = bytes[0]
         let fc = bytes[1]
         let pduData = bytes.count > 2 ? Array(bytes[2..<(bytes.count - 1)]) : []
 
-        continuation.resume(returning: ModbusResponse(slaveAddress: slave, functionCode: fc, data: pduData))
+        continuation.resume(returning: ModbusResponse(unitID: unitID, functionCode: fc, data: pduData))
     }
 
     private func hexDecode(_ hex: String) -> [UInt8]? {
@@ -384,7 +384,7 @@ class ModbusTCPTransport: ModbusTransport {
         }
     }
 
-    func sendRequest(slaveAddress: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
+    func sendRequest(unitID: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
         guard let connection = connection, connection.isConnected else {
             throw ModbusTransportError.notConnected
         }
@@ -402,7 +402,7 @@ class ModbusTCPTransport: ModbusTransport {
         frame.append(0x00)  // Protocol ID low
         frame.append(UInt8((length >> 8) & 0xFF))  // Length high
         frame.append(UInt8(length & 0xFF))          // Length low
-        frame.append(slaveAddress)  // Unit ID
+        frame.append(unitID)  // Unit ID
         frame.append(contentsOf: pdu)
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -457,7 +457,7 @@ class ModbusTCPTransport: ModbusTransport {
             let pduData = length > 2 ? Array(bytes[8..<totalLength]) : []
 
             if let continuation = pendingRequests.removeValue(forKey: transactionID) {
-                continuation.resume(returning: ModbusResponse(slaveAddress: unitID, functionCode: fc, data: pduData))
+                continuation.resume(returning: ModbusResponse(unitID: unitID, functionCode: fc, data: pduData))
             }
         }
     }

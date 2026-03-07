@@ -6,7 +6,7 @@ import Foundation
 /// (3.5 character times). Since we receive data in chunks from the serial layer,
 /// we buffer bytes and use a short timer (default 5ms) to detect frame boundaries.
 ///
-/// Frame structure: [Slave Address (1)] [Function Code (1)] [Data (N)] [CRC16 (2)]
+/// Frame structure: [Unit ID (1)] [Function Code (1)] [Data (N)] [CRC16 (2)]
 ///
 /// Color scheme:
 /// - Valid request → cyan
@@ -91,9 +91,9 @@ class ModbusRTUDecoder: ProtocolDecoderType {
     // MARK: - Frame Processing
 
     private func processFrame(_ bytes: [UInt8], direction: DataDirection) -> [DecodedMessage] {
-        guard bytes.count >= 4 else { return [] }  // Minimum: slave(1) + FC(1) + CRC(2)
+        guard bytes.count >= 4 else { return [] }  // Minimum: unit ID(1) + FC(1) + CRC(2)
 
-        let slave = bytes[0]
+        let unitID = bytes[0]
         let functionCode = bytes[1]
         let crcReceived = UInt16(bytes[bytes.count - 2]) | (UInt16(bytes[bytes.count - 1]) << 8)
         let crcComputed = ModbusPDU.crc16(Array(bytes[0..<(bytes.count - 2)]))
@@ -117,9 +117,9 @@ class ModbusRTUDecoder: ProtocolDecoderType {
         let fcName = ModbusPDU.functionCodeName(functionCode)
         let crcStr = crcValid ? "" : " [CRC ERROR]"
         let dirStr = isResponse ? "Response" : "Request"
-        let summary = "[\(slave)] \(fcName) \(dirStr)\(crcStr)"
+        let summary = "[\(unitID)] \(fcName) \(dirStr)\(crcStr)"
 
-        var fields = ModbusPDU.parsePDUFields(slave: slave, functionCode: functionCode, pduData: pduData, isResponse: isResponse)
+        var fields = ModbusPDU.parsePDUFields(unitID: unitID, functionCode: functionCode, pduData: pduData, isResponse: isResponse)
 
         // CRC field
         fields.append(DecodedField(

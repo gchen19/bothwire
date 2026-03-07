@@ -1,6 +1,6 @@
 import Foundation
 
-/// Transport type for Modbus Master connections.
+/// Transport type for Modbus Client connections.
 enum ModbusTransportType: String, CaseIterable, Identifiable, Codable {
     case serialRTU = "Serial RTU"
     case serialASCII = "Serial ASCII"
@@ -16,8 +16,8 @@ enum ModbusTransportType: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// Configuration for a Modbus Master session.
-struct ModbusMasterConfig: Hashable {
+/// Configuration for a Modbus Client session.
+struct ModbusClientConfig: Hashable {
     var transportType: ModbusTransportType = .serialRTU
 
     // Serial settings (for RTU and ASCII)
@@ -29,7 +29,7 @@ struct ModbusMasterConfig: Hashable {
     var tcpPort: UInt16 = 502
 
     // Modbus settings
-    var slaveAddress: UInt8 = 1
+    var unitID: UInt8 = 1
     var timeout: TimeInterval = 1.0
     var retries: Int = 0
 }

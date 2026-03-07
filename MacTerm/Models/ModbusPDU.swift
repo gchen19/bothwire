@@ -61,9 +61,9 @@ struct ModbusPDU {
         0x01: "Illegal Function",
         0x02: "Illegal Data Address",
         0x03: "Illegal Data Value",
-        0x04: "Slave Device Failure",
+        0x04: "Server Device Failure",
         0x05: "Acknowledge",
-        0x06: "Slave Device Busy",
+        0x06: "Server Device Busy",
         0x08: "Memory Parity Error",
         0x0A: "Gateway Path Unavailable",
         0x0B: "Gateway Target Device Failed to Respond",
@@ -76,11 +76,11 @@ struct ModbusPDU {
     // MARK: - PDU Field Parsing
 
     /// Parse PDU fields into DecodedField array.
-    /// `pduData` is everything after slave address and function code.
-    static func parsePDUFields(slave: UInt8, functionCode: UInt8, pduData: [UInt8], isResponse: Bool) -> [DecodedField] {
+    /// `pduData` is everything after unit ID and function code.
+    static func parsePDUFields(unitID: UInt8, functionCode: UInt8, pduData: [UInt8], isResponse: Bool) -> [DecodedField] {
         var fields: [DecodedField] = []
 
-        fields.append(DecodedField(name: "Slave Address", value: String(format: "%d (0x%02X)", slave, slave), color: .magenta))
+        fields.append(DecodedField(name: "Unit ID", value: String(format: "%d (0x%02X)", unitID, unitID), color: .magenta))
         fields.append(DecodedField(name: "Function Code", value: "\(functionCodeName(functionCode)) (0x\(String(format: "%02X", functionCode)))", color: .cyan))
 
         // Exception response

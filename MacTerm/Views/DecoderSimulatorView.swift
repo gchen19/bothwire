@@ -322,9 +322,9 @@ struct DecoderSimulatorView: View {
             SimulatorPreset(
                 name: "FC03 Read Registers",
                 steps: [
-                    // Request: slave=1, FC=03, start=0x006B, qty=3
+                    // Request: unit=1, FC=03, start=0x006B, qty=3
                     (text: rtuFrame([0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]), direction: .tx),
-                    // Response: slave=1, FC=03, byte_count=6, 3 register values
+                    // Response: unit=1, FC=03, byte_count=6, 3 register values
                     (text: rtuFrame([0x01, 0x03, 0x06, 0x00, 0x64, 0x00, 0x65, 0x00, 0x66]), direction: .rx),
                 ],
                 isHex: true
@@ -332,7 +332,7 @@ struct DecoderSimulatorView: View {
             SimulatorPreset(
                 name: "FC05 Write Coil",
                 steps: [
-                    // Request: slave=1, FC=05, coil=0x000A, value=0xFF00 (ON)
+                    // Request: unit=1, FC=05, coil=0x000A, value=0xFF00 (ON)
                     (text: rtuFrame([0x01, 0x05, 0x00, 0x0A, 0xFF, 0x00]), direction: .tx),
                     // Response (echo)
                     (text: rtuFrame([0x01, 0x05, 0x00, 0x0A, 0xFF, 0x00]), direction: .rx),
@@ -342,9 +342,9 @@ struct DecoderSimulatorView: View {
             SimulatorPreset(
                 name: "Exception Response",
                 steps: [
-                    // Request: slave=1, FC=03
+                    // Request: unit=1, FC=03
                     (text: rtuFrame([0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]), direction: .tx),
-                    // Exception: slave=1, FC=0x83, code=0x02 (Illegal Data Address)
+                    // Exception: unit=1, FC=0x83, code=0x02 (Illegal Data Address)
                     (text: rtuFrame([0x01, 0x83, 0x02]), direction: .rx),
                 ],
                 isHex: true

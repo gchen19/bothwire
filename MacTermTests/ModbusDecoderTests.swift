@@ -6,7 +6,7 @@ final class ModbusDecoderTests: XCTestCase {
     // MARK: - CRC16 Tests
 
     func testCRC16KnownVector() {
-        // Modbus spec example: slave=0x11, FC=03, start=0x006B, qty=3
+        // Modbus spec example: unit=0x11, FC=03, start=0x006B, qty=3
         // CRC16 value: 0x8776, wire order (little-endian): 0x76, 0x87
         let data: [UInt8] = [0x11, 0x03, 0x00, 0x6B, 0x00, 0x03]
         let crc = ModbusPDU.crc16(data)
@@ -29,7 +29,7 @@ final class ModbusDecoderTests: XCTestCase {
     }
 
     func testCRC16SimpleRequest() {
-        // slave=1, FC=01 (Read Coils), start=0x0000, qty=0x000A
+        // unit=1, FC=01 (Read Coils), start=0x0000, qty=0x000A
         let data: [UInt8] = [0x01, 0x01, 0x00, 0x00, 0x00, 0x0A]
         let crc = ModbusPDU.crc16(data)
         // Verify CRC appended to frame validates
@@ -44,7 +44,7 @@ final class ModbusDecoderTests: XCTestCase {
     // MARK: - LRC Tests
 
     func testLRCKnownVector() {
-        // slave=1, FC=03, start=0x006B, qty=3
+        // unit=1, FC=03, start=0x006B, qty=3
         let data: [UInt8] = [0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]
         let lrc = ModbusPDU.lrc(data)
         XCTAssertEqual(lrc, 0x8E, "LRC should match known value 0x8E")
@@ -97,7 +97,7 @@ final class ModbusDecoderTests: XCTestCase {
         XCTAssertEqual(ModbusPDU.exceptionCodeName(0x01), "Illegal Function")
         XCTAssertEqual(ModbusPDU.exceptionCodeName(0x02), "Illegal Data Address")
         XCTAssertEqual(ModbusPDU.exceptionCodeName(0x03), "Illegal Data Value")
-        XCTAssertEqual(ModbusPDU.exceptionCodeName(0x04), "Slave Device Failure")
+        XCTAssertEqual(ModbusPDU.exceptionCodeName(0x04), "Server Device Failure")
     }
 
     func testExceptionCodeNameUnknown() {
@@ -109,7 +109,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testRTUValidFC03Request() {
         let decoder = ModbusRTUDecoder()
-        // slave=1, FC=03, start=0x006B, qty=3
+        // unit=1, FC=03, start=0x006B, qty=3
         var frame: [UInt8] = [0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]
         let crc = ModbusPDU.crc16(frame)
         frame.append(UInt8(crc & 0xFF))
@@ -125,7 +125,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testRTUValidFC03Response() {
         let decoder = ModbusRTUDecoder()
-        // slave=1, FC=03, byte_count=6, reg0=0x0064, reg1=0x0065, reg2=0x0066
+        // unit=1, FC=03, byte_count=6, reg0=0x0064, reg1=0x0065, reg2=0x0066
         var frame: [UInt8] = [0x01, 0x03, 0x06, 0x00, 0x64, 0x00, 0x65, 0x00, 0x66]
         let crc = ModbusPDU.crc16(frame)
         frame.append(UInt8(crc & 0xFF))
@@ -143,7 +143,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testRTUExceptionResponse() {
         let decoder = ModbusRTUDecoder()
-        // slave=1, FC=0x83 (exception for FC03), exception code=0x02 (Illegal Data Address)
+        // unit=1, FC=0x83 (exception for FC03), exception code=0x02 (Illegal Data Address)
         var frame: [UInt8] = [0x01, 0x83, 0x02]
         let crc = ModbusPDU.crc16(frame)
         frame.append(UInt8(crc & 0xFF))
@@ -219,7 +219,7 @@ final class ModbusDecoderTests: XCTestCase {
     func testASCIIValidFrame() {
         let decoder = ModbusASCIIDecoder()
         // :0103006B00038E\r\n
-        // slave=1, FC=03, start=0x006B, qty=3, LRC=0x8E
+        // unit=1, FC=03, start=0x006B, qty=3, LRC=0x8E
         let frame = ":0103006B00038E\r\n"
         let data = frame.data(using: .utf8)!
 
@@ -297,7 +297,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testASCIIExceptionResponse() {
         let decoder = ModbusASCIIDecoder()
-        // slave=1, FC=0x83 (exception), code=0x02
+        // unit=1, FC=0x83 (exception), code=0x02
         let bytes: [UInt8] = [0x01, 0x83, 0x02]
         let lrc = ModbusPDU.lrc(bytes)
         let frame = ":\(formatHex(bytes + [lrc]))\r\n"
@@ -313,7 +313,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testFC01RequestParsing() {
         let pduData: [UInt8] = [0x00, 0x13, 0x00, 0x25]  // start=19, qty=37
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x01, pduData: pduData, isResponse: false)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x01, pduData: pduData, isResponse: false)
 
         let startField = fields.first { $0.name == "Start Address" }
         XCTAssertNotNil(startField)
@@ -326,7 +326,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testFC01ResponseParsing() {
         let pduData: [UInt8] = [0x05, 0xCD, 0x6B, 0xB2, 0x0E, 0x1B]  // byte_count=5, 5 status bytes
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x01, pduData: pduData, isResponse: true)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x01, pduData: pduData, isResponse: true)
 
         let byteCountField = fields.first { $0.name == "Byte Count" }
         XCTAssertNotNil(byteCountField)
@@ -338,7 +338,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testFC03RequestParsing() {
         let pduData: [UInt8] = [0x00, 0x6B, 0x00, 0x03]  // start=107, qty=3
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x03, pduData: pduData, isResponse: false)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x03, pduData: pduData, isResponse: false)
 
         let startField = fields.first { $0.name == "Start Address" }
         XCTAssertNotNil(startField)
@@ -351,7 +351,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testFC03ResponseParsing() {
         let pduData: [UInt8] = [0x06, 0x00, 0x64, 0x00, 0x65, 0x00, 0x66]  // byte_count=6, 3 registers
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x03, pduData: pduData, isResponse: true)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x03, pduData: pduData, isResponse: true)
 
         let byteCountField = fields.first { $0.name == "Byte Count" }
         XCTAssertNotNil(byteCountField)
@@ -367,7 +367,7 @@ final class ModbusDecoderTests: XCTestCase {
     func testFC05WriteSingleCoilParsing() {
         // ON
         let pduDataOn: [UInt8] = [0x00, 0x0A, 0xFF, 0x00]  // addr=10, value=ON
-        let fieldsOn = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x05, pduData: pduDataOn, isResponse: false)
+        let fieldsOn = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x05, pduData: pduDataOn, isResponse: false)
 
         let addrField = fieldsOn.first { $0.name == "Coil Address" }
         XCTAssertNotNil(addrField)
@@ -379,14 +379,14 @@ final class ModbusDecoderTests: XCTestCase {
 
         // OFF
         let pduDataOff: [UInt8] = [0x00, 0x0A, 0x00, 0x00]
-        let fieldsOff = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x05, pduData: pduDataOff, isResponse: false)
+        let fieldsOff = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x05, pduData: pduDataOff, isResponse: false)
         let valueFieldOff = fieldsOff.first { $0.name == "Value" }
         XCTAssertTrue(valueFieldOff!.value.contains("OFF"))
     }
 
     func testFC06WriteSingleRegisterParsing() {
         let pduData: [UInt8] = [0x00, 0x01, 0x00, 0x03]  // addr=1, value=3
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x06, pduData: pduData, isResponse: false)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x06, pduData: pduData, isResponse: false)
 
         let addrField = fields.first { $0.name == "Register Address" }
         XCTAssertNotNil(addrField)
@@ -400,7 +400,7 @@ final class ModbusDecoderTests: XCTestCase {
     func testFC10WriteMultipleRegistersParsing() {
         // Request: start=0x0001, qty=2, byte_count=4, reg0=0x000A, reg1=0x0102
         let pduData: [UInt8] = [0x00, 0x01, 0x00, 0x02, 0x04, 0x00, 0x0A, 0x01, 0x02]
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x10, pduData: pduData, isResponse: false)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x10, pduData: pduData, isResponse: false)
 
         let startField = fields.first { $0.name == "Start Address" }
         XCTAssertNotNil(startField)
@@ -422,7 +422,7 @@ final class ModbusDecoderTests: XCTestCase {
     func testFC10WriteMultipleRegistersResponseParsing() {
         // Response: start=0x0001, qty=2 (4 bytes, no byte count/data)
         let pduData: [UInt8] = [0x00, 0x01, 0x00, 0x02]
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x10, pduData: pduData, isResponse: true)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x10, pduData: pduData, isResponse: true)
 
         let startField = fields.first { $0.name == "Start Address" }
         XCTAssertNotNil(startField)
@@ -437,7 +437,7 @@ final class ModbusDecoderTests: XCTestCase {
 
     func testExceptionResponseParsing() {
         let pduData: [UInt8] = [0x02]  // Illegal Data Address
-        let fields = ModbusPDU.parsePDUFields(slave: 1, functionCode: 0x83, pduData: pduData, isResponse: true)
+        let fields = ModbusPDU.parsePDUFields(unitID: 1, functionCode: 0x83, pduData: pduData, isResponse: true)
 
         let excField = fields.first { $0.name == "Exception Code" }
         XCTAssertNotNil(excField)

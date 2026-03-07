@@ -405,14 +405,14 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] Script test log export (save batch run results to log files with timestamps, pass/fail counts, and per-script output) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
 - [ ] Import decoder view plugin (i.e. be able to provide a listing a commands to decode for in a viewer, and to be able to remove them from the selection list as desired)
 
-### Phase 5 — Modbus Master/Slave System (TODO)
+### Phase 5 — Modbus Client/Server System (TODO)
 - [ ] `ModbusTransport` protocol + Serial RTU / Modbus TCP / TCP Tunnel transports
-- [ ] `ModbusMaster` class (FC01-FC07, FC0F, FC10 with timeout/retry)
+- [ ] `ModbusClient` class (FC01-FC07, FC0F, FC10 with timeout/retry)
 - [ ] Register data interpretation (UInt16, Int16, hex, binary, 32-bit float/int with word order)
-- [ ] Modbus Master UI panel (connection config, request form, register table, polling)
+- [ ] Modbus Client UI panel (connection config, request form, register table, polling)
 - [ ] Raw frame log with annotated field breakdown
 - [ ] Device profiles (save/load connection + register annotations as JSON)
-- [ ] Modbus Slave Simulator mode (respond to requests, configurable data tables)
+- [ ] Modbus Server Simulator mode (respond to requests, configurable data tables)
 - [ ] MBAP header support (Modbus TCP transport)
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 

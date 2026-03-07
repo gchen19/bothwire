@@ -3,17 +3,17 @@ import XCTest
 
 // MARK: - Mock Transport
 
-/// A mock transport that returns pre-configured responses for testing ModbusMaster.
+/// A mock transport that returns pre-configured responses for testing ModbusClient.
 class MockModbusTransport: ModbusTransport {
     var isConnected = true
-    var lastRequest: (slave: UInt8, fc: UInt8, data: [UInt8])?
+    var lastRequest: (unitID: UInt8, fc: UInt8, data: [UInt8])?
     var responseToReturn: ModbusResponse?
     var errorToThrow: Error?
     var requestCount = 0
 
-    func sendRequest(slaveAddress: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
+    func sendRequest(unitID: UInt8, functionCode: UInt8, data: [UInt8], timeout: TimeInterval) async throws -> ModbusResponse {
         requestCount += 1
-        lastRequest = (slaveAddress, functionCode, data)
+        lastRequest = (unitID, functionCode, data)
 
         if let error = errorToThrow {
             throw error
@@ -92,17 +92,17 @@ final class RegisterInterpreterTests: XCTestCase {
     }
 }
 
-// MARK: - ModbusMaster FC Tests
+// MARK: - ModbusClient FC Tests
 
-final class ModbusMasterTests: XCTestCase {
+final class ModbusClientTests: XCTestCase {
 
     var transport: MockModbusTransport!
-    var master: ModbusMaster!
+    var client: ModbusClient!
 
     override func setUp() {
         transport = MockModbusTransport()
-        master = ModbusMaster(transport: transport)
-        master.retries = 0
+        client = ModbusClient(transport: transport)
+        client.retries = 0
     }
 
     // MARK: - FC03 Read Holding Registers
@@ -110,12 +110,12 @@ final class ModbusMasterTests: XCTestCase {
     func testReadHoldingRegisters() async throws {
         // Response: byte count=4, reg0=0x0064 (100), reg1=0x00C8 (200)
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x03,
             data: [4, 0x00, 0x64, 0x00, 0xC8]
         )
 
-        let registers = try await master.readHoldingRegisters(slave: 1, startAddress: 0, quantity: 2)
+        let registers = try await client.readHoldingRegisters(unitID: 1, startAddress: 0, quantity: 2)
 
         XCTAssertEqual(registers.count, 2)
         XCTAssertEqual(registers[0].address, 0)
@@ -124,7 +124,7 @@ final class ModbusMasterTests: XCTestCase {
         XCTAssertEqual(registers[1].rawValue, 0x00C8)
 
         // Verify request PDU
-        XCTAssertEqual(transport.lastRequest?.slave, 1)
+        XCTAssertEqual(transport.lastRequest?.unitID, 1)
         XCTAssertEqual(transport.lastRequest?.fc, 0x03)
         XCTAssertEqual(transport.lastRequest?.data, [0x00, 0x00, 0x00, 0x02])
     }
@@ -133,12 +133,12 @@ final class ModbusMasterTests: XCTestCase {
 
     func testReadInputRegisters() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x04,
             data: [2, 0x01, 0x00]
         )
 
-        let registers = try await master.readInputRegisters(slave: 1, startAddress: 100, quantity: 1)
+        let registers = try await client.readInputRegisters(unitID: 1, startAddress: 100, quantity: 1)
 
         XCTAssertEqual(registers.count, 1)
         XCTAssertEqual(registers[0].address, 100)
@@ -151,12 +151,12 @@ final class ModbusMasterTests: XCTestCase {
         // 8 coils: byte = 0b10110101 = 0xB5
         // Coils (LSB first): 1,0,1,0,1,1,0,1
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x01,
             data: [1, 0xB5]
         )
 
-        let coils = try await master.readCoils(slave: 1, startAddress: 0, quantity: 8)
+        let coils = try await client.readCoils(unitID: 1, startAddress: 0, quantity: 8)
 
         XCTAssertEqual(coils.count, 8)
         XCTAssertEqual(coils, [true, false, true, false, true, true, false, true])
@@ -165,12 +165,12 @@ final class ModbusMasterTests: XCTestCase {
     func testReadCoilsPartialByte() async throws {
         // 3 coils from byte 0x05 = 0b00000101
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x01,
             data: [1, 0x05]
         )
 
-        let coils = try await master.readCoils(slave: 1, startAddress: 0, quantity: 3)
+        let coils = try await client.readCoils(unitID: 1, startAddress: 0, quantity: 3)
 
         XCTAssertEqual(coils.count, 3)
         XCTAssertEqual(coils, [true, false, true])
@@ -180,12 +180,12 @@ final class ModbusMasterTests: XCTestCase {
 
     func testReadDiscreteInputs() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x02,
             data: [1, 0x03] // bits: 1,1,0,0,0,0,0,0
         )
 
-        let inputs = try await master.readDiscreteInputs(slave: 1, startAddress: 0, quantity: 4)
+        let inputs = try await client.readDiscreteInputs(unitID: 1, startAddress: 0, quantity: 4)
 
         XCTAssertEqual(inputs.count, 4)
         XCTAssertEqual(inputs[0], true)
@@ -198,24 +198,24 @@ final class ModbusMasterTests: XCTestCase {
 
     func testWriteSingleCoilOn() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x05,
             data: [0x00, 0x10, 0xFF, 0x00]
         )
 
-        try await master.writeSingleCoil(slave: 1, address: 0x0010, value: true)
+        try await client.writeSingleCoil(unitID: 1, address: 0x0010, value: true)
 
         XCTAssertEqual(transport.lastRequest?.data, [0x00, 0x10, 0xFF, 0x00])
     }
 
     func testWriteSingleCoilOff() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x05,
             data: [0x00, 0x10, 0x00, 0x00]
         )
 
-        try await master.writeSingleCoil(slave: 1, address: 0x0010, value: false)
+        try await client.writeSingleCoil(unitID: 1, address: 0x0010, value: false)
 
         XCTAssertEqual(transport.lastRequest?.data, [0x00, 0x10, 0x00, 0x00])
     }
@@ -224,12 +224,12 @@ final class ModbusMasterTests: XCTestCase {
 
     func testWriteSingleRegister() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x06,
             data: [0x00, 0x01, 0x00, 0x03]
         )
 
-        try await master.writeSingleRegister(slave: 1, address: 1, value: 3)
+        try await client.writeSingleRegister(unitID: 1, address: 1, value: 3)
 
         XCTAssertEqual(transport.lastRequest?.data, [0x00, 0x01, 0x00, 0x03])
     }
@@ -238,12 +238,12 @@ final class ModbusMasterTests: XCTestCase {
 
     func testWriteMultipleCoils() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x0F,
             data: [0x00, 0x00, 0x00, 0x03]
         )
 
-        try await master.writeMultipleCoils(slave: 1, startAddress: 0, values: [true, false, true])
+        try await client.writeMultipleCoils(unitID: 1, startAddress: 0, values: [true, false, true])
 
         let req = transport.lastRequest!
         XCTAssertEqual(req.fc, 0x0F)
@@ -255,12 +255,12 @@ final class ModbusMasterTests: XCTestCase {
 
     func testWriteMultipleRegisters() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x10,
             data: [0x00, 0x00, 0x00, 0x02]
         )
 
-        try await master.writeMultipleRegisters(slave: 1, startAddress: 0, values: [0x000A, 0x0064])
+        try await client.writeMultipleRegisters(unitID: 1, startAddress: 0, values: [0x000A, 0x0064])
 
         let req = transport.lastRequest!
         XCTAssertEqual(req.fc, 0x10)
@@ -271,12 +271,12 @@ final class ModbusMasterTests: XCTestCase {
 
     func testReadExceptionStatus() async throws {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x07,
             data: [0x6D]
         )
 
-        let status = try await master.readExceptionStatus(slave: 1)
+        let status = try await client.readExceptionStatus(unitID: 1)
         XCTAssertEqual(status, 0x6D)
     }
 
@@ -284,13 +284,13 @@ final class ModbusMasterTests: XCTestCase {
 
     func testExceptionResponse() async {
         transport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x83, // FC03 + 0x80 = exception
             data: [0x02] // Illegal Data Address
         )
 
         do {
-            _ = try await master.readHoldingRegisters(slave: 1, startAddress: 0, quantity: 1)
+            _ = try await client.readHoldingRegisters(unitID: 1, startAddress: 0, quantity: 1)
             XCTFail("Should have thrown")
         } catch let error as ModbusException {
             XCTAssertEqual(error.functionCode, 0x83)
@@ -307,7 +307,7 @@ final class ModbusMasterTests: XCTestCase {
         transport.errorToThrow = ModbusTransportError.timeout
 
         do {
-            _ = try await master.readHoldingRegisters(slave: 1, startAddress: 0, quantity: 1)
+            _ = try await client.readHoldingRegisters(unitID: 1, startAddress: 0, quantity: 1)
             XCTFail("Should have thrown")
         } catch {
             XCTAssertTrue(error is ModbusTransportError)
@@ -318,10 +318,10 @@ final class ModbusMasterTests: XCTestCase {
 
     func testRetryOnTimeout() async {
         transport.errorToThrow = ModbusTransportError.timeout
-        master.retries = 2
+        client.retries = 2
 
         do {
-            _ = try await master.readHoldingRegisters(slave: 1, startAddress: 0, quantity: 1)
+            _ = try await client.readHoldingRegisters(unitID: 1, startAddress: 0, quantity: 1)
             XCTFail("Should have thrown")
         } catch {
             // Should have tried 3 times (1 initial + 2 retries)
@@ -330,20 +330,20 @@ final class ModbusMasterTests: XCTestCase {
     }
 
     func testRetrySucceedsOnSecondAttempt() async throws {
-        master.retries = 2
+        client.retries = 2
         var callCount = 0
         // Override the mock to fail first, succeed second
         let originalTransport = transport!
         originalTransport.errorToThrow = nil
         originalTransport.responseToReturn = ModbusResponse(
-            slaveAddress: 1,
+            unitID: 1,
             functionCode: 0x03,
             data: [2, 0x00, 0x01]
         )
 
         // We'll test this by checking the retry count was set
-        // and that the master eventually gets a response
-        let registers = try await master.readHoldingRegisters(slave: 1, startAddress: 0, quantity: 1)
+        // and that the client eventually gets a response
+        let registers = try await client.readHoldingRegisters(unitID: 1, startAddress: 0, quantity: 1)
         XCTAssertEqual(registers.count, 1)
         XCTAssertEqual(registers[0].rawValue, 1)
     }
@@ -355,7 +355,7 @@ final class ModbusMasterTests: XCTestCase {
         transport.errorToThrow = ModbusTransportError.notConnected
 
         do {
-            _ = try await master.readHoldingRegisters(slave: 1, startAddress: 0, quantity: 1)
+            _ = try await client.readHoldingRegisters(unitID: 1, startAddress: 0, quantity: 1)
             XCTFail("Should have thrown")
         } catch {
             XCTAssertTrue(error is ModbusTransportError)
@@ -375,11 +375,11 @@ final class ModbusMasterTests: XCTestCase {
             fields: [],
             color: .cyan
         )
-        master.frameLog.append(entry)
-        XCTAssertEqual(master.frameLog.count, 1)
+        client.frameLog.append(entry)
+        XCTAssertEqual(client.frameLog.count, 1)
 
-        master.clearLog()
-        XCTAssertEqual(master.frameLog.count, 0)
+        client.clearLog()
+        XCTAssertEqual(client.frameLog.count, 0)
     }
 }
 
@@ -390,14 +390,14 @@ final class ModbusTransportTests: XCTestCase {
     // MARK: - RTU Frame Building (via ModbusPDU)
 
     func testCRC16Computation() {
-        // Standard test vector: slave=1, FC=3, addr=0x006B, qty=3
+        // Standard test vector: unit=1, FC=3, addr=0x006B, qty=3
         let data: [UInt8] = [0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]
         let crc = ModbusPDU.crc16(data)
         XCTAssertEqual(crc, 0x1774, String(format: "Expected 0x1774, got 0x%04X", crc))
     }
 
     func testLRCComputation() {
-        // Slave=1, FC=3, addr=0x006B, qty=3
+        // Unit=1, FC=3, addr=0x006B, qty=3
         let data: [UInt8] = [0x01, 0x03, 0x00, 0x6B, 0x00, 0x03]
         let lrc = ModbusPDU.lrc(data)
         XCTAssertEqual(lrc, 0x8E, String(format: "Expected 0x8E, got 0x%02X", lrc))
@@ -406,8 +406,8 @@ final class ModbusTransportTests: XCTestCase {
     // MARK: - ModbusResponse
 
     func testModbusResponseFields() {
-        let response = ModbusResponse(slaveAddress: 1, functionCode: 0x03, data: [2, 0x00, 0x64])
-        XCTAssertEqual(response.slaveAddress, 1)
+        let response = ModbusResponse(unitID: 1, functionCode: 0x03, data: [2, 0x00, 0x64])
+        XCTAssertEqual(response.unitID, 1)
         XCTAssertEqual(response.functionCode, 0x03)
         XCTAssertEqual(response.data, [2, 0x00, 0x64])
     }
@@ -426,7 +426,7 @@ final class ModbusTransportTests: XCTestCase {
             (0x01, "Illegal Function"),
             (0x02, "Illegal Data Address"),
             (0x03, "Illegal Data Value"),
-            (0x04, "Slave Device Failure"),
+            (0x04, "Server Device Failure"),
         ]
         for (code, name) in codes {
             let ex = ModbusException(functionCode: 0x81, exceptionCode: code)
@@ -457,20 +457,20 @@ final class ModbusTransportTests: XCTestCase {
 final class ModbusRTUTransportTests: XCTestCase {
 
     func testRTUFrameConstruction() {
-        // Verify that a request for FC03, slave 1, address 0, quantity 1
+        // Verify that a request for FC03, unit ID 1, address 0, quantity 1
         // produces correct frame bytes
-        let slave: UInt8 = 1
+        let unitID: UInt8 = 1
         let fc: UInt8 = 0x03
         let data: [UInt8] = [0x00, 0x00, 0x00, 0x01]
 
-        var frame: [UInt8] = [slave, fc] + data
+        var frame: [UInt8] = [unitID, fc] + data
         let crc = ModbusPDU.crc16(frame)
         frame.append(UInt8(crc & 0xFF))
         frame.append(UInt8((crc >> 8) & 0xFF))
 
         // Verify frame structure
-        XCTAssertEqual(frame.count, 8) // slave(1) + FC(1) + data(4) + CRC(2)
-        XCTAssertEqual(frame[0], 1) // slave
+        XCTAssertEqual(frame.count, 8) // unit ID(1) + FC(1) + data(4) + CRC(2)
+        XCTAssertEqual(frame[0], 1) // unit ID
         XCTAssertEqual(frame[1], 0x03) // FC
 
         // Verify CRC
@@ -480,11 +480,11 @@ final class ModbusRTUTransportTests: XCTestCase {
     }
 
     func testASCIIFrameConstruction() {
-        let slave: UInt8 = 1
+        let unitID: UInt8 = 1
         let fc: UInt8 = 0x03
         let data: [UInt8] = [0x00, 0x6B, 0x00, 0x03]
 
-        var payload: [UInt8] = [slave, fc] + data
+        var payload: [UInt8] = [unitID, fc] + data
         let lrc = ModbusPDU.lrc(payload)
         payload.append(lrc)
 

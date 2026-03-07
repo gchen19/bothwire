@@ -3,7 +3,7 @@ import Foundation
 /// Passive Modbus ASCII decoder using line-based framing.
 ///
 /// ASCII frames start with `:` and end with `\r\n`. The hex-encoded content
-/// between them is decoded into bytes: [Slave (1)] [FC (1)] [Data (N)] [LRC (1)].
+/// between them is decoded into bytes: [Unit ID (1)] [FC (1)] [Data (N)] [LRC (1)].
 ///
 /// Color scheme:
 /// - Valid request → cyan
@@ -137,7 +137,7 @@ class ModbusASCIIDecoder: ProtocolDecoderType {
         guard let bytes = hexDecode(hexStr), bytes.count >= 2 else { return nil }
 
         let lrcValid = validateLRC(bytes)
-        let slave = bytes[0]
+        let unitID = bytes[0]
         let functionCode = bytes[1]
 
         // PDU data is between FC and LRC
@@ -159,9 +159,9 @@ class ModbusASCIIDecoder: ProtocolDecoderType {
         let fcName = ModbusPDU.functionCodeName(functionCode)
         let lrcStr = lrcValid ? "" : " [LRC ERROR]"
         let dirStr = isResponse ? "Response" : "Request"
-        let summary = "[\(slave)] \(fcName) \(dirStr)\(lrcStr)"
+        let summary = "[\(unitID)] \(fcName) \(dirStr)\(lrcStr)"
 
-        var fields = ModbusPDU.parsePDUFields(slave: slave, functionCode: functionCode, pduData: pduData, isResponse: isResponse)
+        var fields = ModbusPDU.parsePDUFields(unitID: unitID, functionCode: functionCode, pduData: pduData, isResponse: isResponse)
 
         // LRC field
         let receivedLRC = bytes.last!

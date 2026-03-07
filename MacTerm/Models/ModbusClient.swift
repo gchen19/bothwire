@@ -79,9 +79,9 @@ struct RegisterInterpreter {
     }
 }
 
-// MARK: - Modbus Master
+// MARK: - Modbus Client
 
-/// A register value read from a slave device.
+/// A register value read from a server device.
 struct RegisterValue: Identifiable {
     let id = UUID()
     let address: UInt16
@@ -108,10 +108,10 @@ struct ModbusFrameLogEntry: Identifiable {
     let color: ANSIHighlight
 }
 
-/// High-level Modbus Master that sends requests and parses responses.
+/// High-level Modbus Client that sends requests and parses responses.
 ///
 /// Supports FC01-FC07, FC0F, FC10 via any `ModbusTransport`.
-class ModbusMaster: ObservableObject {
+class ModbusClient: ObservableObject {
     let transport: ModbusTransport
 
     /// Default timeout for requests (seconds).
@@ -134,52 +134,52 @@ class ModbusMaster: ObservableObject {
     // MARK: - Read Operations
 
     /// FC01: Read Coils
-    func readCoils(slave: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [Bool] {
+    func readCoils(unitID: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [Bool] {
         let data: [UInt8] = [
             UInt8((startAddress >> 8) & 0xFF), UInt8(startAddress & 0xFF),
             UInt8((quantity >> 8) & 0xFF), UInt8(quantity & 0xFF)
         ]
-        let response = try await sendWithRetry(slave: slave, fc: 0x01, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x01, data: data)
         try checkException(response)
         return parseCoilResponse(response.data, quantity: Int(quantity))
     }
 
     /// FC02: Read Discrete Inputs
-    func readDiscreteInputs(slave: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [Bool] {
+    func readDiscreteInputs(unitID: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [Bool] {
         let data: [UInt8] = [
             UInt8((startAddress >> 8) & 0xFF), UInt8(startAddress & 0xFF),
             UInt8((quantity >> 8) & 0xFF), UInt8(quantity & 0xFF)
         ]
-        let response = try await sendWithRetry(slave: slave, fc: 0x02, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x02, data: data)
         try checkException(response)
         return parseCoilResponse(response.data, quantity: Int(quantity))
     }
 
     /// FC03: Read Holding Registers
-    func readHoldingRegisters(slave: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [RegisterValue] {
+    func readHoldingRegisters(unitID: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [RegisterValue] {
         let data: [UInt8] = [
             UInt8((startAddress >> 8) & 0xFF), UInt8(startAddress & 0xFF),
             UInt8((quantity >> 8) & 0xFF), UInt8(quantity & 0xFF)
         ]
-        let response = try await sendWithRetry(slave: slave, fc: 0x03, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x03, data: data)
         try checkException(response)
         return parseRegisterResponse(response.data, startAddress: startAddress)
     }
 
     /// FC04: Read Input Registers
-    func readInputRegisters(slave: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [RegisterValue] {
+    func readInputRegisters(unitID: UInt8, startAddress: UInt16, quantity: UInt16) async throws -> [RegisterValue] {
         let data: [UInt8] = [
             UInt8((startAddress >> 8) & 0xFF), UInt8(startAddress & 0xFF),
             UInt8((quantity >> 8) & 0xFF), UInt8(quantity & 0xFF)
         ]
-        let response = try await sendWithRetry(slave: slave, fc: 0x04, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x04, data: data)
         try checkException(response)
         return parseRegisterResponse(response.data, startAddress: startAddress)
     }
 
     /// FC07: Read Exception Status
-    func readExceptionStatus(slave: UInt8) async throws -> UInt8 {
-        let response = try await sendWithRetry(slave: slave, fc: 0x07, data: [])
+    func readExceptionStatus(unitID: UInt8) async throws -> UInt8 {
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x07, data: [])
         try checkException(response)
         guard !response.data.isEmpty else {
             throw ModbusTransportError.invalidResponse
@@ -190,28 +190,28 @@ class ModbusMaster: ObservableObject {
     // MARK: - Write Operations
 
     /// FC05: Write Single Coil
-    func writeSingleCoil(slave: UInt8, address: UInt16, value: Bool) async throws {
+    func writeSingleCoil(unitID: UInt8, address: UInt16, value: Bool) async throws {
         let coilValue: UInt16 = value ? 0xFF00 : 0x0000
         let data: [UInt8] = [
             UInt8((address >> 8) & 0xFF), UInt8(address & 0xFF),
             UInt8((coilValue >> 8) & 0xFF), UInt8(coilValue & 0xFF)
         ]
-        let response = try await sendWithRetry(slave: slave, fc: 0x05, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x05, data: data)
         try checkException(response)
     }
 
     /// FC06: Write Single Register
-    func writeSingleRegister(slave: UInt8, address: UInt16, value: UInt16) async throws {
+    func writeSingleRegister(unitID: UInt8, address: UInt16, value: UInt16) async throws {
         let data: [UInt8] = [
             UInt8((address >> 8) & 0xFF), UInt8(address & 0xFF),
             UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)
         ]
-        let response = try await sendWithRetry(slave: slave, fc: 0x06, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x06, data: data)
         try checkException(response)
     }
 
     /// FC0F: Write Multiple Coils
-    func writeMultipleCoils(slave: UInt8, startAddress: UInt16, values: [Bool]) async throws {
+    func writeMultipleCoils(unitID: UInt8, startAddress: UInt16, values: [Bool]) async throws {
         let quantity = UInt16(values.count)
         let byteCount = UInt8((values.count + 7) / 8)
         var coilBytes = [UInt8](repeating: 0, count: Int(byteCount))
@@ -226,12 +226,12 @@ class ModbusMaster: ObservableObject {
             byteCount
         ]
         data.append(contentsOf: coilBytes)
-        let response = try await sendWithRetry(slave: slave, fc: 0x0F, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x0F, data: data)
         try checkException(response)
     }
 
     /// FC10: Write Multiple Registers
-    func writeMultipleRegisters(slave: UInt8, startAddress: UInt16, values: [UInt16]) async throws {
+    func writeMultipleRegisters(unitID: UInt8, startAddress: UInt16, values: [UInt16]) async throws {
         let quantity = UInt16(values.count)
         let byteCount = UInt8(values.count * 2)
         var data: [UInt8] = [
@@ -243,7 +243,7 @@ class ModbusMaster: ObservableObject {
             data.append(UInt8((value >> 8) & 0xFF))
             data.append(UInt8(value & 0xFF))
         }
-        let response = try await sendWithRetry(slave: slave, fc: 0x10, data: data)
+        let response = try await sendWithRetry(unitID: unitID, fc: 0x10, data: data)
         try checkException(response)
     }
 
@@ -255,11 +255,11 @@ class ModbusMaster: ObservableObject {
 
     // MARK: - Private
 
-    private func sendWithRetry(slave: UInt8, fc: UInt8, data: [UInt8]) async throws -> ModbusResponse {
+    private func sendWithRetry(unitID: UInt8, fc: UInt8, data: [UInt8]) async throws -> ModbusResponse {
         var lastError: Error?
         for attempt in 0...(retries) {
             do {
-                return try await transport.sendRequest(slaveAddress: slave, functionCode: fc, data: data, timeout: timeout)
+                return try await transport.sendRequest(unitID: unitID, functionCode: fc, data: data, timeout: timeout)
             } catch {
                 lastError = error
                 if attempt < retries {
@@ -339,7 +339,7 @@ class ModbusMaster: ObservableObject {
     private func logFrame(_ bytes: [UInt8], direction: DataDirection, isRTU: Bool) {
         guard bytes.count >= 4 else { return }
 
-        let slave = bytes[isRTU ? 0 : 1] // ASCII: skip ':' if raw bytes include it
+        let unitID = bytes[isRTU ? 0 : 1] // ASCII: skip ':' if raw bytes include it
         let fc: UInt8
         let pduData: [UInt8]
 
@@ -356,7 +356,7 @@ class ModbusMaster: ObservableObject {
                 let f = decoded[1]
                 let pd = decoded.count > 2 ? Array(decoded[2..<(decoded.count - 1)]) : []
                 let isResp = ModbusPDU.isLikelyResponse(functionCode: f, pduData: pd)
-                let fields = ModbusPDU.parsePDUFields(slave: s, functionCode: f, pduData: pd, isResponse: isResp)
+                let fields = ModbusPDU.parsePDUFields(unitID: s, functionCode: f, pduData: pd, isResponse: isResp)
                 let color: ANSIHighlight = f & 0x80 != 0 ? .yellow : (isResp ? .green : .cyan)
                 let summary = "[\(s)] \(ModbusPDU.functionCodeName(f)) \(isResp ? "Response" : "Request")"
                 appendLogEntry(ModbusFrameLogEntry(timestamp: Date(), direction: direction, rawBytes: bytes, summary: summary, fields: fields, color: color))
@@ -366,7 +366,7 @@ class ModbusMaster: ObservableObject {
         }
 
         let isResponse = ModbusPDU.isLikelyResponse(functionCode: fc, pduData: pduData)
-        let fields = ModbusPDU.parsePDUFields(slave: slave, functionCode: fc, pduData: pduData, isResponse: isResponse)
+        let fields = ModbusPDU.parsePDUFields(unitID: unitID, functionCode: fc, pduData: pduData, isResponse: isResponse)
         let color: ANSIHighlight
         if fc & 0x80 != 0 {
             color = .yellow
@@ -375,7 +375,7 @@ class ModbusMaster: ObservableObject {
         } else {
             color = .cyan
         }
-        let summary = "[\(slave)] \(ModbusPDU.functionCodeName(fc)) \(isResponse ? "Response" : "Request")"
+        let summary = "[\(unitID)] \(ModbusPDU.functionCodeName(fc)) \(isResponse ? "Response" : "Request")"
         appendLogEntry(ModbusFrameLogEntry(timestamp: Date(), direction: direction, rawBytes: bytes, summary: summary, fields: fields, color: color))
     }
 
@@ -389,7 +389,7 @@ class ModbusMaster: ObservableObject {
         let isResponse = ModbusPDU.isLikelyResponse(functionCode: fc, pduData: pduData)
 
         var fields = [DecodedField(name: "Transaction ID", value: String(format: "0x%04X", transactionID), color: .gray)]
-        fields.append(contentsOf: ModbusPDU.parsePDUFields(slave: unitID, functionCode: fc, pduData: pduData, isResponse: isResponse))
+        fields.append(contentsOf: ModbusPDU.parsePDUFields(unitID: unitID, functionCode: fc, pduData: pduData, isResponse: isResponse))
 
         let color: ANSIHighlight = fc & 0x80 != 0 ? .yellow : (isResponse ? .green : .cyan)
         let summary = "[\(unitID)] \(ModbusPDU.functionCodeName(fc)) \(isResponse ? "Response" : "Request")"

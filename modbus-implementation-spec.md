@@ -15,7 +15,7 @@ Three transport modes must be supported, all sharing the same Modbus protocol lo
 | **Modbus TCP** | TCP socket, default port 502 | MBAP header + PDU, no CRC | Modern PLCs, Ethernet-native devices |
 | **TCP Tunnel (RTU over TCP)** | TCP socket, arbitrary port | Raw RTU frames + CRC16 | Legacy RS-485 behind Moxa/Lantronix device servers |
 
-The architecture must cleanly separate transport from protocol so that all Modbus master logic is transport-agnostic.
+The architecture must cleanly separate transport from protocol so that all Modbus client logic is transport-agnostic.
 
 ---
 
@@ -64,7 +64,7 @@ protocol ModbusTransport: AnyObject {
 Byte 0-1: Transaction Identifier (big-endian, auto-increment)
 Byte 2-3: Protocol Identifier (always 0x0000)
 Byte 4-5: Length (number of following bytes, big-endian)
-Byte 6:   Unit Identifier (slave address, 0xFF if not used)
+Byte 6:   Unit Identifier (unit ID, 0xFF if not used)
 Byte 7+:  PDU (function code + data)
 ```
 
@@ -91,34 +91,34 @@ func crc16(_ data: [UInt8]) -> UInt16 {
 
 ---
 
-## Modbus Master Logic
+## Modbus Client Logic
 
-### ModbusMaster Class
+### ModbusClient Class
 
 Transport-agnostic. Takes a `ModbusTransport` at init. All public methods are async and throw on error.
 
 ```swift
-class ModbusMaster {
+class ModbusClient {
     init(transport: ModbusTransport)
 
     // Coils (FC01, FC05, FC15)
-    func readCoils(slave: UInt8, start: UInt16, count: UInt16) async throws -> [Bool]
-    func writeSingleCoil(slave: UInt8, address: UInt16, value: Bool) async throws
-    func writeMultipleCoils(slave: UInt8, start: UInt16, values: [Bool]) async throws
+    func readCoils(unitID: UInt8, start: UInt16, count: UInt16) async throws -> [Bool]
+    func writeSingleCoil(unitID: UInt8, address: UInt16, value: Bool) async throws
+    func writeMultipleCoils(unitID: UInt8, start: UInt16, values: [Bool]) async throws
 
     // Discrete Inputs (FC02) — read only
-    func readDiscreteInputs(slave: UInt8, start: UInt16, count: UInt16) async throws -> [Bool]
+    func readDiscreteInputs(unitID: UInt8, start: UInt16, count: UInt16) async throws -> [Bool]
 
     // Holding Registers (FC03, FC06, FC16)
-    func readHoldingRegisters(slave: UInt8, start: UInt16, count: UInt16) async throws -> [UInt16]
-    func writeSingleRegister(slave: UInt8, address: UInt16, value: UInt16) async throws
-    func writeMultipleRegisters(slave: UInt8, start: UInt16, values: [UInt16]) async throws
+    func readHoldingRegisters(unitID: UInt8, start: UInt16, count: UInt16) async throws -> [UInt16]
+    func writeSingleRegister(unitID: UInt8, address: UInt16, value: UInt16) async throws
+    func writeMultipleRegisters(unitID: UInt8, start: UInt16, values: [UInt16]) async throws
 
     // Input Registers (FC04) — read only
-    func readInputRegisters(slave: UInt8, start: UInt16, count: UInt16) async throws -> [UInt16]
+    func readInputRegisters(unitID: UInt8, start: UInt16, count: UInt16) async throws -> [UInt16]
 
     // Diagnostics
-    func readExceptionStatus(slave: UInt8) async throws -> UInt8  // FC07
+    func readExceptionStatus(unitID: UInt8) async throws -> UInt8  // FC07
 }
 ```
 
@@ -126,19 +126,19 @@ class ModbusMaster {
 
 | FC | Name | Direction |
 |----|------|-----------|
-| 0x01 | Read Coils | Master → Slave → Response |
-| 0x02 | Read Discrete Inputs | Master → Slave → Response |
-| 0x03 | Read Holding Registers | Master → Slave → Response |
-| 0x04 | Read Input Registers | Master → Slave → Response |
-| 0x05 | Write Single Coil | Master → Slave → Echo |
-| 0x06 | Write Single Register | Master → Slave → Echo |
-| 0x0F (15) | Write Multiple Coils | Master → Slave → Response |
-| 0x10 (16) | Write Multiple Registers | Master → Slave → Response |
-| 0x07 | Read Exception Status | Master → Slave → Response |
+| 0x01 | Read Coils | Client → Server → Response |
+| 0x02 | Read Discrete Inputs | Client → Server → Response |
+| 0x03 | Read Holding Registers | Client → Server → Response |
+| 0x04 | Read Input Registers | Client → Server → Response |
+| 0x05 | Write Single Coil | Client → Server → Echo |
+| 0x06 | Write Single Register | Client → Server → Echo |
+| 0x0F (15) | Write Multiple Coils | Client → Server → Response |
+| 0x10 (16) | Write Multiple Registers | Client → Server → Response |
+| 0x07 | Read Exception Status | Client → Server → Response |
 
 ### Exception Handling
 
-If the slave returns a response with the high bit of the function code set (e.g. FC 0x83 for a failed FC 0x03 request), parse the exception code and throw a typed error:
+If the server returns a response with the high bit of the function code set (e.g. FC 0x83 for a failed FC 0x03 request), parse the exception code and throw a typed error:
 
 ```swift
 enum ModbusException: UInt8, Error {
@@ -181,7 +181,7 @@ Word order for 32-bit types must be configurable — some devices use big-endian
 
 ---
 
-## UI: Modbus Master Panel
+## UI: Modbus Client Panel
 
 This is a structured UI panel that sits alongside (or replaces) the terminal view when in Modbus mode. It is not a raw terminal — it is a form-based instrument similar to ModScan.
 
@@ -208,13 +208,13 @@ Fields required per connection type:
 **TCP Tunnel (RTU over TCP):**
 - Host (IP or hostname)
 - Port (no default — user must know their device server's configured port)
-- Slave address (equivalent to serial RTU slave address)
+- Unit ID (equivalent to serial RTU unit ID)
 - Response timeout (ms, suggest higher default ~3000ms for network latency)
 - Label clearly in UI as "TCP Tunnel (Raw RTU)" to distinguish from Modbus TCP
 
 ### Request Form
 
-- Slave address / Unit ID (1–247 for RTU; 0–255 for TCP)
+- Unit ID (1–247 for RTU; 0–255 for TCP)
 - Function code (dropdown showing FC name + number)
 - Start address (decimal or hex input, user-selectable)
 - Quantity (number of coils or registers to read/write)
@@ -273,7 +273,7 @@ Save and recall all connection parameters plus register annotations as named pro
     "dataBits": 8,
     "stopBits": 1
   },
-  "slaveAddress": 3,
+  "unitID": 3,
   "scanGroups": [
     { "fc": 3, "start": 0, "count": 10, "pollIntervalMs": 1000 }
   ],
@@ -288,16 +288,16 @@ Save and recall all connection parameters plus register annotations as named pro
 
 ---
 
-## Modbus Slave Simulator
+## Modbus Server Simulator
 
-A companion mode (separate tab or window) that makes the app respond to incoming Modbus requests. Required for testing the master implementation without hardware, and useful as a standalone tool.
+A companion mode (separate tab or window) that makes the app respond to incoming Modbus requests. Required for testing the client implementation without hardware, and useful as a standalone tool.
 
-- Configurable slave address
+- Configurable unit ID
 - Supports all four data tables: coils, discrete inputs, holding registers, input registers
 - Pre-populate register values manually or via a simple import (CSV: address, value)
 - Respond correctly to all supported function codes
 - Return configurable exception codes for specific addresses (for error handling tests)
-- Available over serial (RTU) and TCP — useful for running master on one virtual port, slave on the other via socat pair
+- Available over serial (RTU) and TCP — useful for running client on one virtual port, server on the other via socat pair
 - Display a live log of received requests and sent responses
 
 ---
@@ -319,9 +319,9 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 # Output: /dev/ttys004 and /dev/ttys005
 ```
 
-- Connect app master to one PTY, slave simulator (built-in or diagslave) to the other
+- Connect app client to one PTY, server simulator (built-in or diagslave) to the other
 - Test each function code round-trip
-- Test timeout behavior (close slave, verify master throws timeout after configured interval)
+- Test timeout behavior (close server, verify client throws timeout after configured interval)
 - Test CRC error handling (inject corrupt bytes via a Python script in the middle)
 - Test retry logic
 
@@ -354,8 +354,8 @@ Use port 5020 for testing (avoids needing sudo for port 502).
 ### Hardware Validation (before shipping)
 
 Minimum required:
-- USB-RS485 adapter (FTDI-based recommended) + any real Modbus RTU slave device, or
-- ESP32 running a Modbus RTU slave sketch (cheap, controllable, good for edge case testing)
+- USB-RS485 adapter (FTDI-based recommended) + any real Modbus RTU server device, or
+- ESP32 running a Modbus RTU server sketch (cheap, controllable, good for edge case testing)
 - Validate all three transport modes against real devices
 - Test with at least two different device brands (response timing and quirks vary)
 
@@ -377,13 +377,13 @@ Minimum required:
 2. `ModbusTransport` protocol definition
 3. PDU encoder/decoder for FC01–FC07, FC0F, FC10
 4. Exception response parser
-5. `ModbusMaster` class wiring it together with timeout/retry
+5. `ModbusClient` class wiring it together with timeout/retry
 6. `SerialRTUTransport` (can test immediately with socat)
 7. `ModbusTCPTransport` (can test immediately with pymodbus on localhost)
 8. `TCPTunnelTransport` (shares RTU framing with serial transport)
 9. Register table UI + polling loop
 10. Raw frame log panel
 11. Device profile save/load
-12. Slave simulator mode
+12. Server simulator mode
 13. Address notation toggle (raw vs 4xxxx style)
 14. 32-bit float / multi-register interpretation

@@ -26,8 +26,8 @@ struct ConnectionSheet: View {
     // Router fields
     @State private var routerConfig = RouterConfig()
 
-    // Modbus Master fields
-    @State private var modbusConfig = ModbusMasterConfig()
+    // Modbus Client fields
+    @State private var modbusConfig = ModbusClientConfig()
     @State private var modbusSelectedPort: String = ""
 
     // SSH fields
@@ -73,8 +73,8 @@ struct ConnectionSheet: View {
                         .font(.caption)
                 case .router:
                     RouterConnectionFields(portManager: portManager, routerConfig: $routerConfig)
-                case .modbusMaster:
-                    modbusMasterFields
+                case .modbusClient:
+                    modbusClientFields
                 }
             }
             .padding()
@@ -327,7 +327,7 @@ struct ConnectionSheet: View {
             return true
         case .router:
             return !routerConfig.portA.isEmpty && !routerConfig.portB.isEmpty && routerConfig.portA != routerConfig.portB
-        case .modbusMaster:
+        case .modbusClient:
             switch modbusConfig.transportType {
             case .serialRTU, .serialASCII:
                 return !modbusConfig.serialPort.isEmpty
@@ -354,7 +354,7 @@ struct ConnectionSheet: View {
                 let shortA = routerConfig.portA.components(separatedBy: "/").last ?? "A"
                 let shortB = routerConfig.portB.components(separatedBy: "/").last ?? "B"
                 sessionName = "Router: \(shortA) \u{2194} \(shortB)"
-            case .modbusMaster:
+            case .modbusClient:
                 switch modbusConfig.transportType {
                 case .serialRTU, .serialASCII:
                     let shortPort = modbusConfig.serialPort.components(separatedBy: "/").last ?? "Modbus"
@@ -394,7 +394,7 @@ struct ConnectionSheet: View {
             break
         case .router:
             config.routerConfig = routerConfig
-        case .modbusMaster:
+        case .modbusClient:
             modbusConfig.serialPort = modbusSelectedPort
             config.modbusConfig = modbusConfig
         }
@@ -408,10 +408,10 @@ struct ConnectionSheet: View {
         dismiss()
     }
 
-    // MARK: - Modbus Master Fields
+    // MARK: - Modbus Client Fields
 
     @ViewBuilder
-    private var modbusMasterFields: some View {
+    private var modbusClientFields: some View {
         Picker("Transport", selection: $modbusConfig.transportType) {
             ForEach(ModbusTransportType.allCases) { type in
                 Text(type.rawValue).tag(type)
@@ -466,8 +466,8 @@ struct ConnectionSheet: View {
         }
 
         HStack {
-            Text("Slave Address")
-            TextField("", value: $modbusConfig.slaveAddress, format: .number)
+            Text("Unit ID")
+            TextField("", value: $modbusConfig.unitID, format: .number)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 60)
         }

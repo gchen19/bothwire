@@ -142,8 +142,8 @@ struct ContentView: View {
                 .environmentObject(sessionStore)
         case .router:
             RouterContainerView(config: session)
-        case .modbusMaster:
-            ModbusMasterContainerView(config: session)
+        case .modbusClient:
+            ModbusClientContainerView(config: session)
         }
     }
 
@@ -152,7 +152,7 @@ struct ContentView: View {
         case "Serial": return "cable.connector"
         case "SSH": return "network"
         case "Router": return "arrow.left.arrow.right"
-        case "Modbus Master": return "gauge.with.dots.needle.33percent"
+        case "Modbus Client": return "gauge.with.dots.needle.33percent"
         default: return "terminal"
         }
     }

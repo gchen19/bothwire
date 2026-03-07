@@ -484,9 +484,9 @@ When adding a new feature to MacTerm, the implementation checklist in CLAUDE.md 
 Each roadmap phase item should note its CLI surface:
 
 ```markdown
-### Phase 5 — Modbus Master (TODO)
-- [ ] ModbusMaster class (FC01-FC07, FC0F, FC10)
-- [ ] Modbus Master UI panel
+### Phase 5 — Modbus Client (TODO)
+- [ ] ModbusClient class (FC01-FC07, FC0F, FC10)
+- [ ] Modbus Client UI panel
 - [ ] **CLI: `macterm modbus read <fc> <addr> <count>`**
 - [ ] **CLI: `macterm modbus write <fc> <addr> <values>`**
 - [ ] **Socket: `modbus_read`, `modbus_write` commands**

@@ -32,14 +32,14 @@ enum ModbusFunctionCode: String, CaseIterable, Identifiable {
     }
 }
 
-/// Container view for a Modbus Master session.
-struct ModbusMasterContainerView: View {
+/// Container view for a Modbus Client session.
+struct ModbusClientContainerView: View {
     let config: SessionConfig
 
     // Connection
     @StateObject private var connection: SerialConnection
     @State private var transport: (any ModbusTransport)?
-    @StateObject private var master: ModbusMaster
+    @StateObject private var client: ModbusClient
     @State private var isConnected = false
     @State private var connectionError: String?
 
@@ -71,19 +71,19 @@ struct ModbusMasterContainerView: View {
     // Frame log
     @State private var showFrameLog = false
 
-    private let modbusConfig: ModbusMasterConfig
+    private let modbusConfig: ModbusClientConfig
 
     init(config: SessionConfig) {
         self.config = config
-        let mc = config.modbusConfig ?? ModbusMasterConfig()
+        let mc = config.modbusConfig ?? ModbusClientConfig()
         self.modbusConfig = mc
 
         let conn = SerialConnection(portPath: mc.serialPort, config: mc.serialConfig)
         _connection = StateObject(wrappedValue: conn)
 
-        // Create a temporary master with a mock transport; real transport set in onAppear
+        // Create a temporary client with a mock transport; real transport set in onAppear
         let mockTransport = ModbusSerialRTUTransport(connection: conn)
-        _master = StateObject(wrappedValue: ModbusMaster(transport: mockTransport))
+        _client = StateObject(wrappedValue: ModbusClient(transport: mockTransport))
     }
 
     var body: some View {
@@ -162,10 +162,10 @@ struct ModbusMasterContainerView: View {
     private var requestForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Modbus Master")
+                Text("Modbus Client")
                     .font(.headline)
                 Spacer()
-                Text("Slave \(modbusConfig.slaveAddress)")
+                Text("Unit ID \(modbusConfig.unitID)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -357,7 +357,7 @@ struct ModbusMasterContainerView: View {
                     .font(.headline)
                 Spacer()
                 Button("Clear") {
-                    master.clearLog()
+                    client.clearLog()
                 }
                 .buttonStyle(.borderless)
             }
@@ -365,7 +365,7 @@ struct ModbusMasterContainerView: View {
 
             Divider()
 
-            List(master.frameLog) { entry in
+            List(client.frameLog) { entry in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         Text(entry.direction.rawValue)
@@ -404,7 +404,7 @@ struct ModbusMasterContainerView: View {
                 try connection.connect()
                 let rtuTransport = ModbusSerialRTUTransport(connection: connection)
                 transport = rtuTransport
-                setupMaster(with: rtuTransport)
+                setupClient(with: rtuTransport)
                 isConnected = true
             } catch {
                 connectionError = error.localizedDescription
@@ -414,7 +414,7 @@ struct ModbusMasterContainerView: View {
                 try connection.connect()
                 let asciiTransport = ModbusSerialASCIITransport(connection: connection)
                 transport = asciiTransport
-                setupMaster(with: asciiTransport)
+                setupClient(with: asciiTransport)
                 isConnected = true
             } catch {
                 connectionError = error.localizedDescription
@@ -422,7 +422,7 @@ struct ModbusMasterContainerView: View {
         case .tcp:
             let tcpTransport = ModbusTCPTransport(host: modbusConfig.tcpHost, port: modbusConfig.tcpPort)
             transport = tcpTransport
-            setupMaster(with: tcpTransport)
+            setupClient(with: tcpTransport)
             Task {
                 do {
                     try await tcpTransport.connect()
@@ -438,32 +438,32 @@ struct ModbusMasterContainerView: View {
         }
     }
 
-    private func setupMaster(with newTransport: any ModbusTransport) {
+    private func setupClient(with newTransport: any ModbusTransport) {
         // Re-install frame logging on the new transport
         if let rtu = newTransport as? ModbusSerialRTUTransport {
-            rtu.onFrameSent = { [weak master] bytes in
-                master?.frameLog.append(makeLogEntry(bytes, direction: .tx, isRTU: true))
+            rtu.onFrameSent = { [weak client] bytes in
+                client?.frameLog.append(makeLogEntry(bytes, direction: .tx, isRTU: true))
             }
-            rtu.onFrameReceived = { [weak master] bytes in
-                master?.frameLog.append(makeLogEntry(bytes, direction: .rx, isRTU: true))
+            rtu.onFrameReceived = { [weak client] bytes in
+                client?.frameLog.append(makeLogEntry(bytes, direction: .rx, isRTU: true))
             }
         } else if let ascii = newTransport as? ModbusSerialASCIITransport {
-            ascii.onFrameSent = { [weak master] bytes in
-                master?.frameLog.append(makeLogEntry(bytes, direction: .tx, isRTU: false))
+            ascii.onFrameSent = { [weak client] bytes in
+                client?.frameLog.append(makeLogEntry(bytes, direction: .tx, isRTU: false))
             }
-            ascii.onFrameReceived = { [weak master] bytes in
-                master?.frameLog.append(makeLogEntry(bytes, direction: .rx, isRTU: false))
+            ascii.onFrameReceived = { [weak client] bytes in
+                client?.frameLog.append(makeLogEntry(bytes, direction: .rx, isRTU: false))
             }
         } else if let tcp = newTransport as? ModbusTCPTransport {
-            tcp.onFrameSent = { [weak master] bytes in
-                master?.frameLog.append(makeLogEntry(bytes, direction: .tx, isRTU: true))
+            tcp.onFrameSent = { [weak client] bytes in
+                client?.frameLog.append(makeLogEntry(bytes, direction: .tx, isRTU: true))
             }
-            tcp.onFrameReceived = { [weak master] bytes in
-                master?.frameLog.append(makeLogEntry(bytes, direction: .rx, isRTU: true))
+            tcp.onFrameReceived = { [weak client] bytes in
+                client?.frameLog.append(makeLogEntry(bytes, direction: .rx, isRTU: true))
             }
         }
-        master.timeout = modbusConfig.timeout
-        master.retries = modbusConfig.retries
+        client.timeout = modbusConfig.timeout
+        client.retries = modbusConfig.retries
     }
 
     private func makeLogEntry(_ bytes: [UInt8], direction: DataDirection, isRTU: Bool) -> ModbusFrameLogEntry {
@@ -492,7 +492,7 @@ struct ModbusMasterContainerView: View {
 
     private func executeRequest() {
         guard let addr = UInt16(startAddress) else { return }
-        let slave = modbusConfig.slaveAddress
+        let unitID = modbusConfig.unitID
 
         isLoading = true
         resultError = nil
@@ -502,7 +502,7 @@ struct ModbusMasterContainerView: View {
                 switch selectedFC {
                 case .fc01:
                     let qty = UInt16(quantity) ?? 1
-                    let result = try await master.readCoils(slave: slave, startAddress: addr, quantity: qty)
+                    let result = try await client.readCoils(unitID: unitID, startAddress: addr, quantity: qty)
                     await MainActor.run {
                         coilResults = result
                         registerResults = []
@@ -513,7 +513,7 @@ struct ModbusMasterContainerView: View {
 
                 case .fc02:
                     let qty = UInt16(quantity) ?? 1
-                    let result = try await master.readDiscreteInputs(slave: slave, startAddress: addr, quantity: qty)
+                    let result = try await client.readDiscreteInputs(unitID: unitID, startAddress: addr, quantity: qty)
                     await MainActor.run {
                         coilResults = result
                         registerResults = []
@@ -524,7 +524,7 @@ struct ModbusMasterContainerView: View {
 
                 case .fc03:
                     let qty = UInt16(quantity) ?? 1
-                    let result = try await master.readHoldingRegisters(slave: slave, startAddress: addr, quantity: qty)
+                    let result = try await client.readHoldingRegisters(unitID: unitID, startAddress: addr, quantity: qty)
                     await MainActor.run {
                         registerResults = result
                         coilResults = []
@@ -535,7 +535,7 @@ struct ModbusMasterContainerView: View {
 
                 case .fc04:
                     let qty = UInt16(quantity) ?? 1
-                    let result = try await master.readInputRegisters(slave: slave, startAddress: addr, quantity: qty)
+                    let result = try await client.readInputRegisters(unitID: unitID, startAddress: addr, quantity: qty)
                     await MainActor.run {
                         registerResults = result
                         coilResults = []
@@ -546,22 +546,22 @@ struct ModbusMasterContainerView: View {
 
                 case .fc05:
                     let val = (Int(writeValue) ?? 0) != 0
-                    try await master.writeSingleCoil(slave: slave, address: addr, value: val)
+                    try await client.writeSingleCoil(unitID: unitID, address: addr, value: val)
                     await MainActor.run { lastReadTime = Date() }
 
                 case .fc06:
                     let val = UInt16(writeValue) ?? 0
-                    try await master.writeSingleRegister(slave: slave, address: addr, value: val)
+                    try await client.writeSingleRegister(unitID: unitID, address: addr, value: val)
                     await MainActor.run { lastReadTime = Date() }
 
                 case .fc0F:
                     let vals = writeValues.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) != "0" }
-                    try await master.writeMultipleCoils(slave: slave, startAddress: addr, values: vals)
+                    try await client.writeMultipleCoils(unitID: unitID, startAddress: addr, values: vals)
                     await MainActor.run { lastReadTime = Date() }
 
                 case .fc10:
                     let vals = writeValues.split(separator: ",").compactMap { UInt16($0.trimmingCharacters(in: .whitespaces)) }
-                    try await master.writeMultipleRegisters(slave: slave, startAddress: addr, values: vals)
+                    try await client.writeMultipleRegisters(unitID: unitID, startAddress: addr, values: vals)
                     await MainActor.run { lastReadTime = Date() }
                 }
             } catch {

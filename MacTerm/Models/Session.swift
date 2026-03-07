@@ -5,7 +5,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
     case ssh = "SSH"
     case shell = "Local Shell"
     case router = "Router"
-    case modbusMaster = "Modbus Master"
+    case modbusClient = "Modbus Client"
 
     var id: String { rawValue }
 
@@ -15,7 +15,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
         case .ssh: return "network"
         case .shell: return "terminal"
         case .router: return "arrow.left.arrow.right"
-        case .modbusMaster: return "gauge.with.dots.needle.33percent"
+        case .modbusClient: return "gauge.with.dots.needle.33percent"
         }
     }
 }
@@ -40,8 +40,8 @@ struct SessionConfig: Identifiable, Hashable {
     // Router
     var routerConfig: RouterConfig?
 
-    // Modbus Master
-    var modbusConfig: ModbusMasterConfig?
+    // Modbus Client
+    var modbusConfig: ModbusClientConfig?
 
     /// Returns the executable path and arguments for process-based sessions (SSH, Shell).
     /// Serial connections use SerialConnection directly and don't need this.
@@ -51,8 +51,8 @@ struct SessionConfig: Identifiable, Hashable {
             fatalError("Serial connections use SerialConnection, not process wrapping")
         case .router:
             fatalError("Router sessions use two SerialConnections, not process wrapping")
-        case .modbusMaster:
-            fatalError("Modbus Master sessions use SerialConnection or TCP, not process wrapping")
+        case .modbusClient:
+            fatalError("Modbus Client sessions use SerialConnection or TCP, not process wrapping")
         case .ssh:
             var args = ["-p", String(port)]
             if let identityFile = sshIdentityFile, !identityFile.isEmpty {
