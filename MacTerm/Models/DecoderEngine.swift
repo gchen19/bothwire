@@ -6,6 +6,10 @@ import Combine
 /// - Populates `messages` for the decoder pane
 /// - Returns ANSI-colorized data for terminal injection
 /// - Caps messages at `maxMessages` to prevent unbounded growth
+///
+/// Performance: decoded messages are accumulated into a staging buffer and
+/// published to `@Published var messages` at display rate (~15fps) to
+/// avoid overwhelming SwiftUI diffs during high-throughput streams.
 class DecoderEngine: ObservableObject {
     @Published var messages: [DecodedMessage] = []
     @Published var isPaused = false
@@ -17,11 +21,28 @@ class DecoderEngine: ObservableObject {
 
     var maxMessages = 10_000
 
+    /// ID of the most recently decoded message (for cheap auto-scroll).
+    private(set) var lastMessageID: UUID?
+
     private var decoders: [ProtocolDecoderType] = []
     private var configs: [String: DecoderConfig] = [:]
     private var store: DecoderStore?
 
+    /// Staging buffer for throttled publishing.
+    private var stagedMessages: [DecodedMessage] = []
+    private var displayTimer: Timer?
+
     // MARK: - Setup
+
+    init() {
+        displayTimer = Timer.scheduledTimer(withTimeInterval: 0.066, repeats: true) { [weak self] _ in
+            self?.publishStaged()
+        }
+    }
+
+    deinit {
+        displayTimer?.invalidate()
+    }
 
     /// Configure the engine with a decoder store. Call on appear / config change.
     func configure(with store: DecoderStore) {
@@ -56,8 +77,8 @@ class DecoderEngine: ObservableObject {
             let newMessages = decoder.decode(data, direction: direction)
             if !isPaused && !newMessages.isEmpty {
                 for observer in messagesDecodedObservers.values { observer(newMessages) }
-                messages.append(contentsOf: newMessages)
-                trimMessages()
+                lastMessageID = newMessages.last!.id
+                stagedMessages.append(contentsOf: newMessages)
             }
 
             // ANSI colorize for the terminal (first decoder that produces output wins)
@@ -75,6 +96,8 @@ class DecoderEngine: ObservableObject {
 
     func clear() {
         messages.removeAll()
+        stagedMessages.removeAll()
+        lastMessageID = nil
     }
 
     func resetDecoders() {
@@ -82,6 +105,8 @@ class DecoderEngine: ObservableObject {
             decoder.reset()
         }
         messages.removeAll()
+        stagedMessages.removeAll()
+        lastMessageID = nil
     }
 
     // MARK: - Queries
@@ -99,6 +124,17 @@ class DecoderEngine: ObservableObject {
     /// Returns ID and name for each registered decoder (for CLI/scripting).
     var decoderInfo: [(id: String, name: String)] {
         decoders.map { (id: $0.decoderID, name: $0.name) }
+    }
+
+    // MARK: - Publishing
+
+    /// Move staged messages into the published `messages` array (called by display timer).
+    /// Also accessible for tests.
+    func publishStaged() {
+        guard !stagedMessages.isEmpty else { return }
+        messages.append(contentsOf: stagedMessages)
+        stagedMessages.removeAll()
+        trimMessages()
     }
 
     // MARK: - Private

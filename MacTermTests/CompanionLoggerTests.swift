@@ -147,7 +147,7 @@ final class CompanionLoggerTests: XCTestCase {
     // MARK: - Callback Integration
 
     func testHexStoreLinesFlushedObservers() {
-        let store = HexDataStore()
+        let store = HexDataStore(skipTimers: true)
         var flushedLines: [HexLine] = []
         let token = UUID()
         store.linesFlushedObservers[token] = { lines in

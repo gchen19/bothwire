@@ -28,8 +28,8 @@ struct HexView: View {
                     .padding(8)
                 }
                 .onChange(of: store.lines.count) { _, _ in
-                    if autoScroll, let last = filteredLines.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
+                    if autoScroll, let id = store.lastLineID {
+                        proxy.scrollTo(id, anchor: .bottom)
                     }
                 }
             }

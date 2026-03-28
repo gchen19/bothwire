@@ -60,6 +60,7 @@ final class ExtendedProtocolTests: XCTestCase {
         hexStore.appendRX(Data([0x48, 0x65, 0x6C, 0x6C, 0x6F]))
         hexStore.appendTX(Data([0x41, 0x54]))
         hexStore.flushPending()
+        hexStore.publishStaged()
 
         server.start()
         let clientFD = connectClient()
@@ -81,6 +82,7 @@ final class ExtendedProtocolTests: XCTestCase {
         hexStore.appendRX(Data(repeating: 0x42, count: 16))
         hexStore.appendRX(Data(repeating: 0x43, count: 16))
         hexStore.flushPending()
+        hexStore.publishStaged()
 
         server.start()
         let clientFD = connectClient()
@@ -98,6 +100,7 @@ final class ExtendedProtocolTests: XCTestCase {
     func testHexClear() async {
         hexStore.appendRX(Data([0x48, 0x65]))
         hexStore.flushPending()
+        hexStore.publishStaged()
         XCTAssertFalse(hexStore.lines.isEmpty)
 
         server.start()

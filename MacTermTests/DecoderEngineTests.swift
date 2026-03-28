@@ -26,17 +26,15 @@ final class DecoderEngineTests: XCTestCase {
     // MARK: - Multi-Decoder Processing
 
     func testProcessDataWithATDecoder() {
-        // Enable AT decoder
         store.updateConfig(DecoderConfig(id: "at-commands", enabled: true, ansiInjectionEnabled: false))
         engine.configure(with: store)
 
         let data = "OK\r\n".data(using: .utf8)!
         let result = engine.processData(data, direction: .rx)
 
-        // Without ANSI injection, should return original data
         XCTAssertEqual(result, data)
 
-        // Messages are appended synchronously now
+        engine.publishStaged()
         XCTAssertEqual(engine.messages.count, 1)
         XCTAssertEqual(engine.messages[0].color, .green)
     }
@@ -49,7 +47,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = sentence.data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
-        // Messages are appended synchronously now
+        engine.publishStaged()
         XCTAssertEqual(engine.messages.count, 1)
         XCTAssertTrue(engine.messages[0].summary.contains("GPGGA"))
     }
@@ -64,7 +62,6 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         let result = engine.processData(data, direction: .rx)
 
-        // With ANSI injection enabled, result should contain ANSI codes
         let str = String(data: result, encoding: .utf8)!
         XCTAssertTrue(str.contains("\u{1B}["), "Should contain ANSI escape codes")
     }
@@ -76,7 +73,6 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         let result = engine.processData(data, direction: .rx)
 
-        // Without ANSI injection, result should be original data
         XCTAssertEqual(result, data)
     }
 
@@ -89,6 +85,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
+        engine.publishStaged()
         XCTAssertTrue(engine.messages.isEmpty, "Disabled decoder should not produce messages")
     }
 
@@ -102,6 +99,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
+        engine.publishStaged()
         XCTAssertTrue(engine.messages.isEmpty, "Paused engine should not accumulate messages")
     }
 
@@ -112,6 +110,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\nERROR\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
+        engine.publishStaged()
         XCTAssertFalse(engine.messages.isEmpty)
         engine.clear()
         XCTAssertTrue(engine.messages.isEmpty)
@@ -124,12 +123,12 @@ final class DecoderEngineTests: XCTestCase {
         engine.configure(with: store)
         engine.maxMessages = 5
 
-        // Send more than maxMessages lines
         for i in 0..<10 {
             let data = "OK\(i)\r\n".data(using: .utf8)!
             engine.processData(data, direction: .rx)
         }
 
+        engine.publishStaged()
         XCTAssertLessThanOrEqual(engine.messages.count, 5, "Messages should be trimmed to max")
     }
 
@@ -142,6 +141,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
+        engine.publishStaged()
         XCTAssertFalse(engine.messages.isEmpty)
         engine.resetDecoders()
         XCTAssertTrue(engine.messages.isEmpty)
@@ -176,7 +176,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
-        // Both observers should be called
+        // Observers are called immediately (not staged)
         XCTAssertFalse(observer1Messages.isEmpty)
         XCTAssertFalse(observer2Messages.isEmpty)
 
@@ -196,17 +196,15 @@ final class DecoderEngineTests: XCTestCase {
         engine.messagesDecodedObservers[token1] = { _ in observer1Count += 1 }
         engine.messagesDecodedObservers[token2] = { _ in observer2Count += 1 }
 
-        // Both fire
         engine.processData("OK\r\n".data(using: .utf8)!, direction: .rx)
         XCTAssertEqual(observer1Count, 1)
         XCTAssertEqual(observer2Count, 1)
 
-        // Remove one
         engine.messagesDecodedObservers.removeValue(forKey: token1)
 
         engine.processData("ERROR\r\n".data(using: .utf8)!, direction: .rx)
-        XCTAssertEqual(observer1Count, 1) // unchanged
-        XCTAssertEqual(observer2Count, 2) // still fires
+        XCTAssertEqual(observer1Count, 1)
+        XCTAssertEqual(observer2Count, 2)
 
         engine.messagesDecodedObservers.removeValue(forKey: token2)
     }

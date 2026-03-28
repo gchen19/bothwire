@@ -31,8 +31,8 @@ struct DecoderView: View {
                     .padding(.vertical, 4)
                 }
                 .onChange(of: engine.messages.count) { _ in
-                    if autoScroll, let last = filteredMessages.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
+                    if autoScroll, let id = engine.lastMessageID {
+                        proxy.scrollTo(id, anchor: .bottom)
                     }
                 }
             }

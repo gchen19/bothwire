@@ -48,9 +48,20 @@ struct HexLine: Identifiable {
 // MARK: - Hex Data Store
 
 /// Accumulates received/sent bytes and produces hex dump lines.
+///
+/// Performance: lines are accumulated into a staging buffer and only
+/// published to `@Published var lines` at display rate (~15fps) to
+/// avoid overwhelming SwiftUI diffs during high-throughput streams.
+/// A ring buffer caps total lines to prevent unbounded memory growth.
 class HexDataStore: ObservableObject {
     @Published var lines: [HexLine] = []
     @Published var isPaused = false
+
+    /// Maximum number of lines retained in the view. Oldest lines are evicted.
+    var maxLines = 50_000
+
+    /// ID of the most recently appended line (for cheap auto-scroll).
+    private(set) var lastLineID: UUID?
 
     /// Callbacks fired when new hex lines are produced. Keyed by UUID for removal.
     var linesFlushedObservers: [UUID: ([HexLine]) -> Void] = [:]
@@ -62,17 +73,30 @@ class HexDataStore: ObservableObject {
     private(set) var rxByteCount = 0
     private(set) var txByteCount = 0
 
+    /// Staging buffer: lines accumulate here and are flushed to `lines` by the display timer.
+    private var stagedLines: [HexLine] = []
+    private var displayTimer: Timer?
     private var flushTimer: Timer?
 
     init() {
-        // Flush partial lines every 500ms so they show up promptly
+        // Flush partial hex lines every 500ms so they show up promptly
         flushTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.flushPending()
         }
+        // Publish staged lines to SwiftUI at ~15fps
+        displayTimer = Timer.scheduledTimer(withTimeInterval: 0.066, repeats: true) { [weak self] _ in
+            self?.publishStaged()
+        }
+    }
+
+    /// Initializer for testing (no timers).
+    init(skipTimers: Bool) {
+        // No timers — call flushPending()/publishStaged() manually in tests
     }
 
     deinit {
         flushTimer?.invalidate()
+        displayTimer?.invalidate()
     }
 
     /// Append received (RX) data.
@@ -98,12 +122,14 @@ class HexDataStore: ObservableObject {
 
     func clear() {
         lines.removeAll()
+        stagedLines.removeAll()
         rxOffset = 0
         txOffset = 0
         rxPending.removeAll()
         txPending.removeAll()
         rxByteCount = 0
         txByteCount = 0
+        lastLineID = nil
     }
 
     var totalByteCount: Int {
@@ -122,7 +148,8 @@ class HexDataStore: ObservableObject {
             buffer.removeFirst(16)
         }
         if !newLines.isEmpty {
-            lines.append(contentsOf: newLines)
+            lastLineID = newLines.last!.id
+            stagedLines.append(contentsOf: newLines)
             for observer in linesFlushedObservers.values { observer(newLines) }
         }
     }
@@ -131,21 +158,32 @@ class HexDataStore: ObservableObject {
         var newLines: [HexLine] = []
         if !rxPending.isEmpty {
             let line = HexLine(offset: rxOffset, bytes: rxPending, direction: .rx, timestamp: Date())
-            lines.append(line)
             newLines.append(line)
             rxOffset += rxPending.count
             rxPending.removeAll()
         }
         if !txPending.isEmpty {
             let line = HexLine(offset: txOffset, bytes: txPending, direction: .tx, timestamp: Date())
-            lines.append(line)
             newLines.append(line)
             txOffset += txPending.count
             txPending.removeAll()
         }
         if !newLines.isEmpty {
+            lastLineID = newLines.last!.id
+            stagedLines.append(contentsOf: newLines)
             for observer in linesFlushedObservers.values { observer(newLines) }
-            objectWillChange.send()
+        }
+    }
+
+    /// Move staged lines into the published `lines` array (called by display timer).
+    func publishStaged() {
+        guard !stagedLines.isEmpty else { return }
+        lines.append(contentsOf: stagedLines)
+        stagedLines.removeAll()
+        // Ring buffer eviction
+        if lines.count > maxLines {
+            let excess = lines.count - maxLines
+            lines.removeFirst(excess)
         }
     }
 }
