@@ -81,6 +81,9 @@ struct TerminalWrapper: NSViewRepresentable {
             terminalView?.send(bytes)
         }
 
+        // TODO: Add user preference toggle to re-enable audible/visual bell
+        func bell(source: TerminalView) {}
+
         func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
 
         func setTerminalTitle(source: LocalProcessTerminalView, title: String) {

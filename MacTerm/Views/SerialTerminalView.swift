@@ -162,6 +162,9 @@ struct SerialTerminalView: NSViewRepresentable {
             }
         }
 
+        // TODO: Add user preference toggle to re-enable audible/visual bell
+        func bell(source: TerminalView) {}
+
         func scrolled(source: TerminalView, position: Double) {}
 
         func setTerminalTitle(source: TerminalView, title: String) {
