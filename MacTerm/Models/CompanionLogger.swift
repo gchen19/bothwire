@@ -6,6 +6,7 @@ import Foundation
 class CompanionLogger {
     let fileURL: URL
     private var fileHandle: FileHandle?
+    private let ioQueue = DispatchQueue(label: "CompanionLogger.io")
 
     private static let timestampFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -37,35 +38,48 @@ class CompanionLogger {
         }
         fileHandle = try FileHandle(forWritingTo: fileURL)
         fileHandle?.seekToEndOfFile()
-        writeLine(header)
+        writeLineSync(header)
     }
 
     /// Append one line (adds trailing newline).
     func log(_ line: String) {
-        writeLine(line)
+        guard fileHandle != nil,
+              let data = (line + "\n").data(using: .utf8) else { return }
+        ioQueue.async { [weak self] in
+            self?.fileHandle?.write(data)
+        }
     }
 
     /// Append raw text without trailing newline (for incremental/chunk-based logging).
     func logRaw(_ text: String) {
-        guard let fh = fileHandle,
+        guard fileHandle != nil,
               let data = text.data(using: .utf8) else { return }
-        fh.write(data)
+        ioQueue.async { [weak self] in
+            self?.fileHandle?.write(data)
+        }
     }
 
     /// Write footer, close file handle.
     func stop(footer: String = "") {
-        if !footer.isEmpty {
-            writeLine(footer)
+        ioQueue.sync { [self] in
+            if !footer.isEmpty {
+                writeLineSync(footer)
+            }
+            fileHandle?.closeFile()
+            fileHandle = nil
         }
-        fileHandle?.closeFile()
-        fileHandle = nil
     }
 
     var isActive: Bool {
         fileHandle != nil
     }
 
-    private func writeLine(_ text: String) {
+    /// Ensures all pending writes have completed. For testing only.
+    func _flushForTesting() {
+        ioQueue.sync {}
+    }
+
+    private func writeLineSync(_ text: String) {
         guard let fh = fileHandle,
               let data = (text + "\n").data(using: .utf8) else { return }
         fh.write(data)

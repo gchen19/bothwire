@@ -56,11 +56,8 @@ class DecoderEngine: ObservableObject {
             let newMessages = decoder.decode(data, direction: direction)
             if !isPaused && !newMessages.isEmpty {
                 for observer in messagesDecodedObservers.values { observer(newMessages) }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self else { return }
-                    self.messages.append(contentsOf: newMessages)
-                    self.trimMessages()
-                }
+                messages.append(contentsOf: newMessages)
+                trimMessages()
             }
 
             // ANSI colorize for the terminal (first decoder that produces output wins)

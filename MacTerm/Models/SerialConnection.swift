@@ -86,6 +86,12 @@ class SerialConnection: ObservableObject {
     private var readThread: Thread?
     private var shouldRun = false
 
+    /// Coalescing queue and buffer for batching read callbacks (~60fps)
+    private let coalesceQueue = DispatchQueue(label: "SerialConnection.coalesce")
+    private var pendingData = Data()
+    private var coalesceScheduled = false
+    private static let coalesceInterval: TimeInterval = 0.016  // ~60fps
+
     /// Called on the main queue when data is received from the serial port.
     var onDataReceived: ((Data) -> Void)?
 
@@ -154,6 +160,12 @@ class SerialConnection: ObservableObject {
         let fd = fileDescriptor
         fileDescriptor = -1
         isConnected = false
+
+        // Discard any coalesced data pending delivery
+        coalesceQueue.sync {
+            pendingData.removeAll()
+            coalesceScheduled = false
+        }
 
         if fd >= 0 {
             // Discard any pending I/O so close() won't block draining output
@@ -343,18 +355,35 @@ class SerialConnection: ObservableObject {
             let bytesRead = read(fileDescriptor, &buffer, buffer.count)
             if bytesRead > 0 {
                 let data = Data(buffer[0..<bytesRead])
-                DispatchQueue.main.async { [weak self] in
-                    self?.bytesReceived += bytesRead
-                    if let interceptor = self?.dataInterceptor {
-                        interceptor(data)
-                    } else {
-                        self?.onDataReceived?(data)
-                        self?.dataObservers.forEach { $0(data) }
+
+                // Bypass coalescing when dataInterceptor is set (XMODEM needs low latency)
+                if dataInterceptor != nil {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.bytesReceived += bytesRead
+                        if let interceptor = self?.dataInterceptor {
+                            interceptor(data)
+                        } else {
+                            self?.onDataReceived?(data)
+                            self?.dataObservers.forEach { $0(data) }
+                        }
+                    }
+                } else {
+                    // Coalesce: accumulate data and dispatch at ~60fps
+                    coalesceQueue.async { [weak self] in
+                        guard let self = self else { return }
+                        self.pendingData.append(data)
+                        if !self.coalesceScheduled {
+                            self.coalesceScheduled = true
+                            self.coalesceQueue.asyncAfter(deadline: .now() + Self.coalesceInterval) { [weak self] in
+                                self?.drainCoalesced()
+                            }
+                        }
                     }
                 }
             } else if bytesRead == 0 {
                 // EOF — port closed; only notify if not explicitly disconnected
                 if shouldRun {
+                    drainCoalescedSync()
                     DispatchQueue.main.async { [weak self] in
                         self?.isConnected = false
                         self?.onDisconnected?(nil)
@@ -367,6 +396,7 @@ class SerialConnection: ObservableObject {
                 if err == EAGAIN { continue } // would block, retry
                 // Real error — only notify if not explicitly disconnected
                 if shouldRun {
+                    drainCoalescedSync()
                     DispatchQueue.main.async { [weak self] in
                         self?.isConnected = false
                         self?.onDisconnected?(SerialError.readFailed(err))
@@ -374,6 +404,26 @@ class SerialConnection: ObservableObject {
                 }
                 break
             }
+        }
+    }
+
+    /// Drain coalesced data to main queue (called on coalesceQueue).
+    private func drainCoalesced() {
+        let data = pendingData
+        pendingData = Data()
+        coalesceScheduled = false
+        guard !data.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.bytesReceived += data.count
+            self?.onDataReceived?(data)
+            self?.dataObservers.forEach { $0(data) }
+        }
+    }
+
+    /// Synchronously drain any buffered data (called on disconnect/error).
+    private func drainCoalescedSync() {
+        coalesceQueue.sync {
+            drainCoalesced()
         }
     }
 

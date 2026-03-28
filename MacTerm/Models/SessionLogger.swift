@@ -24,6 +24,7 @@ class SessionLogger {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+    private let ioQueue = DispatchQueue(label: "SessionLogger.io")
 
     init(fileURL: URL, format: LogFormat = .raw) {
         self.fileURL = fileURL
@@ -53,13 +54,54 @@ class SessionLogger {
 
     /// Writes received data to the log.
     func log(_ data: Data) {
+        guard fileHandle != nil else { return }
+        ioQueue.async { [weak self] in
+            self?.writeLog(data)
+        }
+    }
+
+    /// Stops logging and closes the file.
+    func stop() {
+        ioQueue.sync { [self] in
+            if format == .timestamped, let fh = fileHandle {
+                // Flush remaining buffer
+                if !lineBuffer.isEmpty {
+                    let timestamp = dateFormatter.string(from: Date())
+                    if let prefix = "[\(timestamp)] ".data(using: .utf8) {
+                        fh.write(prefix)
+                    }
+                    fh.write(lineBuffer)
+                    fh.write(Data([0x0A]))
+                    lineBuffer.removeAll()
+                }
+                let footer = "--- Session log ended at \(dateFormatter.string(from: Date())) ---\n"
+                if let data = footer.data(using: .utf8) {
+                    fh.write(data)
+                }
+            }
+            fileHandle?.closeFile()
+            fileHandle = nil
+        }
+    }
+
+    var isActive: Bool {
+        fileHandle != nil
+    }
+
+    /// Ensures all pending writes have completed. For testing only.
+    func _flushForTesting() {
+        ioQueue.sync {}
+    }
+
+    // MARK: - Private
+
+    private func writeLog(_ data: Data) {
         guard let fh = fileHandle else { return }
 
         switch format {
         case .raw:
             fh.write(data)
         case .timestamped:
-            // Buffer data until we see newlines, then write timestamped lines
             lineBuffer.append(data)
             while let newlineIndex = lineBuffer.firstIndex(of: 0x0A) {
                 let lineData = lineBuffer[lineBuffer.startIndex...newlineIndex]
@@ -70,8 +112,6 @@ class SessionLogger {
                 fh.write(lineData)
                 lineBuffer.removeSubrange(lineBuffer.startIndex...newlineIndex)
             }
-            // Safety flush: if lineBuffer exceeds maxLineBufferSize without a newline,
-            // flush it to prevent unbounded memory growth (e.g., binary data streams).
             if lineBuffer.count >= Self.maxLineBufferSize {
                 let timestamp = dateFormatter.string(from: Date())
                 if let prefix = "[\(timestamp)] ".data(using: .utf8) {
@@ -82,31 +122,5 @@ class SessionLogger {
                 lineBuffer.removeAll()
             }
         }
-    }
-
-    /// Stops logging and closes the file.
-    func stop() {
-        if format == .timestamped, let fh = fileHandle {
-            // Flush remaining buffer
-            if !lineBuffer.isEmpty {
-                let timestamp = dateFormatter.string(from: Date())
-                if let prefix = "[\(timestamp)] ".data(using: .utf8) {
-                    fh.write(prefix)
-                }
-                fh.write(lineBuffer)
-                fh.write(Data([0x0A]))
-                lineBuffer.removeAll()
-            }
-            let footer = "--- Session log ended at \(dateFormatter.string(from: Date())) ---\n"
-            if let data = footer.data(using: .utf8) {
-                fh.write(data)
-            }
-        }
-        fileHandle?.closeFile()
-        fileHandle = nil
-    }
-
-    var isActive: Bool {
-        fileHandle != nil
     }
 }

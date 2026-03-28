@@ -28,7 +28,7 @@ final class SessionLoggerTests: XCTestCase {
         try logger.start()
         let data = Data("Hello, World!".utf8)
         logger.log(data)
-        logger.stop()
+        logger.stop()  // stop() drains the IO queue
 
         let contents = try Data(contentsOf: logFileURL())
         XCTAssertEqual(contents, data)
@@ -39,7 +39,7 @@ final class SessionLoggerTests: XCTestCase {
         try logger.start()
         logger.log(Data("Hello".utf8))
         logger.log(Data(", World!".utf8))
-        logger.stop()
+        logger.stop()  // stop() drains the IO queue
 
         let contents = try String(contentsOf: logFileURL(), encoding: .utf8)
         XCTAssertEqual(contents, "Hello, World!")
@@ -77,7 +77,7 @@ final class SessionLoggerTests: XCTestCase {
         let logger = SessionLogger(fileURL: logFileURL(), format: .timestamped)
         try logger.start()
         logger.log(Data("partial".utf8))
-        // No newline yet — should be buffered, not written
+        logger._flushForTesting()  // Ensure log() has executed on IO queue
 
         // Read file contents at this point (only header should be there)
         let midContents = try String(contentsOf: logFileURL(), encoding: .utf8)
@@ -186,6 +186,7 @@ final class SessionLoggerTests: XCTestCase {
         // Write exactly maxLineBufferSize bytes without a newline
         let bigChunk = Data(repeating: 0x41, count: SessionLogger.maxLineBufferSize)
         logger.log(bigChunk)
+        logger._flushForTesting()  // Ensure log() has executed on IO queue
 
         // The buffer should have been flushed (safety flush triggered)
         let midContents = try Data(contentsOf: logFileURL("safety.log"))
@@ -203,6 +204,7 @@ final class SessionLoggerTests: XCTestCase {
         // Write just under the limit without a newline
         let chunk = Data(repeating: 0x41, count: SessionLogger.maxLineBufferSize - 1)
         logger.log(chunk)
+        logger._flushForTesting()  // Ensure log() has executed on IO queue
 
         // Read file — should only contain the header, data should be buffered
         let midContents = try String(contentsOf: logFileURL("under.log"), encoding: .utf8)

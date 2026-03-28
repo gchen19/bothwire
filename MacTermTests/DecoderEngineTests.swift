@@ -36,18 +36,9 @@ final class DecoderEngineTests: XCTestCase {
         // Without ANSI injection, should return original data
         XCTAssertEqual(result, data)
 
-        // Give async message append time to process
-        let expectation = XCTestExpectation(description: "Messages appended")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            guard self.engine.messages.count == 1 else {
-                XCTFail("Expected 1 message, got \(self.engine.messages.count)")
-                expectation.fulfill()
-                return
-            }
-            XCTAssertEqual(self.engine.messages[0].color, .green)
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 2.0)
+        // Messages are appended synchronously now
+        XCTAssertEqual(engine.messages.count, 1)
+        XCTAssertEqual(engine.messages[0].color, .green)
     }
 
     func testProcessDataWithNMEADecoder() {
@@ -58,17 +49,9 @@ final class DecoderEngineTests: XCTestCase {
         let data = sentence.data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
-        let expectation = XCTestExpectation(description: "Messages appended")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            guard self.engine.messages.count == 1 else {
-                XCTFail("Expected 1 message, got \(self.engine.messages.count)")
-                expectation.fulfill()
-                return
-            }
-            XCTAssertTrue(self.engine.messages[0].summary.contains("GPGGA"))
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 2.0)
+        // Messages are appended synchronously now
+        XCTAssertEqual(engine.messages.count, 1)
+        XCTAssertTrue(engine.messages[0].summary.contains("GPGGA"))
     }
 
     // MARK: - ANSI Injection Toggle
@@ -106,12 +89,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
-        let expectation = XCTestExpectation(description: "Messages check")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            XCTAssertTrue(self.engine.messages.isEmpty, "Disabled decoder should not produce messages")
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 1.0)
+        XCTAssertTrue(engine.messages.isEmpty, "Disabled decoder should not produce messages")
     }
 
     // MARK: - Pause/Clear
@@ -124,12 +102,7 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
-        let expectation = XCTestExpectation(description: "Messages check")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            XCTAssertTrue(self.engine.messages.isEmpty, "Paused engine should not accumulate messages")
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 1.0)
+        XCTAssertTrue(engine.messages.isEmpty, "Paused engine should not accumulate messages")
     }
 
     func testClearRemovesAllMessages() {
@@ -139,14 +112,9 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\nERROR\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
-        let expectation = XCTestExpectation(description: "Messages added then cleared")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            XCTAssertFalse(self.engine.messages.isEmpty)
-            self.engine.clear()
-            XCTAssertTrue(self.engine.messages.isEmpty)
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 1.0)
+        XCTAssertFalse(engine.messages.isEmpty)
+        engine.clear()
+        XCTAssertTrue(engine.messages.isEmpty)
     }
 
     // MARK: - Message Trimming
@@ -162,12 +130,7 @@ final class DecoderEngineTests: XCTestCase {
             engine.processData(data, direction: .rx)
         }
 
-        let expectation = XCTestExpectation(description: "Trimming check")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            XCTAssertLessThanOrEqual(self.engine.messages.count, 5, "Messages should be trimmed to max")
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 2.0)
+        XCTAssertLessThanOrEqual(engine.messages.count, 5, "Messages should be trimmed to max")
     }
 
     // MARK: - Reset
@@ -179,14 +142,9 @@ final class DecoderEngineTests: XCTestCase {
         let data = "OK\r\n".data(using: .utf8)!
         engine.processData(data, direction: .rx)
 
-        let expectation = XCTestExpectation(description: "Reset check")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            XCTAssertFalse(self.engine.messages.isEmpty)
-            self.engine.resetDecoders()
-            XCTAssertTrue(self.engine.messages.isEmpty)
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 1.0)
+        XCTAssertFalse(engine.messages.isEmpty)
+        engine.resetDecoders()
+        XCTAssertTrue(engine.messages.isEmpty)
     }
 
     // MARK: - Multiple Decoders Enabled

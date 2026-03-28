@@ -113,13 +113,17 @@ class HexDataStore: ObservableObject {
     // MARK: - Internal (visible for testing)
 
     func drainPending(buffer: inout [UInt8], offset: inout Int, direction: HexDirection) {
+        var newLines: [HexLine] = []
         while buffer.count >= 16 {
             let lineBytes = Array(buffer.prefix(16))
             let line = HexLine(offset: offset, bytes: lineBytes, direction: direction, timestamp: Date())
-            lines.append(line)
-            for observer in linesFlushedObservers.values { observer([line]) }
+            newLines.append(line)
             offset += 16
             buffer.removeFirst(16)
+        }
+        if !newLines.isEmpty {
+            lines.append(contentsOf: newLines)
+            for observer in linesFlushedObservers.values { observer(newLines) }
         }
     }
 

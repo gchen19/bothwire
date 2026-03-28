@@ -37,7 +37,7 @@ final class CompanionLoggerTests: XCTestCase {
 
         logger.log("line one")
         logger.log("line two")
-        logger.stop()
+        logger.stop()  // stop() drains the IO queue
 
         let content = try String(contentsOf: url, encoding: .utf8)
         let lines = content.components(separatedBy: "\n")
@@ -289,7 +289,7 @@ final class CompanionLoggerTests: XCTestCase {
         try logger.start(header: "<html>")
         logger.logRaw("chunk1")
         logger.logRaw("chunk2")
-        logger.stop()
+        logger.stop()  // stop() drains the IO queue
 
         let content = try String(contentsOf: url, encoding: .utf8)
         XCTAssertTrue(content.contains("chunk1chunk2"))
