@@ -43,6 +43,11 @@ open MacTerm.xcodeproj
 
 The built app is at: `~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTerm.app`
 
+**After every successful build on main**, copy the app to `/Applications/`:
+```bash
+cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTerm.app /Applications/
+```
+
 ## Testing
 
 ### Unit Tests
