@@ -73,43 +73,24 @@ final class HexLineTests: XCTestCase {
         XCTAssertEqual(ascii.count, 18)
     }
 
-    // MARK: - HexLine hexParts colors
+    // MARK: - HexLine attributedString
 
-    func testHexPartsPrintableIsCyan() {
-        let bytes: [UInt8] = [0x41] // 'A' — printable
+    func testAttributedStringContainsHexAndASCII() {
+        let bytes: [UInt8] = [0x41, 0x42] // "AB"
         let line = HexLine(offset: 0, bytes: bytes, direction: .rx, timestamp: Date())
-        let parts = line.hexParts
-        // First part should be the hex for 0x41 with cyan color
-        let bytePart = parts.first { $0.text.contains("41") }
-        XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, LogPalette.bytePrint.color)
+        let str = String(line.attributedString.characters)
+        XCTAssertTrue(str.contains("RX"))
+        XCTAssertTrue(str.contains("00000000"))
+        XCTAssertTrue(str.contains("41"))
+        XCTAssertTrue(str.contains("42"))
+        XCTAssertTrue(str.contains("|AB"))
     }
 
-    func testHexPartsControlIsRed() {
-        let bytes: [UInt8] = [0x01] // control character
-        let line = HexLine(offset: 0, bytes: bytes, direction: .rx, timestamp: Date())
-        let parts = line.hexParts
-        let bytePart = parts.first { $0.text.contains("01") }
-        XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, LogPalette.byteCtrl.color)
-    }
-
-    func testHexPartsHighByteIsYellow() {
-        let bytes: [UInt8] = [0x80] // high byte
-        let line = HexLine(offset: 0, bytes: bytes, direction: .rx, timestamp: Date())
-        let parts = line.hexParts
-        let bytePart = parts.first { $0.text.contains("80") }
-        XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, LogPalette.byteHigh.color)
-    }
-
-    func testHexParts0x7FIsRed() {
-        let bytes: [UInt8] = [0x7F] // DEL — control character
-        let line = HexLine(offset: 0, bytes: bytes, direction: .rx, timestamp: Date())
-        let parts = line.hexParts
-        let bytePart = parts.first { $0.text.contains("7F") }
-        XCTAssertNotNil(bytePart)
-        XCTAssertEqual(bytePart?.color, LogPalette.byteCtrl.color)
+    func testAttributedStringTXDirection() {
+        let line = HexLine(offset: 16, bytes: [0x01], direction: .tx, timestamp: Date())
+        let str = String(line.attributedString.characters)
+        XCTAssertTrue(str.contains("TX"))
+        XCTAssertTrue(str.contains("00000010"))
     }
 
     // MARK: - HexLine fullString

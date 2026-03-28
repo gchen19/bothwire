@@ -15,6 +15,7 @@ struct SessionContainerView: View {
     @StateObject private var decoderStore = DecoderStore()
     @State private var showHexView = false
     @State private var showDecoderView = false
+    @State private var hexOnlyMode = false
     @State private var isLogging = false
     @State private var logger: SessionLogger?
     @State private var decoderCompanion: CompanionLogger?
@@ -251,17 +252,28 @@ struct SessionContainerView: View {
 
     private var mainContent: some View {
         VStack(spacing: 0) {
-            ResizablePaneLayout(panes: [
-                .pane(id: "terminal", collapsible: false, minWidth: 200, weight: 3) {
-                    serialTerminal
-                },
-                .pane(id: "hex", visible: $showHexView, minWidth: 150, weight: 2) {
-                    HexView(store: hexStore)
-                },
-                .pane(id: "decoder", visible: $showDecoderView, minWidth: 150, weight: 2) {
-                    DecoderView(engine: decoderEngine, store: decoderStore)
-                },
-            ])
+            if hexOnlyMode {
+                ResizablePaneLayout(panes: [
+                    .pane(id: "hex", collapsible: false, minWidth: 200, weight: 3) {
+                        HexView(store: hexStore)
+                    },
+                    .pane(id: "decoder", visible: $showDecoderView, minWidth: 150, weight: 2) {
+                        DecoderView(engine: decoderEngine, store: decoderStore)
+                    },
+                ])
+            } else {
+                ResizablePaneLayout(panes: [
+                    .pane(id: "terminal", collapsible: false, minWidth: 200, weight: 3) {
+                        serialTerminal
+                    },
+                    .pane(id: "hex", visible: $showHexView, minWidth: 150, weight: 2) {
+                        HexView(store: hexStore)
+                    },
+                    .pane(id: "decoder", visible: $showDecoderView, minWidth: 150, weight: 2) {
+                        DecoderView(engine: decoderEngine, store: decoderStore)
+                    },
+                ])
+            }
 
             if showScriptPanel {
                 // Draggable splitter handle
@@ -316,6 +328,12 @@ struct SessionContainerView: View {
                 Label("Hex View", systemImage: showHexView ? "number.square.fill" : "number.square")
             }
             .help("Toggle hex byte display")
+            .disabled(hexOnlyMode)
+
+            Button(action: toggleHexOnlyMode) {
+                Label("Hex Only", systemImage: hexOnlyMode ? "rectangle.fill" : "rectangle.split.2x1")
+            }
+            .help(hexOnlyMode ? "Show terminal + hex" : "Hex view only (no terminal)")
 
             Button(action: toggleDecoderView) {
                 Label("Decoder View", systemImage: showDecoderView ? "waveform.circle.fill" : "waveform")
@@ -544,6 +562,25 @@ struct SessionContainerView: View {
             showHexView.toggle()
         }
         hexStore.isViewVisible = showHexView
+    }
+
+    private func toggleHexOnlyMode() {
+        hexOnlyMode.toggle()
+        hexStore.isViewVisible = hexOnlyMode || showHexView
+        if hexOnlyMode {
+            // Wire data directly to hex/logger/decoder, bypassing terminal feed
+            connection.onDataReceived = { [weak hexStore, weak decoderEngine, weak logger, weak sessionHTMLCompanion, weak ansiConverter] data in
+                decoderEngine?.processData(data, direction: .rx)
+                logger?.log(data)
+                hexStore?.appendRX(data)
+                if let converter = ansiConverter, let htmlLog = sessionHTMLCompanion {
+                    htmlLog.logRaw(converter.convert(data))
+                }
+            }
+        } else {
+            // Clear so the terminal view can re-set it when it appears
+            connection.onDataReceived = nil
+        }
     }
 
     private func toggleDecoderView() {
