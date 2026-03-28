@@ -16,6 +16,7 @@ final class DecoderEngineTests: XCTestCase {
         let decodersDir = tempDir.appendingPathComponent("decoders")
         store = DecoderStore(fileURL: storeURL, decodersDir: decodersDir)
         engine = DecoderEngine()
+        engine.isViewVisible = true
     }
 
     override func tearDown() {

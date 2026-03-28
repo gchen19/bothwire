@@ -175,15 +175,22 @@ class HexDataStore: ObservableObject {
         }
     }
 
+    /// When false, staged lines are not published to `@Published lines`,
+    /// avoiding SwiftUI diffs while the hex view is hidden.
+    var isViewVisible = false
+
     /// Move staged lines into the published `lines` array (called by display timer).
     func publishStaged() {
         guard !stagedLines.isEmpty else { return }
-        lines.append(contentsOf: stagedLines)
-        stagedLines.removeAll()
-        // Ring buffer eviction
-        if lines.count > maxLines {
-            let excess = lines.count - maxLines
-            lines.removeFirst(excess)
+        if isViewVisible {
+            lines.append(contentsOf: stagedLines)
+            // Ring buffer eviction
+            if lines.count > maxLines {
+                let excess = lines.count - maxLines
+                lines.removeFirst(excess)
+            }
         }
+        // When hidden, staged lines are discarded (observers already received them).
+        stagedLines.removeAll()
     }
 }

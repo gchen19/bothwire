@@ -77,6 +77,7 @@ final class HeadlessSessionTests: XCTestCase {
         waitForExpectations(timeout: 5)
 
         session.hexStore.flushPending()
+        session.hexStore.isViewVisible = true
         session.hexStore.publishStaged()
         XCTAssertGreaterThan(session.hexStore.rxByteCount, 0)
         XCTAssertFalse(session.hexStore.lines.isEmpty)

@@ -132,7 +132,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - HexDataStore appendRX
 
     func testAppendRXProducesLinesAt16ByteBoundaries() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         // 32 bytes should produce 2 complete lines
         store.appendRX(Data(repeating: 0x41, count: 32))
         store.publishStaged()
@@ -142,7 +142,7 @@ final class HexLineTests: XCTestCase {
     }
 
     func testAppendTXTracksSeparately() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.appendRX(Data(repeating: 0x41, count: 16))
         store.appendTX(Data(repeating: 0x42, count: 16))
         store.publishStaged()
@@ -154,7 +154,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - HexDataStore byte counters
 
     func testByteCounters() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.appendRX(Data(repeating: 0x41, count: 10))
         store.appendTX(Data(repeating: 0x42, count: 5))
         XCTAssertEqual(store.rxByteCount, 10)
@@ -165,7 +165,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - HexDataStore clear
 
     func testClear() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.appendRX(Data(repeating: 0x41, count: 32))
         store.appendTX(Data(repeating: 0x42, count: 16))
         store.publishStaged()
@@ -181,7 +181,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - HexDataStore isPaused
 
     func testIsPausedSuppressesData() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.isPaused = true
         store.appendRX(Data(repeating: 0x41, count: 32))
         store.publishStaged()
@@ -192,7 +192,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - HexDataStore offsets
 
     func testMultipleAppendsProduceCorrectOffsets() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.appendRX(Data(repeating: 0x41, count: 48)) // 3 lines
         store.publishStaged()
         XCTAssertEqual(store.lines.count, 3)
@@ -204,7 +204,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - HexDataStore flushPending
 
     func testPartialLineStaysInPendingUntilFlush() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.appendRX(Data(repeating: 0x41, count: 10)) // < 16, stays pending
         store.publishStaged()
         XCTAssertEqual(store.lines.count, 0, "Partial line should stay in pending buffer")
@@ -216,7 +216,7 @@ final class HexLineTests: XCTestCase {
     }
 
     func testFlushPendingBothRXAndTX() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.appendRX(Data(repeating: 0x41, count: 5))
         store.appendTX(Data(repeating: 0x42, count: 7))
         store.publishStaged()
@@ -232,7 +232,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - HexDataStore ring buffer eviction
 
     func testMaxLinesEviction() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         store.maxLines = 10
         // Append 20 lines worth of data (320 bytes)
         store.appendRX(Data(repeating: 0x41, count: 320))
@@ -245,7 +245,7 @@ final class HexLineTests: XCTestCase {
     // MARK: - Multi-Observer Tests
 
     func testMultipleLinesFlushedObservers() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         var observer1Lines: [HexLine] = []
         var observer2Lines: [HexLine] = []
 
@@ -264,7 +264,7 @@ final class HexLineTests: XCTestCase {
     }
 
     func testRemoveOneLinesFlushedObserver() {
-        let store = HexDataStore(skipTimers: true)
+        let store = HexDataStore(skipTimers: true); store.isViewVisible = true
         var observer1Count = 0
         var observer2Count = 0
 

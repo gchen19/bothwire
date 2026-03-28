@@ -16,7 +16,9 @@ final class ExtendedProtocolTests: XCTestCase {
         sessionID = UUID()
         server = ScriptServer(sessionID: sessionID)
         hexStore = HexDataStore()
+        hexStore.isViewVisible = true
         decoderEngine = DecoderEngine()
+        decoderEngine.isViewVisible = true
 
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("macterm-ext-test-\(UUID().uuidString)")

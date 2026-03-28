@@ -128,13 +128,20 @@ class DecoderEngine: ObservableObject {
 
     // MARK: - Publishing
 
+    /// When false, staged messages are not published to `@Published messages`,
+    /// avoiding SwiftUI diffs while the decoder view is hidden.
+    var isViewVisible = false
+
     /// Move staged messages into the published `messages` array (called by display timer).
     /// Also accessible for tests.
     func publishStaged() {
         guard !stagedMessages.isEmpty else { return }
-        messages.append(contentsOf: stagedMessages)
+        if isViewVisible {
+            messages.append(contentsOf: stagedMessages)
+            trimMessages()
+        }
+        // When hidden, staged messages are discarded (observers already received them).
         stagedMessages.removeAll()
-        trimMessages()
     }
 
     // MARK: - Private

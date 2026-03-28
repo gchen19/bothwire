@@ -543,6 +543,7 @@ struct SessionContainerView: View {
         withAnimation(.easeInOut(duration: 0.15)) {
             showHexView.toggle()
         }
+        hexStore.isViewVisible = showHexView
     }
 
     private func toggleDecoderView() {
@@ -550,6 +551,7 @@ struct SessionContainerView: View {
             showDecoderView.toggle()
         }
         decoderEngine.ansiInjectionActive = showDecoderView
+        decoderEngine.isViewVisible = showDecoderView
     }
 
     private func toggleLogging() {
