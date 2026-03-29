@@ -13,8 +13,10 @@ struct HexView: View {
     @State private var autoScroll = true
     @State private var showExportPanel = false
 
-    /// Reference to the underlying NSTextView for copy/export operations.
+    /// Reference to the underlying NSTextView (unused with NSTableView, kept for API).
     @State private var textViewRef: NSTextView?
+    /// Reference to coordinator for copy.
+    @State private var coordinatorRef: HexTextView.Coordinator?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,12 +25,13 @@ struct HexView: View {
 
             Divider()
 
-            // Native NSTextView-based hex content
+            // Native NSTableView-based hex content
             HexTextView(
                 store: store,
                 appearance: appearance,
                 autoScroll: $autoScroll,
-                textViewRef: $textViewRef
+                textViewRef: $textViewRef,
+                coordinatorRef: $coordinatorRef
             )
 
             Divider()
@@ -85,7 +88,7 @@ struct HexView: View {
 
             Button {
                 store.clear()
-                textViewRef?.textStorage?.setAttributedString(NSAttributedString())
+                coordinatorRef?.clear()
             } label: {
                 Image(systemName: "trash")
             }
@@ -141,7 +144,7 @@ struct HexView: View {
     // MARK: - Actions
 
     private func copyToClipboard() {
-        let text = textViewRef?.string ?? store.lines.map { $0.fullString }.joined(separator: "\n")
+        let text = coordinatorRef?.copyText() ?? store.lines.map { $0.fullString }.joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
@@ -153,90 +156,81 @@ struct HexView: View {
     }
 }
 
-// MARK: - Native NSTextView Wrapper
+// MARK: - Native NSTableView Wrapper
 
-/// NSViewRepresentable wrapping NSScrollView + NSTextView for high-performance hex display.
-/// Receives new hex lines via linesFlushedObservers and appends directly to NSTextStorage,
-/// bypassing SwiftUI diffing entirely.
+/// NSViewRepresentable wrapping NSTableView for high-performance hex display.
+/// Only renders visible rows — O(1) per frame regardless of total row count.
+/// Receives raw bytes via rawDataObservers and formats hex lines in a timer callback.
 struct HexTextView: NSViewRepresentable {
     @ObservedObject var store: HexDataStore
     @ObservedObject var appearance: TerminalAppearance
     @Binding var autoScroll: Bool
-    @Binding var textViewRef: NSTextView?
+    @Binding var textViewRef: NSTextView?  // unused with NSTableView, kept for API
+    @Binding var coordinatorRef: Coordinator?
 
-    /// Maximum character count before trimming oldest half.
-    private static let maxCharacterCount = 2_000_000
+    /// Maximum number of formatted lines to retain.
+    static let maxLines = 10_000
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
+        scrollView.autohidesScrollers = false
         scrollView.borderType = .noBorder
+        scrollView.backgroundColor = NSColor(appearance.backgroundColor)
 
-        let textView = NSTextView()
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.isRichText = true
-        textView.drawsBackground = true
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isContinuousSpellCheckingEnabled = false
+        let tableView = NSTableView()
+        tableView.headerView = nil
+        tableView.style = .plain
+        tableView.backgroundColor = NSColor(appearance.backgroundColor)
+        tableView.intercellSpacing = NSSize(width: 0, height: 0)
+        tableView.usesAlternatingRowBackgroundColors = false
+        tableView.selectionHighlightStyle = .regular
+        tableView.allowsMultipleSelection = true
+        tableView.rowHeight = 14
 
-        // Use Cmd+F find bar
-        textView.usesFindBar = true
-        textView.isIncrementalSearchingEnabled = true
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("hex"))
+        column.isEditable = false
+        tableView.addTableColumn(column)
 
-        // Layout: wrap to scroll view width
-        textView.isHorizontallyResizable = false
-        textView.isVerticallyResizable = true
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        tableView.delegate = context.coordinator
+        tableView.dataSource = context.coordinator
 
-        // Initial appearance
-        let nsFont = NSFont.monospacedSystemFont(ofSize: max(appearance.fontSize - 2, 8), weight: .regular)
-        textView.font = nsFont
-        textView.backgroundColor = NSColor(appearance.backgroundColor)
-        textView.textColor = NSColor(appearance.defaultTextColor)
-        textView.insertionPointColor = NSColor(appearance.cursorColor)
+        scrollView.documentView = tableView
 
-        scrollView.documentView = textView
-
-        // Store reference for copy/export/clear
-        DispatchQueue.main.async {
-            self.textViewRef = textView
-        }
-
-        // Keep reference in coordinator and register observer
-        context.coordinator.textView = textView
+        context.coordinator.tableView = tableView
         context.coordinator.scrollView = scrollView
         context.coordinator.registerObserver()
+
+        DispatchQueue.main.async {
+            self.coordinatorRef = context.coordinator
+        }
 
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let textView = context.coordinator.textView else { return }
+        let coord = context.coordinator
+        coord.autoScroll = autoScroll
+        coord.isPaused = store.isPaused
 
-        // Update appearance settings
+        // Update appearance
         let nsFont = NSFont.monospacedSystemFont(ofSize: max(appearance.fontSize - 2, 8), weight: .regular)
-        if textView.font != nsFont {
-            textView.font = nsFont
-        }
         let bgColor = NSColor(appearance.backgroundColor)
-        if textView.backgroundColor != bgColor {
-            textView.backgroundColor = bgColor
+        let textColor = NSColor(appearance.defaultTextColor)
+        if coord.monoFont != nsFont {
+            coord.monoFont = nsFont
+            coord.textColor = textColor
+            coord.tableView?.rowHeight = ceil(nsFont.ascender - nsFont.descender + nsFont.leading) + 2
+            coord.tableView?.reloadData()
         }
+        scrollView.backgroundColor = bgColor
+        coord.tableView?.backgroundColor = bgColor
+        coord.textColor = textColor
 
-        context.coordinator.autoScroll = autoScroll
-        context.coordinator.isPaused = store.isPaused
-
-        // Handle clear: if store was cleared but text view still has content
-        if store.lines.isEmpty && (textView.textStorage?.length ?? 0) > 0 {
-            textView.textStorage?.setAttributedString(NSAttributedString())
+        // Handle clear
+        if store.rxByteCount == 0 && store.txByteCount == 0 && !coord.lines.isEmpty {
+            coord.clear()
         }
     }
 
@@ -244,120 +238,212 @@ struct HexTextView: NSViewRepresentable {
         Coordinator(store: store, appearance: appearance, autoScroll: autoScroll)
     }
 
-    class Coordinator {
-        weak var textView: NSTextView?
+    class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
+        weak var tableView: NSTableView?
         weak var scrollView: NSScrollView?
         var store: HexDataStore
-        var appearance: TerminalAppearance
         var autoScroll: Bool
         var isPaused: Bool = false
+        var monoFont: NSFont
+        var textColor: NSColor
         private var observerToken: UUID?
+        private var flushTimer: Timer?
+
+        /// Pre-formatted line strings — the table data source.
+        var lines: [String] = []
+
+        /// Raw byte buffers accumulated from observer callbacks.
+        private var pendingRX = Data()
+        private var pendingTX = Data()
+        private var rxOffset = 0
+        private var txOffset = 0
 
         init(store: HexDataStore, appearance: TerminalAppearance, autoScroll: Bool) {
             self.store = store
-            self.appearance = appearance
             self.autoScroll = autoScroll
+            self.monoFont = NSFont.monospacedSystemFont(ofSize: max(appearance.fontSize - 2, 8), weight: .regular)
+            self.textColor = NSColor(appearance.defaultTextColor)
+            super.init()
         }
 
         deinit {
+            flushTimer?.invalidate()
             if let token = observerToken {
-                store.linesFlushedObservers.removeValue(forKey: token)
+                store.rawDataObservers.removeValue(forKey: token)
             }
         }
 
         func registerObserver() {
             let token = UUID()
             self.observerToken = token
-            store.linesFlushedObservers[token] = { [weak self] newLines in
+            store.rawDataObservers[token] = { [weak self] data, direction in
                 guard let self = self else { return }
-                self.appendLines(newLines)
+                switch direction {
+                case .rx: self.pendingRX.append(data)
+                case .tx: self.pendingTX.append(data)
+                }
+            }
+            flushTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.flushPending()
             }
         }
 
-        func appendLines(_ newLines: [HexLine]) {
-            guard let textView = textView,
-                  let textStorage = textView.textStorage else { return }
+        func clear() {
+            lines.removeAll()
+            pendingRX.removeAll()
+            pendingTX.removeAll()
+            rxOffset = 0
+            txOffset = 0
+            tableView?.reloadData()
+        }
 
-            // When paused, skip appending
-            if isPaused { return }
+        /// Copy selected rows (or all if none selected).
+        func copyText() -> String {
+            guard let tableView = tableView else { return "" }
+            let indices = tableView.selectedRowIndexes.isEmpty
+                ? IndexSet(integersIn: 0..<lines.count)
+                : tableView.selectedRowIndexes
+            return indices.compactMap { $0 < lines.count ? lines[$0] : nil }.joined(separator: "\n")
+        }
 
-            let attributed = NSMutableAttributedString()
-            let monoFont = NSFont.monospacedSystemFont(ofSize: max(appearance.fontSize - 2, 8), weight: .regular)
-            let defaultColor = NSColor(appearance.defaultTextColor)
+        // MARK: - NSTableViewDataSource
 
-            for line in newLines {
-                // Direction prefix
-                let dirStr = line.direction == .tx ? "TX " : "RX "
-                let dirColor = line.direction == .tx
-                    ? NSColor(red: 1.0, green: 0.584, blue: 0.0, alpha: 1.0)  // orange
-                    : NSColor(red: 0.333, green: 0.831, blue: 1.0, alpha: 1.0)  // cyan
-                let dirAttrs: [NSAttributedString.Key: Any] = [.font: monoFont, .foregroundColor: dirColor]
-                attributed.append(NSAttributedString(string: dirStr, attributes: dirAttrs))
+        func numberOfRows(in tableView: NSTableView) -> Int {
+            lines.count
+        }
+
+        // MARK: - NSTableViewDelegate
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            let id = NSUserInterfaceItemIdentifier("HexCell")
+            let cell: NSTextField
+            if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField {
+                cell = reused
+            } else {
+                cell = NSTextField(labelWithString: "")
+                cell.identifier = id
+                cell.cell?.truncatesLastVisibleLine = true
+                cell.cell?.lineBreakMode = .byClipping
+                cell.drawsBackground = false
+            }
+            cell.font = monoFont
+            cell.textColor = textColor
+            if row < lines.count {
+                cell.stringValue = lines[row]
+            }
+            return cell
+        }
+
+        // MARK: - Hex Formatting
+
+        private static let hexLookup: [UInt8] = {
+            var table = [UInt8](repeating: 0, count: 512)
+            let hexChars: [UInt8] = Array("0123456789ABCDEF".utf8)
+            for i in 0..<256 {
+                table[i * 2] = hexChars[i >> 4]
+                table[i * 2 + 1] = hexChars[i & 0x0F]
+            }
+            return table
+        }()
+
+        private func flushPending() {
+            let hasRX = !pendingRX.isEmpty
+            let hasTX = !pendingTX.isEmpty
+            guard hasRX || hasTX else { return }
+            if isPaused {
+                pendingRX.removeAll(keepingCapacity: true)
+                pendingTX.removeAll(keepingCapacity: true)
+                return
+            }
+
+            let rxData = pendingRX
+            let txData = pendingTX
+            pendingRX.removeAll(keepingCapacity: true)
+            pendingTX.removeAll(keepingCapacity: true)
+
+            var newLines: [String] = []
+            newLines.reserveCapacity((rxData.count + txData.count + 15) / 16)
+
+            formatLines(rxData, prefix: "RX", offset: &rxOffset, into: &newLines)
+            formatLines(txData, prefix: "TX", offset: &txOffset, into: &newLines)
+
+            guard !newLines.isEmpty, let tableView = tableView else { return }
+
+            // Check if scrolled to bottom before appending
+            let wasAtBottom: Bool
+            if let scrollView = scrollView {
+                let clip = scrollView.contentView
+                let doc = scrollView.documentView!
+                wasAtBottom = clip.bounds.origin.y + clip.bounds.height >= doc.frame.height - 20
+            } else {
+                wasAtBottom = true
+            }
+
+            lines.append(contentsOf: newLines)
+
+            // Evict oldest lines — use suffix to avoid O(n) removeFirst
+            if lines.count > HexTextView.maxLines {
+                lines = Array(lines.suffix(HexTextView.maxLines))
+            }
+
+            // reloadData only touches visible rows — O(visible) not O(total)
+            tableView.reloadData()
+
+            if autoScroll && wasAtBottom && !lines.isEmpty {
+                tableView.scrollRowToVisible(lines.count - 1)
+            }
+        }
+
+        private func formatLines(_ data: Data, prefix: String, offset: inout Int, into lines: inout [String]) {
+            let lookup = Self.hexLookup
+            var pos = 0
+            let count = data.count
+
+            while pos < count {
+                let lineLen = min(16, count - pos)
+                var utf8 = [UInt8]()
+                utf8.reserveCapacity(78)
+
+                // Prefix
+                utf8.append(contentsOf: prefix.utf8)
+                utf8.append(0x20)
 
                 // Offset
-                let offsetStr = line.offsetString + "  "
-                let offsetColor = NSColor(red: 0.533, green: 0.533, blue: 0.533, alpha: 1.0)  // gray
-                let offsetAttrs: [NSAttributedString.Key: Any] = [.font: monoFont, .foregroundColor: offsetColor]
-                attributed.append(NSAttributedString(string: offsetStr, attributes: offsetAttrs))
+                utf8.append(lookup[(offset >> 24 & 0xFF) * 2])
+                utf8.append(lookup[(offset >> 24 & 0xFF) * 2 + 1])
+                utf8.append(lookup[(offset >> 16 & 0xFF) * 2])
+                utf8.append(lookup[(offset >> 16 & 0xFF) * 2 + 1])
+                utf8.append(lookup[(offset >> 8 & 0xFF) * 2])
+                utf8.append(lookup[(offset >> 8 & 0xFF) * 2 + 1])
+                utf8.append(lookup[(offset & 0xFF) * 2])
+                utf8.append(lookup[(offset & 0xFF) * 2 + 1])
+                utf8.append(0x20); utf8.append(0x20)
 
-                // Hex bytes with per-byte coloring
+                // Hex bytes
                 for i in 0..<16 {
-                    if i == 8 {
-                        attributed.append(NSAttributedString(string: " ", attributes: [.font: monoFont, .foregroundColor: defaultColor]))
-                    }
-                    if i < line.bytes.count {
-                        let byte = line.bytes[i]
-                        let byteColor = Self.nsByteColor(byte)
-                        let hexStr = String(format: "%02X ", byte)
-                        let hexAttrs: [NSAttributedString.Key: Any] = [.font: monoFont, .foregroundColor: byteColor]
-                        attributed.append(NSAttributedString(string: hexStr, attributes: hexAttrs))
+                    if i == 8 { utf8.append(0x20) }
+                    if i < lineLen {
+                        let b = Int(data[data.startIndex + pos + i])
+                        utf8.append(lookup[b * 2])
+                        utf8.append(lookup[b * 2 + 1])
+                        utf8.append(0x20)
                     } else {
-                        attributed.append(NSAttributedString(string: "   ", attributes: [.font: monoFont, .foregroundColor: defaultColor]))
+                        utf8.append(0x20); utf8.append(0x20); utf8.append(0x20)
                     }
                 }
 
                 // ASCII
-                let asciiColor = NSColor(red: 0.333, green: 1.0, blue: 0.333, alpha: 1.0)  // green
-                let asciiAttrs: [NSAttributedString.Key: Any] = [.font: monoFont, .foregroundColor: asciiColor]
-                attributed.append(NSAttributedString(string: " " + line.asciiString + "\n", attributes: asciiAttrs))
-            }
+                utf8.append(0x20); utf8.append(0x7C)
+                for i in 0..<lineLen {
+                    let b = data[data.startIndex + pos + i]
+                    utf8.append((0x20...0x7E).contains(b) ? b : 0x2E)
+                }
+                for _ in lineLen..<16 { utf8.append(0x20) }
+                utf8.append(0x7C)
 
-            // Append to text storage
-            let wasAtBottom = self.isScrolledToBottom()
-            textStorage.beginEditing()
-            textStorage.append(attributed)
-
-            // Cap text storage size
-            if textStorage.length > HexTextView.maxCharacterCount {
-                let removeCount = textStorage.length / 2
-                textStorage.deleteCharacters(in: NSRange(location: 0, length: removeCount))
-            }
-            textStorage.endEditing()
-
-            // Auto-scroll
-            if autoScroll && wasAtBottom {
-                textView.scrollToEndOfDocument(nil)
-            }
-        }
-
-        private func isScrolledToBottom() -> Bool {
-            guard let scrollView = scrollView else { return true }
-            let clipView = scrollView.contentView
-            let docView = scrollView.documentView!
-            let visibleHeight = clipView.bounds.height
-            let totalHeight = docView.frame.height
-            let scrollY = clipView.bounds.origin.y
-            return scrollY + visibleHeight >= totalHeight - 20
-        }
-
-        /// Returns NSColor for a byte value, matching LogPalette byte classification.
-        static func nsByteColor(_ byte: UInt8) -> NSColor {
-            if (0x20...0x7E).contains(byte) {
-                return NSColor(red: 0.333, green: 0.831, blue: 1.0, alpha: 1.0)  // cyan - printable
-            } else if byte < 0x20 || byte == 0x7F {
-                return NSColor(red: 1.0, green: 0.333, blue: 0.333, alpha: 1.0)  // red - control
-            } else {
-                return NSColor(red: 1.0, green: 1.0, blue: 0.333, alpha: 1.0)  // yellow - high
+                lines.append(String(bytes: utf8, encoding: .utf8)!)
+                offset += lineLen
+                pos += lineLen
             }
         }
     }

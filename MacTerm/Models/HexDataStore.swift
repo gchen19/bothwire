@@ -66,6 +66,10 @@ class HexDataStore: ObservableObject {
     /// Callbacks fired when new hex lines are produced. Keyed by UUID for removal.
     var linesFlushedObservers: [UUID: ([HexLine]) -> Void] = [:]
 
+    /// Lightweight callbacks fired with raw bytes before HexLine creation.
+    /// Used by NSTextView-based hex view to bypass HexLine allocation overhead.
+    var rawDataObservers: [UUID: (Data, HexDirection) -> Void] = [:]
+
     private var rxOffset = 0
     private var txOffset = 0
     private var rxPending: [UInt8] = []
@@ -103,6 +107,7 @@ class HexDataStore: ObservableObject {
     func appendRX(_ data: Data) {
         guard !isPaused else { return }
         rxByteCount += data.count
+        for observer in rawDataObservers.values { observer(data, .rx) }
         rxPending.append(contentsOf: data)
         drainPending(buffer: &rxPending, offset: &rxOffset, direction: .rx)
     }
@@ -111,6 +116,7 @@ class HexDataStore: ObservableObject {
     func appendTX(_ data: Data) {
         guard !isPaused else { return }
         txByteCount += data.count
+        for observer in rawDataObservers.values { observer(data, .tx) }
         txPending.append(contentsOf: data)
         drainPending(buffer: &txPending, offset: &txOffset, direction: .tx)
     }

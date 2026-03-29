@@ -561,12 +561,14 @@ struct SessionContainerView: View {
         withAnimation(.easeInOut(duration: 0.15)) {
             showHexView.toggle()
         }
-        hexStore.isViewVisible = showHexView
+        // NSTableView uses rawDataObservers, not @Published lines — keep isViewVisible false
+        // to prevent objectWillChange from triggering SwiftUI re-evaluation
+        hexStore.isViewVisible = false
     }
 
     private func toggleHexOnlyMode() {
         hexOnlyMode.toggle()
-        hexStore.isViewVisible = hexOnlyMode || showHexView
+        hexStore.isViewVisible = false
         if hexOnlyMode {
             // Wire data directly to hex/logger/decoder, bypassing terminal feed
             connection.onDataReceived = { [weak hexStore, weak decoderEngine, weak logger, weak sessionHTMLCompanion, weak ansiConverter] data in
