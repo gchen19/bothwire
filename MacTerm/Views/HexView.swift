@@ -249,8 +249,14 @@ struct HexTextView: NSViewRepresentable {
         private var observerToken: UUID?
         private var flushTimer: Timer?
 
-        /// Pre-formatted line strings — the table data source.
-        var lines: [String] = []
+        /// Pre-formatted lines — the table data source.
+        /// Stores text for copy/export and raw bytes for per-byte coloring.
+        struct DisplayLine {
+            let text: String
+            let rawBytes: ArraySlice<UInt8>  // the 1-16 data bytes
+            let direction: HexDirection
+        }
+        var lines: [DisplayLine] = []
 
         /// Raw byte buffers accumulated from observer callbacks.
         private var pendingRX = Data()
@@ -303,7 +309,7 @@ struct HexTextView: NSViewRepresentable {
             let indices = tableView.selectedRowIndexes.isEmpty
                 ? IndexSet(integersIn: 0..<lines.count)
                 : tableView.selectedRowIndexes
-            return indices.compactMap { $0 < lines.count ? lines[$0] : nil }.joined(separator: "\n")
+            return indices.compactMap { $0 < lines.count ? lines[$0].text : nil }.joined(separator: "\n")
         }
 
         // MARK: - NSTableViewDataSource
@@ -313,6 +319,22 @@ struct HexTextView: NSViewRepresentable {
         }
 
         // MARK: - NSTableViewDelegate
+
+        // Pre-allocated NSColor instances for per-byte coloring
+        private static let dirTXColor = NSColor(red: 1.0, green: 0.584, blue: 0.0, alpha: 1.0)
+        private static let dirRXColor = NSColor(red: 0.333, green: 0.831, blue: 1.0, alpha: 1.0)
+        private static let offsetColor = NSColor(red: 0.533, green: 0.533, blue: 0.533, alpha: 1.0)
+        private static let asciiColor = NSColor(red: 0.333, green: 1.0, blue: 0.333, alpha: 1.0)
+        private static let bytePrintColor = NSColor(red: 0.333, green: 0.831, blue: 1.0, alpha: 1.0)
+        private static let byteCtrlColor = NSColor(red: 1.0, green: 0.333, blue: 0.333, alpha: 1.0)
+        private static let byteHighColor = NSColor(red: 1.0, green: 1.0, blue: 0.333, alpha: 1.0)
+
+        /// Pre-built 256-entry table: NSColor per byte value.
+        private static let byteColorTable: [NSColor] = (0...255).map { byte in
+            if (0x20...0x7E).contains(byte) { return bytePrintColor }
+            if byte < 0x20 || byte == 0x7F { return byteCtrlColor }
+            return byteHighColor
+        }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let id = NSUserInterfaceItemIdentifier("HexCell")
@@ -325,12 +347,51 @@ struct HexTextView: NSViewRepresentable {
                 cell.cell?.truncatesLastVisibleLine = true
                 cell.cell?.lineBreakMode = .byClipping
                 cell.drawsBackground = false
+                cell.allowsExpansionToolTips = false
             }
-            cell.font = monoFont
-            cell.textColor = textColor
-            if row < lines.count {
-                cell.stringValue = lines[row]
+            guard row < lines.count else { return cell }
+            let line = lines[row]
+
+            // Build attributed string with per-segment coloring
+            let str = line.text
+            let attr = NSMutableAttributedString(string: str, attributes: [
+                .font: monoFont,
+                .foregroundColor: textColor
+            ])
+
+            let utf16 = str.utf16
+            let len = utf16.count
+
+            // Direction: first 2 chars (TX/RX)
+            if len >= 2 {
+                let dirColor = line.direction == .tx ? Self.dirTXColor : Self.dirRXColor
+                attr.addAttribute(.foregroundColor, value: dirColor, range: NSRange(location: 0, length: 2))
             }
+
+            // Offset: chars 3-10
+            if len >= 11 {
+                attr.addAttribute(.foregroundColor, value: Self.offsetColor, range: NSRange(location: 3, length: 8))
+            }
+
+            // Hex bytes: start at char 13, each byte is 3 chars (HH ), with extra space at byte 8
+            let hexStart = 13
+            var charPos = hexStart
+            for i in 0..<line.rawBytes.count {
+                if i == 8 { charPos += 1 } // gap space
+                if charPos + 2 <= len {
+                    let color = Self.byteColorTable[Int(line.rawBytes[line.rawBytes.startIndex + i])]
+                    attr.addAttribute(.foregroundColor, value: color, range: NSRange(location: charPos, length: 2))
+                }
+                charPos += 3
+            }
+
+            // ASCII: last 18 chars ("|................|")
+            let asciiStart = len - line.rawBytes.count - (16 - line.rawBytes.count) - 2
+            if asciiStart > 0 && asciiStart + 18 <= len {
+                attr.addAttribute(.foregroundColor, value: Self.asciiColor, range: NSRange(location: asciiStart, length: len - asciiStart))
+            }
+
+            cell.attributedStringValue = attr
             return cell
         }
 
@@ -361,11 +422,11 @@ struct HexTextView: NSViewRepresentable {
             pendingRX.removeAll(keepingCapacity: true)
             pendingTX.removeAll(keepingCapacity: true)
 
-            var newLines: [String] = []
+            var newLines: [DisplayLine] = []
             newLines.reserveCapacity((rxData.count + txData.count + 15) / 16)
 
-            formatLines(rxData, prefix: "RX", offset: &rxOffset, into: &newLines)
-            formatLines(txData, prefix: "TX", offset: &txOffset, into: &newLines)
+            formatLines(rxData, direction: .rx, offset: &rxOffset, into: &newLines)
+            formatLines(txData, direction: .tx, offset: &txOffset, into: &newLines)
 
             guard !newLines.isEmpty, let tableView = tableView else { return }
 
@@ -394,13 +455,15 @@ struct HexTextView: NSViewRepresentable {
             }
         }
 
-        private func formatLines(_ data: Data, prefix: String, offset: inout Int, into lines: inout [String]) {
+        private func formatLines(_ data: Data, direction: HexDirection, offset: inout Int, into lines: inout [DisplayLine]) {
             let lookup = Self.hexLookup
+            let prefix: String = direction == .tx ? "TX" : "RX"
             var pos = 0
             let count = data.count
 
             while pos < count {
                 let lineLen = min(16, count - pos)
+                let rawSlice = data[(data.startIndex + pos)..<(data.startIndex + pos + lineLen)]
                 var utf8 = [UInt8]()
                 utf8.reserveCapacity(78)
 
@@ -441,7 +504,11 @@ struct HexTextView: NSViewRepresentable {
                 for _ in lineLen..<16 { utf8.append(0x20) }
                 utf8.append(0x7C)
 
-                lines.append(String(bytes: utf8, encoding: .utf8)!)
+                lines.append(DisplayLine(
+                    text: String(bytes: utf8, encoding: .utf8)!,
+                    rawBytes: ArraySlice(rawSlice),
+                    direction: direction
+                ))
                 offset += lineLen
                 pos += lineLen
             }
