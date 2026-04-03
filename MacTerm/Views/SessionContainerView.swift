@@ -59,6 +59,10 @@ struct SessionContainerView: View {
     @StateObject private var scriptEngine: ScriptEngine
     @StateObject private var receiveBuffer = ScriptReceiveBuffer()
     @State private var showScriptPanel = false
+
+    // Remote connection indicator (debounced)
+    @State private var remoteIndicatorVisible = false
+    @State private var remoteHideTask: Task<Void, Never>?
     @State private var scriptPanelHeight: CGFloat = 250
 
     // Observer tokens for companion loggers
@@ -452,7 +456,7 @@ struct SessionContainerView: View {
             }
         )
         .overlay(alignment: .topTrailing) {
-            if scriptServer.clientConnected {
+            if remoteIndicatorVisible {
                 Label("Remote", systemImage: "antenna.radiowaves.left.and.right")
                     .font(.caption2)
                     .padding(.horizontal, 6)
@@ -462,14 +466,27 @@ struct SessionContainerView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .padding(6)
                     .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.3), value: scriptServer.clientConnected)
             }
         }
         .overlay {
-            if scriptServer.clientConnected {
+            if remoteIndicatorVisible {
                 RoundedRectangle(cornerRadius: 4)
                     .strokeBorder(.green.opacity(0.5), lineWidth: 2)
-                    .animation(.easeInOut(duration: 0.3), value: scriptServer.clientConnected)
+            }
+        }
+        .animation(.easeInOut(duration: 0.3), value: remoteIndicatorVisible)
+        .onChange(of: scriptServer.clientConnected) { connected in
+            if connected {
+                remoteIndicatorVisible = true
+                remoteHideTask?.cancel()
+            } else {
+                remoteHideTask?.cancel()
+                remoteHideTask = Task {
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    if !Task.isCancelled {
+                        remoteIndicatorVisible = false
+                    }
+                }
             }
         }
     }
