@@ -102,6 +102,7 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platfor
 | `RouterEngineTests.swift` | PTY-based bidirectional forwarding, state machine transitions, pause suppression, byte counters, config mismatch alerts, disconnect detection, emergency stop, traffic store integration |
 | `RouterTrafficStoreTests.swift` | Append/retrieve entries, byte counters, ring buffer eviction, pause, clear, same-direction coalescing, TrafficEntry hex/ASCII formatting |
 | `CompanionLoggerTests.swift` | File lifecycle, formatting (decoder/hex/traffic plain+HTML), companion URL, HTML header/footer, CSS class mapping, LogPalette integration, HTML escaping, multi-observer dictionary API |
+| `ProtocolDictionaryDecoderTests.swift` | Codable round-trip, legacy AT migration, AT/NMEA/HL7/custom protocol decoding, bitfields, sequential extraction, field encodings (varint/zigzag/float/utf8), framing (newline/startEnd/byteFlag/lengthField), byte stuffing, direction filtering, ANSI injection, DecoderStore integration |
 
 ### Quick Smoke Test (no hardware needed)
 1. Build and run the app
@@ -158,6 +159,7 @@ MacTerm/
 │   ├── NMEADecoder.swift         # NMEA 0183 GPS sentence decoder with checksum validation
 │   ├── FrameDecoder.swift        # Configurable binary frame decoder (start bytes, length, checksum)
 │   ├── JSONPluginDecoder.swift   # User-extensible JSON rule-based decoder (regex + hex patterns)
+│   ├── ProtocolDictionaryDecoder.swift # Protocol-agnostic dictionary decoder (JSON schema-driven, multi-framing, bitfields, sequential extraction)
 │   ├── ModbusPDU.swift            # Shared Modbus utilities (CRC16, LRC, FC names, PDU parsing)
 │   ├── ModbusRTUDecoder.swift    # Modbus RTU binary frame decoder with CRC16 validation
 │   ├── ModbusASCIIDecoder.swift  # Modbus ASCII text frame decoder with LRC validation
@@ -376,6 +378,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [x] Decoder pane UI (parallel to hex view, expandable fields, search, filter, auto-scroll)
 - [x] Decoder settings (per-session enable/disable, ANSI injection toggle per decoder)
 - [x] Settings tab for decoder management (frame formats, JSON import/export)
+- [x] Protocol dictionary decoder (JSON schema-driven, supports AT/NMEA/HL7/MQTT/protobuf/HDLC, multi-framing, bitfields, sequential extraction, legacy AT migration)
 
 ### Phase 3.6 — Python Scripting Bridge (DONE)
 - [x] Per-session Unix domain socket server (`/tmp/macterm-{session-id}.sock`)

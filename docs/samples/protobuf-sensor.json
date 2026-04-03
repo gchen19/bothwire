@@ -1,0 +1,23 @@
+{
+  "type": "protocol-dictionary",
+  "name": "Protobuf Sensor",
+  "description": "Protobuf-style sensor data with varint/zigzag encoding",
+  "version": "1.0",
+  "framing": {
+    "method": "lengthField",
+    "lengthField": { "headerSize": 1, "lengthOffset": 0, "lengthEncoding": "uint8" }
+  },
+  "messageTypes": [
+    { "id": "sensor-reading", "label": "Sensor Reading", "pattern": ".",
+      "summaryTemplate": "Sensor: temp={temperature} humidity={humidity}",
+      "extraction": { "method": "sequential" },
+      "fields": [
+        { "name": "msg_type", "label": "Length", "encoding": "skip", "byteCount": 1 },
+        { "name": "tag1", "label": "Tag 1", "encoding": "varint" },
+        { "name": "temperature", "label": "Temperature", "encoding": "zigzag" },
+        { "name": "tag2", "label": "Tag 2", "encoding": "varint" },
+        { "name": "humidity", "label": "Humidity", "encoding": "varint" }
+      ]
+    }
+  ]
+}

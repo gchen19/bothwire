@@ -217,6 +217,12 @@ struct DecoderSimulatorView: View {
                    let definition = store.jsonDefinitions.first(where: { $0.id == uuid }) {
                     return JSONPluginDecoder(definition: definition)
                 }
+            } else if id.hasPrefix("proto-dict-") {
+                let uuidStr = String(id.dropFirst("proto-dict-".count))
+                if let uuid = UUID(uuidString: uuidStr),
+                   let definition = store.protocolDictionaries.first(where: { $0.id == uuid }) {
+                    return ProtocolDictionaryDecoder(definition: definition)
+                }
             }
             return nil
         }
@@ -254,6 +260,12 @@ struct DecoderSimulatorView: View {
                 if let uuid = UUID(uuidString: uuidStr),
                    let format = store.frameFormats.first(where: { $0.id == uuid }) {
                     return framePresets(for: format)
+                }
+            } else if decoderID.hasPrefix("proto-dict-") {
+                let uuidStr = String(decoderID.dropFirst("proto-dict-".count))
+                if let uuid = UUID(uuidString: uuidStr),
+                   let definition = store.protocolDictionaries.first(where: { $0.id == uuid }) {
+                    return protocolDictionaryPresets(for: definition)
                 }
             }
             return []
@@ -449,6 +461,30 @@ struct DecoderSimulatorView: View {
                 ],
                 isHex: true
             ),
+        ]
+    }
+
+    // MARK: - Protocol Dictionary Presets
+
+    private static func protocolDictionaryPresets(for definition: ProtocolDictionaryDefinition) -> [SimulatorPreset] {
+        // Auto-generate presets from the first few message types in the dictionary
+        var steps: [(text: String, direction: DataDirection)] = []
+
+        for mt in definition.messageTypes.prefix(5) {
+            // Generate a sample line that would match the pattern
+            let dir: DataDirection = (mt.direction == "tx") ? .tx : .rx
+            let sampleText = "\(mt.label): sample\r\n"
+            steps.append((text: sampleText, direction: dir))
+        }
+
+        guard !steps.isEmpty else { return [] }
+
+        return [
+            SimulatorPreset(
+                name: "Sample Messages",
+                steps: steps,
+                isHex: false
+            )
         ]
     }
 }

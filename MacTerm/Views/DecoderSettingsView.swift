@@ -64,6 +64,29 @@ struct DecoderSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            // Protocol dictionary decoders
+            if !store.protocolDictionaries.isEmpty {
+                Section {
+                    ForEach(store.protocolDictionaries) { definition in
+                        decoderToggle(
+                            id: "proto-dict-\(definition.id.uuidString)",
+                            name: definition.name,
+                            description: {
+                                var desc = definition.description ?? "Protocol dictionary"
+                                if let vendor = definition.vendor {
+                                    desc += " (\(vendor))"
+                                }
+                                return desc
+                            }()
+                        )
+                    }
+                } header: {
+                    Text("Protocol Dictionaries")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .padding()
         .frame(width: 350)

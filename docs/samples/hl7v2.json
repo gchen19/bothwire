@@ -1,0 +1,60 @@
+{
+  "type": "protocol-dictionary",
+  "name": "HL7 v2",
+  "description": "HL7 v2 health messaging segments",
+  "version": "1.0",
+  "framing": { "method": "newline" },
+  "protocol": { "delimiter": "|" },
+  "categories": {
+    "header": { "label": "Header", "color": "cyan" },
+    "patient": { "label": "Patient", "color": "green" },
+    "observation": { "label": "Observation", "color": "yellow" }
+  },
+  "messageTypes": [
+    { "id": "msh", "label": "Message Header", "pattern": "^MSH\\|", "direction": "rx", "category": "header",
+      "summaryTemplate": "MSH: {MsgType} from {SendingApp}",
+      "extraction": { "method": "delimiter", "prefixPattern": "^MSH\\|", "delimiter": "|" },
+      "fields": [
+        { "name": "Encoding", "index": 0 },
+        { "name": "SendingApp", "index": 1 },
+        { "name": "SendingFacility", "index": 2 },
+        { "name": "ReceivingApp", "index": 3 },
+        { "name": "ReceivingFacility", "index": 4 },
+        { "name": "DateTime", "index": 5 },
+        { "name": "Security", "index": 6 },
+        { "name": "MsgType", "index": 7 },
+        { "name": "MsgControlID", "index": 8 },
+        { "name": "ProcessingID", "index": 9 },
+        { "name": "Version", "index": 10 }
+      ]
+    },
+    { "id": "pid", "label": "Patient ID", "pattern": "^PID\\|", "direction": "rx", "category": "patient",
+      "summaryTemplate": "PID: {PatientName}",
+      "extraction": { "method": "delimiter", "prefixPattern": "^PID\\|", "delimiter": "|" },
+      "fields": [
+        { "name": "SetID", "index": 0 },
+        { "name": "PatientID", "index": 1 },
+        { "name": "PatientIDList", "index": 2 },
+        { "name": "AltPatientID", "index": 3 },
+        { "name": "PatientName", "index": 4 },
+        { "name": "MotherMaiden", "index": 5 },
+        { "name": "DOB", "index": 6 },
+        { "name": "Sex", "index": 7, "values": { "M": "Male", "F": "Female", "O": "Other", "U": "Unknown" } }
+      ]
+    },
+    { "id": "obx", "label": "Observation", "pattern": "^OBX\\|", "direction": "rx", "category": "observation",
+      "summaryTemplate": "OBX: {ObsID} = {ObsValue} {Units}",
+      "extraction": { "method": "delimiter", "prefixPattern": "^OBX\\|", "delimiter": "|" },
+      "fields": [
+        { "name": "SetID", "index": 0 },
+        { "name": "ValueType", "index": 1 },
+        { "name": "ObsID", "index": 2 },
+        { "name": "ObsSub", "index": 3 },
+        { "name": "ObsValue", "index": 4 },
+        { "name": "Units", "index": 5 },
+        { "name": "RefRange", "index": 6 },
+        { "name": "AbnormalFlags", "index": 7 }
+      ]
+    }
+  ]
+}

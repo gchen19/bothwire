@@ -1,0 +1,56 @@
+{
+  "type": "protocol-dictionary",
+  "name": "NMEA 0183 GPS",
+  "description": "GPS NMEA sentence field definitions",
+  "version": "1.0",
+  "framing": { "method": "newline" },
+  "protocol": { "delimiter": ",", "caseSensitive": true },
+  "categories": {
+    "position": { "label": "Position", "color": "green" },
+    "nav": { "label": "Navigation", "color": "cyan" }
+  },
+  "messageTypes": [
+    { "id": "gpgga", "label": "GGA Fix Data", "pattern": "^\\$GPGGA,", "direction": "rx", "category": "position",
+      "summaryTemplate": "Fix: {Lat}{NS} {Lon}{EW} Q={Quality} Sats={NumSats}",
+      "extraction": { "method": "delimiter", "prefixPattern": "^\\$GPGGA,", "delimiter": "," },
+      "fields": [
+        { "name": "Time", "label": "UTC Time", "index": 0 },
+        { "name": "Lat", "label": "Latitude", "index": 1 },
+        { "name": "NS", "label": "N/S", "index": 2 },
+        { "name": "Lon", "label": "Longitude", "index": 3 },
+        { "name": "EW", "label": "E/W", "index": 4 },
+        { "name": "Quality", "label": "Fix Quality", "index": 5, "values": { "0": "Invalid", "1": "GPS Fix", "2": "DGPS", "4": "RTK Fixed", "5": "RTK Float" } },
+        { "name": "NumSats", "label": "Satellites", "index": 6 },
+        { "name": "HDOP", "label": "HDOP", "index": 7 },
+        { "name": "Alt", "label": "Altitude", "index": 8 }
+      ]
+    },
+    { "id": "gprmc", "label": "RMC Navigation", "pattern": "^\\$GPRMC,", "direction": "rx", "category": "nav",
+      "summaryTemplate": "RMC: {Status} Speed={Speed}kn Course={Course}°",
+      "extraction": { "method": "delimiter", "prefixPattern": "^\\$GPRMC,", "delimiter": "," },
+      "fields": [
+        { "name": "Time", "index": 0 },
+        { "name": "Status", "index": 1, "values": { "A": "Active", "V": "Void" } },
+        { "name": "Lat", "index": 2 },
+        { "name": "NS", "index": 3 },
+        { "name": "Lon", "index": 4 },
+        { "name": "EW", "index": 5 },
+        { "name": "Speed", "label": "Speed (knots)", "index": 6 },
+        { "name": "Course", "label": "Course", "index": 7 }
+      ]
+    },
+    { "id": "gpvtg", "label": "VTG Course/Speed", "pattern": "^\\$GPVTG,", "direction": "rx", "category": "nav",
+      "extraction": { "method": "delimiter", "prefixPattern": "^\\$GPVTG,", "delimiter": "," },
+      "fields": [
+        { "name": "CourseTrue", "index": 0 },
+        { "name": "RefTrue", "index": 1 },
+        { "name": "CourseMag", "index": 2 },
+        { "name": "RefMag", "index": 3 },
+        { "name": "SpeedKn", "index": 4 },
+        { "name": "UnitKn", "index": 5 },
+        { "name": "SpeedKm", "index": 6 },
+        { "name": "UnitKm", "index": 7 }
+      ]
+    }
+  ]
+}
