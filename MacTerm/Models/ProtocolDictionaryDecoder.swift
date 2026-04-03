@@ -9,7 +9,7 @@ import Foundation
 /// Supports any text or binary protocol: AT commands, NMEA, HL7, Modbus,
 /// HDLC/PPP, MQTT, protobuf, custom sensor protocols, etc.
 struct ProtocolDictionaryDefinition: Identifiable, Codable {
-    var id = UUID()
+    var id: UUID
     var type: String  // must be "protocol-dictionary" (or "at-dictionary" for legacy)
     var name: String
     var description: String?
@@ -21,6 +21,38 @@ struct ProtocolDictionaryDefinition: Identifiable, Codable {
     var categories: [String: CategoryDef]?
     var messageTypes: [MessageTypeDef]
     var errors: [String: [String: String]]?
+
+    init(id: UUID = UUID(), type: String = "protocol-dictionary", name: String, description: String? = nil,
+         version: String? = nil, vendor: String? = nil, framing: FramingDef? = nil,
+         `protocol`: ProtocolSettings? = nil, categories: [String: CategoryDef]? = nil,
+         messageTypes: [MessageTypeDef] = [], errors: [String: [String: String]]? = nil) {
+        self.id = id
+        self.type = type
+        self.name = name
+        self.description = description
+        self.version = version
+        self.vendor = vendor
+        self.framing = framing
+        self.protocol = `protocol`
+        self.categories = categories
+        self.messageTypes = messageTypes
+        self.errors = errors
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.type = try container.decode(String.self, forKey: .type)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.description = try container.decodeIfPresent(String.self, forKey: .description)
+        self.version = try container.decodeIfPresent(String.self, forKey: .version)
+        self.vendor = try container.decodeIfPresent(String.self, forKey: .vendor)
+        self.framing = try container.decodeIfPresent(FramingDef.self, forKey: .framing)
+        self.protocol = try container.decodeIfPresent(ProtocolSettings.self, forKey: .protocol)
+        self.categories = try container.decodeIfPresent([String: CategoryDef].self, forKey: .categories)
+        self.messageTypes = try container.decode([MessageTypeDef].self, forKey: .messageTypes)
+        self.errors = try container.decodeIfPresent([String: [String: String]].self, forKey: .errors)
+    }
 
     // MARK: - Framing
 
@@ -34,8 +66,9 @@ struct ProtocolDictionaryDefinition: Identifiable, Codable {
     }
 
     struct ByteStuffingDef: Codable {
-        var escapeChar: String
-        var xorMask: String
+        var method: String?     // "xor" (default) or "cobs"
+        var escapeChar: String?
+        var xorMask: String?
     }
 
     struct LengthFieldDef: Codable {
@@ -308,6 +341,7 @@ class ProtocolDictionaryDecoder: ProtocolDecoderType {
     private let flagByte: UInt8?
     private let escapeChar: UInt8?
     private let xorMask: UInt8?
+    private let stuffingMethod: StuffingMethod
     private let startPatternRegex: NSRegularExpression?
     private let endPatternRegex: NSRegularExpression?
     private let lengthFieldConfig: ProtocolDictionaryDefinition.LengthFieldDef?
@@ -327,6 +361,12 @@ class ProtocolDictionaryDecoder: ProtocolDecoderType {
         case regex
         case byteFlag
         case lengthField
+    }
+
+    private enum StuffingMethod {
+        case none
+        case xor
+        case cobs
     }
 
     init(definition: ProtocolDictionaryDefinition) {
@@ -355,6 +395,11 @@ class ProtocolDictionaryDecoder: ProtocolDecoderType {
         self.flagByte = Self.parseHexByte(framingDef?.flagByte)
         self.escapeChar = Self.parseHexByte(framingDef?.byteStuffing?.escapeChar)
         self.xorMask = Self.parseHexByte(framingDef?.byteStuffing?.xorMask)
+        switch framingDef?.byteStuffing?.method {
+        case "cobs": self.stuffingMethod = .cobs
+        case "xor": self.stuffingMethod = .xor
+        default: self.stuffingMethod = (self.escapeChar != nil) ? .xor : .none
+        }
 
         // Start/end patterns
         let options: NSRegularExpression.Options = (proto?.caseSensitive ?? false) ? [] : [.caseInsensitive]
@@ -677,8 +722,20 @@ class ProtocolDictionaryDecoder: ProtocolDecoderType {
         return messages
     }
 
-    /// De-stuff bytes using escape char + XOR mask.
+    /// De-stuff bytes based on the configured stuffing method.
     private func deStuff(_ data: Data) -> Data {
+        switch stuffingMethod {
+        case .none:
+            return data
+        case .xor:
+            return deStuffXOR(data)
+        case .cobs:
+            return deStuffCOBS(data)
+        }
+    }
+
+    /// XOR-based byte de-stuffing (HDLC/XBee style).
+    private func deStuffXOR(_ data: Data) -> Data {
         guard let esc = escapeChar, let mask = xorMask else { return data }
 
         var result = Data()
@@ -692,6 +749,35 @@ class ProtocolDictionaryDecoder: ProtocolDecoderType {
                 i += 1
             }
         }
+        return result
+    }
+
+    /// COBS (Consistent Overhead Byte Stuffing) decode.
+    /// Each block starts with a code byte indicating the distance to the next
+    /// zero byte (or end of block). Code 0xFF means 254 non-zero bytes follow
+    /// with no implicit zero appended.
+    private func deStuffCOBS(_ data: Data) -> Data {
+        var result = Data()
+        var i = 0
+
+        while i < data.count {
+            let code = Int(data[i])
+            i += 1
+
+            if code == 0 { break }  // unexpected zero in COBS data
+
+            let count = code - 1
+            guard i + count <= data.count else { break }  // truncated
+
+            result.append(contentsOf: data[i..<(i + count)])
+            i += count
+
+            // Append implicit zero unless code is 0xFF (block-fill) or at end of data
+            if code < 0xFF && i < data.count {
+                result.append(0x00)
+            }
+        }
+
         return result
     }
 
