@@ -820,6 +820,141 @@ final class ProtocolDictionaryDecoderTests: XCTestCase {
         XCTAssertTrue(hexString.contains("7D"))
     }
 
+    // MARK: - COBS Byte Stuffing
+
+    /// Helper to create a byteFlag decoder with COBS stuffing.
+    private func makeCOBSDecoder(messageTypes: [ProtocolDictionaryDefinition.MessageTypeDef]? = nil) -> ProtocolDictionaryDecoder {
+        let def = ProtocolDictionaryDefinition(
+            type: "protocol-dictionary",
+            name: "COBS",
+            framing: .init(
+                method: "byteFlag",
+                flagByte: "0x00",
+                byteStuffing: .init(method: "cobs")
+            ),
+            messageTypes: messageTypes ?? [
+                .init(id: "msg", label: "Frame", pattern: "."),
+            ]
+        )
+        return ProtocolDictionaryDecoder(definition: def)
+    }
+
+    func testCOBSSimpleDecode() {
+        // Original data: [0x01, 0x02, 0x03] — no zeros, single block
+        // COBS encoded: [0x04, 0x01, 0x02, 0x03] (code=4: 3 bytes then implicit zero)
+        // Framed: 0x00 [0x04, 0x01, 0x02, 0x03] 0x00
+        let decoder = makeCOBSDecoder()
+        let data = Data([0x00, 0x04, 0x01, 0x02, 0x03, 0x00])
+        let messages = decoder.decode(data, direction: .rx)
+        XCTAssertEqual(messages.count, 1)
+        // De-stuffed hex: "01 02 03 00" (implicit trailing zero from code < 0xFF)
+        // But the implicit zero is only added when not at end of COBS data.
+        // Since i == data.count after consuming, no trailing zero.
+        // So decoded: "01 02 03"
+        XCTAssertTrue(messages[0].rawBytes.count > 0)
+    }
+
+    func testCOBSWithEmbeddedZeros() {
+        // Original data: [0x01, 0x00, 0x02]
+        // COBS encoded: [0x02, 0x01, 0x02, 0x02] — block 1: code=2 (1 byte then zero), block 2: code=2 (1 byte then end)
+        // Framed: 0x00 [0x02, 0x01, 0x02, 0x02] 0x00
+        let decoder = makeCOBSDecoder()
+        let data = Data([0x00, 0x02, 0x01, 0x02, 0x02, 0x00])
+        let messages = decoder.decode(data, direction: .rx)
+        XCTAssertEqual(messages.count, 1)
+        // After COBS decode: block 1 outputs [0x01] + implicit 0x00, block 2 outputs [0x02]
+        // Result: [0x01, 0x00, 0x02]
+        // Hex string: "01 00 02"
+        let hex = String(data: messages[0].rawBytes, encoding: .utf8) ?? ""
+        XCTAssertTrue(hex.contains("01 00 02"), "Got: \(hex)")
+    }
+
+    func testCOBSAllZeros() {
+        // Original: [0x00, 0x00, 0x00]
+        // COBS: [0x01, 0x01, 0x01, 0x01] — each zero becomes a code=1 block (0 data bytes + implicit zero)
+        // The last 0x01 has implicit zero suppressed since it's at end of data
+        let decoder = makeCOBSDecoder()
+        let data = Data([0x00, 0x01, 0x01, 0x01, 0x01, 0x00])
+        let messages = decoder.decode(data, direction: .rx)
+        XCTAssertEqual(messages.count, 1)
+        // Decoded: [0x00, 0x00, 0x00]
+        let hex = String(data: messages[0].rawBytes, encoding: .utf8) ?? ""
+        XCTAssertTrue(hex.contains("00 00 00"), "Got: \(hex)")
+    }
+
+    func testCOBSSingleZero() {
+        // Original: [0x00]
+        // COBS: [0x01, 0x01] — code=1 (0 data bytes + implicit zero), code=1 at end (no zero appended)
+        let decoder = makeCOBSDecoder()
+        let data = Data([0x00, 0x01, 0x01, 0x00])
+        let messages = decoder.decode(data, direction: .rx)
+        XCTAssertEqual(messages.count, 1)
+        let hex = String(data: messages[0].rawBytes, encoding: .utf8) ?? ""
+        XCTAssertTrue(hex.contains("00"), "Got: \(hex)")
+    }
+
+    func testCOBSMaxBlock() {
+        // 254 non-zero bytes → code=0xFF (no implicit zero appended)
+        var cobsPayload = Data([0xFF])  // code = 255: 254 data bytes, no implicit zero
+        for i in 1...254 {
+            cobsPayload.append(UInt8(i & 0xFF == 0 ? 1 : i & 0xFF))  // avoid zeros
+        }
+        var framed = Data([0x00])
+        framed.append(cobsPayload)
+        framed.append(0x00)
+
+        let decoder = makeCOBSDecoder()
+        let messages = decoder.decode(framed, direction: .rx)
+        XCTAssertEqual(messages.count, 1)
+    }
+
+    func testCOBSMultipleFrames() {
+        // Two COBS frames back to back
+        // Frame 1: [0x05] → COBS: [0x02, 0x05]
+        // Frame 2: [0x06] → COBS: [0x02, 0x06]
+        let decoder = makeCOBSDecoder()
+        let data = Data([0x00, 0x02, 0x05, 0x00, 0x02, 0x06, 0x00])
+        let messages = decoder.decode(data, direction: .rx)
+        XCTAssertEqual(messages.count, 2)
+    }
+
+    func testCOBSWithMessageTypeMatching() {
+        // Verify COBS-decoded data gets correctly classified
+        // Original data: [0x10, 0x03] — matches pattern "^10"
+        // COBS encoded: [0x03, 0x10, 0x03]
+        let decoder = makeCOBSDecoder(messageTypes: [
+            .init(id: "cmd", label: "Command", pattern: "^10", color: "cyan"),
+            .init(id: "other", label: "Other", pattern: ".", color: "gray"),
+        ])
+        let data = Data([0x00, 0x03, 0x10, 0x03, 0x00])
+        let messages = decoder.decode(data, direction: .rx)
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertTrue(messages[0].summary.contains("Command"), "Got: \(messages[0].summary)")
+        XCTAssertEqual(messages[0].color, .cyan)
+    }
+
+    func testCOBSConsecutiveDecodes() {
+        let decoder = makeCOBSDecoder()
+        // First call: one complete frame
+        let chunk1 = Data([0x00, 0x02, 0x05, 0x00])
+        let m1 = decoder.decode(chunk1, direction: .rx)
+        XCTAssertEqual(m1.count, 1)
+
+        // Second call: another complete frame (decoder state preserved)
+        let chunk2 = Data([0x00, 0x02, 0x06, 0x00])
+        let m2 = decoder.decode(chunk2, direction: .rx)
+        XCTAssertEqual(m2.count, 1)
+    }
+
+    func testCOBSEmptyFrame() {
+        // Zero-length frame between two delimiters
+        let decoder = makeCOBSDecoder()
+        let data = Data([0x00, 0x00])
+        let messages = decoder.decode(data, direction: .rx)
+        // Empty frame should produce no messages
+        XCTAssertTrue(messages.isEmpty)
+    }
+
     func testLengthFieldFramingUint8() {
         let def = ProtocolDictionaryDefinition(
             type: "protocol-dictionary",
