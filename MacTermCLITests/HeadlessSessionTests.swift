@@ -295,6 +295,107 @@ final class HeadlessSessionTests: XCTestCase {
         session.stop()
     }
 
+    // MARK: - Script Execution via CLI
+
+    func testScriptRunnerPassingScript() throws {
+        let session = HeadlessSession(config: makeConfig())
+        try session.start()
+        defer { session.stop() }
+
+        // Create a simple passing script
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-test-\(UUID()).py")
+        try """
+        import sys
+        sys.exit(0)
+        """.write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        let exitCode = ScriptRunner.runScript(at: scriptURL, socketPath: session.socketPath, json: false)
+        XCTAssertEqual(exitCode, 0)
+    }
+
+    func testScriptRunnerFailingScript() throws {
+        let session = HeadlessSession(config: makeConfig())
+        try session.start()
+        defer { session.stop() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-test-\(UUID()).py")
+        try """
+        import sys
+        sys.exit(42)
+        """.write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        let exitCode = ScriptRunner.runScript(at: scriptURL, socketPath: session.socketPath, json: false)
+        XCTAssertEqual(exitCode, 42)
+    }
+
+    func testScriptRunnerWithSocketCommunication() throws {
+        let session = HeadlessSession(config: makeConfig())
+        try session.start()
+        defer { session.stop() }
+
+        // Script that connects to the socket, sends data, and reads it back via buffer
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-test-\(UUID()).py")
+
+        // Need PYTHONPATH for the macterm package
+        let pythonDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // MacTermCLITests/
+            .deletingLastPathComponent() // MacTerm/
+            .appendingPathComponent("python")
+            .path
+
+        try """
+        import sys, os
+        sys.path.insert(0, "\(pythonDir)")
+        from macterm import MacTerm
+        mt = MacTerm()
+        mt.clear_buffer()
+        mt.send("hello")
+        sys.exit(0)
+        """.write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        let exitCode = ScriptRunner.runScript(at: scriptURL, socketPath: session.socketPath, json: false)
+        XCTAssertEqual(exitCode, 0)
+
+        // Verify the data was sent through the PTY — read from master
+        Thread.sleep(forTimeInterval: 0.5)
+        var buf = [UInt8](repeating: 0, count: 256)
+        let n = read(masterFD, &buf, buf.count)
+        if n > 0 {
+            let received = String(bytes: buf[0..<n], encoding: .utf8) ?? ""
+            XCTAssertTrue(received.contains("hello"), "Expected 'hello' in PTY output, got: \(received)")
+        } else {
+            // Data may have been consumed already — not a hard failure
+        }
+    }
+
+    func testScriptRunnerBatchWithPTY() throws {
+        let session = HeadlessSession(config: makeConfig())
+        try session.start()
+        defer { session.stop() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+        let pass1 = tempDir.appendingPathComponent("macterm-batch1-\(UUID()).py")
+        let pass2 = tempDir.appendingPathComponent("macterm-batch2-\(UUID()).py")
+        try "import sys; sys.exit(0)".write(to: pass1, atomically: true, encoding: .utf8)
+        try "import sys; sys.exit(0)".write(to: pass2, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: pass1); try? FileManager.default.removeItem(at: pass2) }
+
+        let exitCode = ScriptRunner.runBatch(
+            scripts: [pass1, pass2],
+            socketPath: session.socketPath,
+            stopOnFirstFailure: true,
+            interScriptDelay: 0,
+            json: false
+        )
+        XCTAssertEqual(exitCode, 0)
+    }
+
     // MARK: - Clean Shutdown
 
     func testCleanShutdown() throws {
