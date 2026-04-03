@@ -167,7 +167,7 @@ struct SessionContainerView: View {
             } message: {
                 Text(scriptServer.breakpointMessage ?? "")
             }
-            .onAppear {
+            .task(id: config.id) {
                 decoderEngine.configure(with: decoderStore)
                 scriptServer.connection = connection
                 scriptServer.receiveBuffer = receiveBuffer
