@@ -731,4 +731,68 @@ final class CommandTests: XCTestCase {
         let cmd = try MacTermCLI.parseAsRoot(["settings"])
         XCTAssertTrue(cmd is CLISettingsCommand.Show)
     }
+
+    // MARK: - Send Escape Sequences
+
+    func testInterpretEscapesCRLF() {
+        let result = SendCommand.interpretEscapes("hello\\r\\n")
+        XCTAssertEqual(result, "hello\r\n")
+    }
+
+    func testInterpretEscapesTab() {
+        let result = SendCommand.interpretEscapes("a\\tb")
+        XCTAssertEqual(result, "a\tb")
+    }
+
+    func testInterpretEscapesNull() {
+        let result = SendCommand.interpretEscapes("end\\0")
+        XCTAssertEqual(result, "end\0")
+    }
+
+    func testInterpretEscapesBackslash() {
+        let result = SendCommand.interpretEscapes("path\\\\file")
+        XCTAssertEqual(result, "path\\file")
+    }
+
+    func testInterpretEscapesHex() {
+        let result = SendCommand.interpretEscapes("\\x41\\x42")
+        XCTAssertEqual(result, "AB")
+    }
+
+    func testInterpretEscapesHexLowercase() {
+        let result = SendCommand.interpretEscapes("\\x0d\\x0a")
+        XCTAssertEqual(result, "\r\n")
+    }
+
+    func testInterpretEscapesMixed() {
+        let result = SendCommand.interpretEscapes("AT\\r\\nOK")
+        XCTAssertEqual(result, "AT\r\nOK")
+    }
+
+    func testInterpretEscapesNoEscapes() {
+        let result = SendCommand.interpretEscapes("plain text")
+        XCTAssertEqual(result, "plain text")
+    }
+
+    func testInterpretEscapesInvalidHexPassesThrough() {
+        let result = SendCommand.interpretEscapes("\\xZZ")
+        XCTAssertEqual(result, "\\xZZ")
+    }
+
+    func testInterpretEscapesUnknownPassesThrough() {
+        let result = SendCommand.interpretEscapes("\\q")
+        XCTAssertEqual(result, "\\q")
+    }
+
+    func testInterpretEscapesTrailingBackslash() {
+        let result = SendCommand.interpretEscapes("end\\")
+        XCTAssertEqual(result, "end\\")
+    }
+
+    func testSendRawFlagParsing() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["send", "--raw", "hello\\r\\n"])
+        let send = try XCTUnwrap(cmd as? SendCommand)
+        XCTAssertTrue(send.raw)
+        XCTAssertEqual(send.data, "hello\\r\\n")
+    }
 }
