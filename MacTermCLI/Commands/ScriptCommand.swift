@@ -19,7 +19,18 @@ struct ScriptCommand: ParsableCommand {
         @Argument(help: "Path to the Python script")
         var script: String
 
+        @Flag(name: .long, help: "Use a virtual serial port (PTY pair) instead of real hardware")
+        var mock = false
+
+        @Flag(name: .long, help: "Mock mode with loopback echo (TX data is echoed back as RX)")
+        var mockEcho = false
+
+        @Option(name: .long, help: "Mock mode with a Python responder script simulating a device")
+        var mockResponder: String?
+
         @OptionGroup var options: GlobalOptions
+
+        var isMockMode: Bool { mock || mockEcho || mockResponder != nil }
 
         func run() throws {
             let scriptURL = URL(fileURLWithPath: script)
@@ -27,11 +38,25 @@ struct ScriptCommand: ParsableCommand {
                 throw CLIError.serverError("Script not found: \(script)")
             }
 
-            // Determine socket path — either from a running GUI session or error
-            let socketPath = try options.sessionSocketPath()
+            if let responder = mockResponder {
+                guard FileManager.default.fileExists(atPath: responder) else {
+                    throw CLIError.serverError("Responder script not found: \(responder)")
+                }
+            }
 
-            let exitCode = ScriptRunner.runScript(at: scriptURL, socketPath: socketPath, json: options.effectiveJSON)
-            throw ExitCode(exitCode)
+            if isMockMode {
+                let exitCode = try ScriptRunner.runMock(
+                    script: scriptURL,
+                    echo: mockEcho,
+                    responder: mockResponder.map { URL(fileURLWithPath: $0) },
+                    json: options.effectiveJSON
+                )
+                throw ExitCode(exitCode)
+            } else {
+                let socketPath = try options.sessionSocketPath()
+                let exitCode = ScriptRunner.runScript(at: scriptURL, socketPath: socketPath, json: options.effectiveJSON)
+                throw ExitCode(exitCode)
+            }
         }
     }
 
@@ -51,14 +76,24 @@ struct ScriptCommand: ParsableCommand {
         @Option(name: .long, help: "Delay between scripts in seconds (default: 2.0)")
         var delay: Double = 2.0
 
+        @Flag(name: .long, help: "Use a virtual serial port (PTY pair) instead of real hardware")
+        var mock = false
+
+        @Flag(name: .long, help: "Mock mode with loopback echo (TX data is echoed back as RX)")
+        var mockEcho = false
+
+        @Option(name: .long, help: "Mock mode with a Python responder script simulating a device")
+        var mockResponder: String?
+
         @OptionGroup var options: GlobalOptions
+
+        var isMockMode: Bool { mock || mockEcho || mockResponder != nil }
 
         func run() throws {
             guard !scripts.isEmpty else {
                 throw CLIError.serverError("No scripts specified")
             }
 
-            // Validate all scripts exist
             var scriptURLs: [URL] = []
             for path in scripts {
                 let url = URL(fileURLWithPath: path)
@@ -68,17 +103,35 @@ struct ScriptCommand: ParsableCommand {
                 scriptURLs.append(url)
             }
 
-            let socketPath = try options.sessionSocketPath()
+            if let responder = mockResponder {
+                guard FileManager.default.fileExists(atPath: responder) else {
+                    throw CLIError.serverError("Responder script not found: \(responder)")
+                }
+            }
+
             let stopOnFailure = !noStopOnFailure
 
-            let exitCode = ScriptRunner.runBatch(
-                scripts: scriptURLs,
-                socketPath: socketPath,
-                stopOnFirstFailure: stopOnFailure,
-                interScriptDelay: delay,
-                json: options.effectiveJSON
-            )
-            throw ExitCode(exitCode)
+            if isMockMode {
+                let exitCode = try ScriptRunner.runBatchMock(
+                    scripts: scriptURLs,
+                    echo: mockEcho,
+                    responder: mockResponder.map { URL(fileURLWithPath: $0) },
+                    stopOnFirstFailure: stopOnFailure,
+                    interScriptDelay: delay,
+                    json: options.effectiveJSON
+                )
+                throw ExitCode(exitCode)
+            } else {
+                let socketPath = try options.sessionSocketPath()
+                let exitCode = ScriptRunner.runBatch(
+                    scripts: scriptURLs,
+                    socketPath: socketPath,
+                    stopOnFirstFailure: stopOnFailure,
+                    interScriptDelay: delay,
+                    json: options.effectiveJSON
+                )
+                throw ExitCode(exitCode)
+            }
         }
     }
 }
@@ -229,5 +282,81 @@ enum ScriptRunner {
         }
 
         return failed > 0 ? 1 : 0
+    }
+
+    // MARK: - Mock Mode
+
+    /// Run a script against a virtual serial port (PTY pair). No hardware needed.
+    static func runMock(
+        script: URL,
+        echo: Bool,
+        responder: URL?,
+        json: Bool
+    ) throws -> Int32 {
+        let mock = try MockSerial()
+        let session = try startMockSession(mock: mock, echo: echo, responder: responder, json: json)
+        defer {
+            session.stop()
+            mock.stopEcho()
+            mock.stopResponder()
+        }
+
+        return runScript(at: script, socketPath: session.socketPath, json: json)
+    }
+
+    /// Run a batch of scripts against a virtual serial port.
+    static func runBatchMock(
+        scripts: [URL],
+        echo: Bool,
+        responder: URL?,
+        stopOnFirstFailure: Bool,
+        interScriptDelay: Double,
+        json: Bool
+    ) throws -> Int32 {
+        let mock = try MockSerial()
+        let session = try startMockSession(mock: mock, echo: echo, responder: responder, json: json)
+        defer {
+            session.stop()
+            mock.stopEcho()
+            mock.stopResponder()
+        }
+
+        return runBatch(
+            scripts: scripts,
+            socketPath: session.socketPath,
+            stopOnFirstFailure: stopOnFirstFailure,
+            interScriptDelay: interScriptDelay,
+            json: json
+        )
+    }
+
+    /// Create a HeadlessSession on the mock PTY slave.
+    private static func startMockSession(
+        mock: MockSerial,
+        echo: Bool,
+        responder: URL?,
+        json: Bool
+    ) throws -> HeadlessSession {
+        var config = SessionConfig(name: "Mock", connectionType: .serial)
+        config.serialPort = mock.slavePath
+        config.baudRate = 115200
+
+        let session = HeadlessSession(config: config)
+        try session.start()
+
+        if echo {
+            mock.startEcho()
+            if !json { fputs("Mock: echo mode (loopback) on \(mock.slavePath)\n", Darwin.stderr) }
+        } else if let responderURL = responder {
+            try mock.startResponder(at: responderURL)
+            if !json { fputs("Mock: responder \(responderURL.lastPathComponent) on \(mock.slavePath)\n", Darwin.stderr) }
+        } else {
+            if !json { fputs("Mock: virtual serial on \(mock.slavePath) (no echo)\n", Darwin.stderr) }
+        }
+
+        // Give the session a moment to fully connect
+        Thread.sleep(forTimeInterval: 0.2)
+
+        return session
     }
 }

@@ -929,4 +929,84 @@ final class CommandTests: XCTestCase {
         // Marker file should NOT exist — second script was skipped
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
     }
+
+    // MARK: - Mock Mode Parsing
+
+    func testScriptRunMockFlag() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "run", "--mock", "test.py"])
+        let run = try XCTUnwrap(cmd as? ScriptCommand.Run)
+        XCTAssertTrue(run.mock)
+        XCTAssertTrue(run.isMockMode)
+    }
+
+    func testScriptRunMockEchoFlag() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "run", "--mock-echo", "test.py"])
+        let run = try XCTUnwrap(cmd as? ScriptCommand.Run)
+        XCTAssertTrue(run.mockEcho)
+        XCTAssertTrue(run.isMockMode)
+    }
+
+    func testScriptRunMockResponder() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "run", "--mock-responder", "device.py", "test.py"])
+        let run = try XCTUnwrap(cmd as? ScriptCommand.Run)
+        XCTAssertEqual(run.mockResponder, "device.py")
+        XCTAssertTrue(run.isMockMode)
+    }
+
+    func testScriptBatchMockFlag() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "batch", "--mock", "a.py", "b.py"])
+        let batch = try XCTUnwrap(cmd as? ScriptCommand.Batch)
+        XCTAssertTrue(batch.mock)
+        XCTAssertTrue(batch.isMockMode)
+    }
+
+    // MARK: - Mock Serial Integration
+
+    func testMockSerialCreation() throws {
+        let mock = try MockSerial()
+        XCTAssertTrue(mock.masterFD >= 0)
+        XCTAssertFalse(mock.slavePath.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mock.slavePath))
+    }
+
+    func testMockRunPassingScript() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-mock-pass-\(UUID()).py")
+        try "import sys; sys.exit(0)".write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        let exitCode = try ScriptRunner.runMock(script: scriptURL, echo: false, responder: nil, json: false)
+        XCTAssertEqual(exitCode, 0)
+    }
+
+    func testMockRunFailingScript() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-mock-fail-\(UUID()).py")
+        try "import sys; sys.exit(1)".write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        let exitCode = try ScriptRunner.runMock(script: scriptURL, echo: false, responder: nil, json: false)
+        XCTAssertEqual(exitCode, 1)
+    }
+
+    func testMockRunWithEcho() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-mock-echo-\(UUID()).py")
+        // Script that sends data and verifies echo comes back
+        try """
+        import sys, os, time
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath("\(#filePath)")), "..", "python"))
+        from macterm import MacTerm, TimeoutError
+        mt = MacTerm()
+        mt.clear_buffer()
+        mt.send("ECHO123")
+        time.sleep(0.3)
+        buf = mt.get_buffer()
+        sys.exit(0 if "ECHO123" in buf else 1)
+        """.write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        let exitCode = try ScriptRunner.runMock(script: scriptURL, echo: true, responder: nil, json: false)
+        XCTAssertEqual(exitCode, 0)
+    }
 }
