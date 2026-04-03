@@ -451,6 +451,27 @@ struct SessionContainerView: View {
                 sessionStore.setTerminalTitle(title, for: config.id)
             }
         )
+        .overlay(alignment: .topTrailing) {
+            if scriptServer.clientConnected {
+                Label("Remote", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.caption2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(.green.opacity(0.2))
+                    .foregroundStyle(.green)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .padding(6)
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.3), value: scriptServer.clientConnected)
+            }
+        }
+        .overlay {
+            if scriptServer.clientConnected {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(.green.opacity(0.5), lineWidth: 2)
+                    .animation(.easeInOut(duration: 0.3), value: scriptServer.clientConnected)
+            }
+        }
     }
 
     // MARK: - Status Bar
