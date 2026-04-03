@@ -4,7 +4,10 @@ A native macOS USB/Serial terminal application — the macOS equivalent of TeraT
 
 ## Parallel Work — Git Worktree
 
-**Always use a git worktree** for implementation tasks so that the user's working tree is never disturbed. The user may be making changes in parallel.
+**Always use a git worktree** for implementation tasks. This ensures:
+1. The user's working tree is never disturbed — they may have uncommitted changes or be working in parallel
+2. Agent changes are sandboxed — builds and tests run in isolation without affecting the main codebase
+3. Changes can be reviewed and tested before being merged into the main branch
 
 ```bash
 # Create an isolated worktree for your task
@@ -43,9 +46,12 @@ open MacTerm.xcodeproj
 
 The built app is at: `~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTerm.app`
 
-**After every successful build on main**, copy the app to `/Applications/`:
+**After every successful build on main**, copy the app to `/Applications/` and reinstall the CLI:
 ```bash
 cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTerm.app /Applications/
+
+# Rebuild and reinstall the CLI binary + completions + man page
+./scripts/install-cli.sh
 ```
 
 ## Testing
