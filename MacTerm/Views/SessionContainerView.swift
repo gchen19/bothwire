@@ -88,6 +88,7 @@ struct SessionContainerView: View {
     }
 
     var body: some View {
+        let _ = wireUpSessionIfNeeded()
         contentWithFocusedValues
             .confirmationDialog(
                 "Send \"\(pendingDropURL?.lastPathComponent ?? "File")\"",
@@ -167,28 +168,13 @@ struct SessionContainerView: View {
             } message: {
                 Text(scriptServer.breakpointMessage ?? "")
             }
-            .task(id: config.id) {
-                decoderEngine.configure(with: decoderStore)
-                scriptServer.connection = connection
-                scriptServer.receiveBuffer = receiveBuffer
-                scriptServer.hexStore = hexStore
-                scriptServer.decoderEngine = decoderEngine
-                scriptServer.decoderStore = decoderStore
-                scriptServer.sessionConfig = config
-                scriptServer.localEcho = TerminalAppearance.shared.localEcho
-                scriptServer.onLogStateChanged = { isOn, url, format in
-                    handleExternalLogStateChange(isOn: isOn, url: url, format: format)
-                }
-                connection.dataObservers.append { [weak receiveBuffer] data in
-                    receiveBuffer?.feed(data)
-                }
-                scriptServer.start()
-            }
+            .onAppear { wireUpSessionIfNeeded() }
             .onDisappear {
                 reconnectTask?.cancel()
                 sendFileTask?.cancel()
                 scriptEngine.stop()
-                scriptServer.stop()
+                // Don't stop ScriptServer here — @StateObject may be reused across
+                // state restoration cycles. Let deinit handle cleanup instead.
                 connection.disconnect()
                 stopCompanionLoggers()
                 logger?.stop()
@@ -209,6 +195,33 @@ struct SessionContainerView: View {
     }
 
     // MARK: - Focused Values
+
+    /// Wires up ScriptServer, DecoderEngine, and data observers.
+    /// Called from body and .onAppear — ScriptServer.isRunning guards against duplicate setup.
+    private func wireUpSessionIfNeeded() {
+        // Update socket path in case @StateObject reused a server from a previous session
+        let expectedPath = "/tmp/macterm-\(config.id.uuidString).sock"
+        if scriptServer.socketPath != expectedPath {
+            scriptServer.stop()
+            scriptServer.socketPath = expectedPath
+        }
+        guard !scriptServer.isRunning else { return }
+        decoderEngine.configure(with: decoderStore)
+        scriptServer.connection = connection
+        scriptServer.receiveBuffer = receiveBuffer
+        scriptServer.hexStore = hexStore
+        scriptServer.decoderEngine = decoderEngine
+        scriptServer.decoderStore = decoderStore
+        scriptServer.sessionConfig = config
+        scriptServer.localEcho = TerminalAppearance.shared.localEcho
+        scriptServer.onLogStateChanged = { isOn, url, format in
+            handleExternalLogStateChange(isOn: isOn, url: url, format: format)
+        }
+        connection.dataObservers.append { [weak receiveBuffer] data in
+            receiveBuffer?.feed(data)
+        }
+        scriptServer.start()
+    }
 
     private var contentWithFocusedValues: some View {
         mainContent

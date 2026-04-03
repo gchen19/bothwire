@@ -53,7 +53,7 @@ class ScriptServer: ObservableObject {
 
     // MARK: - Private
 
-    let socketPath: String
+    internal var socketPath: String
     private var serverFD: Int32 = -1
     private var clientFD: Int32 = -1
     private var listenTask: Task<Void, Never>?
@@ -74,13 +74,38 @@ class ScriptServer: ObservableObject {
         self.socketPath = "/tmp/macterm-\(sessionID.uuidString).sock"
     }
 
+    /// Initializer that accepts a custom socket path. If `autoStart` is false,
+    /// the socket listener is not started (call `start()` manually).
+    init(socketPath: String, autoStart: Bool = false) {
+        self.socketPath = socketPath
+        if autoStart {
+            startListening()
+        }
+    }
+
     deinit {
-        stop()
+        // Only clean up if this instance actually started listening.
+        // SwiftUI may create multiple ScriptServer instances in init but
+        // only keep one via @StateObject — the extras must not unlink
+        // the socket when they are deallocated.
+        if isRunning || serverFD >= 0 {
+            stop()
+        }
     }
 
     // MARK: - Server Lifecycle
 
+    /// Start the socket listener if not already running.
+    /// For `init(sessionID:)` this is called automatically; for `init(socketPath:)` callers
+    /// must call this explicitly (or pass `autoStart: true`).
     func start() {
+        guard !isRunning else { return }
+        startListening()
+    }
+
+    /// Creates and binds the Unix domain socket, then begins accepting connections.
+    private func startListening() {
+        guard !isRunning else { return }
         // Clean up stale socket
         unlink(socketPath)
 
