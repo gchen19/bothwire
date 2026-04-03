@@ -266,4 +266,4 @@ Serial I/O uses POSIX `termios` APIs directly. SSH uses the system `/usr/bin/ssh
 
 ## License
 
-MIT
+Proprietary. All rights reserved.
