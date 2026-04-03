@@ -38,7 +38,7 @@ def test(name, func):
 
 def test_session_info():
     """Verify session_info returns valid mock session."""
-    info = mt.session_info()
+    info = mt._command({"cmd": "session_info"})
     assert isinstance(info, dict), f"Expected dict, got {type(info)}"
     assert info.get("type") == "Serial", f"Expected Serial, got {info.get('type')}"
 
@@ -81,12 +81,16 @@ def test_wait_for_timeout():
 
 def test_hex_dump():
     """Verify hex_dump returns data."""
-    lines = mt.hex_dump()
+    resp = mt._command({"cmd": "hex_dump"})
+    assert resp.get("ok"), f"hex_dump failed: {resp}"
+    lines = resp.get("lines", [])
     assert isinstance(lines, list), f"Expected list, got {type(lines)}"
 
 def test_decoder_list():
     """Verify decoder_list works."""
-    decoders = mt.decoder_list()
+    resp = mt._command({"cmd": "decoder_list"})
+    assert resp.get("ok"), f"decoder_list failed: {resp}"
+    decoders = resp.get("decoders", [])
     assert isinstance(decoders, list), f"Expected list, got {type(decoders)}"
 
 # ---------- Run ----------
