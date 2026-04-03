@@ -266,7 +266,7 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'plat
 **CLI test files** (in `MacTermCLITests/`):
 | File | Covers |
 |------|--------|
-| `CommandTests.swift` | Argument parsing for all commands (sessions, ports, send, hex, config, direct, follow, settings, --follow flags, parity/stopBits enums, etc.) |
+| `CommandTests.swift` | Argument parsing for all commands (sessions, ports, send, hex, config, direct, follow, settings, script run/batch, --follow flags, parity/stopBits enums, escape sequences, ScriptRunner execution/batch/stop-on-failure) |
 | `CLIConfigTests.swift` | Config load/save round-trip, missing/corrupted file defaults, partial config, coding keys, effective value fallback |
 | `SocketClientTests.swift` | Socket client encoding/availability |
 | `StreamingSocketClientTests.swift` | Connect/receive events, event vs response routing, disconnect handling, partial line buffering |
@@ -295,6 +295,8 @@ Two modes of operation:
 | `macterm log start\|stop` | Session logging |
 | `macterm config get\|update` | Serial port configuration |
 | `macterm info` | Session info |
+| `macterm script run <file.py>` | Run a Python test script against active session |
+| `macterm script batch <files...> [--no-stop-on-failure] [--delay N]` | Run multiple scripts sequentially with pass/fail tracking |
 
 **Headless mode** — standalone, no GUI required:
 
@@ -395,7 +397,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 ### Phase 3.7 — CLI (DONE)
 - [x] App-level control socket (`/tmp/macterm-app.sock`) with `AppControlServer`
 - [x] Swift CLI binary (`macterm`) with ArgumentParser
-- [x] 15 app-connected commands (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, log, config, info, follow)
+- [x] 17 app-connected commands (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, log, config, info, follow, script run, script batch)
 - [x] Extended per-session socket protocol (13 commands: session_info, hex_dump, hex_clear, decoder_list, subscribe, unsubscribe, etc.)
 - [x] Headless mode (`macterm direct <port>`) — standalone serial session without GUI
 - [x] Interactive terminal (raw stdin, SIGINT trap) and background mode (socket-only)
@@ -414,7 +416,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [x] Export decoder/hex/traffic views (plain text + HTML with color; add export to DecoderView)
 - [x] Print-friendly HTML export (`@media print` CSS: light background, proper page breaks, print-safe colors)
 - [x] App icon and about window
-- [ ] Batch script runner (queue multiple test scripts, run sequentially, aggregate pass/fail results) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
+- [x] Batch script runner — GUI: `BatchScriptRunner` model; CLI: `macterm script run` (single) and `macterm script batch` (sequential with pass/fail, stop-on-failure, inter-script delay, JSON output)
 - [ ] Script test log export (save batch run results to log files with timestamps, pass/fail counts, and per-script output) — see [docs/batch-run-ux.md](docs/batch-run-ux.md)
 - [ ] Import decoder view plugin (i.e. be able to provide a listing a commands to decode for in a viewer, and to be able to remove them from the selection list as desired)
 

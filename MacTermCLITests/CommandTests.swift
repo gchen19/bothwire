@@ -795,4 +795,138 @@ final class CommandTests: XCTestCase {
         XCTAssertTrue(send.raw)
         XCTAssertEqual(send.data, "hello\\r\\n")
     }
+
+    // MARK: - Script Command Parsing
+
+    func testScriptRunParsing() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "run", "test.py"])
+        let run = try XCTUnwrap(cmd as? ScriptCommand.Run)
+        XCTAssertEqual(run.script, "test.py")
+    }
+
+    func testScriptDefaultSubcommandIsRun() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "test.py"])
+        let run = try XCTUnwrap(cmd as? ScriptCommand.Run)
+        XCTAssertEqual(run.script, "test.py")
+    }
+
+    func testScriptBatchParsing() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "batch", "a.py", "b.py", "c.py"])
+        let batch = try XCTUnwrap(cmd as? ScriptCommand.Batch)
+        XCTAssertEqual(batch.scripts, ["a.py", "b.py", "c.py"])
+        XCTAssertFalse(batch.noStopOnFailure)
+        XCTAssertEqual(batch.delay, 2.0)
+    }
+
+    func testScriptBatchNoStopOnFailure() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "batch", "--no-stop-on-failure", "a.py"])
+        let batch = try XCTUnwrap(cmd as? ScriptCommand.Batch)
+        XCTAssertTrue(batch.noStopOnFailure)
+    }
+
+    func testScriptBatchCustomDelay() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "batch", "--delay", "0.5", "a.py"])
+        let batch = try XCTUnwrap(cmd as? ScriptCommand.Batch)
+        XCTAssertEqual(batch.delay, 0.5)
+    }
+
+    func testScriptRunWithSession() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "run", "--session", "ABC123", "test.py"])
+        let run = try XCTUnwrap(cmd as? ScriptCommand.Run)
+        XCTAssertEqual(run.script, "test.py")
+        XCTAssertEqual(run.options.session, "ABC123")
+    }
+
+    func testScriptRunWithJson() throws {
+        let cmd = try MacTermCLI.parseAsRoot(["script", "run", "--json", "test.py"])
+        let run = try XCTUnwrap(cmd as? ScriptCommand.Run)
+        XCTAssertTrue(run.options.json)
+    }
+
+    // MARK: - ScriptRunner Unit Tests
+
+    func testScriptRunnerWithSimpleScript() throws {
+        // Create a temp script that exits 0
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-test-pass-\(UUID()).py")
+        try "import sys; sys.exit(0)".write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        // ScriptRunner doesn't need a real socket for basic execution
+        let exitCode = ScriptRunner.runScript(at: scriptURL, socketPath: "/tmp/nonexistent.sock", json: false)
+        XCTAssertEqual(exitCode, 0)
+    }
+
+    func testScriptRunnerFailingScript() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let scriptURL = tempDir.appendingPathComponent("macterm-test-fail-\(UUID()).py")
+        try "import sys; sys.exit(42)".write(to: scriptURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+
+        let exitCode = ScriptRunner.runScript(at: scriptURL, socketPath: "/tmp/nonexistent.sock", json: false)
+        XCTAssertEqual(exitCode, 42)
+    }
+
+    func testScriptRunnerBatchAllPass() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        var urls: [URL] = []
+        for i in 0..<3 {
+            let url = tempDir.appendingPathComponent("macterm-batch-pass-\(i)-\(UUID()).py")
+            try "import sys; sys.exit(0)".write(to: url, atomically: true, encoding: .utf8)
+            urls.append(url)
+        }
+        defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        let exitCode = ScriptRunner.runBatch(
+            scripts: urls,
+            socketPath: "/tmp/nonexistent.sock",
+            stopOnFirstFailure: true,
+            interScriptDelay: 0,
+            json: false
+        )
+        XCTAssertEqual(exitCode, 0)
+    }
+
+    func testScriptRunnerBatchWithFailure() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let pass = tempDir.appendingPathComponent("macterm-batch-p-\(UUID()).py")
+        let fail = tempDir.appendingPathComponent("macterm-batch-f-\(UUID()).py")
+        try "import sys; sys.exit(0)".write(to: pass, atomically: true, encoding: .utf8)
+        try "import sys; sys.exit(1)".write(to: fail, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: pass); try? FileManager.default.removeItem(at: fail) }
+
+        let exitCode = ScriptRunner.runBatch(
+            scripts: [pass, fail],
+            socketPath: "/tmp/nonexistent.sock",
+            stopOnFirstFailure: true,
+            interScriptDelay: 0,
+            json: false
+        )
+        XCTAssertEqual(exitCode, 1)
+    }
+
+    func testScriptRunnerBatchStopOnFailure() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let fail = tempDir.appendingPathComponent("macterm-batch-sf-\(UUID()).py")
+        let after = tempDir.appendingPathComponent("macterm-batch-sa-\(UUID()).py")
+        try "import sys; sys.exit(1)".write(to: fail, atomically: true, encoding: .utf8)
+        // This script writes a marker file — if stop-on-failure works, it should NOT run
+        let marker = tempDir.appendingPathComponent("macterm-marker-\(UUID())")
+        try "import pathlib; pathlib.Path('\(marker.path)').touch()".write(to: after, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(at: fail)
+            try? FileManager.default.removeItem(at: after)
+            try? FileManager.default.removeItem(at: marker)
+        }
+
+        _ = ScriptRunner.runBatch(
+            scripts: [fail, after],
+            socketPath: "/tmp/nonexistent.sock",
+            stopOnFirstFailure: true,
+            interScriptDelay: 0,
+            json: false
+        )
+        // Marker file should NOT exist — second script was skipped
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
 }
