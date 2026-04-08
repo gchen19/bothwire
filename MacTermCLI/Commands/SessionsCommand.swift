@@ -22,31 +22,69 @@ struct SessionsCommand: ParsableCommand {
         @OptionGroup var options: GlobalOptions
 
         func run() throws {
-            let response = try options.appClient.send(["cmd": "list_sessions"])
-            try validateResponse(response)
-
             let fmt = options.formatter
+
+            // Try app server first; fall back to headless discovery
+            if options.appClient.isAvailable {
+                do {
+                    let response = try options.appClient.send(["cmd": "list_sessions"])
+                    try validateResponse(response)
+
+                    if fmt.jsonMode {
+                        fmt.printResult(response)
+                        return
+                    }
+
+                    guard let sessions = response["sessions"] as? [[String: Any]] else { return }
+                    if sessions.isEmpty {
+                        print("No active sessions.")
+                        return
+                    }
+
+                    var rows: [[String]] = []
+                    for s in sessions {
+                        let id = s["id"] as? String ?? ""
+                        let name = s["name"] as? String ?? ""
+                        let type = s["type"] as? String ?? ""
+                        let selected = (s["selected"] as? Bool == true) ? "→" : " "
+                        let shortID = String(id.prefix(8))
+                        rows.append([selected, shortID, type, name])
+                    }
+                    fmt.printTable(headers: [" ", "ID", "TYPE", "NAME"], rows: rows)
+                    return
+                } catch {
+                    // App socket not responding — fall through
+                }
+            }
+
+            // Discover headless sessions
+            let sockets = GlobalOptions.discoverSessionSockets()
+            if sockets.isEmpty {
+                if fmt.jsonMode {
+                    fmt.printJSON(["ok": true, "sessions": [] as [Any]])
+                } else {
+                    print("No active sessions.")
+                }
+                return
+            }
+
             if fmt.jsonMode {
-                fmt.printResult(response)
-                return
+                let sessions = sockets.map { path -> [String: Any] in
+                    let id = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                        .replacingOccurrences(of: "macterm-", with: "")
+                    return ["id": id, "type": "headless", "socket_path": path]
+                }
+                fmt.printJSON(["ok": true, "sessions": sessions])
+            } else {
+                var rows: [[String]] = []
+                for path in sockets {
+                    let id = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                        .replacingOccurrences(of: "macterm-", with: "")
+                    let shortID = String(id.prefix(8))
+                    rows.append([" ", shortID, "headless", "direct"])
+                }
+                fmt.printTable(headers: [" ", "ID", "TYPE", "NAME"], rows: rows)
             }
-
-            guard let sessions = response["sessions"] as? [[String: Any]] else { return }
-            if sessions.isEmpty {
-                print("No active sessions.")
-                return
-            }
-
-            var rows: [[String]] = []
-            for s in sessions {
-                let id = s["id"] as? String ?? ""
-                let name = s["name"] as? String ?? ""
-                let type = s["type"] as? String ?? ""
-                let selected = (s["selected"] as? Bool == true) ? "→" : " "
-                let shortID = String(id.prefix(8))
-                rows.append([selected, shortID, type, name])
-            }
-            fmt.printTable(headers: [" ", "ID", "TYPE", "NAME"], rows: rows)
         }
     }
 
