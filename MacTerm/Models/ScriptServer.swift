@@ -51,6 +51,10 @@ class ScriptServer: ObservableObject {
     /// Called when CLI starts/stops logging so the view can sync its state.
     var onLogStateChanged: ((Bool, URL?, LogFormat?) -> Void)?
 
+    // Headless reconnect state (injected by HeadlessSession)
+    var sessionStateProvider: (() -> String)?
+    var reconnectInfoProvider: (() -> (count: Int, since: Date?))?
+
     // MARK: - Private
 
     internal var socketPath: String
@@ -339,6 +343,14 @@ class ScriptServer: ObservableObject {
         // Check if stopped
         guard scriptState != .stopped else {
             return errorResponse("Script stopped")
+        }
+
+        // Gate commands that require an active connection during reconnect
+        if let stateProvider = sessionStateProvider, stateProvider() == "reconnecting" {
+            let gatedCommands: Set = ["send", "send_hex", "send_break", "set_dtr", "set_rts"]
+            if gatedCommands.contains(cmd) {
+                return errorResponse("Session is reconnecting, port not available")
+            }
         }
 
         switch cmd {
@@ -759,14 +771,27 @@ class ScriptServer: ObservableObject {
              connection?.bytesSent ?? 0,
              connection?.bytesReceived ?? 0)
         }
-        return okResponseWith([
+        var result: [String: Any] = [
             "id": config.id.uuidString,
             "name": config.name,
             "type": config.connectionType.rawValue,
             "connected": connected,
             "bytes_sent": sent,
             "bytes_received": received
-        ])
+        ]
+
+        // Include reconnect state if available (headless sessions)
+        if let stateProvider = sessionStateProvider {
+            result["state"] = stateProvider()
+        }
+        if let reconnectInfo = reconnectInfoProvider?() {
+            result["reconnect_count"] = reconnectInfo.count
+            if let since = reconnectInfo.since {
+                result["reconnect_since"] = Self.isoFormatter.string(from: since)
+            }
+        }
+
+        return okResponseWith(result)
     }
 
     // MARK: - Subscribe / Unsubscribe

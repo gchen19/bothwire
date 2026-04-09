@@ -48,10 +48,18 @@ struct DirectCommand: ParsableCommand {
     @Flag(name: .long, help: "Run in background (socket only, no stdin/stdout)")
     var background = false
 
+    @Flag(name: .long, help: "Auto-reconnect when the port disconnects (USB re-enumeration)")
+    var reconnect = false
+
+    @Option(name: [.customLong("reconnect-timeout")], help: "Seconds to wait for port to reappear (default: 30)")
+    var reconnectTimeout: Int = 30
+
     func run() throws {
         let config = try buildConfig()
         let session = HeadlessSession(config: config)
         session.localEcho = echo
+        session.reconnectEnabled = reconnect
+        session.reconnectTimeout = TimeInterval(reconnectTimeout)
 
         if background {
             try runBackground(session: session)
@@ -119,19 +127,16 @@ struct DirectCommand: ParsableCommand {
         cfmakeraw(&raw)
         tcsetattr(STDIN_FILENO, TCSANOW, &raw)
 
+        let stderr = FileHandle.standardError
+
         // Print session info to stderr (stdout is for serial data)
-        FileHandle.standardError.write(
-            "Connected to \(port) at \(baud) baud\n".data(using: .utf8)!
-        )
-        FileHandle.standardError.write(
-            "Session: \(session.sessionID)\n".data(using: .utf8)!
-        )
-        FileHandle.standardError.write(
-            "Socket: \(session.socketPath)\n".data(using: .utf8)!
-        )
-        FileHandle.standardError.write(
-            "Press Ctrl+C to disconnect.\n".data(using: .utf8)!
-        )
+        stderr.write("Connected to \(port) at \(baud) baud\n".data(using: .utf8)!)
+        stderr.write("Session: \(session.sessionID)\n".data(using: .utf8)!)
+        stderr.write("Socket: \(session.socketPath)\n".data(using: .utf8)!)
+        if session.reconnectEnabled {
+            stderr.write("Auto-reconnect: enabled (timeout: \(reconnectTimeout)s)\n".data(using: .utf8)!)
+        }
+        stderr.write("Press Ctrl+C to disconnect.\n".data(using: .utf8)!)
 
         // Wire serial RX → stdout
         session.onDataReceived = { data in
@@ -148,6 +153,28 @@ struct DirectCommand: ParsableCommand {
             throw error
         }
 
+        // Wire reconnect state changes to stderr
+        session.onStateChanged = { state in
+            switch state {
+            case .reconnecting:
+                stderr.write("\nPort disconnected. Reconnecting...\n".data(using: .utf8)!)
+            case .connected where session.reconnectCount > 0:
+                stderr.write("Reconnected (#\(session.reconnectCount)).\n".data(using: .utf8)!)
+                // Rewire disconnect handler for new connection
+                session.connection.onDisconnected = { _ in
+                    session.handleDisconnect()
+                }
+            case .failed:
+                session.stop()
+                var restore = savedTermios
+                tcsetattr(STDIN_FILENO, TCSANOW, &restore)
+                stderr.write("Reconnect timed out.\n".data(using: .utf8)!)
+                _Exit(1)
+            default:
+                break
+            }
+        }
+
         // Trap SIGINT for clean shutdown
         let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
         signal(SIGINT, SIG_IGN) // Ignore default handler
@@ -155,7 +182,7 @@ struct DirectCommand: ParsableCommand {
             session.stop()
             var restore = savedTermios
             tcsetattr(STDIN_FILENO, TCSANOW, &restore)
-            FileHandle.standardError.write("\nDisconnected.\n".data(using: .utf8)!)
+            stderr.write("\nDisconnected.\n".data(using: .utf8)!)
             _Exit(0)
         }
         sigintSource.resume()
@@ -177,7 +204,7 @@ struct DirectCommand: ParsableCommand {
                 session.stop()
                 var restore = savedTermios
                 tcsetattr(STDIN_FILENO, TCSANOW, &restore)
-                FileHandle.standardError.write("\nStdin closed. Disconnected.\n".data(using: .utf8)!)
+                stderr.write("\nStdin closed. Disconnected.\n".data(using: .utf8)!)
                 _Exit(0)
             }
         }
@@ -185,11 +212,15 @@ struct DirectCommand: ParsableCommand {
 
         // Watch for disconnect
         session.connection.onDisconnected = { _ in
-            session.stop()
-            var restore = savedTermios
-            tcsetattr(STDIN_FILENO, TCSANOW, &restore)
-            FileHandle.standardError.write("\nPort disconnected.\n".data(using: .utf8)!)
-            _Exit(1)
+            if session.reconnectEnabled {
+                session.handleDisconnect()
+            } else {
+                session.stop()
+                var restore = savedTermios
+                tcsetattr(STDIN_FILENO, TCSANOW, &restore)
+                stderr.write("\nPort disconnected.\n".data(using: .utf8)!)
+                _Exit(1)
+            }
         }
 
         // Keep run loop alive
@@ -201,15 +232,35 @@ struct DirectCommand: ParsableCommand {
     private func runBackground(session: HeadlessSession) throws {
         try session.start()
 
-        FileHandle.standardError.write(
-            "Session: \(session.sessionID)\n".data(using: .utf8)!
-        )
-        FileHandle.standardError.write(
-            "Socket: \(session.socketPath)\n".data(using: .utf8)!
-        )
-        FileHandle.standardError.write(
+        let stderr = FileHandle.standardError
+        stderr.write("Session: \(session.sessionID)\n".data(using: .utf8)!)
+        stderr.write("Socket: \(session.socketPath)\n".data(using: .utf8)!)
+        if session.reconnectEnabled {
+            stderr.write("Auto-reconnect: enabled (timeout: \(reconnectTimeout)s)\n".data(using: .utf8)!)
+        }
+        stderr.write(
             "Running in background. Use `macterm send --session \(session.sessionID)` to interact.\n".data(using: .utf8)!
         )
+
+        // Wire reconnect state changes
+        session.onStateChanged = { state in
+            switch state {
+            case .reconnecting:
+                stderr.write("Port disconnected. Reconnecting...\n".data(using: .utf8)!)
+            case .connected where session.reconnectCount > 0:
+                stderr.write("Reconnected (#\(session.reconnectCount)).\n".data(using: .utf8)!)
+                // Rewire disconnect handler for new connection
+                session.connection.onDisconnected = { _ in
+                    session.handleDisconnect()
+                }
+            case .failed:
+                session.stop()
+                stderr.write("Reconnect timed out.\n".data(using: .utf8)!)
+                _Exit(1)
+            default:
+                break
+            }
+        }
 
         // Trap SIGINT/SIGTERM for clean shutdown
         for sig in [SIGINT, SIGTERM] {
@@ -217,7 +268,7 @@ struct DirectCommand: ParsableCommand {
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             source.setEventHandler {
                 session.stop()
-                FileHandle.standardError.write("\nDisconnected.\n".data(using: .utf8)!)
+                stderr.write("\nDisconnected.\n".data(using: .utf8)!)
                 _Exit(0)
             }
             source.resume()
@@ -225,9 +276,13 @@ struct DirectCommand: ParsableCommand {
 
         // Watch for disconnect
         session.connection.onDisconnected = { _ in
-            session.stop()
-            FileHandle.standardError.write("\nPort disconnected.\n".data(using: .utf8)!)
-            _Exit(1)
+            if session.reconnectEnabled {
+                session.handleDisconnect()
+            } else {
+                session.stop()
+                stderr.write("\nPort disconnected.\n".data(using: .utf8)!)
+                _Exit(1)
+            }
         }
 
         dispatchMain()

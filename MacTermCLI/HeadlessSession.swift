@@ -10,9 +10,16 @@ import Combine
 /// - ScriptServer (socket commands: send, hex_dump, session_info, etc.)
 /// - Optional SessionLogger (via onLogStateChanged)
 class HeadlessSession {
+    enum SessionState: String {
+        case connected
+        case reconnecting
+        case failed
+        case disconnected
+    }
+
     let sessionID: UUID
     let config: SessionConfig
-    let connection: SerialConnection
+    private(set) var connection: SerialConnection
     let hexStore: HexDataStore
     let decoderEngine: DecoderEngine
     let decoderStore: DecoderStore
@@ -30,12 +37,24 @@ class HeadlessSession {
     /// Called when data is received from the serial port (for interactive stdout).
     var onDataReceived: ((Data) -> Void)?
 
+    /// Called when the session state changes.
+    var onStateChanged: ((SessionState) -> Void)?
+
     /// Local echo setting for script server sends.
     var localEcho: Bool = false {
         didSet { scriptServer.localEcho = localEcho }
     }
 
     var socketPath: String { scriptServer.socketPath }
+
+    // MARK: - Reconnect State
+
+    private(set) var state: SessionState = .disconnected
+    var reconnectEnabled = false
+    var reconnectTimeout: TimeInterval = 30
+    private(set) var reconnectCount = 0
+    private(set) var reconnectSince: Date?
+    private var reconnectTimer: DispatchSourceTimer?
 
     init(config: SessionConfig) {
         self.sessionID = config.id
@@ -65,24 +84,21 @@ class HeadlessSession {
         scriptServer.decoderStore = decoderStore
         scriptServer.sessionConfig = config
         scriptServer.localEcho = localEcho
+        scriptServer.sessionStateProvider = { [weak self] in self?.state.rawValue ?? "disconnected" }
+        scriptServer.reconnectInfoProvider = { [weak self] in
+            guard let self else { return (0, nil) }
+            return (self.reconnectCount, self.reconnectSince)
+        }
         scriptServer.onLogStateChanged = { [weak self] isOn, url, format in
             self?.handleLogStateChanged(isOn: isOn, url: url, format: format)
         }
 
-        // Wire data flow: connection → hex store + decoder engine + receive buffer + onDataReceived
-        connection.onDataReceived = { [weak self] data in
-            guard let self else { return }
-            self.hexStore.appendRX(data)
-            let _ = self.decoderEngine.processData(data, direction: .rx)
-            self.onDataReceived?(data)
-        }
-
-        connection.dataObservers.append { [weak receiveBuffer] data in
-            receiveBuffer?.feed(data)
-        }
+        // Wire data flow
+        wireConnection(connection)
 
         // Connect
         try connection.connect()
+        setState(.connected)
 
         // Start socket server
         scriptServer.start()
@@ -90,12 +106,104 @@ class HeadlessSession {
 
     /// Disconnect and clean up all resources.
     func stop() {
+        reconnectTimer?.cancel()
+        reconnectTimer = nil
         scriptServer.stop()
         connection.disconnect()
         stopCompanionLoggers()
         logger?.stop()
         logger = nil
         decoderEngine.resetDecoders()
+        setState(.disconnected)
+    }
+
+    // MARK: - Connection Wiring
+
+    private func wireConnection(_ conn: SerialConnection) {
+        conn.onDataReceived = { [weak self] data in
+            guard let self else { return }
+            self.hexStore.appendRX(data)
+            let _ = self.decoderEngine.processData(data, direction: .rx)
+            self.onDataReceived?(data)
+        }
+
+        conn.dataObservers = []
+        conn.dataObservers.append { [weak receiveBuffer] data in
+            receiveBuffer?.feed(data)
+        }
+    }
+
+    // MARK: - Reconnect
+
+    /// Called when the port disconnects. If reconnect is enabled, starts polling.
+    func handleDisconnect() {
+        connection.disconnect()
+
+        guard reconnectEnabled else {
+            setState(.disconnected)
+            return
+        }
+
+        reconnectSince = Date()
+        setState(.reconnecting)
+
+        let deadline = Date().addingTimeInterval(reconnectTimeout)
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
+            self?.attemptReconnect(deadline: deadline)
+        }
+        timer.resume()
+        reconnectTimer = timer
+    }
+
+    private func attemptReconnect(deadline: Date) {
+        if Date() > deadline {
+            reconnectTimer?.cancel()
+            reconnectTimer = nil
+            reconnectSince = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.setState(.failed)
+            }
+            return
+        }
+
+        // Check if port exists
+        guard FileManager.default.fileExists(atPath: config.serialPort) else { return }
+
+        // Try to open
+        let newConn = SerialConnection(
+            portPath: config.serialPort,
+            config: config.serialPortConfig
+        )
+        do {
+            try newConn.connect()
+        } catch {
+            return  // Port exists but not ready yet — keep polling
+        }
+
+        // Success — swap connection
+        reconnectTimer?.cancel()
+        reconnectTimer = nil
+        reconnectCount += 1
+        reconnectSince = nil
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.wireConnection(newConn)
+            self.connection = newConn
+            self.scriptServer.connection = newConn
+
+            // Clear stale buffer
+            _ = self.receiveBuffer.getBuffer(clear: true)
+
+            self.setState(.connected)
+        }
+    }
+
+    private func setState(_ newState: SessionState) {
+        state = newState
+        onStateChanged?(newState)
     }
 
     // MARK: - Logging
