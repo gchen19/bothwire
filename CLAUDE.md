@@ -302,7 +302,7 @@ Two modes of operation:
 
 | Command | Description |
 |---------|-------------|
-| `macterm direct <port> [--baud N] [--background]` | Open a headless serial session |
+| `macterm direct <port> [--baud N] [--background] [--reconnect] [--reconnect-timeout N]` | Open a headless serial session (auto-reconnect on USB re-enumeration) |
 
 **Local commands** — no app or serial port required:
 
