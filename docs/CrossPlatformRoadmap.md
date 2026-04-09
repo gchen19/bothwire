@@ -1,5 +1,7 @@
 # Cross-Platform Roadmap — MacTerm on Linux & Windows
 
+> **Last updated:** 2026-04-09
+
 ## 1. Executive Summary
 
 MacTerm is a native macOS USB/serial terminal application built with SwiftUI, AppKit, and direct POSIX I/O. Making it run on Linux and Windows requires work across three layers: **hardware access** (serial port discovery and I/O), **UI** (terminal rendering and application chrome), and **system services** (process management, IPC, file system).
@@ -8,33 +10,30 @@ Approximately **50% of the model layer** (protocol decoders, transfer protocols,
 
 This document lays out the phasing, key decisions, and trade-offs.
 
-### Relationship to CLI Planning
+### CLI Foundation — Complete
 
-The [CLI Planning Document](CLI-Planning.md) describes a `macterm` CLI binary with headless serial port access, a `MacTermCore` shared framework, and socket-based IPC. **This work is a natural prerequisite for cross-platform:**
+The `macterm` CLI (all 5 phases) is **fully implemented** as of early 2026, providing:
 
-- The CLI's **`MacTermCore` framework extraction** (CLI Phase 3) is the same refactor needed for PAL Phase 0 — separating platform-neutral models from SwiftUI/AppKit views
-- The CLI's **headless mode** (`macterm direct`) is essentially a cross-platform serial terminal without a GUI — it proves the model layer works standalone
-- The CLI's **socket-based architecture** (app-level + per-session sockets) naturally ports to Linux and Windows
-- The CLI binary itself (Swift Argument Parser) compiles on Linux and Windows with zero UI dependencies
-- The **MCP server** integration works cross-platform since it's just socket/stdio I/O
+- **17 app-connected commands** (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, follow, log, config, info, script run, script batch)
+- **Headless mode** (`macterm direct <port>`) — standalone serial session without GUI
+- **Streaming/follow mode** — real-time event streaming via subscribe/unsubscribe protocol
+- **Socket-based architecture** — app-level (`/tmp/macterm-app.sock`) + per-session (`/tmp/macterm-{id}.sock`) IPC
+- **Shell completions** — auto-generated for bash/zsh/fish via ArgumentParser
+- **CLI config** — persistent defaults in `~/.config/macterm/cli.json`
 
-**Recommended sequencing:** Complete CLI Phases 0–3 first. This gives you the framework separation, headless mode, and cross-platform-ready architecture. Then the cross-platform roadmap below picks up from that foundation.
+**Code sharing** is implemented via `project.yml` source entries (the CLI target includes `MacTerm/Models/` with two exclusions: `FocusedValues.swift` and `TerminalAppearance.swift`). A formal `MacTermCore` framework was not extracted — instead, `#if MACTERM_GUI` compilation conditions guard SwiftUI references in 8 shared model files. This approach works but a `Package.swift` will be needed for `swift build` on Linux/Windows.
 
 ```
-CLI Phase 0–1 (App socket + CLI binary)
-    │
-CLI Phase 2–3 (Extended protocol + Headless mode + MacTermCore framework)
-    │
-    ├──→ Cross-Platform Phase 0 (PAL protocols on top of MacTermCore)
-    │        │
-    │        ├──→ Phase 1 (Linux serial + CLI on Linux = immediate value)
-    │        │
-    │        └──→ Phase 2 (Windows serial + CLI on Windows)
-    │
-    └──→ GUI work (platform-specific UIs, independent of CLI)
+CLI (DONE) ──→ Cross-Platform Phase 0 (PAL protocols)
+                    │
+                    ├──→ Phase 1 (Linux serial + CLI on Linux = immediate value)
+                    │
+                    └──→ Phase 2 (Windows serial + CLI on Windows)
+                    │
+                    └──→ GUI work (platform-specific UIs, independent of CLI)
 ```
 
-The key insight: **the CLI on Linux/Windows is useful even before any GUI exists.** A headless `macterm` that can open serial ports, send/receive data, run scripts, and expose an MCP server covers the majority of automation and AI-agent use cases.
+The key insight: **the CLI on Linux/Windows is useful even before any GUI exists.** A headless `macterm` that can open serial ports, send/receive data, run scripts, and expose a socket API covers the majority of automation and AI-agent use cases.
 
 ---
 
@@ -51,8 +50,13 @@ The key insight: **the CLI on Linux/Windows is useful even before any GUI exists
 | Preferences | `UserDefaults` | Partial | Works on all via swift-corelibs-foundation |
 | File system | `FileManager` | Partial | Works on all with path adjustments |
 | Protocol decoders | Pure Swift | Yes | No changes needed |
-| Transfer protocols | Pure Swift (byte streams) | Yes | No changes needed |
+| Transfer protocols (XMODEM/YMODEM/ZMODEM) | Pure Swift (byte streams) | Yes | No changes needed |
 | Data models & stores | Pure Swift + Codable | Yes | No changes needed |
+| Router/Sniffer engine | Pure Swift + SerialConnection callbacks | Partial | Needs SerialConnection protocol |
+| Modbus client | Pure Swift + serial transport | Partial | Needs SerialConnection protocol |
+| CompanionLogger | Pure Swift + FileManager | Yes | No changes needed |
+| Protocol Dictionary Decoder | Pure Swift + Codable JSON | Yes | No changes needed |
+| Batch Script Runner | Pure Swift + Process | Partial | Works on Linux; Windows TBD |
 
 ---
 
@@ -97,48 +101,48 @@ These architectural decisions should be made before significant implementation b
 
 ## 4. Phased Roadmap
 
-### Prerequisites: CLI Phases 0–3 (see [CLI-Planning.md](CLI-Planning.md))
+### Foundation: CLI (COMPLETE)
 
-The CLI work creates the foundation that cross-platform depends on:
+All 5 CLI phases are done. The foundation for cross-platform work is in place:
 
-| CLI Phase | What It Produces | Cross-Platform Benefit |
-|-----------|-----------------|----------------------|
-| CLI Phase 0 — App Control Socket | `AppControlServer.swift`, session management via IPC | Socket-based control works on all platforms |
-| CLI Phase 1 — Swift CLI Binary | `macterm` binary using Swift Argument Parser | Swift Argument Parser compiles on Linux/Windows natively |
-| CLI Phase 2 — Extended Socket Protocol | Hex, decoder, log, transfer commands over socket | All per-session features accessible without UI |
-| CLI Phase 3 — Headless Mode | `MacTermCore` framework, `HeadlessSession`, direct serial without GUI | **This is the cross-platform core.** Once extracted, the model layer can be built and tested independently of SwiftUI. |
+- `AppControlServer` — app-level socket for session management
+- `macterm` CLI binary — 17 commands, Swift Argument Parser (compiles on Linux/Windows)
+- Extended socket protocol — hex, decoder, log, config, script commands over IPC
+- `HeadlessSession` — standalone serial session without GUI
+- Streaming/follow mode — real-time event streaming via subscribe/unsubscribe
+- Shell completions + persistent CLI config
 
-After CLI Phase 3 is complete, you have:
-- A `MacTermCore` framework with no SwiftUI/AppKit dependencies
-- A working `macterm` CLI binary that can be compiled on Linux/Windows
-- Socket-based IPC for both app-level and per-session control
-- A headless serial session that doesn't require any GUI
+**Note on code sharing:** The CLI shares `MacTerm/Models/` via `project.yml` source entries (not a separate framework). The `#if MACTERM_GUI` compilation condition guards SwiftUI references in 8 files. A `Package.swift` for SwiftPM builds on Linux/Windows has not yet been created.
 
-### Phase 0: Platform Abstraction Layer (on top of MacTermCore)
-**Goal:** Introduce platform abstraction protocols in `MacTermCore` without changing behavior.
+### Phase 0: Platform Abstraction Layer
+**Goal:** Introduce platform abstraction protocols without changing behavior.
 
-- Define Swift protocols: `SerialPortProvider`, `SerialPortConnection`, `IPCTransport`
-- Wrap current IOKit/termios code behind these protocols
+- Define Swift protocols: `SerialPortEnumerator`, `SerialPortConnection`, `IPCTransport`, `ProcessLauncher`, `PlatformPaths`
+- Wrap current IOKit/termios code behind these protocols (`SerialPortManager` → `DarwinSerialPortEnumerator`, `SerialConnection` → `POSIXSerialConnection`)
 - Wrap current Unix socket code behind `IPCTransport`
+- Wrap current `Foundation.Process` usage behind `ProcessLauncher`
+- Create `PlatformFactory` with macOS-only implementations
 - Ensure all model code uses protocols, not concrete types
-- The CLI's `MacTermCore` already separates models from views — PAL adds the platform boundary within models
-- All existing tests continue to pass
+- The `#if MACTERM_GUI` guards already separate models from views — PAL adds the platform boundary within models
+- All existing tests continue to pass (both `xcodebuild test` for app/CLI targets)
+- Create `Package.swift` for SwiftPM builds on Linux/Windows
 
-**Output:** Clean separation between platform-neutral and platform-specific code.
-**Estimated scope:** ~15 files modified, 3-5 new protocol definition files.
+**Output:** Clean separation between platform-neutral and platform-specific code, plus `swift build` works.
+**Estimated scope:** ~15 files modified, 5-7 new protocol/factory files, 1 new `Package.swift`.
 
 ### Phase 1: Linux Support
 **Goal:** MacTerm CLI builds and runs on Linux. GUI follows.
 
 #### 1a. CLI on Linux (Immediate Value)
-- Compile `MacTermCore` + `MacTermCLI` with `swift build` on Linux
-- Implement `LinuxSerialPortEnumerator` (scan `/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*`)
+- Compile shared models + `MacTermCLI` with `swift build` on Linux (via `Package.swift`)
+- Implement `LinuxSerialPortEnumerator` (scan `/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*`, `/dev/ttyAMA*`)
 - Share `POSIXSerialConnection` with macOS (90% identical termios code)
 - Linux-specific: `BOTHER` flag for custom baud rates via `termios2`
 - Port modem signal ioctls (`TIOCMGET` etc. — identical on Linux)
 - Verify Unix domain sockets, Foundation `Process`, and Python scripting bridge work
+- Verify router engine, Modbus client, companion logger, and batch script runner work
 - **Deliverable:** `macterm direct /dev/ttyUSB0 --baud 115200` works on Linux
-- **Deliverable:** `macterm mcp serve` enables AI agents on Linux
+- **Deliverable:** All 17 CLI commands work on Linux (with running GUI or headless)
 
 #### 1b. UI for Linux (Separate Workstream)
 - **If web-based:** Build Tauri app with xterm.js — one implementation covers Linux + Windows
@@ -204,45 +208,32 @@ After CLI Phase 3 is complete, you have:
 ### Combined Timeline Visualization
 
 ```
-CLI Work (macOS-only)              Cross-Platform Work
-═══════════════════                ════════════════════
-
-CLI Phase 0: App Socket ──┐
-CLI Phase 1: CLI Binary ──┤
-CLI Phase 2: Extended Proto──┤
-CLI Phase 3: Headless + ──┘
-  MacTermCore framework
-                                ──→ XP Phase 0: PAL protocols
-                                      │
-                                ──→ XP Phase 1a: Linux CLI ← fastest path to value
-                                      │
-                                ──→ XP Phase 2a: Windows CLI
-                                      │
-                                ──→ XP Phase 1b/2b: GUIs (parallel, independent)
-                                      │
-                                ──→ XP Phase 3: CI/CD
-                                      │
-                                ──→ XP Phase 4: Polish
+CLI (COMPLETE) ──→ XP Phase 0: PAL protocols + Package.swift
+                        │
+                   ──→ XP Phase 1a: Linux CLI ← fastest path to value
+                        │
+                   ──→ XP Phase 2a: Windows CLI
+                        │
+                   ──→ XP Phase 1b/2b: GUIs (parallel, independent)
+                        │
+                   ──→ XP Phase 3: CI/CD
+                        │
+                   ──→ XP Phase 4: Polish
 ```
 
 ---
 
 ## 5. Effort Estimates (Rough Order of Magnitude)
 
-### CLI Foundation (prerequisite)
+### CLI Foundation — COMPLETE
 
-| CLI Phase | Scope | Relative Effort |
-|-----------|-------|----------------|
-| CLI Phase 0 — App Socket | `AppControlServer`, session mgmt via IPC | Small–Medium |
-| CLI Phase 1 — CLI Binary | Swift Argument Parser, socket client, basic commands | Medium |
-| CLI Phase 2 — Extended Protocol | Hex, decoder, log, transfer socket commands | Medium |
-| CLI Phase 3 — Headless + Framework | `MacTermCore` extraction, `HeadlessSession` | Medium–Large |
+All 5 CLI phases are done (17 commands, headless mode, streaming, shell completions, CLI config).
 
 ### Cross-Platform (builds on CLI)
 
 | Phase | Scope | Relative Effort |
 |-------|-------|----------------|
-| XP Phase 0 — PAL Protocols | Protocol definitions on top of MacTermCore | Small |
+| XP Phase 0 — PAL Protocols + Package.swift | Protocol definitions + SwiftPM build | Small–Medium |
 | XP Phase 1a — Linux CLI | termios port + device scanning + CLI compilation | Small–Medium |
 | XP Phase 1b — Linux GUI (web) | Tauri + xterm.js full UI | Large |
 | XP Phase 1b — Linux GUI (native GTK) | GTK4 + VTE full UI | Very Large |
@@ -254,7 +245,7 @@ CLI Phase 3: Headless + ──┘
 | XP Phase 3 — CI/CD | Build matrix, signing, packaging | Medium |
 | XP Phase 4 — Polish | Parity, accessibility, auto-update | Large |
 
-**Key insight — CLI-first unlocks early value:** Once CLI Phases 0–3 are done, getting the CLI running on Linux (XP Phase 1a) is a **small–medium** effort because termios is 90% shared. This means you can have a working cross-platform serial tool (headless, scriptable, MCP-capable) long before any GUI is built.
+**Key insight — CLI-first unlocks early value:** With the CLI complete, getting it running on Linux (XP Phase 1a) is a **small–medium** effort because termios is 90% shared. This means you can have a working cross-platform serial tool (headless, scriptable) long before any GUI is built.
 
 **Total estimate with web UI path:** The web-based (Tauri) approach is roughly **40-60% of the effort** of building native UIs per platform, because the UI is written once.
 
@@ -280,11 +271,12 @@ CLI Phase 3: Headless + ──┘
 
 - [ ] `macterm direct /dev/ttyUSB0 --baud 115200` works on Linux
 - [ ] `macterm direct COM3 --baud 115200` works on Windows
-- [ ] `macterm ports list --json` enumerates serial devices on all platforms
+- [ ] `macterm ports` enumerates serial devices on all platforms
 - [ ] `macterm send` / `macterm receive --wait-for` work on all platforms
-- [ ] `macterm mcp serve` enables AI agent integration on all platforms
-- [ ] Python scripting bridge (`macterm script run`) works on all platforms
-- [ ] Protocol decoders produce identical output on all platforms
+- [ ] `macterm follow` streams live data on all platforms
+- [ ] Python scripting bridge (`macterm script run/batch`) works on all platforms
+- [ ] Protocol decoders (AT, NMEA, Modbus, Frame, JSON, Dictionary) produce identical output on all platforms
+- [ ] Router engine bidirectional forwarding works on all platforms
 - [ ] `swift test` passes on macOS, Linux, and Windows CI runners
 
 ### GUI Milestones
