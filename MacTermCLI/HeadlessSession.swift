@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// A headless serial session that wires up all components without SwiftUI.
 ///

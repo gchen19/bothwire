@@ -1,4 +1,14 @@
 import Foundation
+#if os(Linux)
+import Glibc
+private let sysClose = Glibc.close
+private let sysConnect = Glibc.connect
+private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#else
+private let sysClose = sysClose
+private let sysConnect = sysConnect
+private let SOCK_STREAM_VALUE = SOCK_STREAM
+#endif
 
 /// Persistent socket client that keeps the connection open and reads events via DispatchSource.
 ///
@@ -28,7 +38,7 @@ class StreamingSocketClient {
 
     /// Connect to the Unix domain socket and start reading events.
     func connect() throws {
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        fd = socket(AF_UNIX, SOCK_STREAM_VALUE, 0)
         guard fd >= 0 else {
             throw CLIError.socketError("Failed to create socket: \(errnoMessage())")
         }
@@ -45,11 +55,11 @@ class StreamingSocketClient {
 
         let connectResult = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                sysConnect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         guard connectResult == 0 else {
-            Darwin.close(fd)
+            sysClose(fd)
             fd = -1
             throw CLIError.connectionFailed(socketPath)
         }
@@ -65,7 +75,7 @@ class StreamingSocketClient {
         }
         source.setCancelHandler { [weak self] in
             if let fd = self?.fd, fd >= 0 {
-                Darwin.close(fd)
+                sysClose(fd)
                 self?.fd = -1
             }
         }
@@ -105,7 +115,7 @@ class StreamingSocketClient {
         readSource?.cancel()
         readSource = nil
         if fd >= 0 {
-            Darwin.close(fd)
+            sysClose(fd)
             fd = -1
         }
     }

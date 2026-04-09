@@ -1,4 +1,12 @@
 import Foundation
+#if os(Linux)
+import Glibc
+private let sysConnect = Glibc.connect
+private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#else
+private let sysConnect = sysConnect
+private let SOCK_STREAM_VALUE = SOCK_STREAM
+#endif
 
 /// Connects to a MacTerm Unix domain socket, sends JSON commands, and reads responses.
 struct SocketClient {
@@ -6,7 +14,7 @@ struct SocketClient {
 
     /// Sends a JSON command and returns the parsed response dictionary.
     func send(_ command: [String: Any]) throws -> [String: Any] {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = socket(AF_UNIX, SOCK_STREAM_VALUE, 0)
         guard fd >= 0 else {
             throw CLIError.socketError("Failed to create socket: \(errnoMessage())")
         }
@@ -24,7 +32,7 @@ struct SocketClient {
 
         let connectResult = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                sysConnect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         guard connectResult == 0 else {

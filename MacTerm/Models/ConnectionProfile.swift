@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// A saved connection configuration that can be reused across sessions.
 struct ConnectionProfile: Identifiable, Codable, Hashable {

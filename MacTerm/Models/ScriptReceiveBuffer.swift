@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// Accumulates incoming serial data for the scripting bridge.
 ///

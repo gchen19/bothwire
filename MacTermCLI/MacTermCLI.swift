@@ -1,5 +1,13 @@
 import ArgumentParser
 import Foundation
+#if os(Linux)
+import Glibc
+private let sysConnect = Glibc.connect
+private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#else
+private let sysConnect = sysConnect
+private let SOCK_STREAM_VALUE = SOCK_STREAM
+#endif
 
 struct MacTermCLI: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -110,7 +118,7 @@ extension GlobalOptions {
                   !name.hasPrefix("macterm-test-") else { return nil }
             let path = "/tmp/\(name)"
             // Verify socket is live by attempting a connect
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            let fd = socket(AF_UNIX, SOCK_STREAM_VALUE, 0)
             guard fd >= 0 else { return nil }
             defer { close(fd) }
             var addr = sockaddr_un()
@@ -123,7 +131,7 @@ extension GlobalOptions {
             }
             let result = withUnsafePointer(to: &addr) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    sysConnect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             }
             return result == 0 ? path : nil

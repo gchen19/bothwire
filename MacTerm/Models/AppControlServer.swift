@@ -1,5 +1,17 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
+#if os(Linux)
+import Glibc
+private let sysClose = Glibc.close
+private let sysConnect = Glibc.connect
+private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#else
+private let sysClose = Darwin.close
+private let sysConnect = Darwin.connect
+private let SOCK_STREAM_VALUE = SOCK_STREAM
+#endif
 
 /// App-level Unix domain socket server for CLI / AI tool control.
 ///
@@ -17,7 +29,9 @@ class AppControlServer: ObservableObject {
     // MARK: - Dependencies
 
     weak var sessionStore: SessionStore?
+    #if os(macOS)
     weak var portManager: SerialPortManager?
+    #endif
     weak var profileStore: ProfileStore?
 
     // MARK: - Private
@@ -50,7 +64,7 @@ class AppControlServer: ObservableObject {
         unlink(socketPath)
 
         // Create Unix domain socket
-        serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        serverFD = socket(AF_UNIX, SOCK_STREAM_VALUE, 0)
         guard serverFD >= 0 else { return }
 
         var addr = sockaddr_un()
@@ -69,13 +83,13 @@ class AppControlServer: ObservableObject {
             }
         }
         guard bindResult == 0 else {
-            Darwin.close(serverFD)
+            sysClose(serverFD)
             serverFD = -1
             return
         }
 
         guard listen(serverFD, 5) == 0 else {
-            Darwin.close(serverFD)
+            sysClose(serverFD)
             serverFD = -1
             return
         }
@@ -94,13 +108,13 @@ class AppControlServer: ObservableObject {
         clientLock.lock()
         for (fd, task) in clientTasks {
             task.cancel()
-            Darwin.close(fd)
+            sysClose(fd)
         }
         clientTasks.removeAll()
         clientLock.unlock()
 
         if serverFD >= 0 {
-            Darwin.close(serverFD)
+            sysClose(serverFD)
             serverFD = -1
         }
         unlink(socketPath)
@@ -113,9 +127,9 @@ class AppControlServer: ObservableObject {
     // MARK: - Private: Probe
 
     private func probeExistingServer() -> Bool {
-        let probeFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        let probeFD = socket(AF_UNIX, SOCK_STREAM_VALUE, 0)
         guard probeFD >= 0 else { return false }
-        defer { Darwin.close(probeFD) }
+        defer { sysClose(probeFD) }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -129,7 +143,7 @@ class AppControlServer: ObservableObject {
 
         let result = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(probeFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                sysConnect(probeFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         return result == 0  // Another instance is listening
@@ -200,7 +214,7 @@ class AppControlServer: ObservableObject {
             }
         }
 
-        Darwin.close(fd)
+        sysClose(fd)
     }
 
     // MARK: - Private: Command Processing
@@ -387,11 +401,15 @@ class AppControlServer: ObservableObject {
     }
 
     private func handleListPorts() async -> String {
+        #if os(macOS)
         let ports = await MainActor.run {
             portManager?.refresh()
             return portManager?.availablePorts ?? []
         }
         return okResponseWith(["ports": ports])
+        #else
+        return okResponseWith(["ports": [String]()])
+        #endif
     }
 
     private func handleListProfiles() async -> String {

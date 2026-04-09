@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// Manages the lifecycle of a Python script process for the scripting bridge.
 ///

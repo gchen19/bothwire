@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// The type of data a macro action sends.
 enum MacroActionType: String, Codable, Hashable {
@@ -354,7 +356,8 @@ func processEscapes(_ input: String) -> Data {
 
 /// Resolve file data from a macro action, trying bookmark first then filePath.
 private func resolveFileData(for action: MacroAction) -> Data? {
-    // Try security-scoped bookmark first
+    // Try security-scoped bookmark first (macOS sandbox API)
+    #if os(macOS)
     if let bookmark = action.fileBookmark {
         var isStale = false
         if let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale),
@@ -363,6 +366,7 @@ private func resolveFileData(for action: MacroAction) -> Data? {
             return try? Data(contentsOf: url)
         }
     }
+    #endif
     // Fall back to filePath
     if let path = action.filePath, !path.isEmpty {
         return try? Data(contentsOf: URL(fileURLWithPath: path))

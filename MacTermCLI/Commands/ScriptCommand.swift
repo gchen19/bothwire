@@ -1,5 +1,11 @@
 import ArgumentParser
 import Foundation
+#if os(Linux)
+import Glibc
+private let standardError = Glibc.stderr!
+#else
+private let standardError = standardError
+#endif
 
 struct ScriptCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -189,7 +195,7 @@ enum ScriptRunner {
             try process.run()
             process.waitUntilExit()
         } catch {
-            fputs("Error: Failed to launch script: \(error.localizedDescription)\n", Darwin.stderr)
+            fputs("Error: Failed to launch script: \(error.localizedDescription)\n", standardError)
             return 1
         }
 
@@ -346,12 +352,12 @@ enum ScriptRunner {
 
         if echo {
             mock.startEcho()
-            if !json { fputs("Mock: echo mode (loopback) on \(mock.slavePath)\n", Darwin.stderr) }
+            if !json { fputs("Mock: echo mode (loopback) on \(mock.slavePath)\n", standardError) }
         } else if let responderURL = responder {
             try mock.startResponder(at: responderURL)
-            if !json { fputs("Mock: responder \(responderURL.lastPathComponent) on \(mock.slavePath)\n", Darwin.stderr) }
+            if !json { fputs("Mock: responder \(responderURL.lastPathComponent) on \(mock.slavePath)\n", standardError) }
         } else {
-            if !json { fputs("Mock: virtual serial on \(mock.slavePath) (no echo)\n", Darwin.stderr) }
+            if !json { fputs("Mock: virtual serial on \(mock.slavePath) (no echo)\n", standardError) }
         }
 
         // Give the session a moment to fully connect

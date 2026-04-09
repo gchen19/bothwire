@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// XMODEM file transfer protocol implementation for serial connections.
 ///
@@ -147,8 +149,10 @@ class XmodemTransfer: ObservableObject {
 
         transferTask = Task { @MainActor in
             do {
+                #if os(macOS)
                 _ = url.startAccessingSecurityScopedResource()
                 defer { url.stopAccessingSecurityScopedResource() }
+                #endif
 
                 let fileData = try Data(contentsOf: url)
                 let blocks = splitIntoBlocks(fileData)

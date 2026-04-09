@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// Orchestrates sequential execution of multiple Python scripts, tracking
 /// per-script pass/fail status and aggregate results.
@@ -78,7 +80,9 @@ class BatchScriptRunner: ObservableObject {
     private weak var server: ScriptServer?
     private weak var receiveBuffer: ScriptReceiveBuffer?
     private var runTask: Task<Void, Never>?
+    #if canImport(Combine)
     private var cancellables = Set<AnyCancellable>()
+    #endif
 
     /// Wire dependencies from the parent view. Call before `start()`.
     func wire(engine: ScriptEngine, server: ScriptServer, receiveBuffer: ScriptReceiveBuffer) {
@@ -127,13 +131,16 @@ class BatchScriptRunner: ObservableObject {
                 engine.reset()
 
                 let scriptURL = self.entries[i].script.url
+                #if os(macOS)
                 _ = scriptURL.startAccessingSecurityScopedResource()
+                #endif
                 let scriptStart = Date()
 
                 server.addLog("--- Batch [\(i + 1)/\(self.entries.count)]: \(self.entries[i].script.name).py ---", level: .info)
                 engine.runScript(at: scriptURL, socketPath: server.socketPath)
 
                 // Await completion via engine state publisher
+                #if canImport(Combine)
                 let exitCode = await withCheckedContinuation { (continuation: CheckedContinuation<Int32?, Never>) in
                     var sub: AnyCancellable?
                     sub = engine.$state
@@ -153,8 +160,30 @@ class BatchScriptRunner: ObservableObject {
                     // Store to keep alive
                     if let sub { self.cancellables.insert(sub) }
                 }
+                #else
+                // Linux fallback: poll engine state
+                let exitCode: Int32? = await withCheckedContinuation { continuation in
+                    Task.detached {
+                        while true {
+                            let state = await engine.state
+                            switch state {
+                            case .finished(let code):
+                                continuation.resume(returning: code)
+                                return
+                            case .failed:
+                                continuation.resume(returning: nil)
+                                return
+                            default:
+                                try? await Task.sleep(nanoseconds: 100_000_000)
+                            }
+                        }
+                    }
+                }
+                #endif
 
+                #if os(macOS)
                 scriptURL.stopAccessingSecurityScopedResource()
+                #endif
                 let duration = Date().timeIntervalSince(scriptStart)
 
                 // Check if we were stopped while waiting
@@ -231,6 +260,8 @@ class BatchScriptRunner: ObservableObject {
         state = .idle
         startTime = nil
         endTime = nil
+        #if canImport(Combine)
         cancellables.removeAll()
+        #endif
     }
 }

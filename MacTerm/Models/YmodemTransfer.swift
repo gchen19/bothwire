@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// YMODEM file transfer protocol implementation for serial connections.
 ///
@@ -261,8 +263,10 @@ class YmodemTransfer: ObservableObject {
 
         transferTask = Task { @MainActor in
             do {
+                #if os(macOS)
                 _ = url.startAccessingSecurityScopedResource()
                 defer { url.stopAccessingSecurityScopedResource() }
+                #endif
 
                 let fileData = try Data(contentsOf: url)
                 let fileName = url.lastPathComponent

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 // MARK: - Register Interpretation
 
@@ -326,7 +328,9 @@ class ModbusClient: ObservableObject {
             ascii.onFrameReceived = { [weak self] bytes in
                 self?.logFrame(bytes, direction: .rx, isRTU: false)
             }
-        } else if let tcp = transport as? ModbusTCPTransport {
+        }
+        #if os(macOS)
+        if let tcp = transport as? ModbusTCPTransport {
             tcp.onFrameSent = { [weak self] bytes in
                 self?.logTCPFrame(bytes, direction: .tx)
             }
@@ -334,6 +338,7 @@ class ModbusClient: ObservableObject {
                 self?.logTCPFrame(bytes, direction: .rx)
             }
         }
+        #endif
     }
 
     private func logFrame(_ bytes: [UInt8], direction: DataDirection, isRTU: Bool) {

@@ -334,6 +334,7 @@ class ModbusSerialASCIITransport: ModbusTransport {
     }
 }
 
+#if os(macOS)
 // MARK: - Modbus TCP Transport
 
 /// Modbus TCP transport over a network socket.
@@ -578,3 +579,4 @@ class NWConnectionWrapper {
         }
     }
 }
+#endif // os(macOS)
