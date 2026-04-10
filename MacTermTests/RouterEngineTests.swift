@@ -1,5 +1,9 @@
 import XCTest
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 @testable import MacTerm
 
 final class RouterEngineTests: XCTestCase {

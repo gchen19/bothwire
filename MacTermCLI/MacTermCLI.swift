@@ -9,8 +9,9 @@ private let sysConnect = sysConnect
 private let SOCK_STREAM_VALUE = SOCK_STREAM
 #endif
 
-struct MacTermCLI: ParsableCommand {
-    static let configuration = CommandConfiguration(
+public struct MacTermCLI: ParsableCommand {
+    public init() {}
+    public static let configuration = CommandConfiguration(
         commandName: "macterm",
         abstract: "MacTerm CLI — control serial ports, sessions, and profiles",
         version: "0.1.0",

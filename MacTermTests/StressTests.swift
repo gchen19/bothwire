@@ -1,5 +1,9 @@
 import XCTest
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 @testable import MacTerm
 
 /// Stress tests for the serial data pipeline using virtual PTY pairs.
@@ -448,7 +452,7 @@ final class StressTests: XCTestCase {
                 var pfd = pollfd(fd: masterFD, events: Int16(POLLIN), revents: 0)
                 let pr = poll(&pfd, 1, 10) // 10ms poll
                 if pr > 0 && pfd.revents & Int16(POLLIN) != 0 {
-                    let n = Darwin.read(masterFD, &buf, buf.count)
+                    let n = read(masterFD, &buf, buf.count)
                     if n > 0 { totalDrained += n }
                 }
             }
@@ -520,7 +524,7 @@ final class StressTests: XCTestCase {
         try conn.connect()
         defer { conn.disconnect() }
 
-        let startTime = CFAbsoluteTimeGetCurrent()
+        let startTime = Date().timeIntervalSinceReferenceDate
 
         let chunk = Data(repeating: 0xAA, count: 8192)
         var sent = 0
@@ -531,7 +535,7 @@ final class StressTests: XCTestCase {
 
         wait(for: [allReceived], timeout: 30.0)
 
-        let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+        let elapsed = Date().timeIntervalSinceReferenceDate - startTime
         let throughputMBps = Double(totalBytes) / elapsed / 1_048_576.0
 
         hexStore.flushPending()
@@ -558,7 +562,7 @@ final class StressTests: XCTestCase {
             guard let ptr = buffer.baseAddress else { return }
             var written = 0
             while written < buffer.count {
-                let n = Darwin.write(masterFD, ptr + written, buffer.count - written)
+                let n = write(masterFD, ptr + written, buffer.count - written)
                 if n <= 0 { break }
                 written += n
             }
@@ -572,7 +576,7 @@ final class StressTests: XCTestCase {
         while true {
             let pr = poll(&pfd, 1, 0)  // non-blocking poll
             guard pr > 0, pfd.revents & Int16(POLLIN) != 0 else { break }
-            let n = Darwin.read(masterFD, &buffer, buffer.count)
+            let n = read(masterFD, &buffer, buffer.count)
             if n <= 0 { break }
         }
     }

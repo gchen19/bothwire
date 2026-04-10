@@ -1,5 +1,9 @@
 import XCTest
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 @testable import MacTerm
 
 final class SerialConnectionTests: XCTestCase {
@@ -278,7 +282,7 @@ final class SerialConnectionTests: XCTestCase {
     private func writeToMaster(_ data: Data) {
         data.withUnsafeBytes { buffer in
             guard let ptr = buffer.baseAddress else { return }
-            _ = Darwin.write(masterFD, ptr, buffer.count)
+            _ = write(masterFD, ptr, buffer.count)
         }
     }
 
@@ -294,7 +298,7 @@ final class SerialConnectionTests: XCTestCase {
             let ms = Int32(max(remaining * 1000, 1))
             let pollResult = poll(&pfd, 1, min(ms, 100))
             if pollResult > 0 && pfd.revents & Int16(POLLIN) != 0 {
-                let n = Darwin.read(masterFD, &buffer, buffer.count)
+                let n = read(masterFD, &buffer, buffer.count)
                 if n > 0 {
                     result.append(contentsOf: buffer[0..<n])
                 }
