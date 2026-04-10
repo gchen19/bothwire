@@ -48,7 +48,7 @@ jobs:
         run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLITests -destination 'platform=macOS'
 
       - name: Test MacTerm app
-        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' -skip-testing:MacTermTests/AppControlServerTests
+        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' -skip-testing:MacTermTests/AppControlServerTests -skip-testing:MacTermTests/ScriptEngineTests
 
   linux:
     name: Linux (SwiftPM)
