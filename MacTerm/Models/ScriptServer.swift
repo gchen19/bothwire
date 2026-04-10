@@ -7,7 +7,8 @@ import Glibc
 private let sysClose = Glibc.close
 private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
 #else
-private let sysClose = sysClose
+import Darwin
+private let sysClose = Darwin.close
 private let SOCK_STREAM_VALUE = SOCK_STREAM
 #endif
 

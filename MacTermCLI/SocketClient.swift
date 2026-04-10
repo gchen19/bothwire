@@ -4,7 +4,8 @@ import Glibc
 private let sysConnect = Glibc.connect
 private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
 #else
-private let sysConnect = sysConnect
+import Darwin
+private let sysConnect = Darwin.connect
 private let SOCK_STREAM_VALUE = SOCK_STREAM
 #endif
 
