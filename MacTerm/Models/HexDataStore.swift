@@ -81,18 +81,27 @@ class HexDataStore: ObservableObject {
 
     /// Staging buffer: lines accumulate here and are flushed to `lines` by the display timer.
     private var stagedLines: [HexLine] = []
-    private var displayTimer: Timer?
-    private var flushTimer: Timer?
+    private var displayTimer: DispatchSourceTimer?
+    private var flushTimer: DispatchSourceTimer?
 
     init() {
         // Flush partial hex lines every 500ms so they show up promptly
-        flushTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let flush = DispatchSource.makeTimerSource(queue: .main)
+        flush.schedule(deadline: .now(), repeating: .milliseconds(500))
+        flush.setEventHandler { [weak self] in
             self?.flushPending()
         }
+        flush.resume()
+        flushTimer = flush
+
         // Publish staged lines to SwiftUI at ~15fps
-        displayTimer = Timer.scheduledTimer(withTimeInterval: 0.066, repeats: true) { [weak self] _ in
+        let display = DispatchSource.makeTimerSource(queue: .main)
+        display.schedule(deadline: .now(), repeating: .milliseconds(66))
+        display.setEventHandler { [weak self] in
             self?.publishStaged()
         }
+        display.resume()
+        displayTimer = display
     }
 
     /// Initializer for testing (no timers).
@@ -101,8 +110,8 @@ class HexDataStore: ObservableObject {
     }
 
     deinit {
-        flushTimer?.invalidate()
-        displayTimer?.invalidate()
+        flushTimer?.cancel()
+        displayTimer?.cancel()
     }
 
     /// Append received (RX) data.

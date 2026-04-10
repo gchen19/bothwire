@@ -32,18 +32,22 @@ class DecoderEngine: ObservableObject {
 
     /// Staging buffer for throttled publishing.
     private var stagedMessages: [DecodedMessage] = []
-    private var displayTimer: Timer?
+    private var displayTimer: DispatchSourceTimer?
 
     // MARK: - Setup
 
     init() {
-        displayTimer = Timer.scheduledTimer(withTimeInterval: 0.066, repeats: true) { [weak self] _ in
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(66))
+        timer.setEventHandler { [weak self] in
             self?.publishStaged()
         }
+        timer.resume()
+        displayTimer = timer
     }
 
     deinit {
-        displayTimer?.invalidate()
+        displayTimer?.cancel()
     }
 
     /// Configure the engine with a decoder store. Call on appear / config change.

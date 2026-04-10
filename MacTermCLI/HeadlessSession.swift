@@ -67,7 +67,9 @@ class HeadlessSession {
             config: config.serialPortConfig
         )
         hexStore = HexDataStore()
+        hexStore.isViewVisible = true  // Always publish — no SwiftUI view, but CLI reads lines
         decoderEngine = DecoderEngine()
+        decoderEngine.isViewVisible = true  // Always publish — CLI reads messages
         decoderStore = DecoderStore()
         receiveBuffer = ScriptReceiveBuffer()
         scriptServer = ScriptServer(sessionID: config.id)
