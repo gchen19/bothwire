@@ -128,6 +128,7 @@ class HeadlessSession {
             guard let self else { return }
             self.hexStore.appendRX(data)
             let _ = self.decoderEngine.processData(data, direction: .rx)
+            self.logger?.log(data)
             self.onDataReceived?(data)
         }
 
