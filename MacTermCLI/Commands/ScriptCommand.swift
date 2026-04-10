@@ -4,7 +4,8 @@ import Foundation
 import Glibc
 private let standardError = Glibc.stderr!
 #else
-private let standardError = standardError
+import Darwin
+private let standardError = Darwin.stderr
 #endif
 
 struct ScriptCommand: ParsableCommand {
