@@ -1,5 +1,15 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
+#if os(Linux)
+import Glibc
+private let sysClose = Glibc.close
+private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#else
+private let sysClose = sysClose
+private let SOCK_STREAM_VALUE = SOCK_STREAM
+#endif
 
 /// Per-session Unix domain socket server for the Python scripting bridge.
 ///
@@ -114,7 +124,7 @@ class ScriptServer: ObservableObject {
         unlink(socketPath)
 
         // Create Unix domain socket
-        serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        serverFD = socket(AF_UNIX, SOCK_STREAM_VALUE, 0)
         guard serverFD >= 0 else {
             addLog("Failed to create socket: \(String(cString: strerror(errno)))", level: .error)
             return
@@ -137,14 +147,14 @@ class ScriptServer: ObservableObject {
         }
         guard bindResult == 0 else {
             addLog("Failed to bind socket: \(String(cString: strerror(errno)))", level: .error)
-            Darwin.close(serverFD)
+            sysClose(serverFD)
             serverFD = -1
             return
         }
 
         guard listen(serverFD, 1) == 0 else {
             addLog("Failed to listen on socket: \(String(cString: strerror(errno)))", level: .error)
-            Darwin.close(serverFD)
+            sysClose(serverFD)
             serverFD = -1
             return
         }
@@ -175,7 +185,7 @@ class ScriptServer: ObservableObject {
 
         // Close the client fd so handleClient's poll/read detects disconnect
         if clientFD >= 0 {
-            Darwin.close(clientFD)
+            sysClose(clientFD)
             clientFD = -1
         }
     }
@@ -193,11 +203,11 @@ class ScriptServer: ObservableObject {
         }
 
         if clientFD >= 0 {
-            Darwin.close(clientFD)
+            sysClose(clientFD)
             clientFD = -1
         }
         if serverFD >= 0 {
-            Darwin.close(serverFD)
+            sysClose(serverFD)
             serverFD = -1
         }
         unlink(socketPath)
@@ -268,7 +278,7 @@ class ScriptServer: ObservableObject {
 
             // Close previous client if any
             if clientFD >= 0 {
-                Darwin.close(clientFD)
+                sysClose(clientFD)
             }
             clientFD = newClient
 

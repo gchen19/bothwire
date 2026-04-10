@@ -1,5 +1,16 @@
 import XCTest
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 @testable import MacTerm
+
+#if os(Linux)
+private let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#else
+private let SOCK_STREAM_VALUE = SOCK_STREAM
+#endif
 
 /// Tests for Phase 2 extended ScriptServer commands: hex, decoders, logging, config, info.
 final class ExtendedProtocolTests: XCTestCase {
@@ -374,7 +385,7 @@ final class ExtendedProtocolTests: XCTestCase {
     // MARK: - Helpers
 
     private func connectClient() -> Int32 {
-        let clientFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        let clientFD = socket(AF_UNIX, SOCK_STREAM_VALUE, 0)
         guard clientFD >= 0 else {
             XCTFail("Failed to create client socket")
             return -1
@@ -392,7 +403,7 @@ final class ExtendedProtocolTests: XCTestCase {
 
         let result = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(clientFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                connect(clientFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
 

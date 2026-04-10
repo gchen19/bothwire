@@ -1,5 +1,9 @@
 import Foundation
+#if os(Linux)
+import Glibc
+#else
 import Darwin
+#endif
 
 /// Creates a virtual serial port using a PTY pair for testing without hardware.
 ///

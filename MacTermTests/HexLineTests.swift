@@ -75,6 +75,7 @@ final class HexLineTests: XCTestCase {
 
     // MARK: - HexLine attributedString
 
+    #if canImport(SwiftUI)
     func testAttributedStringContainsHexAndASCII() {
         let bytes: [UInt8] = [0x41, 0x42] // "AB"
         let line = HexLine(offset: 0, bytes: bytes, direction: .rx, timestamp: Date())
@@ -92,6 +93,7 @@ final class HexLineTests: XCTestCase {
         XCTAssertTrue(str.contains("TX"))
         XCTAssertTrue(str.contains("00000010"))
     }
+    #endif
 
     // MARK: - HexLine fullString
 

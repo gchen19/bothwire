@@ -1,5 +1,17 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
+#if os(Linux)
+import Glibc
+/// On Linux, termios c_cflag/c_iflag are tcflag_t (UInt32), not UInt.
+/// These helpers bridge the type difference so the same code works on both platforms.
+typealias TermFlag = tcflag_t
+private func tFlag(_ v: Int32) -> TermFlag { TermFlag(bitPattern: v) }
+#else
+typealias TermFlag = UInt
+private func tFlag(_ v: Int32) -> TermFlag { TermFlag(v) }
+#endif
 
 /// Configuration for serial port communication parameters.
 struct SerialPortConfig: Hashable {
@@ -11,12 +23,12 @@ struct SerialPortConfig: Hashable {
     enum DataBits: Int, CaseIterable, Identifiable {
         case five = 5, six = 6, seven = 7, eight = 8
         var id: Int { rawValue }
-        var cflag: UInt {
+        var cflag: TermFlag {
             switch self {
-            case .five:  return UInt(CS5)
-            case .six:   return UInt(CS6)
-            case .seven: return UInt(CS7)
-            case .eight: return UInt(CS8)
+            case .five:  return tFlag(CS5)
+            case .six:   return tFlag(CS6)
+            case .seven: return tFlag(CS7)
+            case .eight: return tFlag(CS8)
             }
         }
     }
@@ -136,7 +148,7 @@ class SerialConnection: ObservableObject {
         _ = fcntl(fileDescriptor, F_SETFL, flags)
 
         // Get exclusive access to the port
-        if ioctl(fileDescriptor, TIOCEXCL) == -1 {
+        if ioctl(fileDescriptor, UInt(TIOCEXCL)) == -1 {
             close(fileDescriptor)
             fileDescriptor = -1
             throw SerialError.cannotLock(portPath, errno)
@@ -173,7 +185,7 @@ class SerialConnection: ObservableObject {
             // Release exclusive access and close on background thread to avoid
             // blocking the main thread if the driver stalls during close.
             DispatchQueue.global(qos: .utility).async {
-                _ = ioctl(fd, TIOCNXCL)
+                _ = ioctl(fd, UInt(TIOCNXCL))
                 close(fd)
             }
         }
@@ -238,42 +250,42 @@ class SerialConnection: ObservableObject {
         }
 
         // Data bits
-        tty.c_cflag &= ~UInt(CSIZE)
+        tty.c_cflag &= ~TermFlag(CSIZE)
         tty.c_cflag |= config.dataBits.cflag
 
         // Stop bits (1.5 uses CSTOPB — standard for 5-bit data mode)
         switch config.stopBits {
         case .one:
-            tty.c_cflag &= ~UInt(CSTOPB)
+            tty.c_cflag &= ~TermFlag(CSTOPB)
         case .onePointFive, .two:
-            tty.c_cflag |= UInt(CSTOPB)
+            tty.c_cflag |= TermFlag(CSTOPB)
         }
 
         // Parity
         switch config.parity {
         case .none:
-            tty.c_cflag &= ~UInt(PARENB)
+            tty.c_cflag &= ~TermFlag(PARENB)
         case .odd:
-            tty.c_cflag |= UInt(PARENB | PARODD)
+            tty.c_cflag |= TermFlag(PARENB | PARODD)
         case .even:
-            tty.c_cflag |= UInt(PARENB)
-            tty.c_cflag &= ~UInt(PARODD)
+            tty.c_cflag |= TermFlag(PARENB)
+            tty.c_cflag &= ~TermFlag(PARODD)
         }
 
         // Flow control — CTS (hardware) and XON/XOFF (software) can be combined
         if config.flowControlCTS {
-            tty.c_cflag |= UInt(CRTSCTS)
+            tty.c_cflag |= TermFlag(CRTSCTS)
         } else {
-            tty.c_cflag &= ~UInt(CRTSCTS)
+            tty.c_cflag &= ~TermFlag(CRTSCTS)
         }
         if config.flowControlXON {
-            tty.c_iflag |= UInt(IXON | IXOFF)
+            tty.c_iflag |= TermFlag(IXON | IXOFF)
         } else {
-            tty.c_iflag &= ~UInt(IXON | IXOFF | IXANY)
+            tty.c_iflag &= ~TermFlag(IXON | IXOFF | IXANY)
         }
 
         // Enable receiver, local mode
-        tty.c_cflag |= UInt(CLOCAL | CREAD)
+        tty.c_cflag |= TermFlag(CLOCAL | CREAD)
 
         // Read timeout: VMIN=1 (block until at least 1 byte), VTIME=1 (100ms inter-byte timeout)
         tty.c_cc.4 = 1    // VMIN
@@ -307,20 +319,20 @@ class SerialConnection: ObservableObject {
     func setDTR(_ enabled: Bool) {
         guard fileDescriptor >= 0 else { return }
         var bits: Int32 = TIOCM_DTR
-        _ = ioctl(fileDescriptor, enabled ? TIOCMBIS : TIOCMBIC, &bits)
+        _ = ioctl(fileDescriptor, UInt(enabled ? TIOCMBIS : TIOCMBIC), &bits)
     }
 
     func setRTS(_ enabled: Bool) {
         guard fileDescriptor >= 0 else { return }
         var bits: Int32 = TIOCM_RTS
-        _ = ioctl(fileDescriptor, enabled ? TIOCMBIS : TIOCMBIC, &bits)
+        _ = ioctl(fileDescriptor, UInt(enabled ? TIOCMBIS : TIOCMBIC), &bits)
     }
 
     /// Reads the modem status lines (CTS, DSR, DCD, RI).
     func modemStatus() -> ModemStatus {
         guard fileDescriptor >= 0 else { return ModemStatus() }
         var bits: Int32 = 0
-        _ = ioctl(fileDescriptor, TIOCMGET, &bits)
+        _ = ioctl(fileDescriptor, UInt(TIOCMGET), &bits)
         return ModemStatus(
             cts: bits & TIOCM_CTS != 0,
             dsr: bits & TIOCM_DSR != 0,
@@ -445,11 +457,18 @@ class SerialConnection: ObservableObject {
         }
     }
 
-    /// Sets an arbitrary baud rate on macOS using IOSSIOSPEED ioctl.
+    /// Sets an arbitrary baud rate using platform-specific ioctl.
     private func setCustomBaudRate(_ rate: Int) -> Bool {
         guard fileDescriptor >= 0 else { return false }
+        #if os(Linux)
+        // Linux: use BOTHER via termios2 (not yet implemented — fall back to nearest standard rate)
+        // TODO: Implement termios2 BOTHER for custom baud rates on Linux
+        return false
+        #else
+        // macOS: IOSSIOSPEED ioctl
         var speed = speed_t(rate)
         return ioctl(fileDescriptor, 0x80045402 /* IOSSIOSPEED */, &speed) == 0
+        #endif
     }
 }
 

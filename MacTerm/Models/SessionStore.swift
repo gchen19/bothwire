@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// Manages active terminal sessions.
 class SessionStore: ObservableObject {

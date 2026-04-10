@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// ZMODEM file transfer protocol implementation for serial connections.
 ///
@@ -663,8 +665,10 @@ class ZmodemTransfer: ObservableObject {
 
         transferTask = Task { @MainActor in
             do {
+                #if os(macOS)
                 _ = url.startAccessingSecurityScopedResource()
                 defer { url.stopAccessingSecurityScopedResource() }
+                #endif
 
                 let fileData = try Data(contentsOf: url)
                 let fileName = url.lastPathComponent

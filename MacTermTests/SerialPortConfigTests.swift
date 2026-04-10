@@ -6,19 +6,19 @@ final class SerialPortConfigTests: XCTestCase {
     // MARK: - DataBits cflag
 
     func testDataBitsFiveCflag() {
-        XCTAssertEqual(SerialPortConfig.DataBits.five.cflag, UInt(CS5))
+        XCTAssertEqual(SerialPortConfig.DataBits.five.cflag, TermFlag(CS5))
     }
 
     func testDataBitsSixCflag() {
-        XCTAssertEqual(SerialPortConfig.DataBits.six.cflag, UInt(CS6))
+        XCTAssertEqual(SerialPortConfig.DataBits.six.cflag, TermFlag(CS6))
     }
 
     func testDataBitsSevenCflag() {
-        XCTAssertEqual(SerialPortConfig.DataBits.seven.cflag, UInt(CS7))
+        XCTAssertEqual(SerialPortConfig.DataBits.seven.cflag, TermFlag(CS7))
     }
 
     func testDataBitsEightCflag() {
-        XCTAssertEqual(SerialPortConfig.DataBits.eight.cflag, UInt(CS8))
+        XCTAssertEqual(SerialPortConfig.DataBits.eight.cflag, TermFlag(CS8))
     }
 
     // MARK: - StopBits raw values

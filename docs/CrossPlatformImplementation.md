@@ -1,6 +1,8 @@
 # Cross-Platform Implementation Guide
 
-> **Prerequisite:** This document assumes the CLI work described in [CLI-Planning.md](CLI-Planning.md) has been completed through Phase 3 (headless mode + `MacTermCore` framework extraction). The `MacTermCore` framework provides the shared model layer, and the PAL protocols defined in [CrossPlatformPAL.md](CrossPlatformPAL.md) have been introduced. See [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md) for the overall sequencing.
+> **Last updated:** 2026-04-09
+>
+> **Status:** The CLI (all 5 phases) is complete. Code sharing uses `project.yml` source entries with `#if MACTERM_GUI` guards (not a separate `MacTermCore` framework). The PAL protocols defined in [CrossPlatformPAL.md](CrossPlatformPAL.md) have **not yet been implemented** — this is the next step (Phase 0). See [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md) for the overall sequencing.
 
 ## 1. Linux Implementation
 
@@ -442,11 +444,13 @@ Qt works on Windows with full native look-and-feel. `QSerialPort` handles serial
 
 | Platform | Current | Cross-Platform |
 |----------|---------|---------------|
-| macOS | xcodegen → Xcode → xcodebuild | Keep as-is |
-| Linux | N/A | SwiftPM (`swift build`) |
+| macOS | xcodegen → Xcode → xcodebuild | Keep as-is (GUI app + CLI) |
+| Linux | N/A | SwiftPM (`swift build`) — CLI only initially |
 | Windows | N/A | SwiftPM (`swift build`) or CMake |
 
-**SwiftPM `Package.swift`** would coexist with `project.yml`. The CLI planning doc (Phase 3) already calls for this structure — the cross-platform work extends it with conditional platform backends:
+**Current state:** No `Package.swift` exists. The macOS build uses `project.yml` (xcodegen) exclusively, with the CLI target sharing `MacTerm/Models/` via source entries. A `Package.swift` must be created for cross-platform builds. It will coexist with `project.yml`:
+
+> **Note:** The `Package.swift` example below assumes the PAL protocols from [CrossPlatformPAL.md](CrossPlatformPAL.md) have been implemented and the code reorganized into `MacTermCore/` directories. Until then, a simpler `Package.swift` pointing at the existing `MacTerm/Models/` and `MacTermCLI/` directories can be used as a starting point.
 
 ```swift
 // Package.swift
@@ -561,64 +565,83 @@ jobs:
 
 ## 4. Migration Checklist
 
-### Prerequisite: CLI Phases 0–3 (see [CLI-Planning.md](CLI-Planning.md))
+### Foundation: CLI — COMPLETE
 
-- [ ] CLI Phase 0: `AppControlServer` socket for session management
-- [ ] CLI Phase 1: `macterm` CLI binary with Swift Argument Parser
-- [ ] CLI Phase 2: Extended per-session socket protocol (hex, decoder, log, transfer commands)
-- [ ] CLI Phase 3: `MacTermCore` framework extraction + `HeadlessSession`
+All 5 CLI phases are done:
+- [x] CLI Phase 0: `AppControlServer` socket for session management
+- [x] CLI Phase 1: `macterm` CLI binary with Swift Argument Parser (17 commands)
+- [x] CLI Phase 2: Extended per-session socket protocol (hex, decoder, log, config, script)
+- [x] CLI Phase 3: `HeadlessSession` + headless mode (`macterm direct`)
+- [x] CLI Phase 4: Streaming/follow mode (subscribe/unsubscribe, `StreamingSocketClient`)
+- [x] CLI Phase 5: Shell completions, CLI config, settings command
 
-### XP Phase 0: Platform Abstraction Layer (macOS-only, no new platforms)
+**Code sharing:** `project.yml` source entries (macOS GUI) + `Package.swift` (Linux/Windows CLI). `#if MACTERM_GUI` guards SwiftUI in 8 model files. `CombineShim.swift` stubs `ObservableObject`/`@Published` on non-Apple platforms.
 
-- [ ] Define `SerialPortEnumerator` protocol in `MacTermCore/Platform/Protocols/`
-- [ ] Define `SerialPortConnectionProtocol` protocol
-- [ ] Define `IPCTransport` protocol
-- [ ] Define `ProcessLauncher` protocol
-- [ ] Define `PlatformPaths` utility
-- [ ] Wrap `SerialPortManager` → `DarwinSerialPortEnumerator`
-- [ ] Wrap `SerialConnection` → `POSIXSerialConnection`
-- [ ] Extract socket code from `ScriptServer` → `UnixSocketTransport`
-- [ ] Extract process code from `ScriptEngine` → `FoundationProcessLauncher`
-- [ ] Create `PlatformFactory` with macOS-only implementations
-- [ ] Update `HeadlessSession` and all model consumers to use protocols
-- [ ] Verify all existing tests pass (both xcodebuild and `swift test`)
+### XP Phase 0: Platform Abstraction Layer + Package.swift — PARTIALLY COMPLETE
+
+**Done (via `#if os()` guards instead of formal protocols):**
+- [x] Create `Package.swift` that builds CLI + shared models via `swift build`
+- [x] `CombineShim.swift` for `ObservableObject`/`@Published` on Linux
+- [x] `#if canImport(Combine)` guards on all 20 model files
+- [x] `TermFlag` typealias bridging termios `UInt` vs `tcflag_t`
+- [x] Glibc socket shims (`SOCK_STREAM`, `close`, `connect`)
+- [x] `#if os(macOS)` guards for IOKit, IOSSIOSPEED, CFStream, security-scoped resources
+- [x] Verify `swift build` + `swift test` work on Linux via `Package.swift`
+
+**Remaining (formal protocols — can be deferred to Windows phase):**
+- [ ] Define `SerialPortEnumerator`, `SerialPortConnectionProtocol`, `IPCTransport`, `ProcessLauncher` protocols
+- [ ] Wrap existing classes behind protocols + `PlatformFactory`
+- [ ] Verify `swift build` + `swift test` work on macOS via `Package.swift`
 - [ ] Verify CLI `macterm direct` still works via `PlatformFactory`
 
 ### XP Phase 1: Linux
 
-#### 1a. CLI on Linux (immediate value)
-- [ ] Run `swift build` for `MacTermCore` + `MacTermCLI` on Ubuntu
-- [ ] Fix any swift-corelibs-foundation incompatibilities
-- [ ] Implement `LinuxSerialPortEnumerator` (`/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*`)
-- [ ] Add `#if os(Linux)` for custom baud rate (`BOTHER` via `termios2`)
-- [ ] Verify `POSIXSerialConnection` compiles and works on Linux
-- [ ] Verify `UnixSocketTransport` works on Linux
-- [ ] Verify `FoundationProcessLauncher` works on Linux
-- [ ] Adjust `PlatformPaths` for Linux (`/tmp`, `$HOME`, `$SHELL`)
-- [ ] Run full test suite on Linux CI
+#### 1a. CLI on Linux — COMPLETE (April 2026)
+
+Tested on Ubuntu 24.04 / Swift 6.0.3 with FTDI FT232R hardware.
+
+- [x] Install Swift toolchain on target Linux machine (Ubuntu 24.04)
+- [x] Run `swift build` for shared models + `MacTermCLI` on Ubuntu
+- [x] Fix swift-corelibs-foundation incompatibilities (Combine → CombineShim, Darwin → Glibc)
+- [x] Implement Linux port discovery (`/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*`, `/dev/ttyAMA*`) with sysfs friendly names
+- [x] Filter phantom ttyS* ports (sysfs type > 0)
+- [x] Verify serial I/O works on Linux (termios open/configure/read/write, loopback confirmed)
+- [x] Verify Unix domain sockets work on Linux (ScriptServer, SocketClient, StreamingSocketClient)
+- [x] Verify modem signal control works on Linux (TIOCMGET/TIOCMBIS/TIOCMBIC)
+- [x] Run full test suite on Linux — 743 tests pass (`swift test`)
+- [x] Test `macterm direct /dev/ttyUSB0 --baud 115200` end-to-end — TX/RX loopback verified
+- [x] Test `macterm ports` — FTDI detected with manufacturer, product, VID/PID, driver via sysfs
+- [x] Test socket protocol — session_info, send, hex_dump, decoder_list, modem_status, get_config all working
+
+**Not yet verified on Linux (lower priority):**
+- [ ] `macterm direct` interactive mode (without `--background`)
+- [ ] `--reconnect` flag (USB hotplug re-enumeration)
+- [ ] `macterm follow`, `macterm hex dump --follow`, `macterm decoders messages --follow`
+- [ ] Python scripting bridge on Linux (`macterm script run/batch`)
+- [ ] Custom baud rates (`termios2` BOTHER — needs implementation)
+- [ ] Router engine with real dual-port hardware
+- [ ] HexDataStore timer-based flush (may need RunLoop on Linux)
 - [ ] Write udev rules for serial port permissions (`dialout` group)
-- [ ] Test `macterm direct /dev/ttyUSB0 --baud 115200` end-to-end
-- [ ] Test `macterm mcp serve` on Linux
-- [ ] Test Python scripting bridge on Linux
+- [ ] GitHub Actions Linux CI runner
 
 #### 1b. GUI on Linux (separate workstream)
 - [ ] Choose UI framework (Tauri + xterm.js recommended)
-- [ ] Implement full UI
-- [ ] AppImage packaging
+- [ ] Implement full UI (sidebar, terminal, hex view, decoder pane, router traffic log)
+- [ ] AppImage + `.deb` packaging
 
 ### XP Phase 2: Windows
 
 #### 2a. CLI on Windows (immediate value)
-- [ ] Run `swift build` for `MacTermCore` + `MacTermCLI` on Windows
+- [ ] Run `swift build` for shared models + `MacTermCLI` on Windows
 - [ ] Fix any swift-corelibs-foundation or WinSDK incompatibilities
 - [ ] Implement `WindowsSerialPortEnumerator` (SetupDi)
 - [ ] Implement `Win32SerialConnection` (CreateFile/DCB/ReadFile/WriteFile)
 - [ ] Implement `WindowsIPCTransport` (AF_UNIX or named pipes)
 - [ ] Verify or replace `FoundationProcessLauncher` on Windows
 - [ ] Adjust `PlatformPaths` for Windows (`%TEMP%`, `%USERPROFILE%`, COM ports)
+- [ ] Verify router engine, Modbus client, companion logger, batch scripts work
 - [ ] Run full test suite on Windows CI
 - [ ] Test `macterm direct COM3 --baud 115200` end-to-end
-- [ ] Test `macterm mcp serve` on Windows
 - [ ] Test Python scripting bridge on Windows
 
 #### 2b. GUI on Windows (separate workstream)
@@ -633,6 +656,6 @@ jobs:
 - [ ] Native file dialogs per platform
 - [ ] Auto-update mechanism per platform
 - [ ] Accessibility testing per platform
-- [ ] Performance benchmarking (high baud rates, large transfers)
+- [ ] Performance benchmarking (high baud rates, large transfers, router throughput)
 - [ ] Documentation: installation guides per platform
 - [ ] Homebrew / apt / winget / scoop package manifests

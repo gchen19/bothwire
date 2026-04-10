@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+#endif
 
 /// Information about an SSH key found in ~/.ssh/
 struct SSHKeyInfo: Identifiable, Hashable {
@@ -123,8 +125,10 @@ class SSHKeyManager: ObservableObject {
             throw SSHKeyError.keyAlreadyExists(url.lastPathComponent)
         }
 
+        #if os(macOS)
         _ = url.startAccessingSecurityScopedResource()
         defer { url.stopAccessingSecurityScopedResource() }
+        #endif
 
         try fm.copyItem(atPath: url.path, toPath: destPath)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destPath)

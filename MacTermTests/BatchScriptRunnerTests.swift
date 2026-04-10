@@ -108,7 +108,6 @@ final class BatchScriptRunnerTests: XCTestCase {
 
     // MARK: - StopAll Marks Skipped
 
-    @MainActor
     func testStopAllMarksSkipped() {
         let runner = BatchScriptRunner()
         let scripts = makeScripts(count: 4)
@@ -122,7 +121,9 @@ final class BatchScriptRunnerTests: XCTestCase {
         // Manually set state to running so stopAll proceeds
         runner.state = .running
 
-        runner.stopAll()
+        MainActor.assumeIsolated {
+            runner.stopAll()
+        }
 
         XCTAssertEqual(runner.state, .stopped)
         // Entry[1] was running → should be marked failed

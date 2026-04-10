@@ -1,5 +1,9 @@
 # Platform Abstraction Layer (PAL) — Design Document
 
+> **Last updated:** 2026-04-09
+>
+> **Status:** PAL protocols have **not yet been implemented**. This document describes the target design. The current codebase uses concrete classes (`SerialPortManager`, `SerialConnection`) directly. Code sharing between the GUI app and CLI is done via `project.yml` source entries with `#if MACTERM_GUI` guards — not a `MacTermCore` framework. See the "Current State" section below.
+
 ## 1. Overview
 
 The Platform Abstraction Layer defines Swift protocols that isolate all platform-specific code behind clean interfaces. The existing macOS implementation becomes one backend; Linux and Windows backends implement the same protocols with native system calls.
@@ -242,19 +246,33 @@ For Windows, the config struct itself is portable — the translation to `DCB` f
 
 ## 4. Migration Strategy
 
-### Relationship to CLI `MacTermCore` Framework
+### Current State (as of 2026-04-09)
 
-The [CLI Planning Document](CLI-Planning.md) Phase 3 calls for extracting a `MacTermCore` shared framework so both the GUI app and CLI binary can link the same model code. The PAL protocols should live **inside** `MacTermCore`, with platform backends as separate source groups:
+Code sharing between the GUI app and CLI is **already working** via `project.yml` source entries — the CLI target includes `MacTerm/Models/` with two exclusions (`FocusedValues.swift`, `TerminalAppearance.swift`). A formal `MacTermCore` framework was **not extracted**. Instead, `#if MACTERM_GUI` guards SwiftUI references in 8 model files.
+
+This approach works for macOS (two targets sharing one set of source files) but doesn't scale well to Linux/Windows, which need `Package.swift` for `swift build`. The PAL work should include creating a `Package.swift` alongside the protocol definitions.
+
+**Files currently guarded with `#if MACTERM_GUI`:**
+- `LogPalette.swift` — SwiftUI `Color`
+- `ProtocolDecoder.swift` — SwiftUI `Color`
+- `RouterTrafficStore.swift` — SwiftUI `Color`
+- `XmodemTransfer.swift` — SwiftUI dependency
+- `YmodemTransfer.swift` — SwiftUI dependency
+- `ZmodemTransfer.swift` — SwiftUI dependency
+- `Macro.swift` — SwiftUI reference
+- `ProtocolDictionaryDecoder.swift` — SwiftUI `Color`
+
+### Target Directory Structure
+
+The PAL protocols and platform backends should be organized as follows. This can coexist with the current `project.yml` source-sharing approach — the macOS GUI app continues to use `xcodegen`, while Linux/Windows use `Package.swift`:
 
 ```
-MacTermCore/                        # Shared framework (CLI Phase 3)
-├── Models/                         # Platform-neutral models (already portable)
-│   ├── SerialPortConfig.swift
-│   ├── Session.swift
-│   ├── ConnectionProfile.swift
+MacTerm/Models/                     # Shared model layer (existing location)
+│   ├── SerialPortConfig.swift      # Portable config struct
+│   ├── Session.swift               # ConnectionType, SessionConfig
 │   ├── all decoders, transfers, stores...
 │   └── ScriptReceiveBuffer.swift
-├── Platform/                       # PAL (Cross-Platform Phase 0)
+├── Platform/                       # PAL (new, Cross-Platform Phase 0)
 │   ├── Protocols/
 │   │   ├── SerialPortEnumerator.swift
 │   │   ├── SerialPortConnectionProtocol.swift
@@ -263,11 +281,10 @@ MacTermCore/                        # Shared framework (CLI Phase 3)
 │   ├── Darwin/                     # macOS backend
 │   ├── Linux/                      # Linux backend (XP Phase 1)
 │   ├── Windows/                    # Windows backend (XP Phase 2)
+│   ├── POSIX/                      # Shared macOS+Linux (POSIXSerialConnection)
 │   ├── PlatformFactory.swift
 │   └── PlatformPaths.swift
 ```
-
-This means the CLI `MacTermCore` extraction and the PAL protocol introduction can happen **in the same refactor** or sequentially. The CLI work naturally creates the framework boundary; the PAL adds the platform boundary within it.
 
 ### Step 1: Define protocols (new files)
 
@@ -336,70 +353,88 @@ The CLI's `HeadlessSession` (CLI Phase 3) and the GUI's `SessionContainerView` b
 
 ## 5. File Organization (Post-Refactor)
 
-After both the CLI `MacTermCore` extraction and PAL introduction:
+After PAL introduction (the model files stay in their current location `MacTerm/Models/`; the macOS GUI app continues to include them via `project.yml`; the `Package.swift` includes them for cross-platform CLI builds):
 
 ```
-MacTermCore/                               # Shared framework (no SwiftUI/AppKit)
-├── Models/
-│   ├── SerialPortConfig.swift             # Portable config struct
-│   ├── Session.swift                      # ConnectionType, SessionConfig
-│   ├── ConnectionProfile.swift            # Profile model + ProfileStore
-│   ├── Macro.swift                        # Macro model + MacroStore
-│   ├── XmodemTransfer.swift               # XMODEM protocol engine
-│   ├── YmodemTransfer.swift               # YMODEM protocol engine
-│   ├── ZmodemTransfer.swift               # ZMODEM protocol engine
-│   ├── ProtocolDecoder.swift              # Core decoder types
-│   ├── ATCommandDecoder.swift             # AT decoder
-│   ├── NMEADecoder.swift                  # NMEA decoder
-│   ├── FrameDecoder.swift                 # Binary frame decoder
-│   ├── ModbusPDU.swift                    # Modbus utilities
-│   ├── ModbusRTUDecoder.swift             # Modbus RTU decoder
-│   ├── ModbusASCIIDecoder.swift           # Modbus ASCII decoder
-│   ├── JSONPluginDecoder.swift            # JSON rule decoder
-│   ├── DecoderStore.swift                 # Decoder registry
-│   ├── DecoderEngine.swift                # Per-session decoder engine
-│   ├── HexDataStore.swift                 # Hex view data
-│   ├── ScriptReceiveBuffer.swift          # Script RX buffer
-│   ├── ScriptServer.swift                 # Uses IPCTransport protocol
-│   ├── ScriptEngine.swift                 # Uses ProcessLauncher protocol
-│   ├── RouterConfig.swift                 # Router session config
-│   ├── RouterEngine.swift                 # Bidirectional forwarding
-│   └── RouterTrafficStore.swift           # Traffic ring buffer
-├── Platform/
-│   ├── Protocols/
-│   │   ├── SerialPortEnumerator.swift     # Protocol definition
-│   │   ├── SerialPortConnectionProtocol.swift  # Protocol definition
-│   │   ├── IPCTransport.swift             # Protocol definition
-│   │   └── ProcessLauncher.swift          # Protocol definition
-│   ├── Darwin/
-│   │   ├── DarwinSerialPortEnumerator.swift    # IOKit scanning
-│   │   ├── POSIXSerialConnection.swift         # termios (shared macOS+Linux)
-│   │   └── DarwinCustomBaud.swift              # IOSSIOSPEED
-│   ├── Linux/
-│   │   ├── LinuxSerialPortEnumerator.swift     # /dev/ttyUSB* + sysfs
-│   │   └── LinuxCustomBaud.swift               # termios2 BOTHER
-│   ├── Windows/
-│   │   ├── WindowsSerialPortEnumerator.swift   # SetupDi COM enumeration
-│   │   └── Win32SerialConnection.swift         # CreateFile/DCB/ReadFile
-│   ├── PlatformFactory.swift
-│   └── PlatformPaths.swift
+MacTerm/Models/                            # Shared model layer (current location, no SwiftUI/AppKit)
+├── SerialPortConfig.swift                 # Portable config struct
+├── Session.swift                          # ConnectionType, SessionConfig
+├── ConnectionProfile.swift                # Profile model + ProfileStore
+├── Macro.swift                            # Macro model + MacroStore (#if MACTERM_GUI)
+├── XmodemTransfer.swift                   # XMODEM protocol engine (#if MACTERM_GUI)
+├── YmodemTransfer.swift                   # YMODEM protocol engine (#if MACTERM_GUI)
+├── ZmodemTransfer.swift                   # ZMODEM protocol engine (#if MACTERM_GUI)
+├── ProtocolDecoder.swift                  # Core decoder types (#if MACTERM_GUI)
+├── ATCommandDecoder.swift                 # AT decoder
+├── NMEADecoder.swift                      # NMEA decoder
+├── FrameDecoder.swift                     # Binary frame decoder
+├── ModbusPDU.swift                        # Modbus utilities
+├── ModbusRTUDecoder.swift                 # Modbus RTU decoder
+├── ModbusASCIIDecoder.swift               # Modbus ASCII decoder
+├── ModbusClient.swift                     # Modbus client (FC01-FC07, FC0F, FC10)
+├── ModbusTransport.swift                  # Modbus transport protocols (Serial RTU/TCP/Tunnel)
+├── ModbusClientConfig.swift               # Modbus connection config
+├── JSONPluginDecoder.swift                # JSON rule decoder
+├── ProtocolDictionaryDecoder.swift        # JSON schema-driven generic decoder (#if MACTERM_GUI)
+├── DecoderStore.swift                     # Decoder registry
+├── DecoderEngine.swift                    # Per-session decoder engine (multi-observer)
+├── HexDataStore.swift                     # Hex data + multi-observer flush callbacks
+├── LogPalette.swift                       # Color palette (#if MACTERM_GUI)
+├── CompanionLogger.swift                  # Companion log writer (plain text + HTML)
+├── ScriptReceiveBuffer.swift              # Script RX buffer
+├── ScriptServer.swift                     # Uses IPCTransport protocol
+├── ScriptEngine.swift                     # Uses ProcessLauncher protocol
+├── BatchScriptRunner.swift                # Sequential batch script execution
+├── BatchConfigStore.swift                 # Batch script configuration
+├── RouterConfig.swift                     # Router session config
+├── RouterEngine.swift                     # Bidirectional forwarding (state machine)
+├── RouterTrafficStore.swift               # Traffic ring buffer (#if MACTERM_GUI)
+├── SessionLogger.swift                    # Raw/timestamped session logging
+├── SSHKeyManager.swift                    # SSH key management
+└── Platform/                              # PAL (new)
+    ├── Protocols/
+    │   ├── SerialPortEnumerator.swift     # Protocol definition
+    │   ├── SerialPortConnectionProtocol.swift  # Protocol definition
+    │   ├── IPCTransport.swift             # Protocol definition
+    │   └── ProcessLauncher.swift          # Protocol definition
+    ├── POSIX/
+    │   └── POSIXSerialConnection.swift    # termios (shared macOS+Linux)
+    ├── Darwin/
+    │   ├── DarwinSerialPortEnumerator.swift    # IOKit scanning
+    │   └── DarwinCustomBaud.swift              # IOSSIOSPEED
+    ├── Linux/
+    │   ├── LinuxSerialPortEnumerator.swift     # /dev/ttyUSB* + sysfs
+    │   └── LinuxCustomBaud.swift               # termios2 BOTHER
+    ├── Windows/
+    │   ├── WindowsSerialPortEnumerator.swift   # SetupDi COM enumeration
+    │   └── Win32SerialConnection.swift         # CreateFile/DCB/ReadFile
+    ├── PlatformFactory.swift
+    └── PlatformPaths.swift
 
-MacTerm/                                   # macOS GUI app (links MacTermCore)
+MacTerm/                                   # macOS GUI app
 ├── MacTermApp.swift
 ├── Models/
 │   ├── SessionStore.swift                 # Observable session list (SwiftUI)
-│   ├── AppControlServer.swift             # App-level socket (CLI Phase 0)
-│   └── TerminalAppearance.swift           # NSColor/NSFont (macOS-only)
+│   ├── AppControlServer.swift             # App-level socket
+│   ├── FocusedValues.swift                # GUI-only (excluded from CLI)
+│   └── TerminalAppearance.swift           # NSColor/NSFont (excluded from CLI)
 └── Views/
-    └── (all SwiftUI views)
+    └── (all SwiftUI views — 15+ files)
 
-MacTermCLI/                                # CLI binary (links MacTermCore)
-├── main.swift
-├── Commands/
-│   └── (Swift Argument Parser commands)
+MacTermCLI/                                # CLI binary
+├── EntryPoint.swift                       # @main
+├── MacTermCLI.swift                       # ParsableCommand root + GlobalOptions
+├── CLIConfig.swift                        # Persistent CLI config
+├── SocketClient.swift                     # One-shot socket client
+├── StreamingSocketClient.swift            # Persistent socket client for streaming
+├── OutputFormatter.swift                  # Human-readable vs JSON
 ├── HeadlessSession.swift                  # Direct serial without GUI
-├── SocketClient.swift                     # Connects to app/session sockets
-└── OutputFormatter.swift                  # Human-readable vs JSON
+├── MockSerial.swift                       # PTY-based mock for testing
+└── Commands/                              # 17 commands
+    ├── DirectCommand.swift                # Headless serial session
+    ├── FollowCommand.swift                # Stream live data
+    ├── ScriptCommand.swift                # Script run/batch
+    └── (14 more command files)
 ```
 
 ---
@@ -408,12 +443,19 @@ MacTermCLI/                                # CLI binary (links MacTermCore)
 
 These components are already platform-neutral and need no protocol wrapping:
 
-- **Protocol decoders** (AT, NMEA, Modbus, Frame, JSON) — Pure Swift, operate on `Data` byte streams
+- **Protocol decoders** (AT, NMEA, Modbus RTU/ASCII, Frame, JSON, Protocol Dictionary) — Pure Swift, operate on `Data` byte streams
 - **Transfer protocols** (XMODEM, YMODEM, ZMODEM) — Operate on `send`/`receive` closures, no system calls
-- **Data models** (Session, SessionConfig, ConnectionProfile, Macro, RouterConfig) — Pure Codable structs
-- **Stores** (SessionStore, MacroStore, DecoderStore, ProfileStore) — Use FileManager (portable via swift-corelibs-foundation)
-- **Utilities** (HexLine, HexDataStore, ScriptReceiveBuffer, DecoderEngine) — Pure Swift logic
+- **Data models** (Session, SessionConfig, ConnectionProfile, Macro, RouterConfig, ModbusClientConfig) — Pure Codable structs
+- **Stores** (SessionStore, MacroStore, DecoderStore, ProfileStore, BatchConfigStore) — Use FileManager (portable via swift-corelibs-foundation)
+- **Utilities** (HexLine, HexDataStore, ScriptReceiveBuffer, DecoderEngine) — Pure Swift logic with multi-observer dictionary pattern
 - **RouterEngine** — Uses `SerialConnection` via callbacks; once `SerialConnection` conforms to the protocol, RouterEngine works unchanged
+- **RouterTrafficStore** — Ring buffer with batched flushing and coalescing, pure logic
+- **CompanionLogger** — File-based logging (plain text + HTML), uses FileManager only
+- **SessionLogger** — Raw/timestamped logging with buffering, pure logic
+- **BatchScriptRunner** — Sequential script execution with pass/fail tracking
+- **ModbusClient** — Modbus client logic (FC01-FC07, FC0F, FC10); uses `SerialConnection` via callbacks
+- **ModbusTransport** — Transport protocol definitions; serial transport wraps `SerialConnection`
+- **LogPalette** — Color definitions (SwiftUI `Color` behind `#if MACTERM_GUI`, non-GUI uses hex strings)
 
 ---
 
@@ -463,19 +505,19 @@ The only UI-adjacent protocol is the terminal emulator integration. Currently, `
 
 ### CLI as a UI-Independent Interface
 
-The CLI planning document introduces an important observation: the **socket-based architecture** (`AppControlServer` + per-session `ScriptServer`) effectively acts as a platform-neutral API layer between any UI and the model core. A cross-platform GUI could communicate with `MacTermCore` either by:
+The implemented CLI demonstrates an important point: the **socket-based architecture** (`AppControlServer` + per-session `ScriptServer`) effectively acts as a platform-neutral API layer between any UI and the model core. The CLI already uses this architecture with 17 commands, streaming/follow mode, and headless serial sessions. A cross-platform GUI could communicate with the model layer either by:
 
 1. **Direct linking** — Import `MacTermCore` as a framework and call APIs directly (same process)
 2. **Socket IPC** — Connect to the same Unix/named-pipe sockets that the CLI uses (separate process)
 
-Option 2 is particularly interesting for the Tauri/web UI path: a Rust backend could connect to the `MacTermCore` process via sockets, avoiding the complexity of Swift-to-Rust FFI entirely. The existing JSON wire protocol (documented in [PythonScriptingBridge.md](PythonScriptingBridge.md) and [CLI-Planning.md](CLI-Planning.md)) becomes the cross-language integration point.
+Option 2 is particularly interesting for the Tauri/web UI path: a Rust backend could connect to the model layer process via sockets, avoiding the complexity of Swift-to-Rust FFI entirely. The existing JSON wire protocol (documented in [PythonScriptingBridge.md](PythonScriptingBridge.md)) is already proven — the CLI's `StreamingSocketClient` uses it for real-time event streaming (hex, decoder messages, RX data).
 
 ```
-Tauri (Rust) ──socket──→ MacTermCore (Swift process) ──termios──→ Serial Port
+Tauri (Rust) ──socket──→ Swift model process ──termios──→ Serial Port
      │                         │
      ▼                         ▼
-  Web UI                  Decoders, Transfers,
-  (xterm.js)              Stores, ScriptBridge
+  Web UI                  Decoders, Transfers, Router,
+  (xterm.js)              Modbus Client, ScriptBridge
 ```
 
-This "MacTermCore as a service" model means the Swift model layer doesn't need to be rewritten — it just needs to compile and run on each platform, with platform-specific serial backends behind the PAL protocols.
+This "model layer as a service" approach means the Swift code doesn't need to be rewritten — it just needs to compile and run on each platform, with platform-specific serial backends behind the PAL protocols.
