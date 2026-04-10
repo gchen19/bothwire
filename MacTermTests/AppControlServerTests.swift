@@ -457,12 +457,15 @@ final class AppControlServerTests: XCTestCase {
     }
 
     private func sendCommand(_ dict: [String: Any]) async -> [String: Any]? {
+        // Wait for server accept loop to be ready (Task.detached may not run immediately in CI)
+        try? await Task.sleep(for: .milliseconds(500))
+
         let fd = connectClient()
         guard fd >= 0 else { return nil }
         defer { close(fd) }
 
-        // Wait for server to accept
-        try? await Task.sleep(for: .milliseconds(200))
+        // Give the server time to accept and start handling
+        try? await Task.sleep(for: .milliseconds(300))
 
         guard let jsonData = try? JSONSerialization.data(withJSONObject: dict),
               let jsonStr = String(data: jsonData, encoding: .utf8) else {
@@ -474,7 +477,7 @@ final class AppControlServerTests: XCTestCase {
         _ = cmd.withCString { write(fd, $0, cmd.utf8.count) }
 
         var buf = [UInt8](repeating: 0, count: 8192)
-        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        var tv = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         let n = read(fd, &buf, buf.count)
         guard n > 0 else {
@@ -494,16 +497,18 @@ final class AppControlServerTests: XCTestCase {
     }
 
     private func sendRaw(_ text: String) async -> [String: Any]? {
+        try? await Task.sleep(for: .milliseconds(500))
+
         let fd = connectClient()
         guard fd >= 0 else { return nil }
         defer { close(fd) }
 
-        try? await Task.sleep(for: .milliseconds(200))
+        try? await Task.sleep(for: .milliseconds(300))
 
         _ = text.withCString { write(fd, $0, text.utf8.count) }
 
         var buf = [UInt8](repeating: 0, count: 8192)
-        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        var tv = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         let n = read(fd, &buf, buf.count)
         guard n > 0 else { return nil }

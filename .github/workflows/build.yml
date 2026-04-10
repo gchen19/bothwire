@@ -49,7 +49,6 @@ jobs:
 
       - name: Test MacTerm app
         run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
-        continue-on-error: true  # AppControlServerTests are flaky in CI (socket timing)
 
   linux:
     name: Linux (SwiftPM)
