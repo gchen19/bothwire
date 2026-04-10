@@ -1,0 +1,49 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  macos:
+    name: macOS (xcodegen + xcodebuild)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build MacTerm app
+        run: xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build
+
+      - name: Test MacTerm app
+        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
+
+      - name: Build MacTermCLI
+        run: xcodebuild -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS' build
+
+      - name: Test MacTermCLI
+        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS'
+
+  linux:
+    name: Linux (SwiftPM)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: '6.0.3'
+
+      - name: Build CLI
+        run: swift build
+
+      - name: Run tests (743 expected)
+        run: swift test
