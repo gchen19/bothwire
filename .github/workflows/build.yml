@@ -45,7 +45,7 @@ jobs:
         run: xcodegen generate
 
       - name: Test MacTermCLI
-        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS'
+        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLITests -destination 'platform=macOS'
 
       - name: Test MacTerm app
         run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
