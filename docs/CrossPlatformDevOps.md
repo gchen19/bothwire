@@ -379,11 +379,22 @@ sudo cp .build/release/macterm /usr/local/bin/
 
 ---
 
-## 8. Immediate Next Steps
+## 8. Current Status & Next Steps
 
-1. **Install Swift on Linux** — Swift 6.0 toolchain for Ubuntu 24.04
-2. **Create `Package.swift`** — point at existing `MacTerm/Models/` and `MacTermCLI/` sources
-3. **Iterate `swift build`** — fix compilation errors (expect ~5-10 platform guard issues)
-4. **Get `swift test` green** — model/decoder tests first, skip serial/GUI tests
-5. **Set up GitHub Actions** — macOS + Linux matrix (start with build-only, add tests once green)
-6. **Begin PAL Phase 0** — define protocols, wrap existing classes, verify no regressions on macOS
+### Completed (April 2026)
+
+1. ~~**Install Swift on Linux**~~ — Swift 6.0.3 installed on Ubuntu 24.04
+2. ~~**Create `Package.swift`**~~ — library target (`MacTerm`) + executable (`macterm-cli`) + test target
+3. ~~**`swift build` on Linux**~~ — 30 files modified (CombineShim, termios fixes, socket shims, platform guards)
+4. ~~**`swift test` on Linux**~~ — 743 tests pass
+5. ~~**Serial I/O verified**~~ — FTDI FT232R loopback test (TX/RX byte counters, socket protocol, modem signals)
+6. ~~**Port discovery**~~ — sysfs-based enumeration with friendly names, VID/PID, driver info
+
+### Next Steps
+
+1. **Set up GitHub Actions** — macOS + Linux CI matrix to prevent regressions
+2. **Verify remaining CLI features on Linux** — interactive mode, `--reconnect`, `macterm follow`, Python scripting bridge
+3. **Implement custom baud rates on Linux** — `termios2` with `BOTHER` flag
+4. **Fix HexDataStore flush on Linux** — timer-based flush may need RunLoop
+5. **Linux GUI** — scaffold Tauri + xterm.js proof-of-concept (separate workstream)
+6. **Merge `feature/linux-port` to main** — once CI is green

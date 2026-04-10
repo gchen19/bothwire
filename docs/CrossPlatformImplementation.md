@@ -575,47 +575,54 @@ All 5 CLI phases are done:
 - [x] CLI Phase 4: Streaming/follow mode (subscribe/unsubscribe, `StreamingSocketClient`)
 - [x] CLI Phase 5: Shell completions, CLI config, settings command
 
-**Note:** Code sharing uses `project.yml` source entries (not a `MacTermCore` framework). `#if MACTERM_GUI` guards SwiftUI in 8 model files. No `Package.swift` exists yet.
+**Code sharing:** `project.yml` source entries (macOS GUI) + `Package.swift` (Linux/Windows CLI). `#if MACTERM_GUI` guards SwiftUI in 8 model files. `CombineShim.swift` stubs `ObservableObject`/`@Published` on non-Apple platforms.
 
-### XP Phase 0: Platform Abstraction Layer + Package.swift (macOS-only, no new platforms)
+### XP Phase 0: Platform Abstraction Layer + Package.swift — PARTIALLY COMPLETE
 
-- [ ] Create `Package.swift` that builds CLI + shared models via `swift build`
-- [ ] Define `SerialPortEnumerator` protocol
-- [ ] Define `SerialPortConnectionProtocol` protocol
-- [ ] Define `IPCTransport` protocol
-- [ ] Define `ProcessLauncher` protocol
-- [ ] Define `PlatformPaths` utility
-- [ ] Wrap `SerialPortManager` → `DarwinSerialPortEnumerator`
-- [ ] Wrap `SerialConnection` → `POSIXSerialConnection`
-- [ ] Extract socket code from `ScriptServer` → `UnixSocketTransport`
-- [ ] Extract process code from `ScriptEngine` → `FoundationProcessLauncher`
-- [ ] Create `PlatformFactory` with macOS-only implementations
-- [ ] Update `HeadlessSession` and all model consumers to use protocols
-- [ ] Verify all existing tests pass (`xcodebuild test` for both app + CLI schemes)
+**Done (via `#if os()` guards instead of formal protocols):**
+- [x] Create `Package.swift` that builds CLI + shared models via `swift build`
+- [x] `CombineShim.swift` for `ObservableObject`/`@Published` on Linux
+- [x] `#if canImport(Combine)` guards on all 20 model files
+- [x] `TermFlag` typealias bridging termios `UInt` vs `tcflag_t`
+- [x] Glibc socket shims (`SOCK_STREAM`, `close`, `connect`)
+- [x] `#if os(macOS)` guards for IOKit, IOSSIOSPEED, CFStream, security-scoped resources
+- [x] Verify `swift build` + `swift test` work on Linux via `Package.swift`
+
+**Remaining (formal protocols — can be deferred to Windows phase):**
+- [ ] Define `SerialPortEnumerator`, `SerialPortConnectionProtocol`, `IPCTransport`, `ProcessLauncher` protocols
+- [ ] Wrap existing classes behind protocols + `PlatformFactory`
 - [ ] Verify `swift build` + `swift test` work on macOS via `Package.swift`
 - [ ] Verify CLI `macterm direct` still works via `PlatformFactory`
 
 ### XP Phase 1: Linux
 
-#### 1a. CLI on Linux (immediate value)
-- [ ] Install Swift toolchain on target Linux machine (Ubuntu 24.04+)
-- [ ] Run `swift build` for shared models + `MacTermCLI` on Ubuntu
-- [ ] Fix any swift-corelibs-foundation incompatibilities
-- [ ] Implement `LinuxSerialPortEnumerator` (`/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*`, `/dev/ttyAMA*`)
-- [ ] Add `#if os(Linux)` for custom baud rate (`BOTHER` via `termios2`)
-- [ ] Verify `POSIXSerialConnection` compiles and works on Linux (termios 90% shared)
-- [ ] Verify `UnixSocketTransport` works on Linux
-- [ ] Verify `FoundationProcessLauncher` works on Linux
-- [ ] Adjust `PlatformPaths` for Linux (`/tmp`, `$HOME`, `$SHELL`)
-- [ ] Verify router engine works on Linux (bidirectional serial forwarding)
-- [ ] Verify Modbus client works on Linux (serial transport)
-- [ ] Verify companion logger works on Linux
-- [ ] Verify batch script runner works on Linux
-- [ ] Run full test suite on Linux CI (`swift test`)
+#### 1a. CLI on Linux — COMPLETE (April 2026)
+
+Tested on Ubuntu 24.04 / Swift 6.0.3 with FTDI FT232R hardware.
+
+- [x] Install Swift toolchain on target Linux machine (Ubuntu 24.04)
+- [x] Run `swift build` for shared models + `MacTermCLI` on Ubuntu
+- [x] Fix swift-corelibs-foundation incompatibilities (Combine → CombineShim, Darwin → Glibc)
+- [x] Implement Linux port discovery (`/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*`, `/dev/ttyAMA*`) with sysfs friendly names
+- [x] Filter phantom ttyS* ports (sysfs type > 0)
+- [x] Verify serial I/O works on Linux (termios open/configure/read/write, loopback confirmed)
+- [x] Verify Unix domain sockets work on Linux (ScriptServer, SocketClient, StreamingSocketClient)
+- [x] Verify modem signal control works on Linux (TIOCMGET/TIOCMBIS/TIOCMBIC)
+- [x] Run full test suite on Linux — 743 tests pass (`swift test`)
+- [x] Test `macterm direct /dev/ttyUSB0 --baud 115200` end-to-end — TX/RX loopback verified
+- [x] Test `macterm ports` — FTDI detected with manufacturer, product, VID/PID, driver via sysfs
+- [x] Test socket protocol — session_info, send, hex_dump, decoder_list, modem_status, get_config all working
+
+**Not yet verified on Linux (lower priority):**
+- [ ] `macterm direct` interactive mode (without `--background`)
+- [ ] `--reconnect` flag (USB hotplug re-enumeration)
+- [ ] `macterm follow`, `macterm hex dump --follow`, `macterm decoders messages --follow`
+- [ ] Python scripting bridge on Linux (`macterm script run/batch`)
+- [ ] Custom baud rates (`termios2` BOTHER — needs implementation)
+- [ ] Router engine with real dual-port hardware
+- [ ] HexDataStore timer-based flush (may need RunLoop on Linux)
 - [ ] Write udev rules for serial port permissions (`dialout` group)
-- [ ] Test `macterm direct /dev/ttyUSB0 --baud 115200` end-to-end
-- [ ] Test `macterm follow`, `macterm hex dump --follow`, `macterm decoders messages --follow`
-- [ ] Test Python scripting bridge on Linux (`macterm script run/batch`)
+- [ ] GitHub Actions Linux CI runner
 
 #### 1b. GUI on Linux (separate workstream)
 - [ ] Choose UI framework (Tauri + xterm.js recommended)
