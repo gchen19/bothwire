@@ -26,6 +26,13 @@ chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 dirs = "5"
 portable-pty = "0.8"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+ctrlc = "3"
+
+[[bin]]
+name = "macterm"
+path = "src/bin/macterm.rs"
 
 [dev-dependencies]
 insta = "1"

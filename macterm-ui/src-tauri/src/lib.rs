@@ -1,14 +1,14 @@
-mod decoders;
-mod hex_store;
-mod logger;
-mod macros;
-mod profiles;
-mod pty_session;
-mod script_server;
-mod serial;
-mod session;
-mod settings;
-mod transfer;
+pub mod decoders;
+pub mod hex_store;
+pub mod logger;
+pub mod macros;
+pub mod profiles;
+pub mod pty_session;
+pub mod script_server;
+pub mod serial;
+pub mod session;
+pub mod settings;
+pub mod transfer;
 
 use decoders::{DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson};
