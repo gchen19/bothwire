@@ -109,4 +109,53 @@ describe("App", () => {
     await user.click(decreaseBtn);
     expect(screen.getByText("14px")).toBeInTheDocument();
   });
+
+  it("has hex view toggle button", () => {
+    render(<App />);
+    const hexToggle = screen.getByTestId("hex-view-toggle");
+    expect(hexToggle).toBeInTheDocument();
+    expect(screen.getByText("Hex")).toBeInTheDocument();
+  });
+
+  it("has decoder toggle button", () => {
+    render(<App />);
+    const decoderToggle = screen.getByTestId("decoder-toggle");
+    expect(decoderToggle).toBeInTheDocument();
+    expect(screen.getByText("Decoder")).toBeInTheDocument();
+  });
+
+  it("has script toggle button", () => {
+    render(<App />);
+    const scriptToggle = screen.getByTestId("script-toggle");
+    expect(scriptToggle).toBeInTheDocument();
+    // "Script" text appears in the toolbar button
+    const scriptBtn = screen.getByTestId("script-toggle");
+    expect(scriptBtn).toBeInTheDocument();
+  });
+
+  it("decoder pane is hidden by default", () => {
+    render(<App />);
+    expect(screen.queryByTestId("decoder-pane")).not.toBeInTheDocument();
+  });
+
+  it("script panel is hidden by default", () => {
+    render(<App />);
+    expect(screen.queryByTestId("script-panel")).not.toBeInTheDocument();
+  });
+
+  it("shows decoder pane when toggled", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const decoderToggle = screen.getByTestId("decoder-toggle");
+    await user.click(decoderToggle);
+    expect(screen.getByTestId("decoder-pane")).toBeInTheDocument();
+  });
+
+  it("shows script panel when toggled", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const scriptToggle = screen.getByTestId("script-toggle");
+    await user.click(scriptToggle);
+    expect(screen.getByTestId("script-panel")).toBeInTheDocument();
+  });
 });

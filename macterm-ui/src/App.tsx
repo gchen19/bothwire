@@ -12,6 +12,8 @@ import {
   MagnifyingGlassPlus,
   MagnifyingGlassMinus,
   HashStraight,
+  Waveform,
+  FileCode,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -21,6 +23,8 @@ import ConnectionDialog, {
   ConnectionConfig,
 } from "./components/ConnectionDialog";
 import HexView from "./components/HexView";
+import DecoderPane from "./components/DecoderPane";
+import ScriptPanel from "./components/ScriptPanel";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
@@ -47,6 +51,8 @@ function App() {
 
   const [showDialog, setShowDialog] = useState(false);
   const [showHexView, setShowHexView] = useState(false);
+  const [showDecoder, setShowDecoder] = useState(false);
+  const [showScript, setShowScript] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
 
@@ -298,6 +304,8 @@ function App() {
     invoke("set_font_size", { size: newSize }).catch(() => {});
   };
 
+  const hasRightPanels = showHexView || showDecoder;
+
   return (
     <div className="app">
       <Sidebar
@@ -411,6 +419,26 @@ function App() {
             <span>Hex</span>
           </button>
 
+          <button
+            className={`toolbar-btn ${showDecoder ? "active" : ""}`}
+            onClick={() => setShowDecoder(!showDecoder)}
+            title="Toggle Decoder Pane"
+            data-testid="decoder-toggle"
+          >
+            <Waveform size={14} />
+            <span>Decoder</span>
+          </button>
+
+          <button
+            className={`toolbar-btn ${showScript ? "active" : ""}`}
+            onClick={() => setShowScript(!showScript)}
+            title="Toggle Script Panel"
+            data-testid="script-toggle"
+          >
+            <FileCode size={14} />
+            <span>Script</span>
+          </button>
+
           <div className="toolbar-separator" />
 
           <select
@@ -420,15 +448,24 @@ function App() {
             title="Line ending mode"
           >
             <option value="raw">Raw (no translation)</option>
-            <option value="cr_to_crlf">CR → CRLF</option>
-            <option value="cr_to_lf">CR → LF</option>
-            <option value="lf_to_crlf">LF → CRLF</option>
+            <option value="cr_to_crlf">CR &rarr; CRLF</option>
+            <option value="cr_to_lf">CR &rarr; LF</option>
+            <option value="lf_to_crlf">LF &rarr; CRLF</option>
           </select>
         </div>
 
-        <div className={`terminal-container ${showHexView ? "with-hex-view" : ""}`} ref={termRef} />
-
-        <HexView visible={showHexView} />
+        <div className="content-area">
+          <div className="terminal-and-panels">
+            <div className={`terminal-container ${hasRightPanels ? "with-right-panels" : ""}`} ref={termRef} />
+            {hasRightPanels && (
+              <div className="right-panels">
+                {showHexView && <HexView visible={true} />}
+                {showDecoder && <DecoderPane />}
+              </div>
+            )}
+          </div>
+          {showScript && <ScriptPanel />}
+        </div>
 
         <StatusBar
           connected={connected}
