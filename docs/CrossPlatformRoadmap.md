@@ -1,39 +1,53 @@
 # Cross-Platform Roadmap — MacTerm on Linux & Windows
 
-> **Last updated:** 2026-04-09
+> **Last updated:** 2026-04-11
 
 ## 1. Executive Summary
 
-MacTerm is a native macOS USB/serial terminal application built with SwiftUI, AppKit, and direct POSIX I/O. Making it run on Linux and Windows requires work across three layers: **hardware access** (serial port discovery and I/O), **UI** (terminal rendering and application chrome), and **system services** (process management, IPC, file system).
+MacTerm is a USB/serial terminal application. The original macOS version is built with SwiftUI, AppKit, and direct POSIX I/O. Cross-platform support is now achieved via a **Tauri migration** (Rust backend + React/TypeScript frontend) that produces native apps for Linux, Windows, and macOS from a single codebase.
 
-Approximately **50% of the model layer** (protocol decoders, transfer protocols, data models, stores) is already platform-neutral Swift and can be shared unchanged. The remaining work is concentrated in serial I/O, device enumeration, terminal rendering, and the SwiftUI view layer.
+The Tauri migration is **essentially complete** as of April 2026. All major features have been ported from Swift to Rust + TypeScript. The Swift CLI also compiles and runs on Linux. What remains is UI polish, Modbus active client, and Windows testing.
 
 This document lays out the phasing, key decisions, and trade-offs.
 
-### CLI Foundation — Complete
+### Tauri Migration — Complete
 
-The `macterm` CLI (all 5 phases) is **fully implemented** as of early 2026, providing:
+The cross-platform rewrite to **Rust + TypeScript via Tauri** is feature-complete as of April 2026:
 
-- **17 app-connected commands** (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, follow, log, config, info, script run, script batch)
-- **Headless mode** (`macterm direct <port>`) — standalone serial session without GUI
-- **Streaming/follow mode** — real-time event streaming via subscribe/unsubscribe protocol
-- **Socket-based architecture** — app-level (`/tmp/macterm-app.sock`) + per-session (`/tmp/macterm-{id}.sock`) IPC
-- **Shell completions** — auto-generated for bash/zsh/fish via ArgumentParser
-- **CLI config** — persistent defaults in `~/.config/macterm/cli.json`
+- **Rust backend** (`macterm-ui/src-tauri/`): serial.rs, pty_session.rs, session.rs, decoders/ (AT, NMEA, Modbus RTU/ASCII, Frame), hex_store.rs, logger.rs, transfer/ (XMODEM/YMODEM/ZMODEM + CRC), macros.rs, script_server.rs, profiles.rs, settings.rs, router.rs
+- **Rust CLI** (`macterm-ui/src-tauri/bin/macterm.rs`): 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
+- **React frontend**: 13 components (Sidebar, ConnectionDialog with Serial/SSH/Shell/Router tabs, StatusBar, HexView, DecoderPane, ScriptPanel, MacroEditor, MacroList, ProfileManager, SettingsPanel, RouterView, TransferProgress)
+- **Multi-session support** with per-session isolation (hex, decoder, logger, script server)
+- **SSH/Shell sessions** via portable-pty crate
+- **Connection profiles** with persistence
+- **Settings persistence** (~/.config/macterm/)
+- **~300+ Rust tests, ~100+ TypeScript tests**
 
-**Code sharing** is implemented via `project.yml` source entries (the CLI target includes `MacTerm/Models/` with two exclusions: `FocusedValues.swift` and `TerminalAppearance.swift`). A formal `MacTermCore` framework was not extracted — instead, `#if MACTERM_GUI` compilation conditions guard SwiftUI references in 8 shared model files. This approach works but a `Package.swift` will be needed for `swift build` on Linux/Windows.
+### Swift CLI on Linux — Complete
+
+The Swift CLI (all 5 phases plus Linux port) is **fully working** on Ubuntu 24.04 / Swift 6.0.3:
+
+- **19 CLI subcommands** all work on Linux
+- **743 unit tests** pass on Linux (`swift test`)
+- **FTDI FT232R** hardware verified (loopback, port discovery via sysfs)
+- **CombineShim** for non-Apple platforms
+- **DispatchSourceTimer** fixes for headless mode
+
+### CI Pipeline — 4 Jobs
+
+GitHub Actions CI runs 4 jobs: Tauri Rust+TS, Linux Swift, macOS Build, macOS Tests.
 
 ```
-CLI (DONE) ──→ Cross-Platform Phase 0 (PAL protocols)
+Tauri (DONE) ──→ Rust backend (serial, decoders, transfers, router)
                     │
-                    ├──→ Phase 1 (Linux serial + CLI on Linux = immediate value)
+                    ├──→ React frontend (13 components)
                     │
-                    └──→ Phase 2 (Windows serial + CLI on Windows)
+                    ├──→ Rust CLI (8 subcommands)
                     │
-                    └──→ GUI work (platform-specific UIs, independent of CLI)
+                    └──→ Swift CLI on Linux (19 subcommands, 743 tests)
 ```
 
-The key insight: **the CLI on Linux/Windows is useful even before any GUI exists.** A headless `macterm` that can open serial ports, send/receive data, run scripts, and expose a socket API covers the majority of automation and AI-agent use cases.
+The key insight: **Rust + TypeScript replaces Swift for cross-platform.** The `serialport` crate abstracts termios/Win32/IOKit, eliminating all platform-specific serial code. One `cargo tauri build` produces native apps for all three platforms.
 
 ---
 
@@ -114,7 +128,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 
 **Code sharing** is implemented via `project.yml` source entries (macOS) and `Package.swift` (Linux/Windows). The `#if MACTERM_GUI` compilation condition guards SwiftUI references in 8 model files. A `CombineShim.swift` provides `ObservableObject`/`@Published` stubs on platforms without Combine.
 
-### Phase 0: Platform Abstraction Layer (PARTIALLY COMPLETE)
+### Phase 0: Platform Abstraction Layer (COMPLETE)
 **Goal:** Introduce platform abstraction protocols without changing behavior.
 
 **Done:**
@@ -126,15 +140,10 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] Glibc socket shims for `SOCK_STREAM`, `close`, `connect`
 - [x] `swift build` and `swift test` work on Linux
 
-**Remaining (formal PAL protocols — optional, for cleaner architecture):**
-- [ ] Define `SerialPortEnumerator`, `SerialPortConnection`, `IPCTransport`, `ProcessLauncher` protocols
-- [ ] Wrap existing classes behind protocols + `PlatformFactory`
-- [ ] Update `HeadlessSession` and consumers to use protocols
+**Note:** The formal PAL protocols (`SerialPortEnumerator`, `PlatformFactory`, etc.) were bypassed in favor of `#if os()` guards for Swift and the `serialport` crate for Rust. The Tauri migration makes formal Swift PAL protocols unnecessary — Rust's `serialport` crate handles all platform abstraction natively.
 
-**Note:** The formal PAL was bypassed in favor of `#if os()` guards, which achieved the same goal (Linux compilation) with less refactoring. The protocol approach can be revisited when Windows support is added.
-
-### Phase 1: Linux Support
-**Goal:** MacTerm CLI builds and runs on Linux. GUI follows.
+### Phase 1: Linux Support (COMPLETE)
+**Goal:** MacTerm CLI builds and runs on Linux. Tauri GUI covers Linux.
 
 #### 1a. CLI on Linux — COMPLETE
 **Achieved on Ubuntu 24.04 / Swift 6.0.3 (April 2026):**
@@ -149,7 +158,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] 743 unit tests pass on Linux (`swift test`)
 - [x] Modem signals readable (CTS/DSR/DCD/RI)
 
-**Not yet verified on Linux:**
+**Lower-priority Swift CLI items not yet verified on Linux:**
 - [ ] `macterm direct` interactive mode (without `--background`)
 - [ ] `--reconnect` flag (USB hotplug re-enumeration)
 - [ ] `macterm follow`, `macterm hex dump --follow`, `macterm decoders messages --follow`
@@ -159,81 +168,77 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [ ] HexDataStore flush (timer-based flush may need RunLoop on Linux)
 - [ ] udev rules for serial port permissions (`dialout` group)
 
-#### 1b. UI for Linux (Separate Workstream)
-- **If web-based:** Build Tauri app with xterm.js — one implementation covers Linux + Windows
-- **If native:** Build GTK4 UI with VTE terminal widget (libvte)
-- Implement sidebar, connection dialog, settings, toolbar
-- Map all macOS keyboard shortcuts to Linux equivalents
-- Connect UI to `MacTermCore` via the same socket protocol the CLI uses, or link directly
+#### 1b. GUI for Linux — COMPLETE (Tauri)
+- [x] Tauri app with React + xterm.js — single codebase covers Linux + Windows + macOS
+- [x] 13 React components (Sidebar, ConnectionDialog, StatusBar, HexView, DecoderPane, ScriptPanel, MacroEditor, MacroList, ProfileManager, SettingsPanel, RouterView, TransferProgress)
+- [x] Rust backend with all features (serial, decoders, hex, logging, transfers, router, scripting, macros, profiles, settings)
+- [x] Builds on Linux producing `.deb` and `.AppImage`
 
 #### 1c. System Integration
-- Adjust temp paths (`/tmp/` works on Linux)
-- Write udev rules for serial port permissions (`dialout` group)
-- Package as `.deb`, `.rpm`, AppImage, and/or Flatpak
-- Homebrew formula for CLI: `brew install macterm-cli` (Linuxbrew)
+- [x] Temp paths work on Linux (`/tmp/`)
+- [ ] Write udev rules for serial port permissions (`dialout` group)
+- [x] `.deb` and `.AppImage` packaging via Tauri build
+- [ ] Homebrew formula for CLI: `brew install macterm-cli` (Linuxbrew)
 
-### Phase 2: Windows Support
-**Goal:** MacTerm CLI builds and runs on Windows. GUI follows.
+### Phase 2: Windows Support (IN PROGRESS)
+**Goal:** Tauri app builds and runs on Windows. Testing needed.
 
-#### 2a. CLI on Windows (Immediate Value)
-- Compile `MacTermCore` + `MacTermCLI` with `swift build` on Windows
-- Implement `WindowsSerialPortEnumerator` using `SetupDiGetClassDevs` to enumerate COM ports
-- Implement `Win32SerialConnection` using Win32 serial API:
-  - `CreateFile("\\\\.\\COM3")` for port open
-  - `DCB` struct + `SetCommState()` for configuration
-  - `ReadFile` / `WriteFile` for I/O (overlapped for async)
-  - `GetCommModemStatus` / `EscapeCommFunction` for modem signals
-  - `SetCommBreak` / `ClearCommBreak` for break signal
-- Handle COM port naming differences (`COM1` vs `/dev/cu.usbserial-*`)
-- Test Unix domain sockets (Win10 1803+) or implement named pipe fallback
-- Verify/replace Foundation `Process` for launching SSH and Python
-- **Deliverable:** `macterm direct COM3 --baud 115200` works on Windows
-- **Deliverable:** `macterm mcp serve` enables AI agents on Windows
+#### 2a. Tauri Build for Windows — BUILDS, UNTESTED
+- [x] Tauri app compiles for Windows (produces `.msi` and `.exe`)
+- [x] Rust `serialport` crate handles Win32 serial abstraction (no manual Win32 code needed)
+- [ ] End-to-end testing with real serial hardware on Windows
+- [ ] Verify COM port enumeration and connection
+- [ ] Verify modem signal control
+- [ ] Test SSH/Shell sessions (OpenSSH bundled since Win10 1809)
+- [ ] Test Python scripting bridge (named pipes or AF_UNIX)
 
-#### 2b. UI for Windows (Separate Workstream)
-- **If web-based:** Same Tauri + xterm.js app — already done in Phase 1b
-- **If native:** Build WinUI 3 or WPF UI with Windows Terminal control
-- Adapt file dialogs, menus, keyboard shortcuts (Ctrl vs Cmd)
+#### 2b. GUI for Windows — COMPLETE (same Tauri app)
+- [x] Same Tauri + React + xterm.js app — already done in Phase 1b
+- [x] WebView2 (Chromium-based) included in Windows 10/11
 
 #### 2c. System Integration
-- Adjust paths: `%TEMP%` instead of `/tmp/`, `%USERPROFILE%` instead of `~`
-- SSH: rely on OpenSSH for Windows (bundled since Win10 1809)
-- Package as `.msi` installer and/or MSIX, plus winget manifest
-- Scoop/Chocolatey formula for CLI
+- [ ] Adjust paths: `%TEMP%` instead of `/tmp/`, `%USERPROFILE%` instead of `~`
+- [ ] SSH: rely on OpenSSH for Windows (bundled since Win10 1809)
+- [x] `.msi` installer packaging via Tauri build
+- [ ] winget / Scoop / Chocolatey manifests
 
-### Phase 3: CI/CD & Release Pipeline
+### Phase 3: CI/CD & Release Pipeline (COMPLETE)
 **Goal:** Automated builds, tests, and releases for all three platforms.
 
-- GitHub Actions matrix: macOS, Ubuntu, Windows runners
-- Per-platform build scripts (xcodebuild for macOS app, `swift build` for CLI on all platforms)
-- Cross-platform test suite (unit tests for model layer, integration tests for serial)
-- Automated packaging and release artifacts
-- Platform-specific code signing (macOS notarization, Windows Authenticode)
+- [x] GitHub Actions with 4 jobs: Tauri Rust+TS, Linux Swift, macOS Build, macOS Tests
+- [x] Tauri job builds Rust backend and runs ~300+ Rust tests + ~100+ TypeScript tests
+- [x] Linux Swift job runs `swift build` + `swift test` (743 tests)
+- [x] macOS jobs run xcodebuild for native app + CLI
+- [ ] Windows CI runner (Tauri builds for Windows but no CI job yet)
+- [ ] Platform-specific code signing (macOS notarization, Windows Authenticode)
+- [ ] Automated release artifact publishing
 
-### Phase 4: Feature Parity & Polish
+### Phase 4: Feature Parity & Polish (IN PROGRESS)
 **Goal:** All platforms reach functional parity and feel native.
 
-- Keyboard shortcut customization (per-platform defaults)
-- Native file dialogs and drag-and-drop
-- System tray / menu bar integration
-- Auto-update mechanism per platform
-- Platform-specific USB hotplug notifications
-- Accessibility (screen readers, high contrast)
+**Remaining work:**
+- [ ] UI polish (styling, resizable panels, keyboard shortcuts, context menus)
+- [ ] Modbus active client (polling — passive decoding is done)
+- [ ] Windows end-to-end testing with real serial hardware
+- [ ] Keyboard shortcut customization (per-platform defaults)
+- [ ] Native file dialogs and drag-and-drop
+- [ ] System tray / menu bar integration
+- [ ] Auto-update mechanism per platform
+- [ ] Platform-specific USB hotplug notifications
+- [ ] Accessibility (screen readers, high contrast)
 
 ### Combined Timeline Visualization
 
 ```
-CLI (COMPLETE) ──→ XP Phase 0: PAL protocols + Package.swift
+CLI (COMPLETE) ──→ XP Phase 0: PAL + Package.swift (COMPLETE)
                         │
-                   ──→ XP Phase 1a: Linux CLI ← fastest path to value
+                   ──→ XP Phase 1: Linux — CLI + Tauri GUI (COMPLETE)
                         │
-                   ──→ XP Phase 2a: Windows CLI
+                   ──→ XP Phase 2: Windows — Tauri builds, needs testing (IN PROGRESS)
                         │
-                   ──→ XP Phase 1b/2b: GUIs (parallel, independent)
+                   ──→ XP Phase 3: CI/CD — 4-job pipeline (COMPLETE)
                         │
-                   ──→ XP Phase 3: CI/CD
-                        │
-                   ──→ XP Phase 4: Polish
+                   ──→ XP Phase 4: Polish — UI, Modbus client, Windows testing (IN PROGRESS)
 ```
 
 ---
@@ -246,23 +251,17 @@ All 5 CLI phases are done (17 commands, headless mode, streaming, shell completi
 
 ### Cross-Platform (builds on CLI)
 
-| Phase | Scope | Relative Effort |
-|-------|-------|----------------|
-| XP Phase 0 — PAL Protocols + Package.swift | Protocol definitions + SwiftPM build | Small–Medium |
-| XP Phase 1a — Linux CLI | termios port + device scanning + CLI compilation | Small–Medium |
-| XP Phase 1b — Linux GUI (web) | Tauri + xterm.js full UI | Large |
-| XP Phase 1b — Linux GUI (native GTK) | GTK4 + VTE full UI | Very Large |
-| XP Phase 1c — Linux System | Packaging, paths, udev rules | Small |
-| XP Phase 2a — Windows CLI | Win32 serial API + CLI compilation | Medium |
-| XP Phase 2b — Windows GUI (web) | Already done if Tauri | Minimal |
-| XP Phase 2b — Windows GUI (native) | WinUI full UI | Very Large |
-| XP Phase 2c — Windows System | Packaging, paths, IPC fallbacks | Medium |
-| XP Phase 3 — CI/CD | Build matrix, signing, packaging | Medium |
-| XP Phase 4 — Polish | Parity, accessibility, auto-update | Large |
+| Phase | Scope | Relative Effort | Status |
+|-------|-------|----------------|--------|
+| XP Phase 0 — PAL + Package.swift | Platform guards + SwiftPM build | Small–Medium | **COMPLETE** |
+| XP Phase 1a — Linux CLI | termios port + device scanning + CLI compilation | Small–Medium | **COMPLETE** |
+| XP Phase 1b — Linux GUI (Tauri) | Rust backend + React frontend | Large | **COMPLETE** |
+| XP Phase 1c — Linux System | Packaging, paths, udev rules | Small | **MOSTLY COMPLETE** |
+| XP Phase 2 — Windows | Tauri builds, needs end-to-end testing | Medium | **IN PROGRESS** |
+| XP Phase 3 — CI/CD | 4-job GitHub Actions pipeline | Medium | **COMPLETE** |
+| XP Phase 4 — Polish | UI styling, Modbus client, Windows testing | Large | **IN PROGRESS** |
 
-**Validated:** The CLI-first approach delivered. XP Phase 1a (Linux CLI) took ~30 file changes and is fully working with hardware-verified serial I/O. 743 tests pass on Linux.
-
-**Total estimate with web UI path:** The web-based (Tauri) approach is roughly **40-60% of the effort** of building native UIs per platform, because the UI is written once.
+**Validated:** The Tauri approach delivered. The Rust backend has ~300+ tests, the React frontend has ~100+ tests, and the Swift CLI on Linux has 743 tests. All major features are ported.
 
 ---
 
@@ -282,24 +281,26 @@ All 5 CLI phases are done (17 commands, headless mode, streaming, shell completi
 
 ## 7. Success Criteria
 
-### CLI Milestones (earliest cross-platform value)
+### CLI Milestones
 
 - [x] `macterm direct /dev/ttyUSB0 --baud 115200` works on Linux *(verified April 2026, FTDI FT232R)*
 - [x] `macterm ports` enumerates serial devices on Linux with sysfs metadata *(verified)*
 - [x] `swift test` passes on Linux *(743 tests, verified)*
-- [ ] `macterm direct COM3 --baud 115200` works on Windows
-- [ ] `macterm send` / `macterm receive --wait-for` work on all platforms
-- [ ] `macterm follow` streams live data on all platforms
-- [ ] Python scripting bridge (`macterm script run/batch`) works on all platforms
-- [ ] Protocol decoders (AT, NMEA, Modbus, Frame, JSON, Dictionary) produce identical output on all platforms
-- [ ] Router engine bidirectional forwarding works on all platforms
-- [ ] `swift test` passes on macOS, Linux, and Windows CI runners
+- [x] Rust CLI (`macterm`) with 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
+- [ ] `macterm direct COM3 --baud 115200` works on Windows *(Tauri builds, untested)*
+- [ ] Windows end-to-end testing with real serial hardware
 
-### GUI Milestones
+### Tauri GUI Milestones
 
-- [ ] MacTerm GUI launches and connects to a serial port on Ubuntu 22.04+
-- [ ] MacTerm GUI launches and connects to a serial port on Windows 10+
-- [ ] XMODEM/YMODEM/ZMODEM transfers work through GUI on all platforms
-- [ ] SSH connections work on all platforms
-- [ ] Local shell sessions work on all platforms (bash on Linux, cmd/PowerShell on Windows)
-- [ ] Automated CI builds produce installable artifacts for all 3 platforms
+- [x] Tauri app with full feature set (serial, SSH, shell, router, decoders, hex, logging, transfers, macros, scripting, profiles, settings)
+- [x] 13 React components covering all major views
+- [x] Multi-session support with per-session isolation
+- [x] SSH/Shell sessions via portable-pty crate
+- [x] Connection profiles with persistence
+- [x] Builds on Linux producing `.deb` and `.AppImage`
+- [x] Builds on macOS producing `.dmg` and `.app`
+- [x] Builds on Windows producing `.msi` and `.exe` *(builds but untested)*
+- [x] CI pipeline with 4 GitHub Actions jobs (~300+ Rust tests, ~100+ TS tests, 743 Swift tests)
+- [ ] UI polish (styling, resizable panels, keyboard shortcuts, context menus)
+- [ ] Modbus active client (polling mode — passive decoding is complete)
+- [ ] Windows end-to-end testing with real serial hardware

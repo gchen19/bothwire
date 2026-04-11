@@ -1,33 +1,30 @@
 # Cross-Platform DevOps Strategy
 
-> **Last updated:** 2026-04-09
+> **Last updated:** 2026-04-11
 >
-> **Related docs:** [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md) | [CrossPlatformPAL.md](CrossPlatformPAL.md) | [CrossPlatformImplementation.md](CrossPlatformImplementation.md)
+> **Related docs:** [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md) | [CrossPlatformPAL.md](CrossPlatformPAL.md) | [CrossPlatformImplementation.md](CrossPlatformImplementation.md) | [TauriMigration.md](TauriMigration.md)
 
 This document covers the development infrastructure, CI/CD pipeline, icon licensing, and day-to-day workflow for building and maintaining MacTerm across macOS, Linux, and Windows.
 
 ---
 
-## 1. Build System — Dual Build Files
+## 1. Build System — Three Build Paths
 
-The macOS GUI app continues to use `xcodegen` + Xcode. Linux and Windows use SwiftPM. Both point at the same source files.
+The project has three build paths: the macOS native app (xcodegen + Xcode), the Swift CLI on Linux (SwiftPM), and the Tauri cross-platform app (Cargo + Vite).
 
 | Platform | Build file | Build command | What it builds |
 |----------|-----------|---------------|----------------|
-| macOS (GUI + CLI) | `project.yml` | `xcodegen generate && xcodebuild build` | Full app + CLI |
-| macOS (CLI only) | `Package.swift` | `swift build` | CLI + shared models |
-| Linux | `Package.swift` | `swift build` | CLI + shared models |
-| Windows | `Package.swift` | `swift build` | CLI + shared models |
-
-`Package.swift` and `project.yml` coexist in the repo root. Neither replaces the other.
+| macOS (native GUI + CLI) | `project.yml` | `xcodegen generate && xcodebuild build` | SwiftUI app + Swift CLI |
+| macOS (Swift CLI only) | `Package.swift` | `swift build` | Swift CLI + shared models |
+| Linux (Swift CLI only) | `Package.swift` | `swift build` | Swift CLI + shared models |
+| All platforms (Tauri app) | `macterm-ui/src-tauri/Cargo.toml` | `cd macterm-ui && cargo tauri build` | Rust backend + React frontend |
+| All platforms (Rust CLI) | `macterm-ui/src-tauri/Cargo.toml` | `cd macterm-ui/src-tauri && cargo build` | Rust CLI binary |
 
 ### Source sharing
 
-Both build systems include the same model files from `MacTerm/Models/`. Platform-specific code is resolved at compile time:
+**Swift:** `Package.swift` and `project.yml` coexist in the repo root. Both include model files from `MacTerm/Models/`. `#if MACTERM_GUI` guards SwiftUI references; `#if os(Linux)` / `#if os(macOS)` guards platform backends.
 
-- **`#if MACTERM_GUI`** — guards SwiftUI references in 8 model files (defined by `project.yml` for app/test targets, not defined for CLI or SwiftPM builds)
-- **`#if os(Linux)`** / **`#if os(macOS)`** — guards platform backends (serial enumeration, custom baud rates)
-- **`#if os(Windows)`** — future Win32 serial backend
+**Rust/TypeScript:** The Tauri app in `macterm-ui/` is self-contained with its own Cargo.toml and package.json. The Rust backend reimplements all features natively using the `serialport` crate for cross-platform serial I/O.
 
 ---
 
@@ -35,54 +32,60 @@ Both build systems include the same model files from `MacTerm/Models/`. Platform
 
 ```
 MacTerm/
-├── Package.swift                  ← SwiftPM (Linux/Windows/macOS CLI)
-├── project.yml                    ← xcodegen (macOS GUI + CLI)
+├── Package.swift                  ← SwiftPM (Linux/macOS Swift CLI)
+├── project.yml                    ← xcodegen (macOS native GUI + CLI)
 ├── .github/workflows/
-│   └── build.yml                  ← CI matrix (macOS + Linux + Windows)
+│   └── build.yml                  ← CI: 4 jobs (Tauri, Linux Swift, macOS Build, macOS Tests)
 │
-├── MacTerm/Models/                ← shared model layer
+├── MacTerm/Models/                ← shared Swift model layer
 │   ├── (decoders, transfers, stores, engines...)
-│   └── Platform/                  ← PAL (new)
-│       ├── Protocols/             ← SerialPortEnumerator, SerialPortConnection, etc.
-│       ├── POSIX/                 ← shared macOS+Linux termios serial I/O
-│       ├── Darwin/                ← IOKit enumeration, IOSSIOSPEED
-│       ├── Linux/                 ← sysfs enumeration, termios2 BOTHER
-│       ├── Windows/               ← SetupDi, Win32 serial (future)
-│       ├── PlatformFactory.swift
-│       └── PlatformPaths.swift
+│   └── Platform/                  ← #if os() guards for macOS/Linux
 │
-├── MacTerm/Views/                 ← macOS SwiftUI (not built on Linux/Windows)
-├── MacTermCLI/                    ← CLI (built on all platforms)
-├── MacTermTests/                  ← model + GUI tests
-└── MacTermCLITests/               ← CLI tests
+├── MacTerm/Views/                 ← macOS SwiftUI (not built on Linux)
+├── MacTermCLI/                    ← Swift CLI (macOS + Linux)
+├── MacTermTests/                  ← Swift model + GUI tests
+├── MacTermCLITests/               ← Swift CLI tests
+│
+└── macterm-ui/                    ← Tauri cross-platform app
+    ├── src/                       ← React + TypeScript frontend (13 components)
+    ├── src-tauri/
+    │   ├── src/                   ← Rust backend (serial, decoders, hex, logging, transfers, router, scripting, macros, profiles, settings)
+    │   ├── bin/macterm.rs         ← Rust CLI (8 clap subcommands)
+    │   └── Cargo.toml
+    ├── package.json
+    └── vite.config.ts
 ```
 
 ---
 
 ## 3. CI/CD Pipeline
 
-### GitHub Actions matrix
+### Current: 4-Job GitHub Actions Pipeline
+
+The CI pipeline runs 4 jobs on every push/PR:
+
+| Job | Runner | What it does | Test count |
+|-----|--------|-------------|------------|
+| **Tauri Rust+TS** | ubuntu-24.04 | `cargo test` + `npm test` in `macterm-ui/` | ~300+ Rust, ~100+ TS |
+| **Linux Swift** | ubuntu-24.04 (swift:6.0-noble) | `swift build` + `swift test` | 743 Swift tests |
+| **macOS Build** | macos-14 | `xcodegen generate` + `xcodebuild build` (app + CLI) | Build only |
+| **macOS Tests** | macos-14 | `xcodebuild test` (MacTerm + MacTermCLI schemes) | Full Swift test suite |
 
 ```yaml
 name: Build & Test
 on: [push, pull_request]
 
 jobs:
-  macos:
-    runs-on: macos-14
+  tauri:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Build & test (xcodegen)
-        run: |
-          xcodegen generate
-          xcodebuild test -project MacTerm.xcodeproj \
-            -scheme MacTerm -destination 'platform=macOS'
-          xcodebuild test -project MacTerm.xcodeproj \
-            -scheme MacTermCLI -destination 'platform=macOS'
-      - name: Verify Package.swift
-        run: swift build && swift test
+      - name: Rust tests
+        run: cd macterm-ui/src-tauri && cargo test
+      - name: TypeScript tests
+        run: cd macterm-ui && npm ci && npm test
 
-  linux:
+  linux-swift:
     runs-on: ubuntu-24.04
     container: swift:6.0-noble
     steps:
@@ -90,40 +93,66 @@ jobs:
       - run: swift build
       - run: swift test
 
-  windows:                          # enable when Phase 2 begins
-    runs-on: windows-2022
+  macos-build:
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
-      - uses: compnerd/gha-setup-swift@main
-        with:
-          branch: swift-6.0-release
-          tag: 6.0-RELEASE
-      - run: swift build
-      - run: swift test
+      - name: Build (xcodegen)
+        run: |
+          xcodegen generate
+          xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build
+          xcodebuild -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS' build
+
+  macos-tests:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test (xcodegen)
+        run: |
+          xcodegen generate
+          xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
+          xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS'
 ```
 
 ### Test tiers
 
 | Tier | What | Runs on | Notes |
 |------|------|---------|-------|
-| Model/decoder unit tests | Protocol decoders, data models, stores, hex formatting | All platforms | Pure Swift, no platform deps |
-| Serial connection tests | PTY-based loopback, connect/disconnect, byte counters | macOS + Linux | Uses `openpty()` / `forkpty()` |
-| Serial connection tests | COM port pair via `com0com` virtual null-modem | Windows | Future |
-| CLI command tests | Argument parsing, socket client, headless session | All platforms | PTY tests macOS+Linux only |
-| GUI tests | SwiftUI views, AppKit integration | macOS only | `xcodebuild test` only |
+| Rust unit tests | Serial, decoders, hex, transfers, router, scripting | Tauri CI job | ~300+ tests |
+| TypeScript tests | React components, state management | Tauri CI job | ~100+ tests |
+| Swift model/decoder tests | Protocol decoders, data models, stores, hex formatting | macOS + Linux | Pure Swift |
+| Swift serial connection tests | PTY-based loopback, connect/disconnect, byte counters | macOS + Linux | Uses `openpty()` / `forkpty()` |
+| Swift CLI command tests | Argument parsing, socket client, headless session | macOS + Linux | PTY tests macOS+Linux only |
+| Swift GUI tests | SwiftUI views, AppKit integration | macOS only | `xcodebuild test` only |
 
 ### Branch protection
 
-- PRs to `main` require all CI checks to pass
-- macOS CI is mandatory from day one
-- Linux CI becomes mandatory once Phase 1a is complete
-- Windows CI becomes mandatory once Phase 2a is complete
+- PRs to `main` require all 4 CI jobs to pass
+- macOS CI and Tauri CI are mandatory
+- Linux Swift CI is mandatory
+- Windows CI job not yet added (Tauri builds for Windows but untested)
 
 ---
 
 ## 4. Development Workflow
 
-### Primary development (macOS)
+### Tauri development (cross-platform — primary path)
+
+```bash
+cd macterm-ui
+npm install                    # Frontend deps (once)
+cargo tauri dev                # Dev mode with hot-reload
+cargo tauri build              # Release build for current platform
+```
+
+Run tests:
+
+```bash
+cd macterm-ui/src-tauri && cargo test    # Rust tests (~300+)
+cd macterm-ui && npm test                # TypeScript tests (~100+)
+```
+
+### macOS native app development
 
 Nothing changes for macOS GUI development:
 
@@ -139,7 +168,7 @@ swift build    # catches #if guard issues, missing imports
 swift test     # runs model tests via SwiftPM
 ```
 
-### Linux development
+### Linux Swift CLI development
 
 Install Swift toolchain (Ubuntu 24.04):
 
@@ -154,8 +183,7 @@ Build and test:
 
 ```bash
 swift build
-swift test
-# Once serial backend is implemented:
+swift test    # 743 tests
 .build/debug/macterm direct /dev/ttyUSB0 --baud 115200
 ```
 
@@ -166,14 +194,13 @@ sudo usermod -a -G dialout $USER
 # Log out and back in
 ```
 
-### Windows development (future)
+### Windows development
 
-Install Swift from [swift.org Windows downloads](https://www.swift.org/install/windows/). Then:
+The Tauri app builds for Windows but has not been tested with real hardware:
 
 ```powershell
-swift build
-swift test
-.build\debug\macterm.exe direct COM3 --baud 115200
+cd macterm-ui
+cargo tauri build    # Produces .msi and .exe
 ```
 
 ---
@@ -383,18 +410,19 @@ sudo cp .build/release/macterm /usr/local/bin/
 
 ### Completed (April 2026)
 
-1. ~~**Install Swift on Linux**~~ — Swift 6.0.3 installed on Ubuntu 24.04
-2. ~~**Create `Package.swift`**~~ — library target (`MacTerm`) + executable (`macterm-cli`) + test target
-3. ~~**`swift build` on Linux**~~ — 30 files modified (CombineShim, termios fixes, socket shims, platform guards)
-4. ~~**`swift test` on Linux**~~ — 743 tests pass
-5. ~~**Serial I/O verified**~~ — FTDI FT232R loopback test (TX/RX byte counters, socket protocol, modem signals)
-6. ~~**Port discovery**~~ — sysfs-based enumeration with friendly names, VID/PID, driver info
+1. ~~**Tauri migration**~~ — All major features ported from Swift to Rust + TypeScript
+2. ~~**Rust backend**~~ — serial.rs, decoders/, hex_store.rs, logger.rs, transfer/, macros.rs, script_server.rs, profiles.rs, settings.rs, router.rs (~300+ tests)
+3. ~~**React frontend**~~ — 13 components covering all major views (~100+ tests)
+4. ~~**Rust CLI**~~ — 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
+5. ~~**Swift CLI on Linux**~~ — 19 subcommands, 743 tests pass on Ubuntu 24.04 / Swift 6.0.3
+6. ~~**FTDI FT232R hardware verified**~~ — loopback, port discovery via sysfs, modem signals
+7. ~~**CI pipeline**~~ — 4 GitHub Actions jobs (Tauri Rust+TS, Linux Swift, macOS Build, macOS Tests)
 
 ### Next Steps
 
-1. **Set up GitHub Actions** — macOS + Linux CI matrix to prevent regressions
-2. **Verify remaining CLI features on Linux** — interactive mode, `--reconnect`, `macterm follow`, Python scripting bridge
-3. **Implement custom baud rates on Linux** — `termios2` with `BOTHER` flag
-4. **Fix HexDataStore flush on Linux** — timer-based flush may need RunLoop
-5. **Linux GUI** — scaffold Tauri + xterm.js proof-of-concept (separate workstream)
-6. **Merge `feature/linux-port` to main** — once CI is green
+1. **UI polish** — styling, resizable panels, keyboard shortcuts, context menus
+2. **Modbus active client** — polling mode (passive decoding is complete in both Swift and Rust)
+3. **Windows testing** — Tauri builds for Windows but needs end-to-end testing with real serial hardware
+4. **Windows CI job** — add a Windows runner to the GitHub Actions pipeline
+5. **Package manifests** — winget, Scoop, Homebrew for Tauri builds
+6. **Code signing** — macOS notarization, Windows Authenticode
