@@ -1,18 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import App from "../App";
 
 // Mock xterm — Terminal constructor needs a DOM element but jsdom doesn't support canvas
 vi.mock("@xterm/xterm", () => {
   class MockTerminal {
+    options: any = {};
     open = vi.fn();
     loadAddon = vi.fn();
     onData = vi.fn();
+    onTitleChange = vi.fn();
     write = vi.fn();
     writeln = vi.fn();
     dispose = vi.fn();
     clear = vi.fn();
-    constructor(_opts?: any) {}
+    constructor(opts?: any) {
+      this.options = opts || {};
+    }
   }
   return { Terminal: MockTerminal };
 });
@@ -55,5 +60,53 @@ describe("App", () => {
   it("shows empty session state initially", () => {
     render(<App />);
     expect(screen.getByText("No active sessions")).toBeInTheDocument();
+  });
+
+  it("has local echo toggle button", () => {
+    render(<App />);
+    const echoBtn = screen.getByTestId("echo-toggle");
+    expect(echoBtn).toBeInTheDocument();
+    expect(screen.getByText("Echo")).toBeInTheDocument();
+  });
+
+  it("echo toggle is clickable", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const echoBtn = screen.getByTestId("echo-toggle");
+    // Should not throw when clicked
+    await user.click(echoBtn);
+  });
+
+  it("has send file button", () => {
+    render(<App />);
+    const sendBtn = screen.getByTestId("send-file-btn");
+    expect(sendBtn).toBeInTheDocument();
+    expect(screen.getByText("Send File")).toBeInTheDocument();
+  });
+
+  it("send file button is disabled when not connected", () => {
+    render(<App />);
+    const sendBtn = screen.getByTestId("send-file-btn");
+    expect(sendBtn).toBeDisabled();
+  });
+
+  it("has font size controls", () => {
+    render(<App />);
+    expect(screen.getByTestId("font-size-decrease")).toBeInTheDocument();
+    expect(screen.getByTestId("font-size-increase")).toBeInTheDocument();
+    expect(screen.getByTestId("font-size-label")).toBeInTheDocument();
+    expect(screen.getByText("14px")).toBeInTheDocument();
+  });
+
+  it("font size buttons are clickable", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const increaseBtn = screen.getByTestId("font-size-increase");
+    await user.click(increaseBtn);
+    expect(screen.getByText("15px")).toBeInTheDocument();
+
+    const decreaseBtn = screen.getByTestId("font-size-decrease");
+    await user.click(decreaseBtn);
+    expect(screen.getByText("14px")).toBeInTheDocument();
   });
 });

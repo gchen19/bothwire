@@ -192,6 +192,20 @@ html, body, #root {
   outline: none;
 }
 
+.toolbar-font-size {
+  font-size: 11px;
+  color: #d4d4d4;
+  min-width: 36px;
+  text-align: center;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.toolbar-progress {
+  font-size: 10px;
+  color: #4ec9b0;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
 /* ── Icon Buttons ── */
 .icon-button {
   background: none;

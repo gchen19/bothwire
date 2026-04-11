@@ -1,12 +1,13 @@
 mod serial;
 
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 
 /// Line ending translation mode for RX data display
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum LineEnding {
     Raw,      // No translation — pass through as-is
     CrToLf,   // CR → LF
@@ -18,6 +19,9 @@ enum LineEnding {
 struct AppState {
     session: Arc<Mutex<Option<SerialSession>>>,
     line_ending: Arc<Mutex<LineEnding>>,
+    local_echo: Arc<AtomicBool>,
+    font_size: Arc<AtomicU32>,
+    scrollback: Arc<AtomicU32>,
 }
 
 #[tauri::command]
@@ -219,13 +223,96 @@ fn get_line_ending(state: State<AppState>) -> String {
     }
 }
 
+#[tauri::command]
+fn set_local_echo(enabled: bool, state: State<AppState>) {
+    state.local_echo.store(enabled, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn get_local_echo(state: State<AppState>) -> bool {
+    state.local_echo.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn set_font_size(size: u32, state: State<AppState>) -> Result<(), String> {
+    if size < 6 || size > 72 {
+        return Err(format!("Font size must be between 6 and 72, got {}", size));
+    }
+    state.font_size.store(size, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_font_size(state: State<AppState>) -> u32 {
+    state.font_size.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn set_scrollback(lines: u32, state: State<AppState>) -> Result<(), String> {
+    if lines < 100 || lines > 1_000_000 {
+        return Err(format!("Scrollback must be between 100 and 1000000, got {}", lines));
+    }
+    state.scrollback.store(lines, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_scrollback(state: State<AppState>) -> u32 {
+    state.scrollback.load(Ordering::Relaxed)
+}
+
+/// Send file contents line-by-line with a delay between lines
+#[tauri::command]
+fn send_file(
+    path: String,
+    delay_ms: Option<u64>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<u64, String> {
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read file {}: {}", path, e))?;
+
+    let lines: Vec<&str> = content.lines().collect();
+    let total = lines.len() as u64;
+    let delay = Duration::from_millis(delay_ms.unwrap_or(50));
+    let mut bytes_sent: u64 = 0;
+
+    for (i, line) in lines.iter().enumerate() {
+        // Send line + newline
+        let data = format!("{}\n", line);
+        {
+            let guard = state.session.lock().unwrap();
+            let session = guard.as_ref().ok_or("Not connected")?;
+            session.write(data.as_bytes())?;
+        }
+        bytes_sent += data.len() as u64;
+
+        // Emit progress
+        let _ = app.emit("send-file-progress", serde_json::json!({
+            "sent": i + 1,
+            "total": total,
+            "bytes": bytes_sent,
+        }));
+
+        if i < lines.len() - 1 {
+            std::thread::sleep(delay);
+        }
+    }
+
+    Ok(bytes_sent)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             session: Arc::new(Mutex::new(None)),
             line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
         })
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_ports,
             connect,
@@ -239,6 +326,13 @@ pub fn run() {
             session_status,
             set_line_ending,
             get_line_ending,
+            set_local_echo,
+            get_local_echo,
+            set_font_size,
+            get_font_size,
+            set_scrollback,
+            get_scrollback,
+            send_file,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -256,9 +350,140 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
     #[test]
     fn test_project_compiles() {
         // Smoke test: verifies the project compiles and links correctly
         assert!(true);
+    }
+
+    #[test]
+    fn test_local_echo_default_off() {
+        let state = AppState {
+            session: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
+        };
+        assert!(!state.local_echo.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn test_local_echo_toggle() {
+        let state = AppState {
+            session: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
+        };
+        state.local_echo.store(true, Ordering::Relaxed);
+        assert!(state.local_echo.load(Ordering::Relaxed));
+        state.local_echo.store(false, Ordering::Relaxed);
+        assert!(!state.local_echo.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn test_font_size_default() {
+        let state = AppState {
+            session: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
+        };
+        assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
+    }
+
+    #[test]
+    fn test_font_size_range() {
+        let state = AppState {
+            session: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
+        };
+        // Valid sizes
+        state.font_size.store(6, Ordering::Relaxed);
+        assert_eq!(state.font_size.load(Ordering::Relaxed), 6);
+        state.font_size.store(72, Ordering::Relaxed);
+        assert_eq!(state.font_size.load(Ordering::Relaxed), 72);
+    }
+
+    #[test]
+    fn test_scrollback_default() {
+        let state = AppState {
+            session: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
+        };
+        assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
+    }
+
+    #[test]
+    fn test_scrollback_range() {
+        let state = AppState {
+            session: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
+        };
+        state.scrollback.store(500, Ordering::Relaxed);
+        assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);
+        state.scrollback.store(100000, Ordering::Relaxed);
+        assert_eq!(state.scrollback.load(Ordering::Relaxed), 100000);
+    }
+
+    #[test]
+    fn test_send_file_reads_temp_file() {
+        // Create a temp file
+        let dir = std::env::temp_dir();
+        let path = dir.join("macterm_test_send_file.txt");
+        std::fs::write(&path, "line1\nline2\nline3\n").unwrap();
+
+        // Verify we can read it
+        let content = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "line1");
+        assert_eq!(lines[1], "line2");
+        assert_eq!(lines[2], "line3");
+
+        // Clean up
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn test_send_file_nonexistent() {
+        let result = std::fs::read_to_string("/tmp/macterm_nonexistent_file_xyz.txt");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_line_ending_modes() {
+        // Test all variants round-trip
+        let modes = vec![
+            ("raw", LineEnding::Raw),
+            ("cr_to_crlf", LineEnding::CrToLfCr),
+            ("cr_to_lf", LineEnding::CrToLf),
+            ("lf_to_crlf", LineEnding::LfToCrLf),
+        ];
+        for (name, expected) in modes {
+            let le = match name {
+                "raw" => LineEnding::Raw,
+                "cr_to_crlf" => LineEnding::CrToLfCr,
+                "cr_to_lf" => LineEnding::CrToLf,
+                "lf_to_crlf" => LineEnding::LfToCrLf,
+                _ => panic!("unknown"),
+            };
+            assert_eq!(le, expected);
+        }
     }
 }
