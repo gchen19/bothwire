@@ -1,0 +1,246 @@
+use super::{now_millis, DecodedField, DecodedMessage, Direction, MessageColor, ProtocolDecoder};
+
+/// AT Command decoder — detects AT commands, responses (OK/ERROR), and URCs (+...)
+pub struct ATCommandDecoder {
+    buffer: Vec<u8>,
+}
+
+impl ATCommandDecoder {
+    pub fn new() -> Self {
+        Self { buffer: Vec::new() }
+    }
+
+    fn classify_line(&self, line: &str, direction: Direction) -> DecodedMessage {
+        let trimmed = line.trim();
+        let (summary, color, msg_type) = if trimmed.eq_ignore_ascii_case("OK") {
+            ("OK".to_string(), MessageColor::Green, "Response")
+        } else if trimmed.eq_ignore_ascii_case("ERROR") {
+            ("Error: ERROR".to_string(), MessageColor::Red, "Response")
+        } else if trimmed.starts_with("+CME ERROR:") || trimmed.starts_with("+CMS ERROR:") {
+            (
+                format!("Error: {}", trimmed),
+                MessageColor::Red,
+                "Response",
+            )
+        } else if trimmed.starts_with('+') && !trimmed.starts_with("+CME") && !trimmed.starts_with("+CMS") {
+            // URC: unsolicited result code like +CREG: 1,5
+            let urc_summary = format!("URC: {}", trimmed);
+            (urc_summary, MessageColor::Yellow, "URC")
+        } else if trimmed.starts_with("AT") || trimmed.starts_with("at") {
+            (
+                format!("Command: {}", trimmed),
+                MessageColor::Cyan,
+                "Command",
+            )
+        } else {
+            (trimmed.to_string(), MessageColor::Gray, "Response")
+        };
+
+        let mut fields = Vec::new();
+
+        // Parse URC fields: +CMD: param1,param2
+        if msg_type == "URC" && trimmed.contains(':') {
+            let parts: Vec<&str> = trimmed.splitn(2, ':').collect();
+            fields.push(DecodedField {
+                name: "Command".to_string(),
+                value: parts[0].to_string(),
+            });
+            if let Some(params) = parts.get(1) {
+                let params = params.trim();
+                for (i, param) in params.split(',').enumerate() {
+                    fields.push(DecodedField {
+                        name: format!("Param {}", i + 1),
+                        value: param.trim().to_string(),
+                    });
+                }
+            }
+        }
+
+        DecodedMessage {
+            decoder_name: self.name().to_string(),
+            summary,
+            raw: trimmed.to_string(),
+            fields,
+            direction,
+            timestamp: now_millis(),
+            color,
+        }
+    }
+}
+
+impl ProtocolDecoder for ATCommandDecoder {
+    fn name(&self) -> &str {
+        "AT Commands"
+    }
+
+    fn id(&self) -> &str {
+        "at-commands"
+    }
+
+    fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
+        self.buffer.extend_from_slice(data);
+        let mut messages = Vec::new();
+
+        loop {
+            // Find line ending (CR, LF, or CRLF)
+            let pos = self.buffer.iter().position(|&b| b == b'\n' || b == b'\r');
+            match pos {
+                Some(p) => {
+                    let line_bytes: Vec<u8> = self.buffer.drain(..p).collect();
+                    // Skip the line ending character(s)
+                    if !self.buffer.is_empty() {
+                        let ch = self.buffer.remove(0);
+                        // If CR followed by LF, also consume the LF
+                        if ch == b'\r' && self.buffer.first() == Some(&b'\n') {
+                            self.buffer.remove(0);
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&line_bytes).to_string();
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        messages.push(self.classify_line(&line, direction));
+                    }
+                }
+                None => break,
+            }
+        }
+
+        messages
+    }
+
+    fn reset(&mut self) {
+        self.buffer.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_at_command_detection() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"AT\r\n", Direction::Tx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Cyan);
+        assert!(msgs[0].summary.contains("Command"));
+    }
+
+    #[test]
+    fn test_at_command_with_params() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"AT+CGMI\r\n", Direction::Tx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Cyan);
+        assert!(msgs[0].summary.contains("AT+CGMI"));
+    }
+
+    #[test]
+    fn test_at_ok_response() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"OK\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Green);
+        assert_eq!(msgs[0].summary, "OK");
+    }
+
+    #[test]
+    fn test_at_error_response() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"ERROR\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Red);
+        assert!(msgs[0].summary.contains("Error"));
+    }
+
+    #[test]
+    fn test_at_cme_error() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"+CME ERROR: 10\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Red);
+    }
+
+    #[test]
+    fn test_at_cms_error() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"+CMS ERROR: 500\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Red);
+    }
+
+    #[test]
+    fn test_at_urc() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"+CREG: 1,5\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Yellow);
+        assert!(msgs[0].summary.contains("URC"));
+    }
+
+    #[test]
+    fn test_at_plain_response() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"SAMSUNG\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Gray);
+    }
+
+    #[test]
+    fn test_at_buffering() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs1 = decoder.process(b"AT+CG", Direction::Tx);
+        assert!(msgs1.is_empty(), "Partial line should not produce a message");
+
+        let msgs2 = decoder.process(b"MI\r\n", Direction::Tx);
+        assert_eq!(msgs2.len(), 1);
+        assert!(msgs2[0].summary.contains("AT+CGMI"));
+    }
+
+    #[test]
+    fn test_at_multiple_lines() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"OK\r\n+CREG: 1\r\nERROR\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].color, MessageColor::Green); // OK
+        assert_eq!(msgs[1].color, MessageColor::Yellow); // +CREG URC
+        assert_eq!(msgs[2].color, MessageColor::Red); // ERROR
+    }
+
+    #[test]
+    fn test_at_urc_field_parsing() {
+        let mut decoder = ATCommandDecoder::new();
+        let msgs = decoder.process(b"+CSQ: 15,99\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        let fields = &msgs[0].fields;
+        assert!(fields.len() >= 2);
+        assert_eq!(fields[0].name, "Command");
+        assert_eq!(fields[0].value, "+CSQ");
+    }
+
+    #[test]
+    fn test_at_direction_tracking() {
+        let mut decoder = ATCommandDecoder::new();
+        let tx_msgs = decoder.process(b"AT\r\n", Direction::Tx);
+        let rx_msgs = decoder.process(b"OK\r\n", Direction::Rx);
+        assert_eq!(tx_msgs[0].direction, Direction::Tx);
+        assert_eq!(rx_msgs[0].direction, Direction::Rx);
+    }
+
+    #[test]
+    fn test_at_reset_clears_buffers() {
+        let mut decoder = ATCommandDecoder::new();
+        decoder.process(b"AT+CG", Direction::Tx);
+        decoder.reset();
+        let msgs = decoder.process(b"OK\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].summary, "OK");
+    }
+
+    #[test]
+    fn test_at_metadata() {
+        let decoder = ATCommandDecoder::new();
+        assert_eq!(decoder.name(), "AT Commands");
+        assert_eq!(decoder.id(), "at-commands");
+    }
+}
