@@ -1,0 +1,1367 @@
+//! MacTerm CLI — standalone serial terminal command-line interface.
+//!
+//! This binary shares the Rust backend modules (serial, hex_store, decoders, etc.)
+//! with the Tauri GUI app and provides command-line access to serial ports.
+
+use app_lib::decoders::{DecoderEngine, Direction};
+use app_lib::hex_store::HexStore;
+use app_lib::script_server::{ReceiveBuffer, ScriptServer};
+use app_lib::serial::{self, SerialConfig, SerialSession};
+
+use clap::{Parser, Subcommand, ValueEnum};
+use crossterm::terminal;
+use serde_json::json;
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+// ─── CLI config ──────────────────────────────────────────────────────────────
+
+/// Persistent CLI defaults stored in ~/.config/macterm/cli.json
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CliConfig {
+    #[serde(default)]
+    default_baud: Option<u32>,
+    #[serde(default)]
+    default_data_bits: Option<u8>,
+    #[serde(default)]
+    default_stop_bits: Option<u8>,
+    #[serde(default)]
+    default_parity: Option<String>,
+    #[serde(default)]
+    default_flow_control: Option<String>,
+    #[serde(default)]
+    json_output: Option<bool>,
+}
+
+impl Default for CliConfig {
+    fn default() -> Self {
+        Self {
+            default_baud: None,
+            default_data_bits: None,
+            default_stop_bits: None,
+            default_parity: None,
+            default_flow_control: None,
+            json_output: None,
+        }
+    }
+}
+
+impl CliConfig {
+    fn config_path() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("~/.config"))
+            .join("macterm")
+            .join("cli.json")
+    }
+
+    fn load() -> Self {
+        let path = Self::config_path();
+        if path.exists() {
+            match std::fs::read_to_string(&path) {
+                Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
+                Err(_) => Self::default(),
+            }
+        } else {
+            Self::default()
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create config dir: {}", e))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Serialize error: {}", e))?;
+        std::fs::write(&path, json).map_err(|e| format!("Write error: {}", e))
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+// ─── Socket client ───────────────────────────────────────────────────────────
+
+/// Send a JSON command to a Unix domain socket and return the response.
+fn send_socket_command(
+    socket_path: &str,
+    cmd: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let mut stream =
+        UnixStream::connect(socket_path).map_err(|e| format!("Socket connect error: {}", e))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok();
+
+    let mut msg = serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
+    msg.push('\n');
+    stream
+        .write_all(msg.as_bytes())
+        .map_err(|e| format!("Socket write error: {}", e))?;
+
+    let mut response = String::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                response.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if response.contains('\n') {
+                    break;
+                }
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::TimedOut => {
+                return Err("Socket read timeout".into());
+            }
+            Err(e) => return Err(format!("Socket read error: {}", e)),
+        }
+    }
+
+    let line = response.lines().next().unwrap_or("");
+    serde_json::from_str(line).map_err(|e| format!("JSON parse error: {}", e))
+}
+
+/// Discover the socket path for a session (by ID or default to first available).
+fn find_session_socket(session_id: Option<&str>) -> Result<String, String> {
+    if let Some(id) = session_id {
+        let path = format!("/tmp/macterm-{}.sock", id);
+        if std::path::Path::new(&path).exists() {
+            return Ok(path);
+        }
+        return Err(format!("Session socket not found: {}", path));
+    }
+
+    // Auto-discover: find first macterm-*.sock
+    let read_dir =
+        std::fs::read_dir("/tmp").map_err(|e| format!("Cannot read /tmp: {}", e))?;
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("macterm-") && name.ends_with(".sock") && name != "macterm-app.sock" {
+            return Ok(entry.path().to_string_lossy().to_string());
+        }
+    }
+
+    Err("No active macterm session found. Start one with 'macterm direct <port>' or run the MacTerm app.".into())
+}
+
+// ─── Clap definitions ────────────────────────────────────────────────────────
+
+#[derive(Parser)]
+#[command(name = "macterm", version, about = "MacTerm CLI — serial terminal")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// List available serial ports
+    Ports(PortsArgs),
+    /// Open a direct serial session (headless)
+    Direct(DirectArgs),
+    /// Send data to a session
+    Send(SendArgs),
+    /// Hex dump operations
+    Hex(HexArgs),
+    /// Protocol decoder control
+    Decoders(DecodersArgs),
+    /// CLI settings management
+    Settings(SettingsArgs),
+    /// Session info
+    Info(InfoArgs),
+    /// List running sessions / app status
+    Status(StatusArgs),
+}
+
+// ── Ports ────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct PortsArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+fn run_ports(args: &PortsArgs) {
+    match serial::available_ports() {
+        Ok(ports) => {
+            if args.json {
+                let json = serde_json::to_string_pretty(&ports).unwrap();
+                println!("{}", json);
+            } else if ports.is_empty() {
+                println!("No serial ports found.");
+            } else {
+                for p in &ports {
+                    let desc = p.description.as_deref().unwrap_or("");
+                    let ids = match (&p.vendor_id, &p.product_id) {
+                        (Some(vid), Some(pid)) => format!(" ({}:{})", vid, pid),
+                        _ => String::new(),
+                    };
+                    if desc.is_empty() {
+                        println!("{}{}", p.path, ids);
+                    } else {
+                        println!("{}  {}{}", p.path, desc, ids);
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+// ── Direct ───────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, ValueEnum)]
+enum ParityOption {
+    None,
+    Odd,
+    Even,
+}
+
+impl std::fmt::Display for ParityOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParityOption::None => write!(f, "none"),
+            ParityOption::Odd => write!(f, "odd"),
+            ParityOption::Even => write!(f, "even"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, ValueEnum)]
+enum StopBitsOption {
+    #[value(name = "1")]
+    One,
+    #[value(name = "2")]
+    Two,
+}
+
+impl StopBitsOption {
+    fn as_u8(&self) -> u8 {
+        match self {
+            StopBitsOption::One => 1,
+            StopBitsOption::Two => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, ValueEnum)]
+enum FlowControlOption {
+    None,
+    Hardware,
+    Software,
+}
+
+impl std::fmt::Display for FlowControlOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FlowControlOption::None => write!(f, "none"),
+            FlowControlOption::Hardware => write!(f, "hardware"),
+            FlowControlOption::Software => write!(f, "software"),
+        }
+    }
+}
+
+#[derive(clap::Args)]
+struct DirectArgs {
+    /// Serial port path (e.g., /dev/ttyUSB0)
+    port: String,
+
+    /// Baud rate
+    #[arg(long, short, default_value_t = 115200)]
+    baud: u32,
+
+    /// Data bits (5-8)
+    #[arg(long, default_value_t = 8)]
+    data_bits: u8,
+
+    /// Stop bits
+    #[arg(long, value_enum, default_value_t = StopBitsOption::One)]
+    stop_bits: StopBitsOption,
+
+    /// Parity
+    #[arg(long, value_enum, default_value_t = ParityOption::None)]
+    parity: ParityOption,
+
+    /// Flow control
+    #[arg(long, value_enum, default_value_t = FlowControlOption::None)]
+    flow_control: FlowControlOption,
+
+    /// Run in background (socket-only, no interactive terminal)
+    #[arg(long)]
+    background: bool,
+
+    /// Enable local echo
+    #[arg(long)]
+    echo: bool,
+
+    /// Auto-reconnect on USB re-enumeration
+    #[arg(long)]
+    reconnect: bool,
+
+    /// Reconnect timeout in seconds
+    #[arg(long, default_value_t = 30)]
+    reconnect_timeout: u64,
+}
+
+fn run_direct(args: &DirectArgs) {
+    let config = SerialConfig {
+        baud_rate: args.baud,
+        data_bits: args.data_bits,
+        stop_bits: args.stop_bits.as_u8(),
+        parity: args.parity.to_string(),
+        flow_control: args.flow_control.to_string(),
+    };
+
+    let session = match SerialSession::open(&args.port, &config) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    // Wrap in Arc<Mutex<Option<...>>> so ScriptDeps can share it
+    let session_holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(Some(session)));
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let socket_path = format!("/tmp/macterm-{}.sock", session_id);
+
+    // Set up hex store and decoder engine (shared state)
+    let hex_store = Arc::new(Mutex::new(HexStore::new()));
+    let decoder_engine = Arc::new(Mutex::new(DecoderEngine::with_defaults()));
+    let receive_buffer = Arc::new(ReceiveBuffer::new());
+
+    // Start the reader on the session (need to borrow from the holder)
+    {
+        let guard = session_holder.lock().unwrap();
+        if let Some(ref session) = *guard {
+            let hex_rx = hex_store.clone();
+            let dec_rx = decoder_engine.clone();
+            let buf_rx = receive_buffer.clone();
+            let is_background = args.background;
+
+            session.start_reader(move |data| {
+                // Feed hex store
+                hex_rx.lock().unwrap().append_rx(data);
+
+                // Feed decoder engine
+                dec_rx.lock().unwrap().process(data, Direction::Rx);
+
+                // Feed receive buffer
+                buf_rx.feed(data);
+
+                // In foreground mode, print received data to stdout
+                if !is_background {
+                    let _ = io::stdout().write_all(data);
+                    let _ = io::stdout().flush();
+                }
+            });
+        }
+    }
+
+    // Start script server for socket access
+    let deps = Arc::new(app_lib::script_server::ScriptDeps {
+        session: session_holder.clone(),
+        hex_store: hex_store.clone(),
+        decoder_engine: decoder_engine.clone(),
+        receive_buffer: receive_buffer.clone(),
+    });
+    let mut script_server = ScriptServer::new(&session_id);
+    script_server.start(deps);
+
+    let echo_enabled = args.echo;
+
+    if args.background {
+        // Background mode: print session info and keep running
+        println!("Session: {}", session_id);
+        println!("Socket: {}", socket_path);
+        println!("Port: {} @ {} baud", args.port, args.baud);
+        println!("Press Ctrl+C to stop.");
+
+        let running = Arc::new(AtomicBool::new(true));
+        let r = running.clone();
+        ctrlc::set_handler(move || {
+            r.store(false, Ordering::SeqCst);
+        })
+        .expect("Error setting Ctrl-C handler");
+
+        while running.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+            let connected = session_holder
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.is_connected())
+                .unwrap_or(false);
+            if !connected {
+                if args.reconnect {
+                    eprintln!("Disconnected. Attempting reconnect...");
+                    let deadline =
+                        std::time::Instant::now() + Duration::from_secs(args.reconnect_timeout);
+                    while std::time::Instant::now() < deadline && running.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_secs(1));
+                        if let Ok(_) = SerialSession::open(&args.port, &config) {
+                            eprintln!("Reconnected.");
+                            break;
+                        }
+                    }
+                } else {
+                    eprintln!("Disconnected.");
+                    break;
+                }
+            }
+        }
+    } else {
+        // Foreground (interactive) mode
+        eprintln!(
+            "Connected to {} @ {} baud. Press Ctrl+C to exit.",
+            args.port, args.baud
+        );
+
+        let running = Arc::new(AtomicBool::new(true));
+        let r = running.clone();
+        ctrlc::set_handler(move || {
+            r.store(false, Ordering::SeqCst);
+        })
+        .expect("Error setting Ctrl-C handler");
+
+        // Enable raw mode for stdin
+        if let Err(e) = terminal::enable_raw_mode() {
+            eprintln!("Warning: could not enable raw mode: {}", e);
+        }
+
+        let session_write = session_holder.clone();
+        let hex_tx = hex_store.clone();
+        let dec_tx = decoder_engine.clone();
+        let r2 = running.clone();
+
+        // Stdin reader thread
+        let stdin_handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            let stdin = io::stdin();
+            loop {
+                if !r2.load(Ordering::SeqCst) {
+                    break;
+                }
+                match stdin.lock().read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let data = &buf[..n];
+                        let write_result = {
+                            let guard = session_write.lock().unwrap();
+                            if let Some(ref session) = *guard {
+                                session.write(data)
+                            } else {
+                                Err("Session closed".into())
+                            }
+                        };
+                        if let Err(e) = write_result {
+                            eprintln!("\r\nWrite error: {}\r\n", e);
+                            break;
+                        }
+                        // Track TX in hex store and decoders
+                        hex_tx.lock().unwrap().append_tx(data);
+                        dec_tx.lock().unwrap().process(data, Direction::Tx);
+
+                        if echo_enabled {
+                            let _ = io::stdout().write_all(data);
+                            let _ = io::stdout().flush();
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // Wait for Ctrl+C or disconnect
+        while running.load(Ordering::SeqCst) {
+            let connected = session_holder
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.is_connected())
+                .unwrap_or(false);
+            if !connected {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        running.store(false, Ordering::SeqCst);
+
+        // Restore terminal
+        let _ = terminal::disable_raw_mode();
+        eprintln!("\r\nDisconnected.");
+
+        // Don't join stdin thread — it may be blocked on read; it will exit when process exits
+        drop(stdin_handle);
+    }
+
+    // Cleanup
+    script_server.stop();
+    let session = session_holder.lock().unwrap().take();
+    if let Some(s) = session {
+        s.close();
+    }
+}
+
+// ── Send ─────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct SendArgs {
+    /// Text to send (supports \r\n escape sequences)
+    text: String,
+
+    /// Send as hex bytes (e.g., "48 45 4C 4C 4F")
+    #[arg(long)]
+    hex: bool,
+
+    /// Target session ID (default: auto-discover)
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_send(args: &SendArgs) {
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let cmd = if args.hex {
+        json!({ "cmd": "send_hex", "data": args.text })
+    } else {
+        // Process escape sequences
+        let text = args
+            .text
+            .replace("\\r", "\r")
+            .replace("\\n", "\n")
+            .replace("\\t", "\t");
+        json!({ "cmd": "send", "data": text })
+    };
+
+    match send_socket_command(&socket_path, &cmd) {
+        Ok(resp) => {
+            if let Some(err) = resp.get("error") {
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+// ── Hex ──────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct HexArgs {
+    #[command(subcommand)]
+    action: HexAction,
+}
+
+#[derive(Subcommand)]
+enum HexAction {
+    /// Show hex dump
+    Dump(HexDumpArgs),
+    /// Clear hex data
+    Clear(HexClearArgs),
+}
+
+#[derive(clap::Args)]
+struct HexDumpArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct HexClearArgs {
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_hex(args: &HexArgs) {
+    match &args.action {
+        HexAction::Dump(dump_args) => {
+            let socket_path = match find_session_socket(dump_args.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            let cmd = json!({ "cmd": "hex_dump" });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if dump_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else if let Some(entries) = resp.get("entries").and_then(|v| v.as_array()) {
+                        for entry in entries {
+                            let dir = entry
+                                .get("direction")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("??");
+                            let offset = entry.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let hex =
+                                entry.get("hex").and_then(|v| v.as_str()).unwrap_or("");
+                            let ascii =
+                                entry.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
+                            println!(
+                                "{} {:08X}  {}  {}",
+                                dir, offset, hex, ascii
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        HexAction::Clear(clear_args) => {
+            let socket_path = match find_session_socket(clear_args.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            let cmd = json!({ "cmd": "hex_clear" });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(_) => println!("Hex data cleared."),
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+// ── Decoders ─────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct DecodersArgs {
+    #[command(subcommand)]
+    action: DecodersAction,
+}
+
+#[derive(Subcommand)]
+enum DecodersAction {
+    /// List available decoders
+    List(DecodersListArgs),
+    /// Enable a decoder
+    Enable(DecoderToggleArgs),
+    /// Disable a decoder
+    Disable(DecoderToggleArgs),
+    /// Show decoded messages
+    Messages(DecoderMessagesArgs),
+}
+
+#[derive(clap::Args)]
+struct DecodersListArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct DecoderToggleArgs {
+    /// Decoder ID (e.g., "at-commands", "nmea", "modbus-rtu")
+    id: String,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct DecoderMessagesArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Maximum number of messages to show
+    #[arg(long)]
+    limit: Option<usize>,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_decoders(args: &DecodersArgs) {
+    match &args.action {
+        DecodersAction::List(list_args) => {
+            let socket_path = match find_session_socket(list_args.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            let cmd = json!({ "cmd": "decoder_list" });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if list_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else if let Some(decoders) =
+                        resp.get("decoders").and_then(|v| v.as_array())
+                    {
+                        for d in decoders {
+                            let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+                            let name = d.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let enabled = d
+                                .get("enabled")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let status = if enabled { "[ON]" } else { "[OFF]" };
+                            println!("{} {}  {}", status, id, name);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        DecodersAction::Enable(toggle) => {
+            let socket_path = match find_session_socket(toggle.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let cmd = json!({ "cmd": "decoder_enable", "id": toggle.id });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                    println!("Decoder '{}' enabled.", toggle.id);
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        DecodersAction::Disable(toggle) => {
+            let socket_path = match find_session_socket(toggle.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let cmd = json!({ "cmd": "decoder_disable", "id": toggle.id });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                    println!("Decoder '{}' disabled.", toggle.id);
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        DecodersAction::Messages(msg_args) => {
+            let socket_path = match find_session_socket(msg_args.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            let mut cmd = json!({ "cmd": "decoder_messages" });
+            if let Some(limit) = msg_args.limit {
+                cmd["limit"] = json!(limit);
+            }
+
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if msg_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else if let Some(messages) =
+                        resp.get("messages").and_then(|v| v.as_array())
+                    {
+                        for m in messages {
+                            let decoder =
+                                m.get("decoder").and_then(|v| v.as_str()).unwrap_or("?");
+                            let summary =
+                                m.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                            let dir = m
+                                .get("direction")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("?");
+                            println!("[{}] {} — {}", dir, decoder, summary);
+                        }
+                        if messages.is_empty() {
+                            println!("No decoded messages.");
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+// ── Settings ─────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct SettingsArgs {
+    #[command(subcommand)]
+    action: SettingsAction,
+}
+
+#[derive(Subcommand)]
+enum SettingsAction {
+    /// Show current settings
+    Show,
+    /// Set a setting value
+    Set(SettingsSetArgs),
+    /// Reset all settings to defaults
+    Reset,
+    /// Show config file path
+    Path,
+}
+
+#[derive(clap::Args)]
+struct SettingsSetArgs {
+    /// Setting key (e.g., "default_baud", "json_output")
+    key: String,
+    /// Setting value
+    value: String,
+}
+
+fn run_settings(args: &SettingsArgs) {
+    match &args.action {
+        SettingsAction::Show => {
+            let config = CliConfig::load();
+            let json = serde_json::to_string_pretty(&config).unwrap();
+            println!("{}", json);
+        }
+        SettingsAction::Set(set_args) => {
+            let mut config = CliConfig::load();
+            match set_args.key.as_str() {
+                "default_baud" => {
+                    config.default_baud = set_args.value.parse().ok();
+                }
+                "default_data_bits" => {
+                    config.default_data_bits = set_args.value.parse().ok();
+                }
+                "default_stop_bits" => {
+                    config.default_stop_bits = set_args.value.parse().ok();
+                }
+                "default_parity" => {
+                    config.default_parity = Some(set_args.value.clone());
+                }
+                "default_flow_control" => {
+                    config.default_flow_control = Some(set_args.value.clone());
+                }
+                "json_output" => {
+                    config.json_output = set_args.value.parse().ok();
+                }
+                _ => {
+                    eprintln!("Unknown setting: {}", set_args.key);
+                    eprintln!(
+                        "Valid keys: default_baud, default_data_bits, default_stop_bits, default_parity, default_flow_control, json_output"
+                    );
+                    std::process::exit(1);
+                }
+            }
+            match config.save() {
+                Ok(()) => println!("Set {} = {}", set_args.key, set_args.value),
+                Err(e) => {
+                    eprintln!("Error saving config: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        SettingsAction::Reset => {
+            let mut config = CliConfig::load();
+            config.reset();
+            match config.save() {
+                Ok(()) => println!("Settings reset to defaults."),
+                Err(e) => {
+                    eprintln!("Error saving config: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        SettingsAction::Path => {
+            println!("{}", CliConfig::config_path().display());
+        }
+    }
+}
+
+// ── Info ──────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct InfoArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_info(args: &InfoArgs) {
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    // Extract session ID from socket path (macterm-{id}.sock)
+    let session_id = socket_path
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .strip_prefix("macterm-")
+        .and_then(|s| s.strip_suffix(".sock"))
+        .unwrap_or("?");
+
+    let cmd = json!({ "cmd": "session_info" });
+    match send_socket_command(&socket_path, &cmd) {
+        Ok(resp) => {
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            } else {
+                let port = resp.get("port").and_then(|v| v.as_str()).unwrap_or("?");
+                let connected = resp
+                    .get("connected")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let tx = resp.get("bytes_sent").and_then(|v| v.as_u64()).unwrap_or(0);
+                let rx = resp
+                    .get("bytes_received")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+
+                println!("Session:    {}", session_id);
+                println!("Port:       {}", port);
+                println!("Connected:  {}", if connected { "yes" } else { "no" });
+                println!("TX bytes:   {}", tx);
+                println!("RX bytes:   {}", rx);
+            }
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+// ── Status ───────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct StatusArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+fn run_status(args: &StatusArgs) {
+    // Discover all active session sockets
+    let mut sessions: Vec<(String, serde_json::Value)> = Vec::new();
+
+    if let Ok(read_dir) = std::fs::read_dir("/tmp") {
+        for entry in read_dir.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("macterm-") && name.ends_with(".sock") && name != "macterm-app.sock"
+            {
+                let sock_path = entry.path().to_string_lossy().to_string();
+                let session_id = name
+                    .strip_prefix("macterm-")
+                    .and_then(|s| s.strip_suffix(".sock"))
+                    .unwrap_or("?")
+                    .to_string();
+                let cmd = json!({ "cmd": "session_info" });
+                if let Ok(resp) = send_socket_command(&sock_path, &cmd) {
+                    sessions.push((session_id, resp));
+                }
+            }
+        }
+    }
+
+    if args.json {
+        let json_list: Vec<&serde_json::Value> = sessions.iter().map(|(_, v)| v).collect();
+        println!("{}", serde_json::to_string_pretty(&json_list).unwrap());
+    } else if sessions.is_empty() {
+        println!("No active sessions.");
+    } else {
+        println!("{} active session(s):", sessions.len());
+        for (id, s) in &sessions {
+            let port = s.get("port").and_then(|v| v.as_str()).unwrap_or("?");
+            let connected = s
+                .get("connected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let status_str = if connected { "connected" } else { "disconnected" };
+            println!("  {} — {} ({})", id, port, status_str);
+        }
+    }
+}
+
+// ─── main ────────────────────────────────────────────────────────────────────
+
+fn main() {
+    let cli = Cli::parse();
+
+    match &cli.command {
+        Commands::Ports(args) => run_ports(args),
+        Commands::Direct(args) => run_direct(args),
+        Commands::Send(args) => run_send(args),
+        Commands::Hex(args) => run_hex(args),
+        Commands::Decoders(args) => run_decoders(args),
+        Commands::Settings(args) => run_settings(args),
+        Commands::Info(args) => run_info(args),
+        Commands::Status(args) => run_status(args),
+    }
+}
+
+// ─── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn test_cli_parsing_ports() {
+        let cli = Cli::parse_from(["macterm", "ports"]);
+        assert!(matches!(cli.command, Commands::Ports(_)));
+    }
+
+    #[test]
+    fn test_cli_parsing_ports_json() {
+        let cli = Cli::parse_from(["macterm", "ports", "--json"]);
+        match cli.command {
+            Commands::Ports(args) => assert!(args.json),
+            _ => panic!("Expected Ports command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_direct() {
+        let cli = Cli::parse_from(["macterm", "direct", "/dev/ttyUSB0"]);
+        match cli.command {
+            Commands::Direct(args) => {
+                assert_eq!(args.port, "/dev/ttyUSB0");
+                assert_eq!(args.baud, 115200);
+                assert!(!args.background);
+                assert!(!args.echo);
+            }
+            _ => panic!("Expected Direct command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_direct_all_flags() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "direct",
+            "/dev/ttyS0",
+            "--baud",
+            "9600",
+            "--data-bits",
+            "7",
+            "--stop-bits",
+            "2",
+            "--parity",
+            "even",
+            "--flow-control",
+            "hardware",
+            "--background",
+            "--echo",
+            "--reconnect",
+            "--reconnect-timeout",
+            "60",
+        ]);
+        match cli.command {
+            Commands::Direct(args) => {
+                assert_eq!(args.port, "/dev/ttyS0");
+                assert_eq!(args.baud, 9600);
+                assert_eq!(args.data_bits, 7);
+                assert!(matches!(args.stop_bits, StopBitsOption::Two));
+                assert!(matches!(args.parity, ParityOption::Even));
+                assert!(matches!(args.flow_control, FlowControlOption::Hardware));
+                assert!(args.background);
+                assert!(args.echo);
+                assert!(args.reconnect);
+                assert_eq!(args.reconnect_timeout, 60);
+            }
+            _ => panic!("Expected Direct command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_send() {
+        let cli = Cli::parse_from(["macterm", "send", "AT\\r\\n"]);
+        match cli.command {
+            Commands::Send(args) => {
+                assert_eq!(args.text, "AT\\r\\n");
+                assert!(!args.hex);
+                assert!(args.session.is_none());
+            }
+            _ => panic!("Expected Send command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_send_hex() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "send",
+            "--hex",
+            "48 45 4C 4C 4F",
+            "--session",
+            "abc-123",
+        ]);
+        match cli.command {
+            Commands::Send(args) => {
+                assert!(args.hex);
+                assert_eq!(args.session.as_deref(), Some("abc-123"));
+            }
+            _ => panic!("Expected Send command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_hex_dump() {
+        let cli = Cli::parse_from(["macterm", "hex", "dump", "--json"]);
+        match cli.command {
+            Commands::Hex(args) => match args.action {
+                HexAction::Dump(d) => assert!(d.json),
+                _ => panic!("Expected Dump"),
+            },
+            _ => panic!("Expected Hex command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_hex_clear() {
+        let cli = Cli::parse_from(["macterm", "hex", "clear"]);
+        match cli.command {
+            Commands::Hex(args) => assert!(matches!(args.action, HexAction::Clear(_))),
+            _ => panic!("Expected Hex command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_decoders_list() {
+        let cli = Cli::parse_from(["macterm", "decoders", "list"]);
+        match cli.command {
+            Commands::Decoders(args) => assert!(matches!(args.action, DecodersAction::List(_))),
+            _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_decoders_enable() {
+        let cli = Cli::parse_from(["macterm", "decoders", "enable", "at-commands"]);
+        match cli.command {
+            Commands::Decoders(args) => match args.action {
+                DecodersAction::Enable(t) => assert_eq!(t.id, "at-commands"),
+                _ => panic!("Expected Enable"),
+            },
+            _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_decoders_disable() {
+        let cli = Cli::parse_from(["macterm", "decoders", "disable", "nmea"]);
+        match cli.command {
+            Commands::Decoders(args) => match args.action {
+                DecodersAction::Disable(t) => assert_eq!(t.id, "nmea"),
+                _ => panic!("Expected Disable"),
+            },
+            _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_decoders_messages() {
+        let cli = Cli::parse_from(["macterm", "decoders", "messages", "--limit", "50", "--json"]);
+        match cli.command {
+            Commands::Decoders(args) => match args.action {
+                DecodersAction::Messages(m) => {
+                    assert!(m.json);
+                    assert_eq!(m.limit, Some(50));
+                }
+                _ => panic!("Expected Messages"),
+            },
+            _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_show() {
+        let cli = Cli::parse_from(["macterm", "settings", "show"]);
+        match cli.command {
+            Commands::Settings(args) => assert!(matches!(args.action, SettingsAction::Show)),
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_set() {
+        let cli = Cli::parse_from(["macterm", "settings", "set", "default_baud", "9600"]);
+        match cli.command {
+            Commands::Settings(args) => match args.action {
+                SettingsAction::Set(s) => {
+                    assert_eq!(s.key, "default_baud");
+                    assert_eq!(s.value, "9600");
+                }
+                _ => panic!("Expected Set"),
+            },
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_reset() {
+        let cli = Cli::parse_from(["macterm", "settings", "reset"]);
+        match cli.command {
+            Commands::Settings(args) => assert!(matches!(args.action, SettingsAction::Reset)),
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_path() {
+        let cli = Cli::parse_from(["macterm", "settings", "path"]);
+        match cli.command {
+            Commands::Settings(args) => assert!(matches!(args.action, SettingsAction::Path)),
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_info() {
+        let cli = Cli::parse_from(["macterm", "info", "--session", "test-id", "--json"]);
+        match cli.command {
+            Commands::Info(args) => {
+                assert!(args.json);
+                assert_eq!(args.session.as_deref(), Some("test-id"));
+            }
+            _ => panic!("Expected Info command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_status() {
+        let cli = Cli::parse_from(["macterm", "status", "--json"]);
+        match cli.command {
+            Commands::Status(args) => assert!(args.json),
+            _ => panic!("Expected Status command"),
+        }
+    }
+
+    #[test]
+    fn test_ports_command_doesnt_crash() {
+        // available_ports() should succeed (may return empty list)
+        let result = serial::available_ports();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_socket_client_encode() {
+        let cmd = json!({ "cmd": "send", "data": "hello" });
+        let encoded = serde_json::to_string(&cmd).unwrap();
+        assert!(encoded.contains("\"cmd\":\"send\""));
+        assert!(encoded.contains("\"data\":\"hello\""));
+    }
+
+    #[test]
+    fn test_cli_config_defaults() {
+        let config = CliConfig::default();
+        assert!(config.default_baud.is_none());
+        assert!(config.default_data_bits.is_none());
+        assert!(config.json_output.is_none());
+    }
+
+    #[test]
+    fn test_cli_config_roundtrip() {
+        let config = CliConfig {
+            default_baud: Some(9600),
+            default_data_bits: Some(7),
+            default_stop_bits: Some(2),
+            default_parity: Some("even".into()),
+            default_flow_control: Some("hardware".into()),
+            json_output: Some(true),
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let loaded: CliConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.default_baud, Some(9600));
+        assert_eq!(loaded.default_data_bits, Some(7));
+        assert_eq!(loaded.json_output, Some(true));
+    }
+
+    #[test]
+    fn test_parity_option_display() {
+        assert_eq!(ParityOption::None.to_string(), "none");
+        assert_eq!(ParityOption::Odd.to_string(), "odd");
+        assert_eq!(ParityOption::Even.to_string(), "even");
+    }
+
+    #[test]
+    fn test_stop_bits_as_u8() {
+        assert_eq!(StopBitsOption::One.as_u8(), 1);
+        assert_eq!(StopBitsOption::Two.as_u8(), 2);
+    }
+
+    #[test]
+    fn test_flow_control_display() {
+        assert_eq!(FlowControlOption::None.to_string(), "none");
+        assert_eq!(FlowControlOption::Hardware.to_string(), "hardware");
+        assert_eq!(FlowControlOption::Software.to_string(), "software");
+    }
+}
