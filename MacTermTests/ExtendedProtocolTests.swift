@@ -26,7 +26,7 @@ final class ExtendedProtocolTests: XCTestCase {
         super.setUp()
         sessionID = UUID()
         server = ScriptServer(sessionID: sessionID)
-        hexStore = HexDataStore()
+        hexStore = HexDataStore(skipTimers: true)
         hexStore.isViewVisible = true
         decoderEngine = DecoderEngine()
         decoderEngine.isViewVisible = true
