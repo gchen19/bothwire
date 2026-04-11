@@ -21,7 +21,9 @@ tauri = { version = "2.10.3", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 serialport = "4"
+regex = "1"
 chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 insta = "1"

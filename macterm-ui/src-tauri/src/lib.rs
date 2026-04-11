@@ -1,11 +1,13 @@
 mod decoders;
 mod hex_store;
 mod logger;
+mod script_server;
 mod serial;
 
 use decoders::{DecoderEngine, DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use logger::{LogFormat, SessionLogger};
+use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +33,8 @@ struct AppState {
     hex_store: Arc<Mutex<HexStore>>,
     decoder_engine: Arc<Mutex<DecoderEngine>>,
     logger: Arc<Mutex<SessionLogger>>,
+    script_server: Arc<Mutex<Option<ScriptServer>>>,
+    receive_buffer: Arc<Mutex<Option<Arc<ReceiveBuffer>>>>,
 }
 
 #[tauri::command]
@@ -68,24 +72,32 @@ fn connect(
     // Open new session
     let session = SerialSession::open(&port, &config)?;
 
+    // Create receive buffer for scripting bridge
+    let receive_buffer = Arc::new(ReceiveBuffer::new());
+    {
+        let mut rb_guard = state.receive_buffer.lock().unwrap();
+        *rb_guard = Some(receive_buffer.clone());
+    }
+
     // Start background reader -- emit RX data to frontend
     let app_rx = app.clone();
     let line_ending = state.line_ending.clone();
     let hex_store_rx = state.hex_store.clone();
     let decoder_rx = state.decoder_engine.clone();
     let logger_rx = state.logger.clone();
+    let recv_buf_rx = receive_buffer.clone();
     session.start_reader(move |data| {
-        // Feed raw bytes into logger
+        // Feed raw bytes into logger, hex store, decoder engine, and receive buffer
         if let Ok(mut lg) = logger_rx.lock() {
             lg.log(data);
         }
-        // Feed raw bytes into hex store and decoder engine
         if let Ok(mut hs) = hex_store_rx.lock() {
             hs.append_rx(data);
         }
         if let Ok(mut de) = decoder_rx.lock() {
             de.process(data, Direction::Rx);
         }
+        recv_buf_rx.feed(data);
         let mode = *line_ending.lock().unwrap();
         let output: Vec<u8> = match mode {
             LineEnding::Raw => data.to_vec(),
@@ -132,6 +144,22 @@ fn connect(
     }
 
     log::info!("Connected to {} at {} baud", port, baud);
+
+    // Start the script server for Python scripting bridge
+    {
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let mut script_server = ScriptServer::new(&session_id);
+        let deps = Arc::new(ScriptDeps {
+            session: state.session.clone(),
+            hex_store: state.hex_store.clone(),
+            decoder_engine: state.decoder_engine.clone(),
+            receive_buffer,
+        });
+        script_server.start(deps);
+        log::info!("ScriptServer started at {}", script_server.socket_path());
+        let mut ss_guard = state.script_server.lock().unwrap();
+        *ss_guard = Some(script_server);
+    }
 
     // Start status polling thread
     let app_status = app.clone();
@@ -190,6 +218,18 @@ fn send_hex(hex: String, state: State<AppState>) -> Result<(), String> {
 
 #[tauri::command]
 fn disconnect(state: State<AppState>) -> Result<(), String> {
+    // Stop the script server first
+    {
+        let mut ss_guard = state.script_server.lock().unwrap();
+        if let Some(mut server) = ss_guard.take() {
+            server.stop();
+        }
+    }
+    // Clear the receive buffer
+    {
+        let mut rb_guard = state.receive_buffer.lock().unwrap();
+        *rb_guard = None;
+    }
     let mut guard = state.session.lock().unwrap();
     if let Some(session) = guard.take() {
         session.close();
@@ -226,10 +266,23 @@ fn send_break(state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn session_status(state: State<AppState>) -> Result<SessionStatus, String> {
+fn session_status(state: State<AppState>) -> Result<serde_json::Value, String> {
     let guard = state.session.lock().unwrap();
     let session = guard.as_ref().ok_or("Not connected")?;
-    Ok(session.status())
+    let status = session.status();
+    let mut result = serde_json::json!({
+        "connected": status.connected,
+        "port": status.port,
+        "bytes_sent": status.bytes_sent,
+        "bytes_received": status.bytes_received,
+    });
+    // Include socket_path if script server is running
+    if let Ok(ss_guard) = state.script_server.lock() {
+        if let Some(ref server) = *ss_guard {
+            result["socket_path"] = serde_json::json!(server.socket_path());
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -340,11 +393,7 @@ fn decoder_messages(since: Option<u64>, limit: Option<usize>, state: State<AppSt
 
 #[tauri::command]
 fn log_start(path: String, timestamped: bool, state: State<AppState>) -> Result<(), String> {
-    let format = if timestamped {
-        LogFormat::Timestamped
-    } else {
-        LogFormat::Raw
-    };
+    let format = if timestamped { LogFormat::Timestamped } else { LogFormat::Raw };
     let mut logger = state.logger.lock().unwrap();
     logger.start(&path, format)
 }
@@ -424,6 +473,8 @@ pub fn run() {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            script_server: Arc::new(Mutex::new(None)),
+            receive_buffer: Arc::new(Mutex::new(None)),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -446,15 +497,15 @@ pub fn run() {
             set_scrollback,
             get_scrollback,
             send_file,
-            log_start,
-            log_stop,
-            log_status,
             hex_dump,
             hex_clear,
             decoder_list,
             decoder_enable,
             decoder_disable,
             decoder_messages,
+            log_start,
+            log_stop,
+            log_status,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -492,6 +543,8 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            script_server: Arc::new(Mutex::new(None)),
+            receive_buffer: Arc::new(Mutex::new(None)),
         };
         assert!(!state.local_echo.load(Ordering::Relaxed));
     }
@@ -507,6 +560,8 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            receive_buffer: Arc::new(Mutex::new(None)),
+            script_server: Arc::new(Mutex::new(None)),
         };
         state.local_echo.store(true, Ordering::Relaxed);
         assert!(state.local_echo.load(Ordering::Relaxed));
@@ -525,6 +580,8 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            script_server: Arc::new(Mutex::new(None)),
+            receive_buffer: Arc::new(Mutex::new(None)),
         };
         assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
     }
@@ -540,6 +597,8 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            receive_buffer: Arc::new(Mutex::new(None)),
+            script_server: Arc::new(Mutex::new(None)),
         };
         // Valid sizes
         state.font_size.store(6, Ordering::Relaxed);
@@ -559,6 +618,8 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            script_server: Arc::new(Mutex::new(None)),
+            receive_buffer: Arc::new(Mutex::new(None)),
         };
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
     }
@@ -574,6 +635,8 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            receive_buffer: Arc::new(Mutex::new(None)),
+            script_server: Arc::new(Mutex::new(None)),
         };
         state.scrollback.store(500, Ordering::Relaxed);
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);

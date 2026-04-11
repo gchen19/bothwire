@@ -8,6 +8,7 @@ A native macOS USB/Serial terminal application — the macOS equivalent of TeraT
 - **Dark theme:** All form elements (selects, inputs) must use dark backgrounds (`#333`) — browser defaults render white
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols
 - **Line endings:** Configurable (Raw / CR→CRLF / CR→LF / LF→CRLF) — default CR→CRLF for most embedded devices
+- **Layout reference:** see `Macterm_swift.png` — terminal on left, hex+decoder side-by-side on right, script panel spanning bottom
 - See [docs/TauriMigration.md](docs/TauriMigration.md) for full migration plan
 
 ## Parallel Work — Git Worktree
