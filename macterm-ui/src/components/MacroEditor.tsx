@@ -1,0 +1,375 @@
+import { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Plus,
+  Trash,
+  ArrowUp,
+  ArrowDown,
+  FloppyDisk,
+  X,
+  Pencil,
+} from "@phosphor-icons/react";
+
+export interface MacroAction {
+  action_type: string;
+  text: string | null;
+  delay_ms: number | null;
+}
+
+export interface Macro {
+  id: string;
+  name: string;
+  actions: MacroAction[];
+  shortcut_number: number | null;
+}
+
+interface MacroEditorProps {
+  open: boolean;
+  onClose: () => void;
+  onMacrosChanged: () => void;
+}
+
+function newAction(): MacroAction {
+  return { action_type: "send", text: "", delay_ms: null };
+}
+
+function generateId(): string {
+  return crypto.randomUUID();
+}
+
+export default function MacroEditor({
+  open,
+  onClose,
+  onMacrosChanged,
+}: MacroEditorProps) {
+  const [macros, setMacros] = useState<Macro[]>([]);
+  const [editingMacro, setEditingMacro] = useState<Macro | null>(null);
+  const [isNew, setIsNew] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      loadMacros();
+    }
+  }, [open]);
+
+  const loadMacros = async () => {
+    try {
+      const list = await invoke<Macro[]>("macro_list");
+      setMacros(list);
+    } catch (e) {
+      console.error("Failed to load macros:", e);
+    }
+  };
+
+  const handleNew = () => {
+    setEditingMacro({
+      id: generateId(),
+      name: "",
+      actions: [newAction()],
+      shortcut_number: null,
+    });
+    setIsNew(true);
+  };
+
+  const handleEdit = (macro: Macro) => {
+    setEditingMacro({ ...macro, actions: macro.actions.map((a) => ({ ...a })) });
+    setIsNew(false);
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await invoke("macro_delete", { id });
+      await loadMacros();
+      onMacrosChanged();
+      if (editingMacro?.id === id) {
+        setEditingMacro(null);
+      }
+    } catch (e) {
+      console.error("Failed to delete macro:", e);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!editingMacro) return;
+    try {
+      await invoke("macro_save", { macroData: editingMacro });
+      await loadMacros();
+      onMacrosChanged();
+      setEditingMacro(null);
+    } catch (e) {
+      console.error("Failed to save macro:", e);
+    }
+  };
+
+  const handleCancel = () => {
+    setEditingMacro(null);
+  };
+
+  const updateAction = (index: number, updates: Partial<MacroAction>) => {
+    if (!editingMacro) return;
+    const actions = [...editingMacro.actions];
+    actions[index] = { ...actions[index], ...updates };
+    // When switching type, reset fields
+    if (updates.action_type) {
+      if (updates.action_type === "delay") {
+        actions[index].text = null;
+        actions[index].delay_ms = actions[index].delay_ms ?? 100;
+      } else {
+        actions[index].text = actions[index].text ?? "";
+        actions[index].delay_ms = null;
+      }
+    }
+    setEditingMacro({ ...editingMacro, actions });
+  };
+
+  const addAction = () => {
+    if (!editingMacro) return;
+    setEditingMacro({
+      ...editingMacro,
+      actions: [...editingMacro.actions, newAction()],
+    });
+  };
+
+  const removeAction = (index: number) => {
+    if (!editingMacro) return;
+    const actions = editingMacro.actions.filter((_, i) => i !== index);
+    setEditingMacro({ ...editingMacro, actions });
+  };
+
+  const moveAction = (index: number, direction: -1 | 1) => {
+    if (!editingMacro) return;
+    const newIndex = index + direction;
+    if (newIndex < 0 || newIndex >= editingMacro.actions.length) return;
+    const actions = [...editingMacro.actions];
+    [actions[index], actions[newIndex]] = [actions[newIndex], actions[index]];
+    setEditingMacro({ ...editingMacro, actions });
+  };
+
+  if (!open) return null;
+
+  return (
+    <div className="dialog-overlay" onClick={onClose}>
+      <div
+        className="macro-editor-dialog"
+        onClick={(e) => e.stopPropagation()}
+        data-testid="macro-editor"
+      >
+        <div className="macro-editor-header">
+          <h2 className="dialog-title">Macros</h2>
+          <button
+            className="icon-button"
+            onClick={onClose}
+            title="Close"
+            data-testid="macro-editor-close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="macro-editor-body">
+          {/* Left: macro list */}
+          <div className="macro-editor-list">
+            <div className="macro-editor-list-header">
+              <span className="macro-editor-list-title">Saved Macros</span>
+              <button
+                className="toolbar-btn"
+                onClick={handleNew}
+                title="New Macro"
+                data-testid="new-macro-btn"
+              >
+                <Plus size={12} />
+                <span>New</span>
+              </button>
+            </div>
+            <div className="macro-editor-list-items">
+              {macros.length === 0 && (
+                <div className="macro-editor-empty">No macros defined</div>
+              )}
+              {macros.map((m) => (
+                <div
+                  key={m.id}
+                  className={`macro-editor-item ${editingMacro?.id === m.id ? "selected" : ""}`}
+                  data-testid="macro-item"
+                >
+                  <div
+                    className="macro-editor-item-info"
+                    onClick={() => handleEdit(m)}
+                  >
+                    <span className="macro-editor-item-name">{m.name || "(unnamed)"}</span>
+                    <span className="macro-editor-item-meta">
+                      {m.actions.length} action{m.actions.length !== 1 ? "s" : ""}
+                      {m.shortcut_number ? ` | Ctrl+${m.shortcut_number}` : ""}
+                    </span>
+                  </div>
+                  <div className="macro-editor-item-actions">
+                    <button
+                      className="icon-button"
+                      onClick={() => handleEdit(m)}
+                      title="Edit"
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      onClick={() => handleDelete(m.id)}
+                      title="Delete"
+                      data-testid="delete-macro-btn"
+                    >
+                      <Trash size={12} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Right: edit form */}
+          <div className="macro-editor-form">
+            {editingMacro ? (
+              <>
+                <div className="form-row">
+                  <label>Name</label>
+                  <input
+                    className="form-input"
+                    value={editingMacro.name}
+                    onChange={(e) =>
+                      setEditingMacro({ ...editingMacro, name: e.target.value })
+                    }
+                    placeholder="Macro name"
+                    data-testid="macro-name-input"
+                  />
+                </div>
+
+                <div className="form-row">
+                  <label>Shortcut</label>
+                  <select
+                    className="form-select"
+                    value={editingMacro.shortcut_number ?? ""}
+                    onChange={(e) =>
+                      setEditingMacro({
+                        ...editingMacro,
+                        shortcut_number: e.target.value
+                          ? parseInt(e.target.value)
+                          : null,
+                      })
+                    }
+                    data-testid="macro-shortcut-select"
+                  >
+                    <option value="">None</option>
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                      <option key={n} value={n}>
+                        Ctrl+{n}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="macro-actions-header">
+                  <label>Actions</label>
+                  <button
+                    className="toolbar-btn"
+                    onClick={addAction}
+                    title="Add Action"
+                    data-testid="add-action-btn"
+                  >
+                    <Plus size={12} />
+                    <span>Add</span>
+                  </button>
+                </div>
+
+                <div className="macro-actions-list">
+                  {editingMacro.actions.map((action, i) => (
+                    <div key={i} className="macro-action-row" data-testid="macro-action">
+                      <select
+                        className="form-select macro-action-type"
+                        value={action.action_type}
+                        onChange={(e) =>
+                          updateAction(i, { action_type: e.target.value })
+                        }
+                      >
+                        <option value="send">Send</option>
+                        <option value="send_hex">Send Hex</option>
+                        <option value="delay">Delay</option>
+                      </select>
+
+                      {action.action_type === "delay" ? (
+                        <input
+                          className="form-input macro-action-input"
+                          type="number"
+                          min={0}
+                          value={action.delay_ms ?? 100}
+                          onChange={(e) =>
+                            updateAction(i, {
+                              delay_ms: parseInt(e.target.value) || 0,
+                            })
+                          }
+                          placeholder="ms"
+                        />
+                      ) : (
+                        <input
+                          className="form-input macro-action-input"
+                          value={action.text ?? ""}
+                          onChange={(e) =>
+                            updateAction(i, { text: e.target.value })
+                          }
+                          placeholder={
+                            action.action_type === "send_hex"
+                              ? "41 42 43"
+                              : "text\\r\\n"
+                          }
+                        />
+                      )}
+
+                      <button
+                        className="icon-button"
+                        onClick={() => moveAction(i, -1)}
+                        disabled={i === 0}
+                        title="Move Up"
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        className="icon-button"
+                        onClick={() => moveAction(i, 1)}
+                        disabled={i === editingMacro.actions.length - 1}
+                        title="Move Down"
+                      >
+                        <ArrowDown size={12} />
+                      </button>
+                      <button
+                        className="icon-button"
+                        onClick={() => removeAction(i)}
+                        title="Remove Action"
+                      >
+                        <Trash size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="macro-editor-buttons">
+                  <button className="btn btn-cancel" onClick={handleCancel}>
+                    Cancel
+                  </button>
+                  <button
+                    className="btn btn-connect"
+                    onClick={handleSave}
+                    disabled={!editingMacro.name.trim()}
+                    data-testid="save-macro-btn"
+                  >
+                    <FloppyDisk size={14} />
+                    <span>Save</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="macro-editor-placeholder">
+                Select a macro to edit or click "New" to create one.
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

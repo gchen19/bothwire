@@ -24,6 +24,7 @@ serialport = "4"
 regex = "1"
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
+dirs = "5"
 
 [dev-dependencies]
 insta = "1"

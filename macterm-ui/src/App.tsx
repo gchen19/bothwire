@@ -15,6 +15,7 @@ import {
   Waveform,
   FileCode,
   FileText,
+  Command,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -26,6 +27,8 @@ import ConnectionDialog, {
 import HexView from "./components/HexView";
 import DecoderPane from "./components/DecoderPane";
 import ScriptPanel from "./components/ScriptPanel";
+import MacroList from "./components/MacroList";
+import MacroEditor from "./components/MacroEditor";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
@@ -57,8 +60,11 @@ function App() {
   const [showHexView, setShowHexView] = useState(false);
   const [showDecoder, setShowDecoder] = useState(false);
   const [showScript, setShowScript] = useState(false);
+  const [showMacroList, setShowMacroList] = useState(false);
+  const [showMacroEditor, setShowMacroEditor] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
+  const macroButtonRef = useRef<HTMLButtonElement>(null);
 
   // Initialize terminal
   useEffect(() => {
@@ -505,6 +511,28 @@ function App() {
 
           <div className="toolbar-separator" />
 
+          <div className="macro-toolbar-wrapper">
+            <button
+              ref={macroButtonRef}
+              className={`toolbar-btn ${showMacroList ? "active" : ""}`}
+              onClick={() => setShowMacroList(!showMacroList)}
+              disabled={!connected}
+              title="Macros"
+              data-testid="macro-toggle"
+            >
+              <Command size={14} />
+              <span>Macros</span>
+            </button>
+            <MacroList
+              open={showMacroList}
+              onClose={() => setShowMacroList(false)}
+              onEditMacros={() => setShowMacroEditor(true)}
+              anchorRef={macroButtonRef}
+            />
+          </div>
+
+          <div className="toolbar-separator" />
+
           <select
             className="toolbar-select"
             value={lineEnding}
@@ -544,6 +572,12 @@ function App() {
         open={showDialog}
         onClose={() => setShowDialog(false)}
         onConnect={handleConnect}
+      />
+
+      <MacroEditor
+        open={showMacroEditor}
+        onClose={() => setShowMacroEditor(false)}
+        onMacrosChanged={() => {}}
       />
     </div>
   );

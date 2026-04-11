@@ -1,12 +1,14 @@
 mod decoders;
 mod hex_store;
 mod logger;
+mod macros;
 mod script_server;
 mod serial;
 
 use decoders::{DecoderEngine, DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use logger::{LogFormat, SessionLogger};
+use macros::MacroStore;
 use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -35,6 +37,7 @@ struct AppState {
     logger: Arc<Mutex<SessionLogger>>,
     script_server: Arc<Mutex<Option<ScriptServer>>>,
     receive_buffer: Arc<Mutex<Option<Arc<ReceiveBuffer>>>>,
+    macro_store: Arc<Mutex<MacroStore>>,
 }
 
 #[tauri::command]
@@ -461,8 +464,97 @@ fn send_file(
     Ok(bytes_sent)
 }
 
+#[tauri::command]
+fn macro_list(state: State<AppState>) -> Vec<macros::Macro> {
+    let store = state.macro_store.lock().unwrap();
+    store.list().to_vec()
+}
+
+#[tauri::command]
+fn macro_save(macro_data: macros::Macro, state: State<AppState>) -> Result<(), String> {
+    let mut store = state.macro_store.lock().unwrap();
+    store.add(macro_data);
+    store.save()
+}
+
+#[tauri::command]
+fn macro_delete(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut store = state.macro_store.lock().unwrap();
+    if store.remove(&id) {
+        store.save()
+    } else {
+        Err(format!("Macro not found: {}", id))
+    }
+}
+
+#[tauri::command]
+fn macro_run(id: String, state: State<AppState>) -> Result<(), String> {
+    // Clone what we need so we can release the macro_store lock before running
+    let mac = {
+        let store = state.macro_store.lock().unwrap();
+        store.get(&id).cloned().ok_or_else(|| format!("Macro not found: {}", id))?
+    };
+
+    let session_arc = state.session.clone();
+    let hex_store_arc = state.hex_store.clone();
+
+    // Build a temporary store with just this macro so we can use run()
+    // Actually, just execute inline to avoid re-locking
+    for action in &mac.actions {
+        match action.action_type.as_str() {
+            "send" => {
+                if let Some(ref text) = action.text {
+                    let bytes = macros::process_escapes(text);
+                    if !bytes.is_empty() {
+                        let guard = session_arc.lock().unwrap();
+                        let session = guard.as_ref().ok_or("Not connected")?;
+                        session.write(&bytes)?;
+                        if let Ok(mut hs) = hex_store_arc.lock() {
+                            hs.append_tx(&bytes);
+                        }
+                    }
+                }
+            }
+            "send_hex" => {
+                if let Some(ref hex) = action.text {
+                    let bytes: Result<Vec<u8>, _> = hex
+                        .split_whitespace()
+                        .map(|h| u8::from_str_radix(h.trim_start_matches("0x").trim_start_matches("0X"), 16))
+                        .collect();
+                    let bytes = bytes.map_err(|e| format!("Invalid hex: {}", e))?;
+                    if !bytes.is_empty() {
+                        let guard = session_arc.lock().unwrap();
+                        let session = guard.as_ref().ok_or("Not connected")?;
+                        session.write(&bytes)?;
+                        if let Ok(mut hs) = hex_store_arc.lock() {
+                            hs.append_tx(&bytes);
+                        }
+                    }
+                }
+            }
+            "delay" => {
+                if let Some(ms) = action.delay_ms {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+            }
+            other => {
+                return Err(format!("Unknown action type: {}", other));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Initialize MacroStore from ~/.config/macterm/macros.json
+    let macros_path = dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("macterm")
+        .join("macros.json");
+    let macro_store = MacroStore::load(macros_path);
+
     tauri::Builder::default()
         .manage(AppState {
             session: Arc::new(Mutex::new(None)),
@@ -475,6 +567,7 @@ pub fn run() {
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
+            macro_store: Arc::new(Mutex::new(macro_store)),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -506,6 +599,10 @@ pub fn run() {
             log_start,
             log_stop,
             log_status,
+            macro_list,
+            macro_save,
+            macro_delete,
+            macro_run,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -545,6 +642,7 @@ mod tests {
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
+            macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
         };
         assert!(!state.local_echo.load(Ordering::Relaxed));
     }
@@ -562,6 +660,7 @@ mod tests {
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
+            macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
         };
         state.local_echo.store(true, Ordering::Relaxed);
         assert!(state.local_echo.load(Ordering::Relaxed));
@@ -582,6 +681,7 @@ mod tests {
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
+            macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
         };
         assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
     }
@@ -599,6 +699,7 @@ mod tests {
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
+            macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
         };
         // Valid sizes
         state.font_size.store(6, Ordering::Relaxed);
@@ -620,6 +721,7 @@ mod tests {
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
+            macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
         };
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
     }
@@ -637,6 +739,7 @@ mod tests {
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
+            macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
         };
         state.scrollback.store(500, Ordering::Relaxed);
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);
