@@ -184,6 +184,13 @@ impl SerialSession {
         Ok(n)
     }
 
+    /// Clone the underlying serial port handle (for router forwarding).
+    /// Returns None if port is not open or clone fails.
+    pub fn try_clone_port(&self) -> Option<Box<dyn SerialPort>> {
+        let guard = self.port.lock().unwrap();
+        guard.as_ref().and_then(|p| p.try_clone().ok())
+    }
+
     /// Close the serial port and stop the read thread
     pub fn close(&self) {
         self.running.store(false, Ordering::Relaxed);
