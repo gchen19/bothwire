@@ -1,6 +1,8 @@
+mod decoders;
 mod hex_store;
 mod serial;
 
+use decoders::{DecoderEngine, DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -25,6 +27,7 @@ struct AppState {
     font_size: Arc<AtomicU32>,
     scrollback: Arc<AtomicU32>,
     hex_store: Arc<Mutex<HexStore>>,
+    decoder_engine: Arc<Mutex<DecoderEngine>>,
 }
 
 #[tauri::command]
@@ -66,10 +69,14 @@ fn connect(
     let app_rx = app.clone();
     let line_ending = state.line_ending.clone();
     let hex_store_rx = state.hex_store.clone();
+    let decoder_rx = state.decoder_engine.clone();
     session.start_reader(move |data| {
-        // Feed raw bytes into hex store
+        // Feed raw bytes into hex store and decoder engine
         if let Ok(mut hs) = hex_store_rx.lock() {
             hs.append_rx(data);
+        }
+        if let Ok(mut de) = decoder_rx.lock() {
+            de.process(data, Direction::Rx);
         }
         let mode = *line_ending.lock().unwrap();
         let output: Vec<u8> = match mode {
@@ -299,6 +306,30 @@ fn hex_clear(state: State<AppState>) {
     hs.clear();
 }
 
+#[tauri::command]
+fn decoder_list(state: State<AppState>) -> Vec<DecoderInfo> {
+    let engine = state.decoder_engine.lock().unwrap();
+    engine.list()
+}
+
+#[tauri::command]
+fn decoder_enable(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut engine = state.decoder_engine.lock().unwrap();
+    if engine.enable(&id) { Ok(()) } else { Err(format!("Unknown decoder: {}", id)) }
+}
+
+#[tauri::command]
+fn decoder_disable(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut engine = state.decoder_engine.lock().unwrap();
+    if engine.disable(&id) { Ok(()) } else { Err(format!("Unknown decoder: {}", id)) }
+}
+
+#[tauri::command]
+fn decoder_messages(since: Option<u64>, limit: Option<usize>, state: State<AppState>) -> Vec<DecodedMessage> {
+    let engine = state.decoder_engine.lock().unwrap();
+    engine.messages(since, limit)
+}
+
 /// Send file contents line-by-line with a delay between lines
 #[tauri::command]
 fn send_file(
@@ -350,6 +381,7 @@ pub fn run() {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -374,6 +406,10 @@ pub fn run() {
             send_file,
             hex_dump,
             hex_clear,
+            decoder_list,
+            decoder_enable,
+            decoder_disable,
+            decoder_messages,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -409,6 +445,7 @@ mod tests {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
         };
         assert!(!state.local_echo.load(Ordering::Relaxed));
     }
@@ -422,6 +459,7 @@ mod tests {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
         };
         state.local_echo.store(true, Ordering::Relaxed);
         assert!(state.local_echo.load(Ordering::Relaxed));
@@ -438,6 +476,7 @@ mod tests {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
         };
         assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
     }
@@ -451,6 +490,7 @@ mod tests {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
         };
         // Valid sizes
         state.font_size.store(6, Ordering::Relaxed);
@@ -468,6 +508,7 @@ mod tests {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
         };
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
     }
@@ -481,6 +522,7 @@ mod tests {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
         };
         state.scrollback.store(500, Ordering::Relaxed);
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);
