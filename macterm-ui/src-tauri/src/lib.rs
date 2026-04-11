@@ -1,9 +1,11 @@
 mod decoders;
 mod hex_store;
+mod logger;
 mod serial;
 
 use decoders::{DecoderEngine, DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson, HexStore};
+use logger::{LogFormat, SessionLogger};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,6 +30,7 @@ struct AppState {
     scrollback: Arc<AtomicU32>,
     hex_store: Arc<Mutex<HexStore>>,
     decoder_engine: Arc<Mutex<DecoderEngine>>,
+    logger: Arc<Mutex<SessionLogger>>,
 }
 
 #[tauri::command]
@@ -70,7 +73,12 @@ fn connect(
     let line_ending = state.line_ending.clone();
     let hex_store_rx = state.hex_store.clone();
     let decoder_rx = state.decoder_engine.clone();
+    let logger_rx = state.logger.clone();
     session.start_reader(move |data| {
+        // Feed raw bytes into logger
+        if let Ok(mut lg) = logger_rx.lock() {
+            lg.log(data);
+        }
         // Feed raw bytes into hex store and decoder engine
         if let Ok(mut hs) = hex_store_rx.lock() {
             hs.append_rx(data);
@@ -330,6 +338,39 @@ fn decoder_messages(since: Option<u64>, limit: Option<usize>, state: State<AppSt
     engine.messages(since, limit)
 }
 
+#[tauri::command]
+fn log_start(path: String, timestamped: bool, state: State<AppState>) -> Result<(), String> {
+    let format = if timestamped {
+        LogFormat::Timestamped
+    } else {
+        LogFormat::Raw
+    };
+    let mut logger = state.logger.lock().unwrap();
+    logger.start(&path, format)
+}
+
+#[tauri::command]
+fn log_stop(state: State<AppState>) -> Result<(), String> {
+    let mut logger = state.logger.lock().unwrap();
+    logger.stop();
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct LogStatus {
+    active: bool,
+    path: Option<String>,
+}
+
+#[tauri::command]
+fn log_status(state: State<AppState>) -> LogStatus {
+    let logger = state.logger.lock().unwrap();
+    LogStatus {
+        active: logger.is_active(),
+        path: logger.path().map(|s| s.to_string()),
+    }
+}
+
 /// Send file contents line-by-line with a delay between lines
 #[tauri::command]
 fn send_file(
@@ -382,6 +423,7 @@ pub fn run() {
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -404,6 +446,9 @@ pub fn run() {
             set_scrollback,
             get_scrollback,
             send_file,
+            log_start,
+            log_stop,
+            log_status,
             hex_dump,
             hex_clear,
             decoder_list,
@@ -446,6 +491,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
         assert!(!state.local_echo.load(Ordering::Relaxed));
     }
@@ -460,6 +506,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
         state.local_echo.store(true, Ordering::Relaxed);
         assert!(state.local_echo.load(Ordering::Relaxed));
@@ -477,6 +524,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
         assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
     }
@@ -491,6 +539,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
         // Valid sizes
         state.font_size.store(6, Ordering::Relaxed);
@@ -509,6 +558,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
     }
@@ -523,6 +573,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
         state.scrollback.store(500, Ordering::Relaxed);
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);

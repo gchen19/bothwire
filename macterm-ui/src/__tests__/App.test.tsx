@@ -158,4 +158,23 @@ describe("App", () => {
     await user.click(scriptToggle);
     expect(screen.getByTestId("script-panel")).toBeInTheDocument();
   });
+
+  it("has log toggle button in toolbar", () => {
+    render(<App />);
+    const logToggle = screen.getByTestId("log-toggle");
+    expect(logToggle).toBeInTheDocument();
+    expect(screen.getByText("Log")).toBeInTheDocument();
+  });
+
+  it("log toggle is disabled when not connected", () => {
+    render(<App />);
+    const logToggle = screen.getByTestId("log-toggle");
+    expect(logToggle).toBeDisabled();
+  });
+
+  it("has log format selector", () => {
+    render(<App />);
+    const formatSelect = screen.getByTestId("log-format-select");
+    expect(formatSelect).toBeInTheDocument();
+  });
 });

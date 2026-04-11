@@ -14,6 +14,7 @@ import {
   HashStraight,
   Waveform,
   FileCode,
+  FileText,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -48,6 +49,9 @@ function App() {
     sent: number;
     total: number;
   } | null>(null);
+
+  const [logging, setLogging] = useState(false);
+  const [logTimestamped, setLogTimestamped] = useState(false);
 
   const [showDialog, setShowDialog] = useState(false);
   const [showHexView, setShowHexView] = useState(false);
@@ -294,6 +298,41 @@ function App() {
     }
   };
 
+  const handleLogToggle = async () => {
+    if (logging) {
+      try {
+        await invoke("log_stop");
+        setLogging(false);
+        terminalRef.current?.writeln("\r\n\x1b[33mLogging stopped.\x1b[0m");
+      } catch (e) {
+        console.error("Failed to stop logging:", e);
+      }
+    } else {
+      try {
+        const { save } = await import("@tauri-apps/plugin-dialog");
+        const selected = await save({
+          title: "Save session log",
+          defaultPath: "session.log",
+          filters: [{ name: "Log files", extensions: ["log", "txt"] }],
+        });
+        if (!selected) return;
+
+        await invoke("log_start", {
+          path: selected,
+          timestamped: logTimestamped,
+        });
+        setLogging(true);
+        terminalRef.current?.writeln(
+          `\r\n\x1b[33mLogging to: ${selected} (${logTimestamped ? "timestamped" : "raw"})\x1b[0m`
+        );
+      } catch (e: any) {
+        terminalRef.current?.writeln(
+          `\r\n\x1b[31mLog error: ${e}\x1b[0m`
+        );
+      }
+    }
+  };
+
   const handleFontSizeChange = (delta: number) => {
     const newSize = Math.max(6, Math.min(72, fontSize + delta));
     setFontSize(newSize);
@@ -384,6 +423,31 @@ function App() {
               {sendFileProgress.sent}/{sendFileProgress.total} lines
             </span>
           )}
+
+          <div className="toolbar-separator" />
+
+          <button
+            className={`toolbar-btn ${logging ? "active" : ""}`}
+            onClick={handleLogToggle}
+            disabled={!connected}
+            title={logging ? "Stop Logging" : "Start Logging"}
+            data-testid="log-toggle"
+          >
+            <FileText size={14} />
+            <span>{logging ? "Stop Log" : "Log"}</span>
+          </button>
+
+          <select
+            className="toolbar-select"
+            value={logTimestamped ? "timestamped" : "raw"}
+            onChange={(e) => setLogTimestamped(e.target.value === "timestamped")}
+            disabled={logging}
+            title="Log format"
+            data-testid="log-format-select"
+          >
+            <option value="raw">Raw</option>
+            <option value="timestamped">Timestamped</option>
+          </select>
 
           <div className="toolbar-separator" />
 
