@@ -1,0 +1,388 @@
+use serde::Serialize;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A single hex dump line (up to 16 bytes)
+#[derive(Debug, Clone, Serialize)]
+pub struct HexEntry {
+    pub direction: String, // "TX" or "RX"
+    pub offset: usize,     // byte offset for this direction
+    pub bytes: Vec<u8>,    // up to 16 bytes
+    pub timestamp: f64,    // Unix timestamp (seconds)
+}
+
+impl HexEntry {
+    /// Format as hex string, e.g. "41 54 0D 0A"
+    /// Pads to 16 columns for alignment.
+    pub fn hex_string(&self) -> String {
+        let mut parts: Vec<String> = Vec::with_capacity(17);
+        for i in 0..16 {
+            if i < self.bytes.len() {
+                parts.push(format!("{:02X}", self.bytes[i]));
+            } else {
+                parts.push("  ".to_string());
+            }
+            if i == 7 {
+                parts.push(String::new()); // extra space between byte 7 and 8
+            }
+        }
+        parts.join(" ")
+    }
+
+    /// Format as ASCII string. Non-printable bytes shown as '.'.
+    pub fn ascii_string(&self) -> String {
+        let ascii: String = self
+            .bytes
+            .iter()
+            .map(|&b| {
+                if (0x20..=0x7E).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        // Pad to 16 chars for alignment
+        let padding = " ".repeat(16usize.saturating_sub(self.bytes.len()));
+        format!("|{}{}|", ascii, padding)
+    }
+}
+
+/// Hex data store that accumulates serial bytes and produces 16-byte hex lines
+pub struct HexStore {
+    entries: Vec<HexEntry>,
+    rx_offset: usize,
+    tx_offset: usize,
+    rx_pending: Vec<u8>,
+    tx_pending: Vec<u8>,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    max_entries: usize,
+}
+
+impl HexStore {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            rx_offset: 0,
+            tx_offset: 0,
+            rx_pending: Vec::new(),
+            tx_pending: Vec::new(),
+            rx_bytes: 0,
+            tx_bytes: 0,
+            max_entries: 50_000,
+        }
+    }
+
+    /// Create with a custom max_entries cap (for testing).
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            ..Self::new()
+        }
+    }
+
+    fn now_timestamp() -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64()
+    }
+
+    /// Append received (RX) data, splitting into 16-byte lines.
+    pub fn append_rx(&mut self, data: &[u8]) {
+        self.rx_bytes += data.len() as u64;
+        self.rx_pending.extend_from_slice(data);
+        self.drain_pending_rx();
+    }
+
+    /// Append transmitted (TX) data, splitting into 16-byte lines.
+    pub fn append_tx(&mut self, data: &[u8]) {
+        self.tx_bytes += data.len() as u64;
+        self.tx_pending.extend_from_slice(data);
+        self.drain_pending_tx();
+    }
+
+    /// Flush any partial pending data as short hex lines.
+    pub fn flush_pending(&mut self) {
+        let ts = Self::now_timestamp();
+        if !self.rx_pending.is_empty() {
+            let bytes: Vec<u8> = self.rx_pending.drain(..).collect();
+            let entry = HexEntry {
+                direction: "RX".to_string(),
+                offset: self.rx_offset,
+                bytes: bytes.clone(),
+                timestamp: ts,
+            };
+            self.rx_offset += bytes.len();
+            self.entries.push(entry);
+        }
+        if !self.tx_pending.is_empty() {
+            let bytes: Vec<u8> = self.tx_pending.drain(..).collect();
+            let entry = HexEntry {
+                direction: "TX".to_string(),
+                offset: self.tx_offset,
+                bytes: bytes.clone(),
+                timestamp: ts,
+            };
+            self.tx_offset += bytes.len();
+            self.entries.push(entry);
+        }
+        self.evict_if_needed();
+    }
+
+    fn drain_pending_rx(&mut self) {
+        let ts = Self::now_timestamp();
+        while self.rx_pending.len() >= 16 {
+            let bytes: Vec<u8> = self.rx_pending.drain(..16).collect();
+            self.entries.push(HexEntry {
+                direction: "RX".to_string(),
+                offset: self.rx_offset,
+                bytes,
+                timestamp: ts,
+            });
+            self.rx_offset += 16;
+        }
+        self.evict_if_needed();
+    }
+
+    fn drain_pending_tx(&mut self) {
+        let ts = Self::now_timestamp();
+        while self.tx_pending.len() >= 16 {
+            let bytes: Vec<u8> = self.tx_pending.drain(..16).collect();
+            self.entries.push(HexEntry {
+                direction: "TX".to_string(),
+                offset: self.tx_offset,
+                bytes,
+                timestamp: ts,
+            });
+            self.tx_offset += 16;
+        }
+        self.evict_if_needed();
+    }
+
+    fn evict_if_needed(&mut self) {
+        if self.entries.len() > self.max_entries {
+            let excess = self.entries.len() - self.max_entries;
+            self.entries.drain(..excess);
+        }
+    }
+
+    /// Return all entries.
+    pub fn entries(&self) -> &[HexEntry] {
+        &self.entries
+    }
+
+    /// Return entries added since a given index (for incremental polling).
+    pub fn entries_since(&self, index: usize) -> &[HexEntry] {
+        if index >= self.entries.len() {
+            &[]
+        } else {
+            &self.entries[index..]
+        }
+    }
+
+    /// Total number of entries currently stored.
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Clear all entries and reset offsets/counters.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.rx_offset = 0;
+        self.tx_offset = 0;
+        self.rx_pending.clear();
+        self.tx_pending.clear();
+        self.rx_bytes = 0;
+        self.tx_bytes = 0;
+    }
+
+    pub fn rx_bytes(&self) -> u64 {
+        self.rx_bytes
+    }
+
+    pub fn tx_bytes(&self) -> u64 {
+        self.tx_bytes
+    }
+}
+
+/// JSON-serializable response for the hex_dump Tauri command
+#[derive(Debug, Clone, Serialize)]
+pub struct HexDumpResponse {
+    pub entries: Vec<HexEntryJson>,
+    pub total_entries: usize,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+/// JSON-serializable hex entry with pre-formatted strings
+#[derive(Debug, Clone, Serialize)]
+pub struct HexEntryJson {
+    pub direction: String,
+    pub offset: usize,
+    pub hex: String,
+    pub ascii: String,
+    pub timestamp: f64,
+}
+
+impl From<&HexEntry> for HexEntryJson {
+    fn from(entry: &HexEntry) -> Self {
+        Self {
+            direction: entry.direction.clone(),
+            offset: entry.offset,
+            hex: entry.hex_string(),
+            ascii: entry.ascii_string(),
+            timestamp: entry.timestamp,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_append_rx_single_line() {
+        let mut store = HexStore::new();
+        store.append_rx(&[0x41, 0x54, 0x0D, 0x0A]); // "AT\r\n" — less than 16 bytes
+        // Should be in pending, not yet an entry
+        assert_eq!(store.entries().len(), 0);
+        // Flush to create the entry
+        store.flush_pending();
+        assert_eq!(store.entries().len(), 1);
+        let entry = &store.entries()[0];
+        assert_eq!(entry.direction, "RX");
+        assert_eq!(entry.bytes, vec![0x41, 0x54, 0x0D, 0x0A]);
+        assert_eq!(entry.offset, 0);
+    }
+
+    #[test]
+    fn test_append_rx_multi_line() {
+        let mut store = HexStore::new();
+        // 32 bytes → should produce 2 entries of 16 each
+        let data: Vec<u8> = (0..32).collect();
+        store.append_rx(&data);
+        assert_eq!(store.entries().len(), 2);
+        assert_eq!(store.entries()[0].bytes.len(), 16);
+        assert_eq!(store.entries()[0].offset, 0);
+        assert_eq!(store.entries()[1].bytes.len(), 16);
+        assert_eq!(store.entries()[1].offset, 16);
+    }
+
+    #[test]
+    fn test_append_tx_tracking() {
+        let mut store = HexStore::new();
+        let data: Vec<u8> = (0..20).collect();
+        store.append_tx(&data);
+        // 16 bytes drained → 1 entry, 4 bytes pending
+        assert_eq!(store.entries().len(), 1);
+        assert_eq!(store.entries()[0].direction, "TX");
+        assert_eq!(store.entries()[0].offset, 0);
+        assert_eq!(store.tx_bytes(), 20);
+
+        // Flush the remaining 4 bytes
+        store.flush_pending();
+        assert_eq!(store.entries().len(), 2);
+        assert_eq!(store.entries()[1].offset, 16);
+        assert_eq!(store.entries()[1].bytes.len(), 4);
+    }
+
+    #[test]
+    fn test_format_hex_line() {
+        let entry = HexEntry {
+            direction: "RX".to_string(),
+            offset: 0,
+            bytes: vec![0x41, 0x54, 0x0D, 0x0A],
+            timestamp: 0.0,
+        };
+        let hex = entry.hex_string();
+        assert!(hex.starts_with("41 54 0D 0A"));
+        // Should have padding to 16 columns
+        assert!(hex.contains("  ")); // empty column padding
+
+        let ascii = entry.ascii_string();
+        assert_eq!(ascii, "|AT..            |");
+    }
+
+    #[test]
+    fn test_clear_resets() {
+        let mut store = HexStore::new();
+        store.append_rx(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        store.append_tx(&[0x41, 0x42]);
+        assert_eq!(store.entries().len(), 1);
+        assert!(store.rx_bytes() > 0);
+        assert!(store.tx_bytes() > 0);
+
+        store.clear();
+        assert_eq!(store.entries().len(), 0);
+        assert_eq!(store.rx_bytes(), 0);
+        assert_eq!(store.tx_bytes(), 0);
+    }
+
+    #[test]
+    fn test_ring_buffer_eviction() {
+        let mut store = HexStore::with_max_entries(5);
+        // Add 10 full lines (16 bytes each)
+        for i in 0..10u8 {
+            let data: Vec<u8> = vec![i; 16];
+            store.append_rx(&data);
+        }
+        // Should cap at 5 entries
+        assert_eq!(store.entries().len(), 5);
+        // The first entry should be the 6th one added (indices 5-9 remain)
+        assert_eq!(store.entries()[0].bytes[0], 5);
+    }
+
+    #[test]
+    fn test_non_printable_ascii() {
+        let entry = HexEntry {
+            direction: "RX".to_string(),
+            offset: 0,
+            bytes: vec![0x00, 0x01, 0x1F, 0x20, 0x41, 0x7E, 0x7F, 0xFF],
+            timestamp: 0.0,
+        };
+        let ascii = entry.ascii_string();
+        // 0x00, 0x01, 0x1F → '.', 0x20 → ' ', 0x41 → 'A', 0x7E → '~', 0x7F → '.', 0xFF → '.'
+        assert_eq!(ascii, "|... A~..        |");
+    }
+
+    #[test]
+    fn test_entries_since() {
+        let mut store = HexStore::new();
+        for i in 0..3u8 {
+            store.append_rx(&vec![i; 16]);
+        }
+        assert_eq!(store.entries().len(), 3);
+        assert_eq!(store.entries_since(0).len(), 3);
+        assert_eq!(store.entries_since(2).len(), 1);
+        assert_eq!(store.entries_since(3).len(), 0);
+        assert_eq!(store.entries_since(100).len(), 0);
+    }
+
+    #[test]
+    fn test_byte_counters() {
+        let mut store = HexStore::new();
+        store.append_rx(&[1, 2, 3]);
+        store.append_tx(&[4, 5]);
+        assert_eq!(store.rx_bytes(), 3);
+        assert_eq!(store.tx_bytes(), 2);
+        store.append_rx(&[6, 7, 8, 9]);
+        assert_eq!(store.rx_bytes(), 7);
+    }
+
+    #[test]
+    fn test_hex_entry_json_conversion() {
+        let entry = HexEntry {
+            direction: "TX".to_string(),
+            offset: 0,
+            bytes: vec![0x48, 0x65, 0x6C, 0x6C, 0x6F],
+            timestamp: 1234567890.0,
+        };
+        let json: HexEntryJson = (&entry).into();
+        assert_eq!(json.direction, "TX");
+        assert_eq!(json.offset, 0);
+        assert!(json.hex.starts_with("48 65 6C 6C 6F"));
+        assert!(json.ascii.starts_with("|Hello"));
+        assert_eq!(json.timestamp, 1234567890.0);
+    }
+}

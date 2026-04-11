@@ -1,5 +1,7 @@
+mod hex_store;
 mod serial;
 
+use hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +24,7 @@ struct AppState {
     local_echo: Arc<AtomicBool>,
     font_size: Arc<AtomicU32>,
     scrollback: Arc<AtomicU32>,
+    hex_store: Arc<Mutex<HexStore>>,
 }
 
 #[tauri::command]
@@ -62,7 +65,12 @@ fn connect(
     // Start background reader -- emit RX data to frontend
     let app_rx = app.clone();
     let line_ending = state.line_ending.clone();
+    let hex_store_rx = state.hex_store.clone();
     session.start_reader(move |data| {
+        // Feed raw bytes into hex store
+        if let Ok(mut hs) = hex_store_rx.lock() {
+            hs.append_rx(data);
+        }
         let mode = *line_ending.lock().unwrap();
         let output: Vec<u8> = match mode {
             LineEnding::Raw => data.to_vec(),
@@ -137,7 +145,12 @@ fn connect(
 fn send_data(data: String, state: State<AppState>) -> Result<(), String> {
     let guard = state.session.lock().unwrap();
     let session = guard.as_ref().ok_or("Not connected")?;
-    session.write(data.as_bytes())?;
+    let bytes = data.as_bytes();
+    session.write(bytes)?;
+    // Record TX bytes in hex store
+    if let Ok(mut hs) = state.hex_store.lock() {
+        hs.append_tx(bytes);
+    }
     Ok(())
 }
 
@@ -153,6 +166,10 @@ fn send_hex(hex: String, state: State<AppState>) -> Result<(), String> {
 
     let bytes = bytes.map_err(|e| format!("Invalid hex: {}", e))?;
     session.write(&bytes)?;
+    // Record TX bytes in hex store
+    if let Ok(mut hs) = state.hex_store.lock() {
+        hs.append_tx(&bytes);
+    }
     Ok(())
 }
 
@@ -261,6 +278,27 @@ fn get_scrollback(state: State<AppState>) -> u32 {
     state.scrollback.load(Ordering::Relaxed)
 }
 
+#[tauri::command]
+fn hex_dump(since_index: Option<usize>, state: State<AppState>) -> HexDumpResponse {
+    let mut hs = state.hex_store.lock().unwrap();
+    // Flush any partial pending data so the frontend sees everything
+    hs.flush_pending();
+    let idx = since_index.unwrap_or(0);
+    let entries: Vec<HexEntryJson> = hs.entries_since(idx).iter().map(|e| e.into()).collect();
+    HexDumpResponse {
+        entries,
+        total_entries: hs.entry_count(),
+        rx_bytes: hs.rx_bytes(),
+        tx_bytes: hs.tx_bytes(),
+    }
+}
+
+#[tauri::command]
+fn hex_clear(state: State<AppState>) {
+    let mut hs = state.hex_store.lock().unwrap();
+    hs.clear();
+}
+
 /// Send file contents line-by-line with a delay between lines
 #[tauri::command]
 fn send_file(
@@ -311,6 +349,7 @@ pub fn run() {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -333,6 +372,8 @@ pub fn run() {
             set_scrollback,
             get_scrollback,
             send_file,
+            hex_dump,
+            hex_clear,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -367,6 +408,7 @@ mod tests {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
         };
         assert!(!state.local_echo.load(Ordering::Relaxed));
     }
@@ -379,6 +421,7 @@ mod tests {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
         };
         state.local_echo.store(true, Ordering::Relaxed);
         assert!(state.local_echo.load(Ordering::Relaxed));
@@ -394,6 +437,7 @@ mod tests {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
         };
         assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
     }
@@ -406,6 +450,7 @@ mod tests {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
         };
         // Valid sizes
         state.font_size.store(6, Ordering::Relaxed);
@@ -422,6 +467,7 @@ mod tests {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
         };
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
     }
@@ -434,6 +480,7 @@ mod tests {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
         };
         state.scrollback.store(500, Ordering::Relaxed);
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);
