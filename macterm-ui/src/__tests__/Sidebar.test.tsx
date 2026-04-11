@@ -1,0 +1,72 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen } from "@testing-library/react";
+import Sidebar from "../components/Sidebar";
+
+describe("Sidebar", () => {
+  const defaultProps = {
+    sessions: [],
+    selectedSessionId: null,
+    onSelectSession: vi.fn(),
+    onCloseSession: vi.fn(),
+    onNewConnection: vi.fn(),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders the sidebar", () => {
+    render(<Sidebar {...defaultProps} />);
+    expect(screen.getByText("Sessions")).toBeInTheDocument();
+  });
+
+  it("shows New Connection button", () => {
+    render(<Sidebar {...defaultProps} />);
+    const btn = screen.getByTitle("New Connection");
+    expect(btn).toBeInTheDocument();
+  });
+
+  it("shows empty state when no sessions", () => {
+    render(<Sidebar {...defaultProps} />);
+    expect(screen.getByText("No active sessions")).toBeInTheDocument();
+  });
+
+  it("renders a session entry", () => {
+    const sessions = [
+      { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+    ];
+    render(<Sidebar {...defaultProps} sessions={sessions} />);
+    expect(screen.getByText("/dev/ttyUSB0")).toBeInTheDocument();
+    expect(screen.getByText("115200 baud")).toBeInTheDocument();
+  });
+
+  it("highlights the selected session", () => {
+    const sessions = [
+      { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+    ];
+    const { container } = render(
+      <Sidebar {...defaultProps} sessions={sessions} selectedSessionId="1" />
+    );
+    const sessionEl = container.querySelector(".sidebar-session.selected");
+    expect(sessionEl).not.toBeNull();
+  });
+
+  it("calls onSelectSession when clicked", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    const sessions = [
+      { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+    ];
+    render(<Sidebar {...defaultProps} sessions={sessions} />);
+    await user.click(screen.getByText("/dev/ttyUSB0"));
+    expect(defaultProps.onSelectSession).toHaveBeenCalledWith("1");
+  });
+
+  it("calls onNewConnection when + button clicked", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<Sidebar {...defaultProps} />);
+    await user.click(screen.getByTitle("New Connection"));
+    expect(defaultProps.onNewConnection).toHaveBeenCalled();
+  });
+});

@@ -3,20 +3,31 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { Lightning, Eraser } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
+
+import Sidebar, { SessionInfo } from "./components/Sidebar";
+import StatusBar from "./components/StatusBar";
+import ConnectionDialog, {
+  ConnectionConfig,
+} from "./components/ConnectionDialog";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
 
-  const [ports, setPorts] = useState<any[]>([]);
-  const [selectedPort, setSelectedPort] = useState("");
-  const [baudRate, setBaudRate] = useState("115200");
   const [connected, setConnected] = useState(false);
-  const [status, setStatus] = useState("Disconnected");
   const [txBytes, setTxBytes] = useState(0);
   const [rxBytes, setRxBytes] = useState(0);
+  const [portName, setPortName] = useState("");
+  const [baudRate, setBaudRate] = useState(115200);
+  const [dtr, setDtr] = useState(true);
+  const [rts, setRts] = useState(true);
+
+  const [showDialog, setShowDialog] = useState(false);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [selectedSession, setSelectedSession] = useState<string | null>(null);
 
   // Initialize terminal
   useEffect(() => {
@@ -42,19 +53,15 @@ function App() {
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;
 
-    // Handle resize
     const resizeObserver = new ResizeObserver(() => fitAddon.fit());
     resizeObserver.observe(termRef.current);
 
-    // Handle keyboard input -> send to serial
     term.onData((data) => {
-      if (connected) {
-        invoke("send_data", { data }).catch(console.error);
-      }
+      invoke("send_data", { data }).catch(() => {});
     });
 
-    term.writeln("\x1b[1;36mMacTerm\x1b[0m — Serial Terminal for Linux");
-    term.writeln("Select a port and click Connect.\r\n");
+    term.writeln("\x1b[1;36mMacTerm\x1b[0m \u2014 Serial Terminal");
+    term.writeln('Click "+" to create a new connection.\r\n');
 
     return () => {
       resizeObserver.disconnect();
@@ -73,102 +80,184 @@ function App() {
       setConnected(s.connected);
       setTxBytes(s.bytes_sent || 0);
       setRxBytes(s.bytes_received || 0);
-      setStatus(s.connected ? "Connected" : "Disconnected");
+
+      if (!s.connected && sessions.length > 0) {
+        // Session disconnected externally
+        setSessions((prev) =>
+          prev.map((sess) =>
+            sess.id === selectedSession ? { ...sess, connected: false } : sess
+          )
+        );
+      }
     });
 
     return () => {
       unlisten.then((f) => f());
       unlistenStatus.then((f) => f());
     };
-  }, []);
+  }, [sessions, selectedSession]);
 
-  // Refresh ports
-  const refreshPorts = useCallback(async () => {
-    try {
-      const result = await invoke<any[]>("list_ports");
-      setPorts(result);
-      if (result.length > 0 && !selectedPort) {
-        setSelectedPort(result[0].path);
-      }
-    } catch (e) {
-      console.error("Failed to list ports:", e);
-    }
-  }, [selectedPort]);
-
-  useEffect(() => {
-    refreshPorts();
-  }, []);
-
-  const handleConnect = async () => {
-    if (connected) {
-      await invoke("disconnect");
-      setConnected(false);
-      setStatus("Disconnected");
-      terminalRef.current?.writeln("\r\n\x1b[33mDisconnected.\x1b[0m\r\n");
-    } else {
+  const handleConnect = useCallback(
+    async (config: ConnectionConfig) => {
       try {
-        setStatus("Connecting...");
         terminalRef.current?.writeln(
-          `\r\n\x1b[33mConnecting to ${selectedPort} at ${baudRate}...\x1b[0m`
+          `\r\n\x1b[33mConnecting to ${config.port} at ${config.baud}...\x1b[0m`
         );
         await invoke("connect", {
-          port: selectedPort,
-          baud: parseInt(baudRate),
+          port: config.port,
+          baud: config.baud,
+          dataBits: config.dataBits,
+          stopBits: config.stopBits,
+          parity: config.parity,
+          flowControl: config.flowControl,
         });
+
+        const sessionId = crypto.randomUUID();
+        const newSession: SessionInfo = {
+          id: sessionId,
+          portName: config.port,
+          baudRate: config.baud,
+          connected: true,
+        };
+
+        setSessions([newSession]);
+        setSelectedSession(sessionId);
         setConnected(true);
-        setStatus("Connected");
+        setPortName(config.port);
+        setBaudRate(config.baud);
+        setTxBytes(0);
+        setRxBytes(0);
+        setDtr(true);
+        setRts(true);
+        setShowDialog(false);
+
         terminalRef.current?.writeln("\x1b[32mConnected!\x1b[0m\r\n");
       } catch (e: any) {
-        setStatus("Error");
         terminalRef.current?.writeln(`\x1b[31mError: ${e}\x1b[0m\r\n`);
       }
+    },
+    []
+  );
+
+  const handleCloseSession = useCallback(
+    async (id: string) => {
+      try {
+        await invoke("disconnect");
+      } catch {
+        // Ignore
+      }
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      if (selectedSession === id) {
+        setSelectedSession(null);
+      }
+      setConnected(false);
+      setPortName("");
+      terminalRef.current?.writeln(
+        "\r\n\x1b[33mSession closed.\x1b[0m\r\n"
+      );
+    },
+    [selectedSession]
+  );
+
+  const handleToggleDtr = async () => {
+    const newVal = !dtr;
+    try {
+      await invoke("set_dtr", { level: newVal });
+      setDtr(newVal);
+    } catch (e) {
+      console.error("Failed to set DTR:", e);
     }
+  };
+
+  const handleToggleRts = async () => {
+    const newVal = !rts;
+    try {
+      await invoke("set_rts", { level: newVal });
+      setRts(newVal);
+    } catch (e) {
+      console.error("Failed to set RTS:", e);
+    }
+  };
+
+  const handleBreak = async () => {
+    try {
+      await invoke("send_break");
+    } catch (e) {
+      console.error("Failed to send break:", e);
+    }
+  };
+
+  const handleClear = () => {
+    terminalRef.current?.clear();
   };
 
   return (
     <div className="app">
-      <div className="toolbar">
-        <select
-          value={selectedPort}
-          onChange={(e) => setSelectedPort(e.target.value)}
-          disabled={connected}
-        >
-          <option value="">Select port...</option>
-          {ports.map((p) => (
-            <option key={p.path} value={p.path}>
-              {p.description ? `${p.path} — ${p.description}` : p.path}
-            </option>
-          ))}
-        </select>
+      <Sidebar
+        sessions={sessions}
+        selectedSessionId={selectedSession}
+        onSelectSession={setSelectedSession}
+        onCloseSession={handleCloseSession}
+        onNewConnection={() => setShowDialog(true)}
+      />
 
-        <input
-          type="text"
-          value={baudRate}
-          onChange={(e) => setBaudRate(e.target.value)}
-          disabled={connected}
-          placeholder="Baud"
+      <div className="main-panel">
+        <div className="toolbar">
+          <button
+            className={`toolbar-btn ${dtr ? "active" : ""}`}
+            onClick={handleToggleDtr}
+            disabled={!connected}
+            title="Toggle DTR"
+          >
+            DTR
+          </button>
+          <button
+            className={`toolbar-btn ${rts ? "active" : ""}`}
+            onClick={handleToggleRts}
+            disabled={!connected}
+            title="Toggle RTS"
+          >
+            RTS
+          </button>
+
+          <div className="toolbar-separator" />
+
+          <button
+            className="toolbar-btn"
+            onClick={handleBreak}
+            disabled={!connected}
+            title="Send Break"
+          >
+            <Lightning size={14} />
+            <span>Break</span>
+          </button>
+
+          <button
+            className="toolbar-btn"
+            onClick={handleClear}
+            title="Clear Terminal"
+          >
+            <Eraser size={14} />
+            <span>Clear</span>
+          </button>
+        </div>
+
+        <div className="terminal-container" ref={termRef} />
+
+        <StatusBar
+          connected={connected}
+          portName={portName}
+          baudRate={baudRate}
+          txBytes={txBytes}
+          rxBytes={rxBytes}
         />
-
-        <button onClick={refreshPorts} disabled={connected}>
-          Refresh
-        </button>
-
-        <button
-          onClick={handleConnect}
-          className={connected ? "danger" : "connected"}
-        >
-          {connected ? "Disconnect" : "Connect"}
-        </button>
-
-        <div className="spacer" />
-
-        <span className={`status ${connected ? "connected" : ""}`}>
-          {status}
-          {connected && ` | TX: ${txBytes} RX: ${rxBytes}`}
-        </span>
       </div>
 
-      <div className="terminal-container" ref={termRef} />
+      <ConnectionDialog
+        open={showDialog}
+        onClose={() => setShowDialog(false)}
+        onConnect={handleConnect}
+      />
     </div>
   );
 }
