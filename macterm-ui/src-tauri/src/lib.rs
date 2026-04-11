@@ -6,6 +6,7 @@ mod profiles;
 mod script_server;
 mod serial;
 mod session;
+mod settings;
 mod transfer;
 
 use decoders::{DecoderInfo, DecodedMessage, Direction};
@@ -16,6 +17,7 @@ use profiles::{ConnectionProfile, ProfileStore};
 use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
 use session::SessionEntry;
+use settings::{AppSettings, SettingsStore};
 use transfer::TransferProgress;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -52,6 +54,7 @@ struct AppState {
     scrollback: Arc<AtomicU32>,
     macro_store: Arc<Mutex<MacroStore>>,
     profile_store: Arc<Mutex<ProfileStore>>,
+    settings_store: Arc<Mutex<SettingsStore>>,
     transfer_progress: Arc<Mutex<TransferProgress>>,
     transfer_cancel: Arc<AtomicBool>,
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
@@ -648,6 +651,45 @@ fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> 
 }
 
 #[tauri::command]
+fn get_settings(state: State<AppState>) -> AppSettings {
+    state.settings_store.lock().unwrap().get()
+}
+
+#[tauri::command]
+fn update_settings(settings: AppSettings, state: State<AppState>) -> Result<(), String> {
+    // Apply relevant fields to the live state atomics
+    state.font_size.store(settings.font_size, Ordering::Relaxed);
+    state.scrollback.store(settings.scrollback, Ordering::Relaxed);
+    state.local_echo.store(settings.local_echo, Ordering::Relaxed);
+
+    let le = match settings.line_ending.as_str() {
+        "raw" => LineEnding::Raw,
+        "cr_to_crlf" => LineEnding::CrToLfCr,
+        "cr_to_lf" => LineEnding::CrToLf,
+        "lf_to_crlf" => LineEnding::LfToCrLf,
+        _ => LineEnding::CrToLfCr,
+    };
+    *state.line_ending.lock().unwrap() = le;
+
+    state.settings_store.lock().unwrap().update(settings)
+}
+
+#[tauri::command]
+fn reset_settings(state: State<AppState>) -> Result<AppSettings, String> {
+    let mut store = state.settings_store.lock().unwrap();
+    store.reset()?;
+    let defaults = store.get();
+
+    // Apply defaults to live state
+    state.font_size.store(defaults.font_size, Ordering::Relaxed);
+    state.scrollback.store(defaults.scrollback, Ordering::Relaxed);
+    state.local_echo.store(defaults.local_echo, Ordering::Relaxed);
+    *state.line_ending.lock().unwrap() = LineEnding::CrToLfCr;
+
+    Ok(defaults)
+}
+
+#[tauri::command]
 fn transfer_status(state: State<AppState>) -> TransferProgress {
     state.transfer_progress.lock().unwrap().clone()
 }
@@ -694,16 +736,34 @@ pub fn run() {
         .join("profiles.json");
     let profile_store = ProfileStore::load(profiles_path);
 
+    // Load persistent settings
+    let settings_path = dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("macterm")
+        .join("settings.json");
+    let settings_store = SettingsStore::load(settings_path);
+    let saved = settings_store.get();
+
+    // Derive initial live state from saved settings
+    let initial_line_ending = match saved.line_ending.as_str() {
+        "raw" => LineEnding::Raw,
+        "cr_to_crlf" => LineEnding::CrToLfCr,
+        "cr_to_lf" => LineEnding::CrToLf,
+        "lf_to_crlf" => LineEnding::LfToCrLf,
+        _ => LineEnding::CrToLfCr,
+    };
+
     tauri::Builder::default()
         .manage(AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             active_session_id: Arc::new(Mutex::new(None)),
-            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
-            local_echo: Arc::new(AtomicBool::new(false)),
-            font_size: Arc::new(AtomicU32::new(14)),
-            scrollback: Arc::new(AtomicU32::new(10000)),
+            line_ending: Arc::new(Mutex::new(initial_line_ending)),
+            local_echo: Arc::new(AtomicBool::new(saved.local_echo)),
+            font_size: Arc::new(AtomicU32::new(saved.font_size)),
+            scrollback: Arc::new(AtomicU32::new(saved.scrollback)),
             macro_store: Arc::new(Mutex::new(macro_store)),
             profile_store: Arc::new(Mutex::new(profile_store)),
+            settings_store: Arc::new(Mutex::new(settings_store)),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -746,6 +806,9 @@ pub fn run() {
             macro_save,
             macro_delete,
             macro_run,
+            get_settings,
+            update_settings,
+            reset_settings,
             transfer_status,
             profile_list,
             profile_save,
@@ -781,6 +844,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
             profile_store: Arc::new(Mutex::new(ProfileStore::new())),
+            settings_store: Arc::new(Mutex::new(SettingsStore::load(std::env::temp_dir().join("macterm-test-settings.json")))),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),

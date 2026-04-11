@@ -1,0 +1,89 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen } from "@testing-library/react";
+import SettingsPanel from "../components/SettingsPanel";
+
+// Mock Tauri invoke
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue({
+    font_size: 14,
+    font_family: "JetBrains Mono",
+    line_ending: "cr_to_crlf",
+    local_echo: false,
+    scrollback: 10000,
+    theme: "dark",
+    show_sidebar: true,
+    show_hex_view: false,
+    show_decoder: false,
+    show_script: false,
+    default_baud: 115200,
+    default_data_bits: 8,
+    default_stop_bits: 1,
+    default_parity: "none",
+    default_flow_control: "none",
+  }),
+}));
+
+describe("SettingsPanel", () => {
+  const onClose = vi.fn();
+  const onSettingsChanged = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("does not render when closed", () => {
+    render(
+      <SettingsPanel open={false} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    expect(screen.queryByText("Settings")).not.toBeInTheDocument();
+  });
+
+  it("renders with expected sections when open", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    // Wait for the invoke to resolve and state to update
+    expect(await screen.findByText("Appearance")).toBeInTheDocument();
+    expect(screen.getByText("Terminal")).toBeInTheDocument();
+    expect(screen.getByText("Default Serial Config")).toBeInTheDocument();
+  });
+
+  it("renders font family dropdown", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const select = await screen.findByTestId("settings-font-family");
+    expect(select).toBeInTheDocument();
+  });
+
+  it("renders font size slider", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const slider = await screen.findByTestId("settings-font-size");
+    expect(slider).toBeInTheDocument();
+  });
+
+  it("renders reset to defaults button", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    expect(await screen.findByTestId("settings-reset")).toBeInTheDocument();
+  });
+
+  it("renders baud rate dropdown", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const select = await screen.findByTestId("settings-baud");
+    expect(select).toBeInTheDocument();
+  });
+
+  it("renders scrollback input", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const input = await screen.findByTestId("settings-scrollback");
+    expect(input).toBeInTheDocument();
+  });
+});
