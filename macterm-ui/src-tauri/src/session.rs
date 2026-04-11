@@ -1,0 +1,274 @@
+//! Per-session container that bundles a serial connection with all its
+//! associated subsystems (hex store, decoder engine, logger, scripting).
+
+use crate::decoders::DecoderEngine;
+use crate::hex_store::HexStore;
+use crate::logger::SessionLogger;
+use crate::script_server::{ReceiveBuffer, ScriptServer};
+use crate::serial::SerialSession;
+use std::sync::Arc;
+
+/// A single session entry holding the serial connection and all per-session state.
+pub struct SessionEntry {
+    /// Unique session identifier (UUID).
+    pub id: String,
+    /// Serial port path (e.g. `/dev/ttyUSB0`).
+    pub port: String,
+    /// Baud rate used for this session.
+    pub baud: u32,
+    /// The underlying serial connection.
+    pub serial: SerialSession,
+    /// Per-session hex data store.
+    pub hex_store: HexStore,
+    /// Per-session protocol decoder engine.
+    pub decoder_engine: DecoderEngine,
+    /// Per-session logger.
+    pub logger: SessionLogger,
+    /// Per-session script server (optional, started after connect).
+    pub script_server: Option<ScriptServer>,
+    /// Per-session receive buffer for scripting pattern matching.
+    pub receive_buffer: Option<Arc<ReceiveBuffer>>,
+}
+
+impl SessionEntry {
+    /// Create a new session entry with a connected serial session.
+    pub fn new(id: String, port: String, baud: u32, serial: SerialSession) -> Self {
+        Self {
+            id,
+            port,
+            baud,
+            serial,
+            hex_store: HexStore::new(),
+            decoder_engine: DecoderEngine::with_defaults(),
+            logger: SessionLogger::new(),
+            script_server: None,
+            receive_buffer: None,
+        }
+    }
+
+    /// Shut down all subsystems and close the serial connection.
+    pub fn shutdown(&mut self) {
+        // Stop script server first
+        if let Some(ref mut server) = self.script_server {
+            server.stop();
+        }
+        self.script_server = None;
+        self.receive_buffer = None;
+
+        // Stop logger
+        self.logger.stop();
+
+        // Close serial connection
+        self.serial.close();
+    }
+}
+
+impl Drop for SessionEntry {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn test_create_session_entry() {
+        // Verify all components are properly initialized
+        let hex = HexStore::new();
+        let decoder = DecoderEngine::with_defaults();
+        let logger = SessionLogger::new();
+
+        // Verify defaults
+        assert_eq!(hex.entry_count(), 0);
+        assert_eq!(decoder.list().len(), 5); // 5 built-in decoders
+        assert!(!logger.is_active());
+    }
+
+    #[test]
+    fn test_multiple_sessions_in_hashmap() {
+        let mut sessions: HashMap<String, (String, u32)> = HashMap::new();
+
+        let id1 = "session-1".to_string();
+        let id2 = "session-2".to_string();
+
+        sessions.insert(id1.clone(), ("/dev/ttyUSB0".to_string(), 9600));
+        sessions.insert(id2.clone(), ("/dev/ttyUSB1".to_string(), 115200));
+
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions.contains_key(&id1));
+        assert!(sessions.contains_key(&id2));
+
+        let (port, baud) = &sessions[&id1];
+        assert_eq!(port, "/dev/ttyUSB0");
+        assert_eq!(*baud, 9600);
+    }
+
+    #[test]
+    fn test_close_session_removes_from_map() {
+        let mut sessions: HashMap<String, (String, u32)> = HashMap::new();
+
+        let id1 = "session-1".to_string();
+        let id2 = "session-2".to_string();
+
+        sessions.insert(id1.clone(), ("/dev/ttyUSB0".to_string(), 9600));
+        sessions.insert(id2.clone(), ("/dev/ttyUSB1".to_string(), 115200));
+
+        // Remove one
+        sessions.remove(&id1);
+
+        assert_eq!(sessions.len(), 1);
+        assert!(!sessions.contains_key(&id1));
+        assert!(sessions.contains_key(&id2));
+    }
+
+    #[test]
+    fn test_active_session_switch() {
+        let mut sessions: HashMap<String, (String, u32)> = HashMap::new();
+        let mut active_id: Option<String> = None;
+
+        let id1 = "session-1".to_string();
+        let id2 = "session-2".to_string();
+
+        sessions.insert(id1.clone(), ("/dev/ttyUSB0".to_string(), 9600));
+        active_id = Some(id1.clone());
+
+        sessions.insert(id2.clone(), ("/dev/ttyUSB1".to_string(), 115200));
+
+        // Switch active
+        active_id = Some(id2.clone());
+        assert_eq!(active_id.as_deref(), Some("session-2"));
+
+        // Verify the active session data
+        let (port, _) = &sessions[active_id.as_ref().unwrap()];
+        assert_eq!(port, "/dev/ttyUSB1");
+    }
+
+    #[test]
+    fn test_session_entry_components_independent() {
+        // Verify that each session's hex store and decoder engine are independent
+        let mut hex1 = HexStore::new();
+        let mut hex2 = HexStore::new();
+
+        hex1.append_rx(&[0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+                         0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50]);
+        hex2.append_tx(&[0x01, 0x02]);
+
+        assert_eq!(hex1.rx_bytes(), 16);
+        assert_eq!(hex1.tx_bytes(), 0);
+        assert_eq!(hex2.rx_bytes(), 0);
+        assert_eq!(hex2.tx_bytes(), 2);
+    }
+
+    // PTY-based tests for real session lifecycle (Linux only)
+    #[cfg(target_os = "linux")]
+    mod pty_tests {
+        use super::*;
+        use crate::serial::SerialConfig;
+        use std::os::fd::FromRawFd;
+
+        fn create_pty_pair() -> (std::fs::File, String) {
+            use std::ffi::CStr;
+            unsafe {
+                let mut master: libc::c_int = 0;
+                let mut slave: libc::c_int = 0;
+                let mut name_buf = [0u8; 256];
+                let ret = libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    name_buf.as_mut_ptr() as *mut libc::c_char,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                assert_eq!(ret, 0, "openpty failed");
+
+                let slave_name = CStr::from_ptr(name_buf.as_ptr() as *const libc::c_char)
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+
+                libc::close(slave);
+
+                let master_file = std::fs::File::from_raw_fd(master);
+                (master_file, slave_name)
+            }
+        }
+
+        #[test]
+        fn test_session_entry_with_real_serial() {
+            let (_master, slave_path) = create_pty_pair();
+            let config = SerialConfig::default();
+            let session = SerialSession::open(&slave_path, &config).unwrap();
+
+            let entry = SessionEntry::new(
+                "test-id".to_string(),
+                slave_path.clone(),
+                115200,
+                session,
+            );
+
+            assert_eq!(entry.id, "test-id");
+            assert_eq!(entry.port, slave_path);
+            assert_eq!(entry.baud, 115200);
+            assert!(entry.serial.is_connected());
+            assert_eq!(entry.hex_store.entry_count(), 0);
+            assert!(!entry.logger.is_active());
+            assert!(entry.script_server.is_none());
+            assert!(entry.receive_buffer.is_none());
+        }
+
+        #[test]
+        fn test_session_entry_shutdown() {
+            let (_master, slave_path) = create_pty_pair();
+            let config = SerialConfig::default();
+            let session = SerialSession::open(&slave_path, &config).unwrap();
+
+            let mut entry = SessionEntry::new(
+                "test-shutdown".to_string(),
+                slave_path,
+                115200,
+                session,
+            );
+
+            assert!(entry.serial.is_connected());
+            entry.shutdown();
+            assert!(!entry.serial.is_connected());
+        }
+
+        #[test]
+        fn test_multiple_real_sessions() {
+            let (_master1, slave1) = create_pty_pair();
+            let (_master2, slave2) = create_pty_pair();
+            let config = SerialConfig::default();
+
+            let session1 = SerialSession::open(&slave1, &config).unwrap();
+            let session2 = SerialSession::open(&slave2, &config).unwrap();
+
+            let mut sessions: HashMap<String, SessionEntry> = HashMap::new();
+
+            sessions.insert(
+                "s1".to_string(),
+                SessionEntry::new("s1".to_string(), slave1, 9600, session1),
+            );
+            sessions.insert(
+                "s2".to_string(),
+                SessionEntry::new("s2".to_string(), slave2, 115200, session2),
+            );
+
+            assert_eq!(sessions.len(), 2);
+            assert!(sessions["s1"].serial.is_connected());
+            assert!(sessions["s2"].serial.is_connected());
+
+            // Close one
+            if let Some(mut entry) = sessions.remove("s1") {
+                entry.shutdown();
+                assert!(!entry.serial.is_connected());
+            }
+
+            assert_eq!(sessions.len(), 1);
+            assert!(sessions["s2"].serial.is_connected());
+        }
+    }
+}

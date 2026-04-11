@@ -118,10 +118,19 @@ function App() {
     };
   }, []);
 
-  // Listen for serial data from backend
+  // Listen for serial data from backend (now includes sessionId)
   useEffect(() => {
-    const unlisten = listen<string>("serial-rx", (event) => {
-      terminalRef.current?.write(event.payload);
+    const unlisten = listen<any>("serial-rx", (event) => {
+      const payload = event.payload;
+      // Only show data for the currently selected session
+      if (typeof payload === "object" && payload.sessionId) {
+        if (payload.sessionId === selectedSession) {
+          terminalRef.current?.write(payload.data);
+        }
+      } else {
+        // Legacy format fallback
+        terminalRef.current?.write(typeof payload === "string" ? payload : payload.data);
+      }
     });
 
     const unlistenProgress = listen<any>("send-file-progress", (event) => {
@@ -133,17 +142,22 @@ function App() {
 
     const unlistenStatus = listen<any>("session-status", (event) => {
       const s = event.payload;
-      setConnected(s.connected);
-      setTxBytes(s.bytes_sent || 0);
-      setRxBytes(s.bytes_received || 0);
+      const statusSessionId = s.sessionId;
 
-      if (!s.connected && sessions.length > 0) {
-        // Session disconnected externally
-        setSessions((prev) =>
-          prev.map((sess) =>
-            sess.id === selectedSession ? { ...sess, connected: false } : sess
-          )
-        );
+      // Update the specific session in our sessions list
+      setSessions((prev) =>
+        prev.map((sess) =>
+          sess.id === statusSessionId
+            ? { ...sess, connected: s.connected }
+            : sess
+        )
+      );
+
+      // Only update global status indicators for the selected session
+      if (statusSessionId === selectedSession) {
+        setConnected(s.connected);
+        setTxBytes(s.bytes_sent || 0);
+        setRxBytes(s.bytes_received || 0);
       }
     });
 
@@ -152,7 +166,7 @@ function App() {
       unlistenProgress.then((f) => f());
       unlistenStatus.then((f) => f());
     };
-  }, [sessions, selectedSession]);
+  }, [selectedSession]);
 
   const handleConnect = useCallback(
     async (config: ConnectionConfig) => {
@@ -160,7 +174,7 @@ function App() {
         terminalRef.current?.writeln(
           `\r\n\x1b[33mConnecting to ${config.port} at ${config.baud}...\x1b[0m`
         );
-        await invoke("connect", {
+        const sessionId = await invoke<string>("connect", {
           port: config.port,
           baud: config.baud,
           dataBits: config.dataBits,
@@ -169,7 +183,6 @@ function App() {
           flowControl: config.flowControl,
         });
 
-        const sessionId = crypto.randomUUID();
         const newSession: SessionInfo = {
           id: sessionId,
           portName: config.port,
@@ -177,7 +190,7 @@ function App() {
           connected: true,
         };
 
-        setSessions([newSession]);
+        setSessions((prev) => [...prev, newSession]);
         setSelectedSession(sessionId);
         setConnected(true);
         setPortName(config.port);
@@ -196,19 +209,50 @@ function App() {
     []
   );
 
+  const handleSelectSession = useCallback(
+    async (id: string) => {
+      setSelectedSession(id);
+      try {
+        await invoke("select_session", { sessionId: id });
+      } catch {
+        // Ignore selection errors
+      }
+
+      // Update status bar for the newly selected session
+      const session = sessions.find((s) => s.id === id);
+      if (session) {
+        setConnected(session.connected);
+        setPortName(session.portName);
+        setBaudRate(session.baudRate);
+      }
+    },
+    [sessions]
+  );
+
   const handleCloseSession = useCallback(
     async (id: string) => {
       try {
-        await invoke("disconnect");
+        await invoke("close_session", { sessionId: id });
       } catch {
         // Ignore
       }
-      setSessions((prev) => prev.filter((s) => s.id !== id));
-      if (selectedSession === id) {
-        setSelectedSession(null);
-      }
-      setConnected(false);
-      setPortName("");
+      setSessions((prev) => {
+        const remaining = prev.filter((s) => s.id !== id);
+        if (selectedSession === id) {
+          if (remaining.length > 0) {
+            const next = remaining[0];
+            setSelectedSession(next.id);
+            setConnected(next.connected);
+            setPortName(next.portName);
+            setBaudRate(next.baudRate);
+          } else {
+            setSelectedSession(null);
+            setConnected(false);
+            setPortName("");
+          }
+        }
+        return remaining;
+      });
       terminalRef.current?.writeln(
         "\r\n\x1b[33mSession closed.\x1b[0m\r\n"
       );
@@ -356,7 +400,7 @@ function App() {
       <Sidebar
         sessions={sessions}
         selectedSessionId={selectedSession}
-        onSelectSession={setSelectedSession}
+        onSelectSession={handleSelectSession}
         onCloseSession={handleCloseSession}
         onNewConnection={() => setShowDialog(true)}
       />
