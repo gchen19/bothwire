@@ -803,3 +803,284 @@ select.form-select {
   opacity: 0.5;
   cursor: default;
 }
+
+/* ── Macro Toolbar Wrapper ── */
+.macro-toolbar-wrapper {
+  position: relative;
+}
+
+/* ── Macro List Popover ── */
+.macro-list-popover {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 4px;
+  background: #2d2d2d;
+  border: 1px solid #555;
+  border-radius: 6px;
+  width: 260px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  z-index: 50;
+}
+
+.macro-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid #404040;
+}
+
+.macro-list-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #888;
+}
+
+.macro-list-items {
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.macro-list-empty {
+  padding: 16px 10px;
+  font-size: 12px;
+  color: #666;
+  text-align: center;
+}
+
+.macro-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid #333;
+  transition: background 0.15s;
+}
+
+.macro-list-item:hover {
+  background: #383838;
+}
+
+.macro-list-item:last-child {
+  border-bottom: none;
+}
+
+.macro-list-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.macro-list-item-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: #e0e0e0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macro-list-item-shortcut {
+  font-size: 10px;
+  color: #888;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.macro-run-btn {
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+
+/* ── Macro Editor Dialog ── */
+.macro-editor-dialog {
+  background: #2d2d2d;
+  border: 1px solid #555;
+  border-radius: 8px;
+  width: 700px;
+  max-width: 90vw;
+  max-height: 80vh;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+}
+
+.macro-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid #404040;
+}
+
+.macro-editor-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Left panel: macro list */
+.macro-editor-list {
+  width: 220px;
+  min-width: 220px;
+  border-right: 1px solid #404040;
+  display: flex;
+  flex-direction: column;
+}
+
+.macro-editor-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid #333;
+}
+
+.macro-editor-list-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #888;
+}
+
+.macro-editor-list-items {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.macro-editor-empty {
+  padding: 16px 10px;
+  font-size: 12px;
+  color: #666;
+  text-align: center;
+}
+
+.macro-editor-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid #333;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.macro-editor-item:hover {
+  background: #383838;
+}
+
+.macro-editor-item.selected {
+  background: #37373d;
+  border-left: 2px solid #007acc;
+}
+
+.macro-editor-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.macro-editor-item-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: #e0e0e0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macro-editor-item-meta {
+  font-size: 10px;
+  color: #888;
+}
+
+.macro-editor-item-actions {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.macro-editor-item:hover .macro-editor-item-actions {
+  opacity: 1;
+}
+
+/* Right panel: edit form */
+.macro-editor-form {
+  flex: 1;
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.macro-editor-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: #666;
+  font-size: 13px;
+}
+
+.macro-actions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.macro-actions-header label {
+  font-size: 11px;
+  font-weight: 500;
+  color: #999;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.macro-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.macro-action-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.macro-action-type {
+  width: 100px;
+  flex-shrink: 0;
+}
+
+.macro-action-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.macro-editor-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #404040;
+}
+
+.macro-editor-buttons .btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
