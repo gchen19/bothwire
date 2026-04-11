@@ -20,6 +20,7 @@ import {
   PlugsConnected,
   Globe,
   Terminal as TerminalIcon,
+  ArrowsLeftRight,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -33,6 +34,7 @@ import DecoderPane from "./components/DecoderPane";
 import ScriptPanel from "./components/ScriptPanel";
 import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
+import RouterView from "./components/RouterView";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
@@ -68,6 +70,7 @@ function App() {
   const [showScript, setShowScript] = useState(false);
   const [showMacroList, setShowMacroList] = useState(false);
   const [showMacroEditor, setShowMacroEditor] = useState(false);
+  const [showRouter, setShowRouter] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
@@ -210,6 +213,34 @@ function App() {
       try {
         let sessionId: string;
         let newSession: SessionInfo;
+
+        if (config.type === "router") {
+          // Router mode: start the router engine directly, no terminal session
+          await invoke("router_start", {
+            config: {
+              port_a: config.portA,
+              port_b: config.portB,
+              config_a: {
+                baud_rate: config.baudA || 115200,
+                data_bits: config.dataBitsA || 8,
+                stop_bits: config.stopBitsA || 1,
+                parity: config.parityA || "none",
+                flow_control: config.flowControlA || "none",
+              },
+              config_b: {
+                baud_rate: config.baudB || 115200,
+                data_bits: config.dataBitsB || 8,
+                stop_bits: config.stopBitsB || 1,
+                parity: config.parityB || "none",
+                flow_control: config.flowControlB || "none",
+              },
+              auto_start: true,
+            },
+          });
+          setShowRouter(true);
+          setShowDialog(false);
+          return;
+        }
 
         if (config.type === "shell") {
           sessionId = await invoke<string>("connect_shell");
@@ -474,6 +505,8 @@ function App() {
         return Globe;
       case "shell":
         return TerminalIcon;
+      case "router":
+        return ArrowsLeftRight;
       default:
         return PlugsConnected;
     }
@@ -651,6 +684,16 @@ function App() {
             <span>Script</span>
           </button>
 
+          <button
+            className={`toolbar-btn ${showRouter ? "active" : ""}`}
+            onClick={() => setShowRouter(!showRouter)}
+            title="Toggle Router View"
+            data-testid="router-toggle"
+          >
+            <ArrowsLeftRight size={14} />
+            <span>Router</span>
+          </button>
+
           <div className="toolbar-separator" />
 
           <div className="macro-toolbar-wrapper">
@@ -711,6 +754,7 @@ function App() {
             )}
           </div>
           {showScript && <ScriptPanel />}
+          {showRouter && <RouterView visible={showRouter} />}
         </div>
 
         <StatusBar

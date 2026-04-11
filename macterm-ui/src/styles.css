@@ -1457,3 +1457,208 @@ select.form-select {
   opacity: 0.4;
   cursor: default;
 }
+
+/* ── Router View ── */
+.router-view {
+  display: flex;
+  flex-direction: column;
+  background: #1e1e1e;
+  border-top: 1px solid #404040;
+  min-height: 200px;
+  max-height: 50%;
+}
+
+.router-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  background: #252526;
+  border-bottom: 1px solid #333;
+  gap: 8px;
+}
+
+.router-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.router-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #d4d4d4;
+}
+
+.router-state {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-weight: 500;
+}
+
+.router-state-idle { background: #333; color: #888; }
+.router-state-running { background: #1a3a2a; color: #4ec9b0; }
+.router-state-paused { background: #3a3a1a; color: #dcdcaa; }
+.router-state-stopped { background: #3a1a1a; color: #f48771; }
+.router-state-error { background: #3a1a1a; color: #f48771; }
+
+.router-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.router-emergency-btn {
+  color: #f48771 !important;
+}
+.router-emergency-btn:hover {
+  background: #5a2020 !important;
+}
+
+.router-counters {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 3px 8px;
+  background: #1a1a1a;
+  border-bottom: 1px solid #333;
+  font-size: 11px;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.router-counter {
+  color: #888;
+}
+.router-counter.a-to-b { color: #4ec9b0; }
+.router-counter.b-to-a { color: #569cd6; }
+.router-counter.entries { color: #888; margin-left: auto; }
+
+.router-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: #252526;
+  border-bottom: 1px solid #333;
+}
+
+.router-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  background: #333;
+  border-radius: 3px;
+  padding: 2px 6px;
+}
+
+.router-search-input {
+  background: transparent;
+  border: none;
+  color: #d4d4d4;
+  font-size: 11px;
+  flex: 1;
+  outline: none;
+}
+
+.router-filter-select {
+  background: #333;
+  color: #d4d4d4;
+  border: 1px solid #555;
+  border-radius: 3px;
+  font-size: 11px;
+  padding: 2px 4px;
+}
+
+.router-log {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: auto;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 11px;
+}
+
+.router-log-empty {
+  padding: 20px;
+  text-align: center;
+  color: #666;
+  font-size: 12px;
+}
+
+.router-traffic-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.router-traffic-table thead {
+  position: sticky;
+  top: 0;
+  background: #252526;
+  z-index: 1;
+}
+
+.router-traffic-table th {
+  text-align: left;
+  padding: 3px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #888;
+  text-transform: uppercase;
+  border-bottom: 1px solid #404040;
+}
+
+.router-traffic-table td {
+  padding: 2px 6px;
+  border-bottom: 1px solid #2a2a2a;
+  white-space: nowrap;
+}
+
+.col-time { width: 100px; }
+.col-dir { width: 40px; }
+.col-hex { min-width: 200px; }
+.col-ascii { min-width: 80px; }
+
+.traffic-time { color: #888; }
+.traffic-hex { color: #d4d4d4; }
+.traffic-ascii { color: #888; }
+.dir-a-to-b { color: #4ec9b0; font-weight: 600; }
+.dir-b-to-a { color: #569cd6; font-weight: 600; }
+
+.traffic-row:hover {
+  background: #2a2d2e;
+}
+
+/* ── Router Connection Dialog ── */
+.router-tab-content {
+  display: flex;
+  flex-direction: column;
+}
+
+.router-ports-grid {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.router-port-column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.router-port-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: #4ec9b0;
+  margin-bottom: 4px;
+}
+
+.router-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 40px;
+  flex-shrink: 0;
+}

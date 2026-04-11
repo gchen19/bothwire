@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowClockwise,
+  ArrowsLeftRight,
   FloppyDisk,
   PlugsConnected,
   Globe,
@@ -20,7 +21,7 @@ interface ConnectionDialogProps {
   onConnect: (config: ConnectionConfig) => void;
 }
 
-export type ConnectionType = "serial" | "ssh" | "shell";
+export type ConnectionType = "serial" | "ssh" | "shell" | "router";
 
 export interface ConnectionConfig {
   type: ConnectionType;
@@ -36,6 +37,19 @@ export interface ConnectionConfig {
   sshPort: number;
   username: string;
   identityFile: string;
+  // Router fields
+  portA?: string;
+  portB?: string;
+  baudA?: number;
+  baudB?: number;
+  dataBitsA?: number;
+  dataBitsB?: number;
+  stopBitsA?: number;
+  stopBitsB?: number;
+  parityA?: string;
+  parityB?: string;
+  flowControlA?: string;
+  flowControlB?: string;
 }
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
@@ -61,6 +75,20 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   const [sshPort, setSshPort] = useState(22);
   const [sshUsername, setSshUsername] = useState("");
   const [sshIdentityFile, setSshIdentityFile] = useState("");
+
+  // Router state
+  const [routerPortA, setRouterPortA] = useState("");
+  const [routerPortB, setRouterPortB] = useState("");
+  const [routerBaudA, setRouterBaudA] = useState(115200);
+  const [routerBaudB, setRouterBaudB] = useState(115200);
+  const [routerDataBitsA, setRouterDataBitsA] = useState(8);
+  const [routerDataBitsB, setRouterDataBitsB] = useState(8);
+  const [routerStopBitsA, setRouterStopBitsA] = useState(1);
+  const [routerStopBitsB, setRouterStopBitsB] = useState(1);
+  const [routerParityA, setRouterParityA] = useState("none");
+  const [routerParityB, setRouterParityB] = useState("none");
+  const [routerFlowControlA, setRouterFlowControlA] = useState("none");
+  const [routerFlowControlB, setRouterFlowControlB] = useState("none");
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -159,6 +187,37 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
         username: sshUsername,
         identityFile: sshIdentityFile,
       });
+    } else if (activeTab === "router") {
+      if (!routerPortA || !routerPortB) return;
+      if (routerPortA === routerPortB) {
+        alert("Port A and Port B must be different");
+        return;
+      }
+      onConnect({
+        type: "router",
+        port: "",
+        baud: 0,
+        dataBits: 8,
+        stopBits: 1,
+        parity: "none",
+        flowControl: "none",
+        host: "",
+        sshPort: 22,
+        username: "",
+        identityFile: "",
+        portA: routerPortA,
+        portB: routerPortB,
+        baudA: routerBaudA,
+        baudB: routerBaudB,
+        dataBitsA: routerDataBitsA,
+        dataBitsB: routerDataBitsB,
+        stopBitsA: routerStopBitsA,
+        stopBitsB: routerStopBitsB,
+        parityA: routerParityA,
+        parityB: routerParityB,
+        flowControlA: routerFlowControlA,
+        flowControlB: routerFlowControlB,
+      });
     } else {
       // shell
       onConnect({
@@ -180,6 +239,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   const isConnectDisabled = () => {
     if (activeTab === "serial") return !selectedPort;
     if (activeTab === "ssh") return !sshHost || !sshUsername;
+    if (activeTab === "router") return !routerPortA || !routerPortB || routerPortA === routerPortB;
     return false; // shell always connectable
   };
 
@@ -215,6 +275,14 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
           >
             <Terminal size={16} />
             <span>Shell</span>
+          </button>
+          <button
+            className={`connection-tab ${activeTab === "router" ? "active" : ""}`}
+            onClick={() => setActiveTab("router")}
+            data-testid="tab-router"
+          >
+            <ArrowsLeftRight size={16} />
+            <span>Router</span>
           </button>
         </div>
 
@@ -404,9 +472,138 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               </p>
             </div>
           )}
+
+          {/* Router tab content */}
+          {activeTab === "router" && (
+            <div className="router-tab-content" data-testid="router-tab-content">
+              <p className="router-description" style={{ marginBottom: 12, color: "#888", fontSize: 12 }}>
+                Bridge two serial ports — data flows bidirectionally between Port A and Port B.
+              </p>
+              <div className="router-ports-grid">
+                {/* Port A */}
+                <div className="router-port-column">
+                  <h4 className="router-port-heading">Port A</h4>
+                  <div className="form-row">
+                    <label>Port</label>
+                    <div className="port-row">
+                      <select
+                        value={routerPortA}
+                        onChange={(e) => setRouterPortA(e.target.value)}
+                        className="form-select port-select"
+                        data-testid="router-port-a"
+                      >
+                        <option value="">Select port...</option>
+                        {ports.map((p) => (
+                          <option key={p.path} value={p.path}>
+                            {p.description ? `${p.path} \u2014 ${p.description}` : p.path}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    <label>Baud Rate</label>
+                    <select value={routerBaudA} onChange={(e) => setRouterBaudA(Number(e.target.value))} className="form-select">
+                      {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Data Bits</label>
+                    <select value={routerDataBitsA} onChange={(e) => setRouterDataBitsA(Number(e.target.value))} className="form-select">
+                      {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Stop Bits</label>
+                    <select value={routerStopBitsA} onChange={(e) => setRouterStopBitsA(Number(e.target.value))} className="form-select">
+                      {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Parity</label>
+                    <select value={routerParityA} onChange={(e) => setRouterParityA(e.target.value)} className="form-select">
+                      <option value="none">None</option>
+                      <option value="odd">Odd</option>
+                      <option value="even">Even</option>
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Flow Control</label>
+                    <select value={routerFlowControlA} onChange={(e) => setRouterFlowControlA(e.target.value)} className="form-select">
+                      <option value="none">None</option>
+                      <option value="rtscts">RTS/CTS</option>
+                      <option value="xonxoff">XON/XOFF</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Divider with icon */}
+                <div className="router-divider">
+                  <ArrowsLeftRight size={24} weight="bold" style={{ color: "#4ec9b0" }} />
+                </div>
+
+                {/* Port B */}
+                <div className="router-port-column">
+                  <h4 className="router-port-heading">Port B</h4>
+                  <div className="form-row">
+                    <label>Port</label>
+                    <div className="port-row">
+                      <select
+                        value={routerPortB}
+                        onChange={(e) => setRouterPortB(e.target.value)}
+                        className="form-select port-select"
+                        data-testid="router-port-b"
+                      >
+                        <option value="">Select port...</option>
+                        {ports.map((p) => (
+                          <option key={p.path} value={p.path}>
+                            {p.description ? `${p.path} \u2014 ${p.description}` : p.path}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    <label>Baud Rate</label>
+                    <select value={routerBaudB} onChange={(e) => setRouterBaudB(Number(e.target.value))} className="form-select">
+                      {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Data Bits</label>
+                    <select value={routerDataBitsB} onChange={(e) => setRouterDataBitsB(Number(e.target.value))} className="form-select">
+                      {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Stop Bits</label>
+                    <select value={routerStopBitsB} onChange={(e) => setRouterStopBitsB(Number(e.target.value))} className="form-select">
+                      {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Parity</label>
+                    <select value={routerParityB} onChange={(e) => setRouterParityB(e.target.value)} className="form-select">
+                      <option value="none">None</option>
+                      <option value="odd">Odd</option>
+                      <option value="even">Even</option>
+                    </select>
+                  </div>
+                  <div className="form-row">
+                    <label>Flow Control</label>
+                    <select value={routerFlowControlB} onChange={(e) => setRouterFlowControlB(e.target.value)} className="form-select">
+                      <option value="none">None</option>
+                      <option value="rtscts">RTS/CTS</option>
+                      <option value="xonxoff">XON/XOFF</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Save as profile — serial only */}
+        {/* Save as profile -- serial only (not router) */}
         {activeTab === "serial" && showSaveProfile && (
           <div className="profile-save-inline" data-testid="save-profile-form">
             <input

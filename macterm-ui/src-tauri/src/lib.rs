@@ -4,6 +4,7 @@ pub mod logger;
 pub mod macros;
 pub mod profiles;
 pub mod pty_session;
+pub mod router;
 pub mod script_server;
 pub mod serial;
 pub mod session;
