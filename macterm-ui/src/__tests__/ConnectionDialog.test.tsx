@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import ConnectionDialog from "../components/ConnectionDialog";
 
 describe("ConnectionDialog", () => {
@@ -70,5 +71,38 @@ describe("ConnectionDialog", () => {
     render(<ConnectionDialog {...defaultProps} />);
     await user.click(screen.getByText("Cancel"));
     expect(defaultProps.onClose).toHaveBeenCalled();
+  });
+
+  it("has Save as Profile button", () => {
+    render(<ConnectionDialog {...defaultProps} />);
+    expect(screen.getByTestId("save-as-profile-btn")).toBeInTheDocument();
+  });
+
+  it("shows profile selector when profiles exist", async () => {
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+      if (cmd === "profile_list") {
+        return Promise.resolve([
+          {
+            id: "p1",
+            name: "Arduino",
+            port: "/dev/ttyUSB0",
+            baud_rate: 9600,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: "none",
+            flow_control: "none",
+            last_used: null,
+          },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("profile-selector")).toBeInTheDocument();
+      expect(screen.getByTestId("profile-select")).toBeInTheDocument();
+    });
   });
 });

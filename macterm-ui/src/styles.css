@@ -1084,3 +1084,274 @@ select.form-select {
   align-items: center;
   gap: 4px;
 }
+
+/* ── Profile Manager Dialog ── */
+.profile-manager-dialog {
+  background: #2d2d2d;
+  border: 1px solid #555;
+  border-radius: 8px;
+  width: 540px;
+  max-width: 90vw;
+  max-height: 80vh;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+}
+
+.profile-manager-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid #404040;
+}
+
+.profile-manager-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #333;
+}
+
+.profile-search-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+}
+
+.profile-search-icon {
+  position: absolute;
+  left: 8px;
+  color: #888;
+  pointer-events: none;
+}
+
+.profile-search {
+  padding-left: 28px !important;
+  width: 100%;
+}
+
+.btn-save-profile {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: #383838;
+  color: #d4d4d4;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn-save-profile:hover:not(:disabled) {
+  background: #454545;
+}
+
+.btn-save-profile:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Save form */
+.profile-save-form {
+  padding: 12px 16px;
+  border-bottom: 1px solid #404040;
+  background: #252526;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-save-summary {
+  font-size: 11px;
+  color: #888;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.profile-save-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Profile list */
+.profile-list {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 100px;
+  max-height: 400px;
+}
+
+.profile-list-empty {
+  padding: 24px 16px;
+  font-size: 12px;
+  color: #666;
+  text-align: center;
+}
+
+.profile-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid #333;
+  transition: background 0.15s;
+}
+
+.profile-item:hover {
+  background: #383838;
+}
+
+.profile-item:last-child {
+  border-bottom: none;
+}
+
+.profile-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.profile-item-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #e0e0e0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-item-details {
+  font-size: 11px;
+  color: #999;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.profile-item-last-used {
+  font-size: 10px;
+  color: #666;
+}
+
+.profile-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+
+.profile-delete-confirm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.profile-delete-text {
+  font-size: 11px;
+  color: #e05050;
+}
+
+.btn-delete-yes {
+  background: #e05050;
+  border-color: #e05050;
+  color: #fff;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.btn-delete-yes:hover {
+  background: #ff5050;
+}
+
+.btn-cancel-small {
+  background: #383838;
+  color: #d4d4d4;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+/* Profile edit form (inline) */
+.profile-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+}
+
+.profile-edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.profile-edit-row label {
+  font-size: 10px;
+  font-weight: 500;
+  color: #999;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.profile-edit-row-group {
+  display: flex;
+  gap: 8px;
+}
+
+.profile-edit-row-group .profile-edit-row {
+  flex: 1;
+}
+
+.profile-edit-row-group .form-select,
+.profile-edit-row-group .form-input {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.profile-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+/* Save as profile inline form in ConnectionDialog */
+.profile-save-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid #404040;
+  margin-top: 8px;
+}
+
+.profile-save-inline .form-input {
+  flex: 1;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.profile-save-inline .btn {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.btn-save-as {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: #383838;
+  color: #d4d4d4;
+}
+
+.btn-save-as:hover:not(:disabled) {
+  background: #454545;
+}
+
+.btn-save-as:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

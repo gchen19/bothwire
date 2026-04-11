@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowClockwise } from "@phosphor-icons/react";
+import { ArrowClockwise, FloppyDisk } from "@phosphor-icons/react";
+import type { ConnectionProfile } from "./ProfileManager";
 
 interface PortInfo {
   path: string;
@@ -32,6 +33,55 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   const [stopBits, setStopBits] = useState(1);
   const [parity, setParity] = useState("none");
   const [flowControl, setFlowControl] = useState("none");
+  const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
+  const [selectedProfile, setSelectedProfile] = useState("");
+  const [saveProfileName, setSaveProfileName] = useState("");
+  const [showSaveProfile, setShowSaveProfile] = useState(false);
+
+  const loadProfiles = useCallback(async () => {
+    try {
+      const result = await invoke<ConnectionProfile[]>("profile_list");
+      setProfiles(result);
+    } catch (e) {
+      console.error("Failed to load profiles:", e);
+    }
+  }, []);
+
+  const handleProfileSelect = (profileId: string) => {
+    setSelectedProfile(profileId);
+    const profile = profiles.find((p) => p.id === profileId);
+    if (profile) {
+      setSelectedPort(profile.port);
+      setBaudRate(profile.baud_rate);
+      setDataBits(profile.data_bits);
+      setStopBits(profile.stop_bits);
+      setParity(profile.parity);
+      setFlowControl(profile.flow_control);
+    }
+  };
+
+  const handleSaveAsProfile = async () => {
+    if (!saveProfileName.trim()) return;
+    const profile: ConnectionProfile = {
+      id: crypto.randomUUID(),
+      name: saveProfileName.trim(),
+      port: selectedPort,
+      baud_rate: baudRate,
+      data_bits: dataBits,
+      stop_bits: stopBits,
+      parity: parity,
+      flow_control: flowControl,
+      last_used: null,
+    };
+    try {
+      await invoke("profile_save", { profile });
+      await loadProfiles();
+      setSaveProfileName("");
+      setShowSaveProfile(false);
+    } catch (e) {
+      console.error("Failed to save profile:", e);
+    }
+  };
 
   const refreshPorts = useCallback(async () => {
     try {
@@ -48,8 +98,11 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   useEffect(() => {
     if (open) {
       refreshPorts();
+      loadProfiles();
+      setSelectedProfile("");
+      setShowSaveProfile(false);
     }
-  }, [open, refreshPorts]);
+  }, [open, refreshPorts, loadProfiles]);
 
   const handleConnect = () => {
     if (!selectedPort) return;
@@ -71,6 +124,25 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
         <h2 className="dialog-title">New Connection</h2>
 
         <div className="dialog-form">
+          {profiles.length > 0 && (
+            <div className="form-row" data-testid="profile-selector">
+              <label>Profile</label>
+              <select
+                value={selectedProfile}
+                onChange={(e) => handleProfileSelect(e.target.value)}
+                className="form-select"
+                data-testid="profile-select"
+              >
+                <option value="">Select a profile...</option>
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.port} @ {p.baud_rate})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="form-row">
             <label>Port</label>
             <div className="port-row">
@@ -168,7 +240,48 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
           </div>
         </div>
 
+        {showSaveProfile && (
+          <div className="profile-save-inline" data-testid="save-profile-form">
+            <input
+              type="text"
+              className="form-input"
+              placeholder="Profile name..."
+              value={saveProfileName}
+              onChange={(e) => setSaveProfileName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleSaveAsProfile();
+              }}
+              data-testid="save-profile-name"
+              autoFocus
+            />
+            <button
+              className="btn btn-connect"
+              onClick={handleSaveAsProfile}
+              disabled={!saveProfileName.trim()}
+            >
+              Save
+            </button>
+            <button
+              className="btn btn-cancel"
+              onClick={() => setShowSaveProfile(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
         <div className="dialog-buttons">
+          <button
+            className="btn btn-save-as"
+            onClick={() => setShowSaveProfile(!showSaveProfile)}
+            disabled={!selectedPort}
+            title="Save current settings as a profile"
+            data-testid="save-as-profile-btn"
+          >
+            <FloppyDisk size={14} />
+            Save as Profile
+          </button>
+          <div style={{ flex: 1 }} />
           <button className="btn btn-cancel" onClick={onClose}>
             Cancel
           </button>

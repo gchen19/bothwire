@@ -2,6 +2,7 @@ mod decoders;
 mod hex_store;
 mod logger;
 mod macros;
+mod profiles;
 mod script_server;
 mod serial;
 mod session;
@@ -11,6 +12,7 @@ use decoders::{DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
 use macros::MacroStore;
+use profiles::{ConnectionProfile, ProfileStore};
 use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
 use session::SessionEntry;
@@ -49,6 +51,7 @@ struct AppState {
     font_size: Arc<AtomicU32>,
     scrollback: Arc<AtomicU32>,
     macro_store: Arc<Mutex<MacroStore>>,
+    profile_store: Arc<Mutex<ProfileStore>>,
     transfer_progress: Arc<Mutex<TransferProgress>>,
     transfer_cancel: Arc<AtomicBool>,
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
@@ -649,6 +652,33 @@ fn transfer_status(state: State<AppState>) -> TransferProgress {
     state.transfer_progress.lock().unwrap().clone()
 }
 
+#[tauri::command]
+fn profile_list(state: State<AppState>) -> Vec<ConnectionProfile> {
+    state.profile_store.lock().unwrap().list()
+}
+
+#[tauri::command]
+fn profile_save(profile: ConnectionProfile, state: State<AppState>) -> Result<(), String> {
+    let mut store = state.profile_store.lock().unwrap();
+    store.add(profile);
+    store.save().map_err(|e| format!("Failed to save profiles: {}", e))
+}
+
+#[tauri::command]
+fn profile_delete(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut store = state.profile_store.lock().unwrap();
+    store.remove(&id);
+    store.save().map_err(|e| format!("Failed to save profiles: {}", e))
+}
+
+#[tauri::command]
+fn profile_connect(id: String, state: State<AppState>) -> Result<ConnectionProfile, String> {
+    let mut store = state.profile_store.lock().unwrap();
+    store.mark_used(&id);
+    let _ = store.save();
+    store.get(&id).cloned().ok_or_else(|| format!("Profile not found: {}", id))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize MacroStore from ~/.config/macterm/macros.json
@@ -657,6 +687,12 @@ pub fn run() {
         .join("macterm")
         .join("macros.json");
     let macro_store = MacroStore::load(macros_path);
+
+    let profiles_path = dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("macterm")
+        .join("profiles.json");
+    let profile_store = ProfileStore::load(profiles_path);
 
     tauri::Builder::default()
         .manage(AppState {
@@ -667,6 +703,7 @@ pub fn run() {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             macro_store: Arc::new(Mutex::new(macro_store)),
+            profile_store: Arc::new(Mutex::new(profile_store)),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -710,6 +747,10 @@ pub fn run() {
             macro_delete,
             macro_run,
             transfer_status,
+            profile_list,
+            profile_save,
+            profile_delete,
+            profile_connect,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -739,6 +780,7 @@ mod tests {
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            profile_store: Arc::new(Mutex::new(ProfileStore::new())),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
