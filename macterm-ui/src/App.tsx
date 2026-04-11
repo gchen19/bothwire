@@ -16,6 +16,8 @@ import {
   FileCode,
   FileText,
   Command,
+  List,
+  PlugsConnected,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -57,6 +59,7 @@ function App() {
   const [logTimestamped, setLogTimestamped] = useState(false);
 
   const [showDialog, setShowDialog] = useState(false);
+  const [showSidebar, setShowSidebar] = useState(true);
   const [showHexView, setShowHexView] = useState(false);
   const [showDecoder, setShowDecoder] = useState(false);
   const [showScript, setShowScript] = useState(false);
@@ -109,8 +112,7 @@ function App() {
       }
     });
 
-    term.writeln("\x1b[1;36mMacTerm\x1b[0m \u2014 Serial Terminal");
-    term.writeln('Click "+" to create a new connection.\r\n');
+    term.writeln("\x1b[1;36mMacTerm\x1b[0m \u2014 Serial Terminal\r\n");
 
     return () => {
       resizeObserver.disconnect();
@@ -171,9 +173,6 @@ function App() {
   const handleConnect = useCallback(
     async (config: ConnectionConfig) => {
       try {
-        terminalRef.current?.writeln(
-          `\r\n\x1b[33mConnecting to ${config.port} at ${config.baud}...\x1b[0m`
-        );
         const sessionId = await invoke<string>("connect", {
           port: config.port,
           baud: config.baud,
@@ -182,6 +181,9 @@ function App() {
           parity: config.parity,
           flowControl: config.flowControl,
         });
+
+        // Clear terminal for fresh session — RX data starts immediately
+        terminalRef.current?.reset();
 
         const newSession: SessionInfo = {
           id: sessionId,
@@ -200,10 +202,9 @@ function App() {
         setDtr(true);
         setRts(true);
         setShowDialog(false);
-
-        terminalRef.current?.writeln("\x1b[32mConnected!\x1b[0m\r\n");
       } catch (e: any) {
-        terminalRef.current?.writeln(`\x1b[31mError: ${e}\x1b[0m\r\n`);
+        // Only show error dialog — no terminal spam
+        alert(`Connection failed: ${e}`);
       }
     },
     []
@@ -397,16 +398,27 @@ function App() {
 
   return (
     <div className="app">
-      <Sidebar
-        sessions={sessions}
-        selectedSessionId={selectedSession}
-        onSelectSession={handleSelectSession}
-        onCloseSession={handleCloseSession}
-        onNewConnection={() => setShowDialog(true)}
-      />
+      {showSidebar && (
+        <Sidebar
+          sessions={sessions}
+          selectedSessionId={selectedSession}
+          onSelectSession={handleSelectSession}
+          onCloseSession={handleCloseSession}
+          onNewConnection={() => setShowDialog(true)}
+        />
+      )}
 
       <div className="main-panel">
         <div className="toolbar">
+          <button
+            className={`toolbar-btn ${showSidebar ? "active" : ""}`}
+            onClick={() => setShowSidebar(!showSidebar)}
+            title="Toggle Sidebar"
+          >
+            <List size={14} />
+          </button>
+
+          <div className="toolbar-separator" />
           <button
             className={`toolbar-btn ${dtr ? "active" : ""}`}
             onClick={handleToggleDtr}
@@ -591,7 +603,19 @@ function App() {
         </div>
 
         <div className="content-area">
-          <div className="terminal-and-panels">
+          {sessions.length === 0 && (
+            <div className="welcome-screen">
+              <div className="welcome-content">
+                <h1>MacTerm</h1>
+                <p>Serial Terminal</p>
+                <button className="welcome-connect-btn" onClick={() => setShowDialog(true)}>
+                  <PlugsConnected size={20} />
+                  New Connection
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="terminal-and-panels" style={{ display: sessions.length === 0 ? 'none' : 'flex' }}>
             <div className={`terminal-container ${hasRightPanels ? "with-right-panels" : ""}`} ref={termRef} />
             {hasRightPanels && (
               <div className="right-panels">
