@@ -1,0 +1,253 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  ArrowDown,
+  Trash,
+  MagnifyingGlass,
+  CaretRight,
+  CaretDown,
+  Waveform,
+} from "@phosphor-icons/react";
+
+interface DecodedField {
+  name: string;
+  value: string;
+}
+
+interface DecodedMessage {
+  decoder_name: string;
+  summary: string;
+  raw: string;
+  fields: DecodedField[];
+  direction: string;
+  timestamp: number;
+  color: string;
+}
+
+interface DecoderInfo {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+export default function DecoderPane() {
+  const [messages, setMessages] = useState<DecodedMessage[]>([]);
+  const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [searchText, setSearchText] = useState("");
+  const [expandedMessages, setExpandedMessages] = useState<Set<number>>(new Set());
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const fetchTimestampRef = useRef<number>(0);
+
+  // Fetch decoder list on mount
+  useEffect(() => {
+    const fetchDecoders = async () => {
+      try {
+        const list = await invoke<DecoderInfo[]>("decoder_list");
+        setDecoders(list);
+      } catch {
+        // not connected
+      }
+    };
+    fetchDecoders();
+    const interval = setInterval(fetchDecoders, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Poll for decoded messages
+  useEffect(() => {
+    const poll = async () => {
+      try {
+        const msgs = await invoke<DecodedMessage[]>("decoder_messages", {
+          since: fetchTimestampRef.current,
+          limit: 200,
+        });
+        if (msgs.length > 0) {
+          setMessages((prev) => [...prev, ...msgs]);
+          fetchTimestampRef.current = msgs[msgs.length - 1].timestamp + 1;
+        }
+      } catch {
+        // not connected
+      }
+    };
+
+    poll();
+    const interval = setInterval(poll, 500);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Auto-scroll
+  useEffect(() => {
+    if (autoScroll && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, autoScroll]);
+
+  const handleClear = useCallback(() => {
+    setMessages([]);
+    fetchTimestampRef.current = 0;
+  }, []);
+
+  const handleToggleDecoder = useCallback(async (decoder: DecoderInfo) => {
+    try {
+      if (decoder.enabled) {
+        await invoke("decoder_disable", { id: decoder.id });
+      } else {
+        await invoke("decoder_enable", { id: decoder.id });
+      }
+      setDecoders((prev) =>
+        prev.map((d) =>
+          d.id === decoder.id ? { ...d, enabled: !d.enabled } : d
+        )
+      );
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleExpand = useCallback((idx: number) => {
+    setExpandedMessages((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) {
+        next.delete(idx);
+      } else {
+        next.add(idx);
+      }
+      return next;
+    });
+  }, []);
+
+  const formatTime = (ts: number): string => {
+    const d = new Date(ts);
+    return d.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  };
+
+  const colorMap: Record<string, string> = {
+    cyan: "#4ec9b0",
+    green: "#6a9955",
+    yellow: "#dcdcaa",
+    red: "#f44747",
+    blue: "#569cd6",
+    magenta: "#c586c0",
+    white: "#d4d4d4",
+  };
+
+  const filteredMessages = searchText
+    ? messages.filter(
+        (m) =>
+          m.summary.toLowerCase().includes(searchText.toLowerCase()) ||
+          m.decoder_name.toLowerCase().includes(searchText.toLowerCase()) ||
+          m.raw.toLowerCase().includes(searchText.toLowerCase())
+      )
+    : messages;
+
+  return (
+    <div className="decoder-pane" data-testid="decoder-pane">
+      <div className="decoder-pane-toolbar">
+        <div className="decoder-pane-toolbar-left">
+          <Waveform size={14} className="decoder-pane-icon" />
+          <span className="decoder-pane-title">Decoder</span>
+          {decoders.length > 0 && (
+            <select
+              className="decoder-select"
+              data-testid="decoder-selector"
+              onChange={(e) => {
+                const decoder = decoders.find((d) => d.id === e.target.value);
+                if (decoder) handleToggleDecoder(decoder);
+              }}
+              value=""
+            >
+              <option value="" disabled>
+                Toggle...
+              </option>
+              {decoders.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.enabled ? "\u2713" : "\u2717"} {d.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div className="decoder-pane-toolbar-right">
+          <div className="decoder-search-wrapper">
+            <MagnifyingGlass size={12} className="decoder-search-icon" />
+            <input
+              type="text"
+              className="decoder-search"
+              placeholder="Search..."
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              data-testid="decoder-search"
+            />
+          </div>
+          <button
+            className={`hex-view-btn ${autoScroll ? "active" : ""}`}
+            onClick={() => setAutoScroll(!autoScroll)}
+            title={autoScroll ? "Auto-scroll ON" : "Auto-scroll OFF"}
+            data-testid="decoder-autoscroll-toggle"
+          >
+            <ArrowDown size={12} />
+          </button>
+          <button
+            className="hex-view-btn"
+            onClick={handleClear}
+            title="Clear messages"
+            data-testid="decoder-clear-btn"
+          >
+            <Trash size={12} />
+          </button>
+        </div>
+      </div>
+      <div className="decoder-pane-content" ref={scrollRef} data-testid="decoder-pane-content">
+        {filteredMessages.length === 0 ? (
+          <div className="decoder-pane-empty">
+            {messages.length === 0 ? "No decoded messages" : "No matches"}
+          </div>
+        ) : (
+          filteredMessages.map((msg, idx) => {
+            const isExpanded = expandedMessages.has(idx);
+            const msgColor = colorMap[msg.color] || "#d4d4d4";
+            return (
+              <div className="decoder-message" key={idx} data-testid="decoder-message">
+                <div
+                  className="decoder-message-header"
+                  onClick={() => msg.fields.length > 0 && toggleExpand(idx)}
+                  style={{ cursor: msg.fields.length > 0 ? "pointer" : "default" }}
+                >
+                  {msg.fields.length > 0 && (
+                    <span className="decoder-expand-icon">
+                      {isExpanded ? <CaretDown size={10} /> : <CaretRight size={10} />}
+                    </span>
+                  )}
+                  <span className="decoder-name" style={{ color: msgColor }} data-testid="decoder-name">
+                    {msg.decoder_name}
+                  </span>
+                  <span className="decoder-summary" data-testid="decoder-summary">
+                    {msg.summary}
+                  </span>
+                  <span className="decoder-timestamp">
+                    {formatTime(msg.timestamp)}
+                  </span>
+                </div>
+                {isExpanded && msg.fields.length > 0 && (
+                  <div className="decoder-fields" data-testid="decoder-fields">
+                    {msg.fields.map((f, fi) => (
+                      <div className="decoder-field" key={fi}>
+                        <span className="decoder-field-name">{f.name}:</span>
+                        <span className="decoder-field-value">{f.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
