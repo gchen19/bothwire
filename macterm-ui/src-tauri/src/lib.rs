@@ -5,9 +5,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 
+/// Line ending translation mode for RX data display
+#[derive(Clone, Copy, PartialEq)]
+enum LineEnding {
+    Raw,      // No translation — pass through as-is
+    CrToLf,   // CR → LF
+    CrToLfCr, // CR → CRLF
+    LfToCrLf, // LF → CRLF
+}
+
 /// Global application state holding the active serial session
 struct AppState {
     session: Arc<Mutex<Option<SerialSession>>>,
+    line_ending: Arc<Mutex<LineEnding>>,
 }
 
 #[tauri::command]
@@ -47,8 +57,44 @@ fn connect(
 
     // Start background reader -- emit RX data to frontend
     let app_rx = app.clone();
+    let line_ending = state.line_ending.clone();
     session.start_reader(move |data| {
-        let text = String::from_utf8_lossy(data).to_string();
+        let mode = *line_ending.lock().unwrap();
+        let output: Vec<u8> = match mode {
+            LineEnding::Raw => data.to_vec(),
+            LineEnding::CrToLfCr => {
+                let mut out = Vec::with_capacity(data.len() * 2);
+                for &b in data {
+                    if b == b'\r' {
+                        out.push(b'\r');
+                        out.push(b'\n');
+                    } else if b == b'\n' {
+                        if out.last() != Some(&b'\n') {
+                            out.push(b'\n');
+                        }
+                    } else {
+                        out.push(b);
+                    }
+                }
+                out
+            }
+            LineEnding::CrToLf => {
+                data.iter().map(|&b| if b == b'\r' { b'\n' } else { b }).collect()
+            }
+            LineEnding::LfToCrLf => {
+                let mut out = Vec::with_capacity(data.len() * 2);
+                for &b in data {
+                    if b == b'\n' {
+                        out.push(b'\r');
+                        out.push(b'\n');
+                    } else {
+                        out.push(b);
+                    }
+                }
+                out
+            }
+        };
+        let text = String::from_utf8_lossy(&output).to_string();
         let _ = app_rx.emit("serial-rx", &text);
     });
 
@@ -150,11 +196,35 @@ fn session_status(state: State<AppState>) -> Result<SessionStatus, String> {
     Ok(session.status())
 }
 
+#[tauri::command]
+fn set_line_ending(mode: String, state: State<AppState>) -> Result<(), String> {
+    let le = match mode.as_str() {
+        "raw" => LineEnding::Raw,
+        "cr_to_crlf" => LineEnding::CrToLfCr,
+        "cr_to_lf" => LineEnding::CrToLf,
+        "lf_to_crlf" => LineEnding::LfToCrLf,
+        _ => return Err(format!("Invalid line ending mode: {}. Options: raw, cr_to_crlf, cr_to_lf, lf_to_crlf", mode)),
+    };
+    *state.line_ending.lock().unwrap() = le;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_line_ending(state: State<AppState>) -> String {
+    match *state.line_ending.lock().unwrap() {
+        LineEnding::Raw => "raw".into(),
+        LineEnding::CrToLfCr => "cr_to_crlf".into(),
+        LineEnding::CrToLf => "cr_to_lf".into(),
+        LineEnding::LfToCrLf => "lf_to_crlf".into(),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             session: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
         })
         .invoke_handler(tauri::generate_handler![
             list_ports,
@@ -167,6 +237,8 @@ pub fn run() {
             set_rts,
             send_break,
             session_status,
+            set_line_ending,
+            get_line_ending,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

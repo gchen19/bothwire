@@ -24,6 +24,7 @@ function App() {
   const [baudRate, setBaudRate] = useState(115200);
   const [dtr, setDtr] = useState(true);
   const [rts, setRts] = useState(true);
+  const [lineEnding, setLineEnding] = useState("cr_to_crlf");
 
   const [showDialog, setShowDialog] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -39,8 +40,8 @@ function App() {
       fontSize: 14,
       theme: {
         background: "#1e1e1e",
-        foreground: "#d4d4d4",
-        cursor: "#d4d4d4",
+        foreground: "#f0f0f0",
+        cursor: "#f0f0f0",
         selectionBackground: "#264f78",
       },
     });
@@ -191,6 +192,15 @@ function App() {
     terminalRef.current?.clear();
   };
 
+  const handleLineEndingChange = async (mode: string) => {
+    try {
+      await invoke("set_line_ending", { mode });
+      setLineEnding(mode);
+    } catch (e) {
+      console.error("Failed to set line ending:", e);
+    }
+  };
+
   return (
     <div className="app">
       <Sidebar
@@ -240,6 +250,20 @@ function App() {
             <Eraser size={14} />
             <span>Clear</span>
           </button>
+
+          <div className="toolbar-separator" />
+
+          <select
+            className="toolbar-select"
+            value={lineEnding}
+            onChange={(e) => handleLineEndingChange(e.target.value)}
+            title="Line ending mode"
+          >
+            <option value="raw">Raw (no translation)</option>
+            <option value="cr_to_crlf">CR → CRLF</option>
+            <option value="cr_to_lf">CR → LF</option>
+            <option value="lf_to_crlf">LF → CRLF</option>
+          </select>
         </div>
 
         <div className="terminal-container" ref={termRef} />

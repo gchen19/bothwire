@@ -1,6 +1,14 @@
 # MacTerm
 
-A native macOS USB/Serial terminal application — the macOS equivalent of TeraTerm.
+A native macOS USB/Serial terminal application — the macOS equivalent of TeraTerm. A cross-platform Tauri UI (Rust + TypeScript) lives in `macterm-ui/`.
+
+## Tauri UI Notes (`macterm-ui/`)
+
+- **Terminal foreground color:** Use `#f0f0f0` or brighter — `#d4d4d4` is too faint against the dark background
+- **Dark theme:** All form elements (selects, inputs) must use dark backgrounds (`#333`) — browser defaults render white
+- **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols
+- **Line endings:** Configurable (Raw / CR→CRLF / CR→LF / LF→CRLF) — default CR→CRLF for most embedded devices
+- See [docs/TauriMigration.md](docs/TauriMigration.md) for full migration plan
 
 ## Parallel Work — Git Worktree
 
