@@ -177,4 +177,11 @@ describe("App", () => {
     const formatSelect = screen.getByTestId("log-format-select");
     expect(formatSelect).toBeInTheDocument();
   });
+
+  it("has settings button in toolbar", () => {
+    render(<App />);
+    const settingsBtn = screen.getByTestId("settings-toggle");
+    expect(settingsBtn).toBeInTheDocument();
+    expect(screen.getByText("Settings")).toBeInTheDocument();
+  });
 });

@@ -18,6 +18,7 @@ import {
   Command,
   List,
   PlugsConnected,
+  Gear,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -31,6 +32,7 @@ import DecoderPane from "./components/DecoderPane";
 import ScriptPanel from "./components/ScriptPanel";
 import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
+import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
@@ -65,6 +67,7 @@ function App() {
   const [showScript, setShowScript] = useState(false);
   const [showMacroList, setShowMacroList] = useState(false);
   const [showMacroEditor, setShowMacroEditor] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
@@ -118,6 +121,44 @@ function App() {
       resizeObserver.disconnect();
       term.dispose();
     };
+  }, []);
+
+  // Load persisted settings on mount
+  useEffect(() => {
+    invoke<AppSettings>("get_settings")
+      .then((s) => {
+        if (!s || typeof s.font_size !== "number") return; // guard against invalid response
+        setFontSize(s.font_size);
+        setLocalEcho(s.local_echo);
+        localEchoRef.current = s.local_echo;
+        setLineEnding(s.line_ending);
+        setShowSidebar(s.show_sidebar);
+        setShowHexView(s.show_hex_view);
+        setShowDecoder(s.show_decoder);
+        setShowScript(s.show_script);
+        if (terminalRef.current) {
+          terminalRef.current.options.fontSize = s.font_size;
+          terminalRef.current.options.fontFamily = `'${s.font_family}', monospace`;
+          fitAddonRef.current?.fit();
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSettingsChanged = useCallback((s: AppSettings) => {
+    setFontSize(s.font_size);
+    setLocalEcho(s.local_echo);
+    localEchoRef.current = s.local_echo;
+    setLineEnding(s.line_ending);
+    setShowSidebar(s.show_sidebar);
+    setShowHexView(s.show_hex_view);
+    setShowDecoder(s.show_decoder);
+    setShowScript(s.show_script);
+    if (terminalRef.current) {
+      terminalRef.current.options.fontSize = s.font_size;
+      terminalRef.current.options.fontFamily = `'${s.font_family}', monospace`;
+      fitAddonRef.current?.fit();
+    }
   }, []);
 
   // Listen for serial data from backend (now includes sessionId)
@@ -600,6 +641,18 @@ function App() {
             <option value="cr_to_lf">CR &rarr; LF</option>
             <option value="lf_to_crlf">LF &rarr; CRLF</option>
           </select>
+
+          <div className="toolbar-separator" />
+
+          <button
+            className="toolbar-btn"
+            onClick={() => setShowSettings(true)}
+            title="Settings"
+            data-testid="settings-toggle"
+          >
+            <Gear size={14} />
+            <span>Settings</span>
+          </button>
         </div>
 
         <div className="content-area">
@@ -646,6 +699,12 @@ function App() {
         open={showMacroEditor}
         onClose={() => setShowMacroEditor(false)}
         onMacrosChanged={() => {}}
+      />
+
+      <SettingsPanel
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        onSettingsChanged={handleSettingsChanged}
       />
     </div>
   );
