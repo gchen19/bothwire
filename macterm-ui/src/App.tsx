@@ -3,7 +3,15 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Lightning, Eraser } from "@phosphor-icons/react";
+import {
+  Lightning,
+  Eraser,
+  FileArrowUp,
+  SpeakerHigh,
+  SpeakerSlash,
+  MagnifyingGlassPlus,
+  MagnifyingGlassMinus,
+} from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
 import Sidebar, { SessionInfo } from "./components/Sidebar";
@@ -16,6 +24,7 @@ function App() {
   const termRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const localEchoRef = useRef(false);
 
   const [connected, setConnected] = useState(false);
   const [txBytes, setTxBytes] = useState(0);
@@ -25,6 +34,14 @@ function App() {
   const [dtr, setDtr] = useState(true);
   const [rts, setRts] = useState(true);
   const [lineEnding, setLineEnding] = useState("cr_to_crlf");
+
+  const [localEcho, setLocalEcho] = useState(false);
+  const [fontSize, setFontSize] = useState(14);
+  const [sendingFile, setSendingFile] = useState(false);
+  const [sendFileProgress, setSendFileProgress] = useState<{
+    sent: number;
+    total: number;
+  } | null>(null);
 
   const [showDialog, setShowDialog] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -38,6 +55,7 @@ function App() {
       cursorBlink: true,
       fontFamily: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace",
       fontSize: 14,
+      scrollback: 10000,
       theme: {
         background: "#1e1e1e",
         foreground: "#f0f0f0",
@@ -58,7 +76,18 @@ function App() {
     resizeObserver.observe(termRef.current);
 
     term.onData((data) => {
+      // Local echo: write typed data to terminal before sending
+      if (localEchoRef.current) {
+        term.write(data);
+      }
       invoke("send_data", { data }).catch(() => {});
+    });
+
+    // Terminal title from OSC escape sequences
+    term.onTitleChange((title) => {
+      if (title) {
+        document.title = `MacTerm — ${title}`;
+      }
     });
 
     term.writeln("\x1b[1;36mMacTerm\x1b[0m \u2014 Serial Terminal");
@@ -74,6 +103,13 @@ function App() {
   useEffect(() => {
     const unlisten = listen<string>("serial-rx", (event) => {
       terminalRef.current?.write(event.payload);
+    });
+
+    const unlistenProgress = listen<any>("send-file-progress", (event) => {
+      setSendFileProgress({
+        sent: event.payload.sent,
+        total: event.payload.total,
+      });
     });
 
     const unlistenStatus = listen<any>("session-status", (event) => {
@@ -94,6 +130,7 @@ function App() {
 
     return () => {
       unlisten.then((f) => f());
+      unlistenProgress.then((f) => f());
       unlistenStatus.then((f) => f());
     };
   }, [sessions, selectedSession]);
@@ -201,6 +238,63 @@ function App() {
     }
   };
 
+  const handleToggleEcho = async () => {
+    const newVal = !localEcho;
+    try {
+      await invoke("set_local_echo", { enabled: newVal });
+      setLocalEcho(newVal);
+      localEchoRef.current = newVal;
+    } catch (e) {
+      console.error("Failed to set local echo:", e);
+    }
+  };
+
+  const handleSendFile = async () => {
+    try {
+      // Use Tauri dialog to pick a file
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({
+        multiple: false,
+        title: "Select file to send",
+      });
+      if (!selected) return;
+
+      const filePath = typeof selected === "string" ? selected : selected.path;
+      if (!filePath) return;
+
+      setSendingFile(true);
+      setSendFileProgress(null);
+
+      terminalRef.current?.writeln(
+        `\r\n\x1b[33mSending file: ${filePath}\x1b[0m`
+      );
+
+      const bytesSent = await invoke<number>("send_file", {
+        path: filePath,
+        delayMs: 50,
+      });
+
+      terminalRef.current?.writeln(
+        `\r\n\x1b[32mFile sent (${bytesSent} bytes)\x1b[0m\r\n`
+      );
+    } catch (e: any) {
+      terminalRef.current?.writeln(`\r\n\x1b[31mSend file error: ${e}\x1b[0m\r\n`);
+    } finally {
+      setSendingFile(false);
+      setSendFileProgress(null);
+    }
+  };
+
+  const handleFontSizeChange = (delta: number) => {
+    const newSize = Math.max(6, Math.min(72, fontSize + delta));
+    setFontSize(newSize);
+    if (terminalRef.current) {
+      terminalRef.current.options.fontSize = newSize;
+      fitAddonRef.current?.fit();
+    }
+    invoke("set_font_size", { size: newSize }).catch(() => {});
+  };
+
   return (
     <div className="app">
       <Sidebar
@@ -249,6 +343,57 @@ function App() {
           >
             <Eraser size={14} />
             <span>Clear</span>
+          </button>
+
+          <div className="toolbar-separator" />
+
+          <button
+            className={`toolbar-btn ${localEcho ? "active" : ""}`}
+            onClick={handleToggleEcho}
+            title="Toggle Local Echo"
+            data-testid="echo-toggle"
+          >
+            {localEcho ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
+            <span>Echo</span>
+          </button>
+
+          <button
+            className="toolbar-btn"
+            onClick={handleSendFile}
+            disabled={!connected || sendingFile}
+            title="Send File"
+            data-testid="send-file-btn"
+          >
+            <FileArrowUp size={14} />
+            <span>{sendingFile ? "Sending..." : "Send File"}</span>
+          </button>
+
+          {sendFileProgress && (
+            <span className="toolbar-progress" data-testid="send-file-progress">
+              {sendFileProgress.sent}/{sendFileProgress.total} lines
+            </span>
+          )}
+
+          <div className="toolbar-separator" />
+
+          <button
+            className="toolbar-btn"
+            onClick={() => handleFontSizeChange(-1)}
+            title="Decrease Font Size"
+            data-testid="font-size-decrease"
+          >
+            <MagnifyingGlassMinus size={14} />
+          </button>
+          <span className="toolbar-font-size" data-testid="font-size-label">
+            {fontSize}px
+          </span>
+          <button
+            className="toolbar-btn"
+            onClick={() => handleFontSizeChange(1)}
+            title="Increase Font Size"
+            data-testid="font-size-increase"
+          >
+            <MagnifyingGlassPlus size={14} />
           </button>
 
           <div className="toolbar-separator" />
