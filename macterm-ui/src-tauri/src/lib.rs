@@ -2,6 +2,7 @@ mod decoders;
 mod hex_store;
 mod logger;
 mod macros;
+mod profiles;
 mod script_server;
 mod serial;
 mod transfer;
@@ -10,6 +11,7 @@ use decoders::{DecoderEngine, DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use logger::{LogFormat, SessionLogger};
 use macros::MacroStore;
+use profiles::{ConnectionProfile, ProfileStore};
 use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use transfer::TransferProgress;
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
@@ -40,6 +42,7 @@ struct AppState {
     script_server: Arc<Mutex<Option<ScriptServer>>>,
     receive_buffer: Arc<Mutex<Option<Arc<ReceiveBuffer>>>>,
     macro_store: Arc<Mutex<MacroStore>>,
+    profile_store: Arc<Mutex<ProfileStore>>,
     transfer_progress: Arc<Mutex<TransferProgress>>,
     transfer_cancel: Arc<AtomicBool>,
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
@@ -553,6 +556,38 @@ fn macro_run(id: String, state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn profile_list(state: State<AppState>) -> Vec<ConnectionProfile> {
+    let store = state.profile_store.lock().unwrap();
+    store.list()
+}
+
+#[tauri::command]
+fn profile_save(profile: ConnectionProfile, state: State<AppState>) -> Result<(), String> {
+    let mut store = state.profile_store.lock().unwrap();
+    store.add(profile);
+    store.save()
+}
+
+#[tauri::command]
+fn profile_delete(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut store = state.profile_store.lock().unwrap();
+    if store.remove(&id) {
+        store.save()
+    } else {
+        Err(format!("Profile not found: {}", id))
+    }
+}
+
+#[tauri::command]
+fn profile_connect(id: String, state: State<AppState>) -> Result<ConnectionProfile, String> {
+    let mut store = state.profile_store.lock().unwrap();
+    store.mark_used(&id);
+    let profile = store.get(&id).cloned().ok_or_else(|| format!("Profile not found: {}", id))?;
+    let _ = store.save();
+    Ok(profile)
+}
+
+#[tauri::command]
 fn transfer_status(state: State<AppState>) -> TransferProgress {
     state.transfer_progress.lock().unwrap().clone()
 }
@@ -565,6 +600,13 @@ pub fn run() {
         .join("macterm")
         .join("macros.json");
     let macro_store = MacroStore::load(macros_path);
+
+    // Initialize ProfileStore from ~/.config/macterm/profiles.json
+    let profiles_path = dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("macterm")
+        .join("profiles.json");
+    let profile_store = ProfileStore::load(profiles_path);
 
     tauri::Builder::default()
         .manage(AppState {
@@ -579,6 +621,7 @@ pub fn run() {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(macro_store)),
+            profile_store: Arc::new(Mutex::new(profile_store)),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -618,6 +661,10 @@ pub fn run() {
             macro_save,
             macro_delete,
             macro_run,
+            profile_list,
+            profile_save,
+            profile_delete,
+            profile_connect,
             transfer_status,
         ])
         .setup(|app| {
@@ -659,6 +706,7 @@ mod tests {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            profile_store: Arc::new(Mutex::new(ProfileStore::load(std::env::temp_dir().join("macterm-test-profiles.json")))),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -681,6 +729,7 @@ mod tests {
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            profile_store: Arc::new(Mutex::new(ProfileStore::load(std::env::temp_dir().join("macterm-test-profiles.json")))),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -706,6 +755,7 @@ mod tests {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            profile_store: Arc::new(Mutex::new(ProfileStore::load(std::env::temp_dir().join("macterm-test-profiles.json")))),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -728,6 +778,7 @@ mod tests {
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            profile_store: Arc::new(Mutex::new(ProfileStore::load(std::env::temp_dir().join("macterm-test-profiles.json")))),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -754,6 +805,7 @@ mod tests {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            profile_store: Arc::new(Mutex::new(ProfileStore::load(std::env::temp_dir().join("macterm-test-profiles.json")))),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -776,6 +828,7 @@ mod tests {
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            profile_store: Arc::new(Mutex::new(ProfileStore::load(std::env::temp_dir().join("macterm-test-profiles.json")))),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
