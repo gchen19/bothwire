@@ -24,7 +24,20 @@ describe("ConnectionDialog", () => {
     expect(screen.queryByText("New Connection")).not.toBeInTheDocument();
   });
 
-  it("shows port dropdown", () => {
+  it("has Serial, SSH, and Shell tabs", () => {
+    render(<ConnectionDialog {...defaultProps} />);
+    expect(screen.getByTestId("tab-serial")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-ssh")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-shell")).toBeInTheDocument();
+  });
+
+  it("Serial tab is active by default", () => {
+    render(<ConnectionDialog {...defaultProps} />);
+    const serialTab = screen.getByTestId("tab-serial");
+    expect(serialTab.className).toContain("active");
+  });
+
+  it("shows port dropdown on Serial tab", () => {
     render(<ConnectionDialog {...defaultProps} />);
     expect(screen.getByText("Port")).toBeInTheDocument();
     expect(screen.getByText("Select port...")).toBeInTheDocument();
@@ -55,13 +68,13 @@ describe("ConnectionDialog", () => {
 
   it("has Connect and Cancel buttons", () => {
     render(<ConnectionDialog {...defaultProps} />);
-    expect(screen.getByText("Connect")).toBeInTheDocument();
+    expect(screen.getByTestId("connect-btn")).toBeInTheDocument();
     expect(screen.getByText("Cancel")).toBeInTheDocument();
   });
 
-  it("Connect button is disabled when no port selected", () => {
+  it("Connect button is disabled when no port selected on Serial tab", () => {
     render(<ConnectionDialog {...defaultProps} />);
-    const connectBtn = screen.getByText("Connect");
+    const connectBtn = screen.getByTestId("connect-btn");
     expect(connectBtn).toBeDisabled();
   });
 
@@ -73,7 +86,7 @@ describe("ConnectionDialog", () => {
     expect(defaultProps.onClose).toHaveBeenCalled();
   });
 
-  it("has Save as Profile button", () => {
+  it("has Save as Profile button on Serial tab", () => {
     render(<ConnectionDialog {...defaultProps} />);
     expect(screen.getByTestId("save-as-profile-btn")).toBeInTheDocument();
   });
@@ -104,5 +117,77 @@ describe("ConnectionDialog", () => {
       expect(screen.getByTestId("profile-selector")).toBeInTheDocument();
       expect(screen.getByTestId("profile-select")).toBeInTheDocument();
     });
+  });
+
+  // SSH tab tests
+  it("shows SSH fields when SSH tab is clicked", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await user.click(screen.getByTestId("tab-ssh"));
+
+    expect(screen.getByTestId("ssh-host")).toBeInTheDocument();
+    expect(screen.getByTestId("ssh-port")).toBeInTheDocument();
+    expect(screen.getByTestId("ssh-username")).toBeInTheDocument();
+    expect(screen.getByTestId("ssh-identity-file")).toBeInTheDocument();
+  });
+
+  it("Connect is disabled on SSH tab with empty host/username", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await user.click(screen.getByTestId("tab-ssh"));
+
+    const connectBtn = screen.getByTestId("connect-btn");
+    expect(connectBtn).toBeDisabled();
+  });
+
+  // Shell tab tests
+  it("shows shell description when Shell tab is clicked", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await user.click(screen.getByTestId("tab-shell"));
+
+    expect(screen.getByTestId("shell-tab-content")).toBeInTheDocument();
+  });
+
+  it("Connect is enabled on Shell tab", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await user.click(screen.getByTestId("tab-shell"));
+
+    const connectBtn = screen.getByTestId("connect-btn");
+    expect(connectBtn).not.toBeDisabled();
+  });
+
+  it("calls onConnect with shell type when Shell Connect is clicked", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await user.click(screen.getByTestId("tab-shell"));
+    await user.click(screen.getByTestId("connect-btn"));
+
+    expect(defaultProps.onConnect).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "shell" })
+    );
+  });
+
+  it("hides Save as Profile button on SSH and Shell tabs", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await user.click(screen.getByTestId("tab-ssh"));
+    expect(screen.queryByTestId("save-as-profile-btn")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("tab-shell"));
+    expect(screen.queryByTestId("save-as-profile-btn")).not.toBeInTheDocument();
   });
 });

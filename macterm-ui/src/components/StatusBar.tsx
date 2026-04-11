@@ -14,9 +14,10 @@ interface StatusBarProps {
   baudRate: number;
   txBytes: number;
   rxBytes: number;
+  sessionType?: string;
 }
 
-function StatusBar({ connected, portName, baudRate, txBytes, rxBytes }: StatusBarProps) {
+function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, sessionType }: StatusBarProps) {
   const [modem, setModem] = useState<ModemStatus>({
     cts: false,
     dsr: false,
@@ -24,8 +25,10 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes }: StatusBa
     ri: false,
   });
 
+  const isSerial = !sessionType || sessionType === "serial";
+
   const pollModem = useCallback(async () => {
-    if (!connected) {
+    if (!connected || !isSerial) {
       setModem({ cts: false, dsr: false, dcd: false, ri: false });
       return;
     }
@@ -35,19 +38,34 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes }: StatusBa
     } catch {
       // Ignore errors when not connected
     }
-  }, [connected]);
+  }, [connected, isSerial]);
 
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || !isSerial) return;
     pollModem();
     const interval = setInterval(pollModem, 1000);
     return () => clearInterval(interval);
-  }, [connected, pollModem]);
+  }, [connected, isSerial, pollModem]);
 
   const formatBytes = (n: number): string => {
     if (n < 1024) return `${n}`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}K`;
     return `${(n / (1024 * 1024)).toFixed(1)}M`;
+  };
+
+  const portDisplay = () => {
+    if (!connected) return null;
+    if (sessionType === "shell") {
+      return <span className="status-port">Local Shell</span>;
+    }
+    if (sessionType === "ssh") {
+      return <span className="status-port">{portName}</span>;
+    }
+    return (
+      <span className="status-port">
+        {portName} @ {baudRate}
+      </span>
+    );
   };
 
   return (
@@ -56,11 +74,7 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes }: StatusBa
         <span className={`status-indicator ${connected ? "connected" : ""}`}>
           {connected ? "Connected" : "Disconnected"}
         </span>
-        {connected && (
-          <span className="status-port">
-            {portName} @ {baudRate}
-          </span>
-        )}
+        {portDisplay()}
       </div>
 
       <div className="status-bar-center">
@@ -73,17 +87,19 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes }: StatusBa
       </div>
 
       <div className="status-bar-right">
-        <span className="modem-signals">
-          <span className={`modem-led ${modem.cts ? "active" : ""}`} title="CTS">
-            CTS
+        {isSerial && (
+          <span className="modem-signals">
+            <span className={`modem-led ${modem.cts ? "active" : ""}`} title="CTS">
+              CTS
+            </span>
+            <span className={`modem-led ${modem.dsr ? "active" : ""}`} title="DSR">
+              DSR
+            </span>
+            <span className={`modem-led ${modem.dcd ? "active" : ""}`} title="DCD">
+              DCD
+            </span>
           </span>
-          <span className={`modem-led ${modem.dsr ? "active" : ""}`} title="DSR">
-            DSR
-          </span>
-          <span className={`modem-led ${modem.dcd ? "active" : ""}`} title="DCD">
-            DCD
-          </span>
-        </span>
+        )}
       </div>
     </div>
   );

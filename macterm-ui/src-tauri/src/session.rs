@@ -1,23 +1,41 @@
-//! Per-session container that bundles a serial connection with all its
-//! associated subsystems (hex store, decoder engine, logger, scripting).
+//! Per-session container that bundles a connection backend (serial or PTY)
+//! with all its associated subsystems (hex store, decoder engine, logger, scripting).
 
 use crate::decoders::DecoderEngine;
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
+use crate::pty_session::PtySession;
 use crate::script_server::{ReceiveBuffer, ScriptServer};
 use crate::serial::SerialSession;
 use std::sync::Arc;
 
-/// A single session entry holding the serial connection and all per-session state.
+/// The connection backend — either a serial port or a PTY (shell/SSH).
+pub enum SessionBackend {
+    Serial(SerialSession),
+    Pty(PtySession),
+}
+
+impl std::fmt::Debug for SessionBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionBackend::Serial(s) => write!(f, "Serial({:?})", s),
+            SessionBackend::Pty(p) => write!(f, "Pty({:?})", p),
+        }
+    }
+}
+
+/// A single session entry holding the connection and all per-session state.
 pub struct SessionEntry {
     /// Unique session identifier (UUID).
     pub id: String,
-    /// Serial port path (e.g. `/dev/ttyUSB0`).
-    pub port: String,
-    /// Baud rate used for this session.
+    /// Session type: "serial", "shell", or "ssh".
+    pub session_type: String,
+    /// Display name (port path, "Local Shell", or "user@host").
+    pub name: String,
+    /// Baud rate (only meaningful for serial; 0 for PTY sessions).
     pub baud: u32,
-    /// The underlying serial connection.
-    pub serial: SerialSession,
+    /// The connection backend.
+    pub backend: SessionBackend,
     /// Per-session hex data store.
     pub hex_store: HexStore,
     /// Per-session protocol decoder engine.
@@ -30,14 +48,23 @@ pub struct SessionEntry {
     pub receive_buffer: Option<Arc<ReceiveBuffer>>,
 }
 
+// Keep backward-compatible `port` accessor for code that references it
 impl SessionEntry {
-    /// Create a new session entry with a connected serial session.
+    /// The port/name string (backward compat alias for `name`).
+    pub fn port(&self) -> &str {
+        &self.name
+    }
+}
+
+impl SessionEntry {
+    /// Create a new session entry with a serial backend.
     pub fn new(id: String, port: String, baud: u32, serial: SerialSession) -> Self {
         Self {
             id,
-            port,
+            session_type: "serial".to_string(),
+            name: port,
             baud,
-            serial,
+            backend: SessionBackend::Serial(serial),
             hex_store: HexStore::new(),
             decoder_engine: DecoderEngine::with_defaults(),
             logger: SessionLogger::new(),
@@ -46,7 +73,55 @@ impl SessionEntry {
         }
     }
 
-    /// Shut down all subsystems and close the serial connection.
+    /// Create a new session entry with a PTY backend.
+    pub fn new_pty(id: String, session_type: String, name: String, pty: PtySession) -> Self {
+        Self {
+            id,
+            session_type,
+            name,
+            baud: 0,
+            backend: SessionBackend::Pty(pty),
+            hex_store: HexStore::new(),
+            decoder_engine: DecoderEngine::with_defaults(),
+            logger: SessionLogger::new(),
+            script_server: None,
+            receive_buffer: None,
+        }
+    }
+
+    /// Write data to the session (delegates to the appropriate backend).
+    pub fn write(&self, data: &[u8]) -> Result<usize, String> {
+        match &self.backend {
+            SessionBackend::Serial(serial) => serial.write(data),
+            SessionBackend::Pty(pty) => pty.write(data),
+        }
+    }
+
+    /// Check if the session is connected/running.
+    pub fn is_connected(&self) -> bool {
+        match &self.backend {
+            SessionBackend::Serial(serial) => serial.is_connected(),
+            SessionBackend::Pty(pty) => pty.is_running(),
+        }
+    }
+
+    /// Get bytes sent counter.
+    pub fn bytes_sent(&self) -> u64 {
+        match &self.backend {
+            SessionBackend::Serial(serial) => serial.status().bytes_sent,
+            SessionBackend::Pty(pty) => pty.bytes_sent(),
+        }
+    }
+
+    /// Get bytes received counter.
+    pub fn bytes_received(&self) -> u64 {
+        match &self.backend {
+            SessionBackend::Serial(serial) => serial.status().bytes_received,
+            SessionBackend::Pty(pty) => pty.bytes_received(),
+        }
+    }
+
+    /// Shut down all subsystems and close the connection.
     pub fn shutdown(&mut self) {
         // Stop script server first
         if let Some(ref mut server) = self.script_server {
@@ -58,8 +133,11 @@ impl SessionEntry {
         // Stop logger
         self.logger.stop();
 
-        // Close serial connection
-        self.serial.close();
+        // Close connection backend
+        match &self.backend {
+            SessionBackend::Serial(serial) => serial.close(),
+            SessionBackend::Pty(pty) => pty.close(),
+        }
     }
 }
 
@@ -162,6 +240,56 @@ mod tests {
         assert_eq!(hex2.tx_bytes(), 2);
     }
 
+    #[test]
+    fn test_pty_session_entry() {
+        let pty = PtySession::open_shell().expect("Failed to open shell");
+        let entry = SessionEntry::new_pty(
+            "test-pty".to_string(),
+            "shell".to_string(),
+            "Local Shell".to_string(),
+            pty,
+        );
+
+        assert_eq!(entry.id, "test-pty");
+        assert_eq!(entry.session_type, "shell");
+        assert_eq!(entry.name, "Local Shell");
+        assert_eq!(entry.baud, 0);
+        assert!(entry.is_connected());
+        assert_eq!(entry.hex_store.entry_count(), 0);
+        assert!(!entry.logger.is_active());
+    }
+
+    #[test]
+    fn test_pty_session_write() {
+        let pty = PtySession::open_shell().expect("Failed to open shell");
+        let entry = SessionEntry::new_pty(
+            "test-write".to_string(),
+            "shell".to_string(),
+            "Local Shell".to_string(),
+            pty,
+        );
+
+        // Writing via the SessionEntry should delegate to PtySession
+        let result = entry.write(b"echo test\n");
+        assert!(result.is_ok());
+        assert!(result.unwrap() > 0);
+    }
+
+    #[test]
+    fn test_pty_session_shutdown() {
+        let pty = PtySession::open_shell().expect("Failed to open shell");
+        let mut entry = SessionEntry::new_pty(
+            "test-shutdown-pty".to_string(),
+            "shell".to_string(),
+            "Local Shell".to_string(),
+            pty,
+        );
+
+        assert!(entry.is_connected());
+        entry.shutdown();
+        assert!(!entry.is_connected());
+    }
+
     // PTY-based tests for real session lifecycle (Linux only)
     #[cfg(target_os = "linux")]
     mod pty_tests {
@@ -210,9 +338,10 @@ mod tests {
             );
 
             assert_eq!(entry.id, "test-id");
-            assert_eq!(entry.port, slave_path);
+            assert_eq!(entry.name, slave_path);
+            assert_eq!(entry.session_type, "serial");
             assert_eq!(entry.baud, 115200);
-            assert!(entry.serial.is_connected());
+            assert!(entry.is_connected());
             assert_eq!(entry.hex_store.entry_count(), 0);
             assert!(!entry.logger.is_active());
             assert!(entry.script_server.is_none());
@@ -232,9 +361,9 @@ mod tests {
                 session,
             );
 
-            assert!(entry.serial.is_connected());
+            assert!(entry.is_connected());
             entry.shutdown();
-            assert!(!entry.serial.is_connected());
+            assert!(!entry.is_connected());
         }
 
         #[test]
@@ -258,17 +387,17 @@ mod tests {
             );
 
             assert_eq!(sessions.len(), 2);
-            assert!(sessions["s1"].serial.is_connected());
-            assert!(sessions["s2"].serial.is_connected());
+            assert!(sessions["s1"].is_connected());
+            assert!(sessions["s2"].is_connected());
 
             // Close one
             if let Some(mut entry) = sessions.remove("s1") {
                 entry.shutdown();
-                assert!(!entry.serial.is_connected());
+                assert!(!entry.is_connected());
             }
 
             assert_eq!(sessions.len(), 1);
-            assert!(sessions["s2"].serial.is_connected());
+            assert!(sessions["s2"].is_connected());
         }
     }
 }

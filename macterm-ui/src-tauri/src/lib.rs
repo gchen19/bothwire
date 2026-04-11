@@ -3,6 +3,7 @@ mod hex_store;
 mod logger;
 mod macros;
 mod profiles;
+mod pty_session;
 mod script_server;
 mod serial;
 mod session;
@@ -14,10 +15,11 @@ use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
 use macros::MacroStore;
 use profiles::{ConnectionProfile, ProfileStore};
+use settings::SettingsStore;
+use pty_session::PtySession;
 use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
-use session::SessionEntry;
-use settings::{AppSettings, SettingsStore};
+use session::{SessionBackend, SessionEntry};
 use transfer::TransferProgress;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -38,6 +40,9 @@ enum LineEnding {
 #[derive(Debug, Clone, serde::Serialize)]
 struct SessionInfoResponse {
     id: String,
+    #[serde(rename = "sessionType")]
+    session_type: String,
+    name: String,
     port: String,
     baud: u32,
     connected: bool,
@@ -70,6 +75,117 @@ fn resolve_session_id(state: &AppState, session_id: Option<String>) -> Result<St
             active.clone().ok_or_else(|| "No active session".to_string())
         }
     }
+}
+
+/// Apply line ending translation to raw data for display
+fn translate_line_ending(data: &[u8], mode: LineEnding) -> Vec<u8> {
+    match mode {
+        LineEnding::Raw => data.to_vec(),
+        LineEnding::CrToLfCr => {
+            let mut out = Vec::with_capacity(data.len() * 2);
+            for &b in data {
+                if b == b'\r' {
+                    out.push(b'\r');
+                    out.push(b'\n');
+                } else if b == b'\n' {
+                    if out.last() != Some(&b'\n') {
+                        out.push(b'\n');
+                    }
+                } else {
+                    out.push(b);
+                }
+            }
+            out
+        }
+        LineEnding::CrToLf => {
+            data.iter().map(|&b| if b == b'\r' { b'\n' } else { b }).collect()
+        }
+        LineEnding::LfToCrLf => {
+            let mut out = Vec::with_capacity(data.len() * 2);
+            for &b in data {
+                if b == b'\n' {
+                    out.push(b'\r');
+                    out.push(b'\n');
+                } else {
+                    out.push(b);
+                }
+            }
+            out
+        }
+    }
+}
+
+/// Start background reader for a session. Works for both serial and PTY backends.
+/// Also starts a status polling thread.
+fn setup_session_reader(
+    entry: &SessionEntry,
+    sessions_arc: Arc<Mutex<HashMap<String, SessionEntry>>>,
+    session_id: &str,
+    line_ending: Arc<Mutex<LineEnding>>,
+    app: &AppHandle,
+    recv_buf: Arc<ReceiveBuffer>,
+) {
+    let session_id_for_reader = session_id.to_string();
+    let app_rx = app.clone();
+
+    let reader_callback = move |data: &[u8]| {
+        // Feed raw bytes into per-session hex store, decoder engine, logger, and receive buffer
+        if let Ok(mut sessions) = sessions_arc.lock() {
+            if let Some(entry) = sessions.get_mut(&session_id_for_reader) {
+                entry.logger.log(data);
+                entry.hex_store.append_rx(data);
+                entry.decoder_engine.process(data, Direction::Rx);
+            }
+        }
+        recv_buf.feed(data);
+
+        let mode = *line_ending.lock().unwrap();
+        let output = translate_line_ending(data, mode);
+        let text = String::from_utf8_lossy(&output).to_string();
+        let _ = app_rx.emit("serial-rx", serde_json::json!({
+            "sessionId": session_id_for_reader,
+            "data": text,
+        }));
+    };
+
+    match &entry.backend {
+        SessionBackend::Serial(serial) => serial.start_reader(reader_callback),
+        SessionBackend::Pty(pty) => pty.start_reader(reader_callback),
+    }
+}
+
+/// Start status polling thread for a session.
+fn start_status_poller(
+    app: AppHandle,
+    sessions_arc: Arc<Mutex<HashMap<String, SessionEntry>>>,
+    session_id: String,
+) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let status = {
+                let sessions = sessions_arc.lock().unwrap();
+                sessions.get(&session_id).map(|e| {
+                    (e.is_connected(), e.name.clone(), e.bytes_sent(), e.bytes_received())
+                })
+            };
+            match status {
+                Some((connected, port, bytes_sent, bytes_received)) => {
+                    let _ = app.emit("session-status", serde_json::json!({
+                        "sessionId": session_id,
+                        "connected": connected,
+                        "port": port,
+                        "bytes_sent": bytes_sent,
+                        "bytes_received": bytes_received,
+                    }));
+                    if !connected {
+                        break;
+                    }
+                }
+                None => break, // Session was removed
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -109,75 +225,17 @@ fn connect(
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
 
-    // We need Arc<Mutex<...>> wrappers for the reader callback and script server
-    // because the reader runs on a background thread and needs shared access.
-    // Store the session entry first, then set up the reader via the sessions map.
-    let sessions_arc = state.sessions.clone();
-    let session_id_for_reader = session_id.clone();
-    let line_ending = state.line_ending.clone();
-    let app_rx = app.clone();
-    let recv_buf_rx = receive_buffer.clone();
-
     // Start the background reader
-    entry.serial.start_reader(move |data| {
-        // Feed raw bytes into per-session hex store, decoder engine, logger, and receive buffer
-        if let Ok(mut sessions) = sessions_arc.lock() {
-            if let Some(entry) = sessions.get_mut(&session_id_for_reader) {
-                entry.logger.log(data);
-                entry.hex_store.append_rx(data);
-                entry.decoder_engine.process(data, Direction::Rx);
-            }
-        }
-        recv_buf_rx.feed(data);
-
-        let mode = *line_ending.lock().unwrap();
-        let output: Vec<u8> = match mode {
-            LineEnding::Raw => data.to_vec(),
-            LineEnding::CrToLfCr => {
-                let mut out = Vec::with_capacity(data.len() * 2);
-                for &b in data {
-                    if b == b'\r' {
-                        out.push(b'\r');
-                        out.push(b'\n');
-                    } else if b == b'\n' {
-                        if out.last() != Some(&b'\n') {
-                            out.push(b'\n');
-                        }
-                    } else {
-                        out.push(b);
-                    }
-                }
-                out
-            }
-            LineEnding::CrToLf => {
-                data.iter().map(|&b| if b == b'\r' { b'\n' } else { b }).collect()
-            }
-            LineEnding::LfToCrLf => {
-                let mut out = Vec::with_capacity(data.len() * 2);
-                for &b in data {
-                    if b == b'\n' {
-                        out.push(b'\r');
-                        out.push(b'\n');
-                    } else {
-                        out.push(b);
-                    }
-                }
-                out
-            }
-        };
-        let text = String::from_utf8_lossy(&output).to_string();
-        let _ = app_rx.emit("serial-rx", serde_json::json!({
-            "sessionId": session_id_for_reader,
-            "data": text,
-        }));
-    });
+    setup_session_reader(
+        &entry,
+        state.sessions.clone(),
+        &session_id,
+        state.line_ending.clone(),
+        &app,
+        receive_buffer.clone(),
+    );
 
     // Start the script server.
-    // ScriptDeps expects Arc<Mutex<Option<SerialSession>>>, but with multi-session
-    // the serial session lives inside the sessions HashMap. We provide placeholder
-    // Arcs here -- the script server's receive_buffer is the main thing it needs
-    // for waitFor/buffer commands; send commands go through its own dispatch.
-    // TODO: Refactor ScriptDeps to use the sessions map directly.
     {
         let mut script_server = ScriptServer::new(&session_id);
 
@@ -210,36 +268,134 @@ fn connect(
 
     log::info!("Connected to {} at {} baud (session {})", port, baud, session_id);
 
-    // Start status polling thread for this session
-    let app_status = app.clone();
-    let sessions_for_poll = state.sessions.clone();
-    let poll_session_id = session_id.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let status = {
-                let sessions = sessions_for_poll.lock().unwrap();
-                sessions.get(&poll_session_id).map(|e| e.serial.status())
-            };
-            match status {
-                Some(s) => {
-                    let _ = app_status.emit("session-status", serde_json::json!({
-                        "sessionId": poll_session_id,
-                        "connected": s.connected,
-                        "port": s.port,
-                        "bytes_sent": s.bytes_sent,
-                        "bytes_received": s.bytes_received,
-                    }));
-                    if !s.connected {
-                        break;
-                    }
-                }
-                None => break, // Session was removed
-            }
-        }
-    });
+    // Start status polling thread
+    start_status_poller(app, state.sessions.clone(), session_id.clone());
 
     Ok(session_id)
+}
+
+#[tauri::command]
+fn connect_shell(
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let pty = PtySession::open_shell()?;
+    let session_id = uuid::Uuid::new_v4().to_string();
+
+    let mut entry = SessionEntry::new_pty(
+        session_id.clone(),
+        "shell".to_string(),
+        "Local Shell".to_string(),
+        pty,
+    );
+
+    let receive_buffer = Arc::new(ReceiveBuffer::new());
+    entry.receive_buffer = Some(receive_buffer.clone());
+
+    // Start the background reader
+    setup_session_reader(
+        &entry,
+        state.sessions.clone(),
+        &session_id,
+        state.line_ending.clone(),
+        &app,
+        receive_buffer,
+    );
+
+    // Store the session
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions.insert(session_id.clone(), entry);
+    }
+
+    // Set as active session
+    {
+        let mut active = state.active_session_id.lock().unwrap();
+        *active = Some(session_id.clone());
+    }
+
+    log::info!("Opened local shell (session {})", session_id);
+
+    // Start status polling thread
+    start_status_poller(app, state.sessions.clone(), session_id.clone());
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+fn connect_ssh(
+    host: String,
+    port: Option<u16>,
+    username: String,
+    identity_file: Option<String>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let ssh_port = port.unwrap_or(22);
+    let pty = PtySession::open_ssh(
+        &host,
+        ssh_port,
+        &username,
+        identity_file.as_deref(),
+    )?;
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let display_name = format!("{}@{}", username, host);
+
+    let mut entry = SessionEntry::new_pty(
+        session_id.clone(),
+        "ssh".to_string(),
+        display_name.clone(),
+        pty,
+    );
+
+    let receive_buffer = Arc::new(ReceiveBuffer::new());
+    entry.receive_buffer = Some(receive_buffer.clone());
+
+    // Start the background reader
+    setup_session_reader(
+        &entry,
+        state.sessions.clone(),
+        &session_id,
+        state.line_ending.clone(),
+        &app,
+        receive_buffer,
+    );
+
+    // Store the session
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions.insert(session_id.clone(), entry);
+    }
+
+    // Set as active session
+    {
+        let mut active = state.active_session_id.lock().unwrap();
+        *active = Some(session_id.clone());
+    }
+
+    log::info!("SSH to {} (session {})", display_name, session_id);
+
+    // Start status polling thread
+    start_status_poller(app, state.sessions.clone(), session_id.clone());
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+fn resize_terminal(
+    cols: u16,
+    rows: u16,
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let sid = resolve_session_id(&state, session_id)?;
+    let sessions = state.sessions.lock().unwrap();
+    let entry = sessions.get(&sid).ok_or("Session not found")?;
+    match &entry.backend {
+        SessionBackend::Pty(pty) => pty.resize(cols, rows),
+        SessionBackend::Serial(_) => Ok(()), // No-op for serial sessions
+    }
 }
 
 #[tauri::command]
@@ -272,7 +428,7 @@ fn send_data(data: String, session_id: Option<String>, state: State<AppState>) -
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
     let bytes = data.as_bytes();
-    entry.serial.write(bytes)?;
+    entry.write(bytes)?;
     entry.hex_store.append_tx(bytes);
     Ok(())
 }
@@ -290,7 +446,7 @@ fn send_hex(hex: String, session_id: Option<String>, state: State<AppState>) -> 
 
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    entry.serial.write(&bytes)?;
+    entry.write(&bytes)?;
     entry.hex_store.append_tx(&bytes);
     Ok(())
 }
@@ -300,7 +456,10 @@ fn modem_status(session_id: Option<String>, state: State<AppState>) -> Result<se
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
-    entry.serial.modem_status()
+    match &entry.backend {
+        SessionBackend::Serial(serial) => serial.modem_status(),
+        SessionBackend::Pty(_) => Err("Modem signals not available for PTY sessions".to_string()),
+    }
 }
 
 #[tauri::command]
@@ -308,7 +467,10 @@ fn set_dtr(level: bool, session_id: Option<String>, state: State<AppState>) -> R
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
-    entry.serial.set_dtr(level)
+    match &entry.backend {
+        SessionBackend::Serial(serial) => serial.set_dtr(level),
+        SessionBackend::Pty(_) => Err("DTR not available for PTY sessions".to_string()),
+    }
 }
 
 #[tauri::command]
@@ -316,7 +478,10 @@ fn set_rts(level: bool, session_id: Option<String>, state: State<AppState>) -> R
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
-    entry.serial.set_rts(level)
+    match &entry.backend {
+        SessionBackend::Serial(serial) => serial.set_rts(level),
+        SessionBackend::Pty(_) => Err("RTS not available for PTY sessions".to_string()),
+    }
 }
 
 #[tauri::command]
@@ -324,7 +489,10 @@ fn send_break(session_id: Option<String>, state: State<AppState>) -> Result<(), 
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
-    entry.serial.send_break()
+    match &entry.backend {
+        SessionBackend::Serial(serial) => serial.send_break(),
+        SessionBackend::Pty(_) => Err("Break not available for PTY sessions".to_string()),
+    }
 }
 
 #[tauri::command]
@@ -332,13 +500,14 @@ fn session_status(session_id: Option<String>, state: State<AppState>) -> Result<
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
-    let status = entry.serial.status();
     let mut result = serde_json::json!({
         "session_id": sid,
-        "connected": status.connected,
-        "port": status.port,
-        "bytes_sent": status.bytes_sent,
-        "bytes_received": status.bytes_received,
+        "session_type": entry.session_type,
+        "connected": entry.is_connected(),
+        "name": entry.name,
+        "port": entry.name,
+        "bytes_sent": entry.bytes_sent(),
+        "bytes_received": entry.bytes_received(),
     });
     if let Some(ref server) = entry.script_server {
         result["socket_path"] = serde_json::json!(server.socket_path());
@@ -353,9 +522,11 @@ fn list_sessions(state: State<AppState>) -> Vec<SessionInfoResponse> {
         .values()
         .map(|e| SessionInfoResponse {
             id: e.id.clone(),
-            port: e.port.clone(),
+            session_type: e.session_type.clone(),
+            name: e.name.clone(),
+            port: e.name.clone(),
             baud: e.baud,
-            connected: e.serial.is_connected(),
+            connected: e.is_connected(),
         })
         .collect()
 }
@@ -555,7 +726,7 @@ fn send_file(
         {
             let mut sessions = state.sessions.lock().unwrap();
             let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-            entry.serial.write(data.as_bytes())?;
+            entry.write(data.as_bytes())?;
         }
         bytes_sent += data.len() as u64;
 
@@ -616,7 +787,7 @@ fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> 
                     if !bytes.is_empty() {
                         let mut sessions = sessions_arc.lock().unwrap();
                         let entry = sessions.get_mut(&sid).ok_or("Not connected")?;
-                        entry.serial.write(&bytes)?;
+                        entry.write(&bytes)?;
                         entry.hex_store.append_tx(&bytes);
                     }
                 }
@@ -631,7 +802,7 @@ fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> 
                     if !bytes.is_empty() {
                         let mut sessions = sessions_arc.lock().unwrap();
                         let entry = sessions.get_mut(&sid).ok_or("Not connected")?;
-                        entry.serial.write(&bytes)?;
+                        entry.write(&bytes)?;
                         entry.hex_store.append_tx(&bytes);
                     }
                 }
@@ -648,45 +819,6 @@ fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> 
     }
 
     Ok(())
-}
-
-#[tauri::command]
-fn get_settings(state: State<AppState>) -> AppSettings {
-    state.settings_store.lock().unwrap().get()
-}
-
-#[tauri::command]
-fn update_settings(settings: AppSettings, state: State<AppState>) -> Result<(), String> {
-    // Apply relevant fields to the live state atomics
-    state.font_size.store(settings.font_size, Ordering::Relaxed);
-    state.scrollback.store(settings.scrollback, Ordering::Relaxed);
-    state.local_echo.store(settings.local_echo, Ordering::Relaxed);
-
-    let le = match settings.line_ending.as_str() {
-        "raw" => LineEnding::Raw,
-        "cr_to_crlf" => LineEnding::CrToLfCr,
-        "cr_to_lf" => LineEnding::CrToLf,
-        "lf_to_crlf" => LineEnding::LfToCrLf,
-        _ => LineEnding::CrToLfCr,
-    };
-    *state.line_ending.lock().unwrap() = le;
-
-    state.settings_store.lock().unwrap().update(settings)
-}
-
-#[tauri::command]
-fn reset_settings(state: State<AppState>) -> Result<AppSettings, String> {
-    let mut store = state.settings_store.lock().unwrap();
-    store.reset()?;
-    let defaults = store.get();
-
-    // Apply defaults to live state
-    state.font_size.store(defaults.font_size, Ordering::Relaxed);
-    state.scrollback.store(defaults.scrollback, Ordering::Relaxed);
-    state.local_echo.store(defaults.local_echo, Ordering::Relaxed);
-    *state.line_ending.lock().unwrap() = LineEnding::CrToLfCr;
-
-    Ok(defaults)
 }
 
 #[tauri::command]
@@ -721,6 +853,37 @@ fn profile_connect(id: String, state: State<AppState>) -> Result<ConnectionProfi
     store.get(&id).cloned().ok_or_else(|| format!("Profile not found: {}", id))
 }
 
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> settings::AppSettings {
+    state.settings_store.lock().unwrap().get().clone()
+}
+
+#[tauri::command]
+fn update_settings(new_settings: settings::AppSettings, state: State<AppState>) -> Result<(), String> {
+    let mut store = state.settings_store.lock().unwrap();
+    store.update(new_settings.clone());
+    store.save().map_err(|e| format!("{}", e))?;
+    // Apply to live state
+    *state.line_ending.lock().unwrap() = match new_settings.line_ending.as_str() {
+        "raw" => LineEnding::Raw,
+        "cr_to_lf" => LineEnding::CrToLf,
+        "lf_to_crlf" => LineEnding::LfToCrLf,
+        _ => LineEnding::CrToLfCr,
+    };
+    state.local_echo.store(new_settings.local_echo, Ordering::Relaxed);
+    state.font_size.store(new_settings.font_size, Ordering::Relaxed);
+    state.scrollback.store(new_settings.scrollback, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+fn reset_settings(state: State<AppState>) -> Result<settings::AppSettings, String> {
+    let mut store = state.settings_store.lock().unwrap();
+    store.reset();
+    store.save().map_err(|e| format!("{}", e))?;
+    Ok(store.get().clone())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize MacroStore from ~/.config/macterm/macros.json
@@ -736,31 +899,20 @@ pub fn run() {
         .join("profiles.json");
     let profile_store = ProfileStore::load(profiles_path);
 
-    // Load persistent settings
     let settings_path = dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("macterm")
         .join("settings.json");
     let settings_store = SettingsStore::load(settings_path);
-    let saved = settings_store.get();
-
-    // Derive initial live state from saved settings
-    let initial_line_ending = match saved.line_ending.as_str() {
-        "raw" => LineEnding::Raw,
-        "cr_to_crlf" => LineEnding::CrToLfCr,
-        "cr_to_lf" => LineEnding::CrToLf,
-        "lf_to_crlf" => LineEnding::LfToCrLf,
-        _ => LineEnding::CrToLfCr,
-    };
 
     tauri::Builder::default()
         .manage(AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             active_session_id: Arc::new(Mutex::new(None)),
-            line_ending: Arc::new(Mutex::new(initial_line_ending)),
-            local_echo: Arc::new(AtomicBool::new(saved.local_echo)),
-            font_size: Arc::new(AtomicU32::new(saved.font_size)),
-            scrollback: Arc::new(AtomicU32::new(saved.scrollback)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
             macro_store: Arc::new(Mutex::new(macro_store)),
             profile_store: Arc::new(Mutex::new(profile_store)),
             settings_store: Arc::new(Mutex::new(settings_store)),
@@ -773,6 +925,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_ports,
             connect,
+            connect_shell,
+            connect_ssh,
+            resize_terminal,
             disconnect,
             send_data,
             send_hex,
@@ -806,14 +961,14 @@ pub fn run() {
             macro_save,
             macro_delete,
             macro_run,
-            get_settings,
-            update_settings,
-            reset_settings,
             transfer_status,
             profile_list,
             profile_save,
             profile_delete,
             profile_connect,
+            get_settings,
+            update_settings,
+            reset_settings,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -844,7 +999,7 @@ mod tests {
             scrollback: Arc::new(AtomicU32::new(10000)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
             profile_store: Arc::new(Mutex::new(ProfileStore::new())),
-            settings_store: Arc::new(Mutex::new(SettingsStore::load(std::env::temp_dir().join("macterm-test-settings.json")))),
+            settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -992,11 +1147,33 @@ mod tests {
             .values()
             .map(|e| SessionInfoResponse {
                 id: e.id.clone(),
-                port: e.port.clone(),
+                session_type: e.session_type.clone(),
+                name: e.name.clone(),
+                port: e.name.clone(),
                 baud: e.baud,
-                connected: e.serial.is_connected(),
+                connected: e.is_connected(),
             })
             .collect();
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn test_translate_line_ending_raw() {
+        let data = b"\r\n\r";
+        assert_eq!(translate_line_ending(data, LineEnding::Raw), data.to_vec());
+    }
+
+    #[test]
+    fn test_translate_line_ending_cr_to_lf() {
+        let data = b"hello\rworld\r";
+        let result = translate_line_ending(data, LineEnding::CrToLf);
+        assert_eq!(result, b"hello\nworld\n");
+    }
+
+    #[test]
+    fn test_translate_line_ending_lf_to_crlf() {
+        let data = b"hello\nworld\n";
+        let result = translate_line_ending(data, LineEnding::LfToCrLf);
+        assert_eq!(result, b"hello\r\nworld\r\n");
     }
 }

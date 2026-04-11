@@ -76,6 +76,15 @@ pub struct SettingsStore {
     file_path: PathBuf,
 }
 
+impl Default for SettingsStore {
+    fn default() -> Self {
+        SettingsStore {
+            settings: AppSettings::default(),
+            file_path: PathBuf::from("/tmp/macterm-settings-test.json"),
+        }
+    }
+}
+
 impl SettingsStore {
     /// Load settings from the given path. Missing or corrupted files fall back to defaults.
     pub fn load(path: PathBuf) -> Self {

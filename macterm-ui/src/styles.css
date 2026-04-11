@@ -750,6 +750,64 @@ html, body, #root {
   margin-bottom: 20px;
 }
 
+.connection-tabs {
+  display: flex;
+  gap: 0;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #444;
+}
+
+.connection-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #999;
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.connection-tab:hover {
+  color: #ddd;
+}
+
+.connection-tab.active {
+  color: #f0f0f0;
+  border-bottom-color: #4fc3f7;
+}
+
+.shell-tab-content {
+  padding: 16px 0;
+}
+
+.shell-description {
+  color: #aaa;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.form-input {
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid #555;
+  background: #333;
+  color: #f0f0f0;
+  font-size: 13px;
+  outline: none;
+}
+
+.form-input:focus {
+  border-color: #4fc3f7;
+}
+
+.form-input::placeholder {
+  color: #777;
+}
+
 .dialog-form {
   display: flex;
   flex-direction: column;
@@ -1398,99 +1456,4 @@ select.form-select {
 .btn-save-as:disabled {
   opacity: 0.4;
   cursor: default;
-}
-
-/* ── Settings Dialog ── */
-.settings-dialog {
-  width: 480px;
-  max-height: 80vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.settings-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 20px 12px;
-  border-bottom: 1px solid #404040;
-}
-
-.settings-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px 20px;
-}
-
-.settings-section {
-  margin-bottom: 20px;
-}
-
-.settings-section-title {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: #888;
-  margin-bottom: 10px;
-  border-bottom: 1px solid #333;
-  padding-bottom: 4px;
-}
-
-.settings-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 10px;
-}
-
-.settings-row > label {
-  font-size: 11px;
-  font-weight: 500;
-  color: #999;
-}
-
-.settings-toggle-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: #d4d4d4;
-  cursor: pointer;
-}
-
-.settings-toggle-label input[type="checkbox"] {
-  accent-color: #4ec9b0;
-}
-
-.settings-range-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.settings-range-row input[type="range"] {
-  flex: 1;
-  accent-color: #4ec9b0;
-}
-
-.settings-range-value {
-  font-size: 12px;
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
-  color: #d4d4d4;
-  min-width: 42px;
-  text-align: right;
-}
-
-.settings-footer {
-  display: flex;
-  justify-content: flex-start;
-  padding: 12px 20px;
-  border-top: 1px solid #404040;
-}
-
-.settings-footer .btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }

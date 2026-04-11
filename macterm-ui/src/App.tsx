@@ -18,7 +18,8 @@ import {
   Command,
   List,
   PlugsConnected,
-  Gear,
+  Globe,
+  Terminal as TerminalIcon,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -32,7 +33,6 @@ import DecoderPane from "./components/DecoderPane";
 import ScriptPanel from "./components/ScriptPanel";
 import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
-import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
@@ -45,6 +45,7 @@ function App() {
   const [rxBytes, setRxBytes] = useState(0);
   const [portName, setPortName] = useState("");
   const [baudRate, setBaudRate] = useState(115200);
+  const [sessionType, setSessionType] = useState<string>("serial");
   const [dtr, setDtr] = useState(true);
   const [rts, setRts] = useState(true);
   const [lineEnding, setLineEnding] = useState("cr_to_crlf");
@@ -67,10 +68,18 @@ function App() {
   const [showScript, setShowScript] = useState(false);
   const [showMacroList, setShowMacroList] = useState(false);
   const [showMacroEditor, setShowMacroEditor] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
+  const selectedSessionRef = useRef<string | null>(null);
+
+  // Keep ref in sync
+  useEffect(() => {
+    selectedSessionRef.current = selectedSession;
+  }, [selectedSession]);
+
+  // Determine if the current session is serial (for serial-only toolbar buttons)
+  const isSerialSession = sessionType === "serial";
 
   // Initialize terminal
   useEffect(() => {
@@ -97,7 +106,19 @@ function App() {
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;
 
-    const resizeObserver = new ResizeObserver(() => fitAddon.fit());
+    const resizeObserver = new ResizeObserver(() => {
+      fitAddon.fit();
+      // Send resize event to backend for PTY sessions
+      const cols = term.cols;
+      const rows = term.rows;
+      if (selectedSessionRef.current) {
+        invoke("resize_terminal", {
+          cols,
+          rows,
+          sessionId: selectedSessionRef.current,
+        }).catch(() => {});
+      }
+    });
     resizeObserver.observe(termRef.current);
 
     term.onData((data) => {
@@ -111,54 +132,27 @@ function App() {
     // Terminal title from OSC escape sequences
     term.onTitleChange((title) => {
       if (title) {
-        document.title = `MacTerm — ${title}`;
+        document.title = `MacTerm \u2014 ${title}`;
       }
     });
 
-    term.writeln("\x1b[1;36mMacTerm\x1b[0m \u2014 Serial Terminal\r\n");
+    // Send resize on terminal resize (e.g., xterm reflow)
+    term.onResize?.(({ cols, rows }: { cols: number; rows: number }) => {
+      if (selectedSessionRef.current) {
+        invoke("resize_terminal", {
+          cols,
+          rows,
+          sessionId: selectedSessionRef.current,
+        }).catch(() => {});
+      }
+    });
+
+    term.writeln("\x1b[1;36mMacTerm\x1b[0m \u2014 Terminal\r\n");
 
     return () => {
       resizeObserver.disconnect();
       term.dispose();
     };
-  }, []);
-
-  // Load persisted settings on mount
-  useEffect(() => {
-    invoke<AppSettings>("get_settings")
-      .then((s) => {
-        if (!s || typeof s.font_size !== "number") return; // guard against invalid response
-        setFontSize(s.font_size);
-        setLocalEcho(s.local_echo);
-        localEchoRef.current = s.local_echo;
-        setLineEnding(s.line_ending);
-        setShowSidebar(s.show_sidebar);
-        setShowHexView(s.show_hex_view);
-        setShowDecoder(s.show_decoder);
-        setShowScript(s.show_script);
-        if (terminalRef.current) {
-          terminalRef.current.options.fontSize = s.font_size;
-          terminalRef.current.options.fontFamily = `'${s.font_family}', monospace`;
-          fitAddonRef.current?.fit();
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const handleSettingsChanged = useCallback((s: AppSettings) => {
-    setFontSize(s.font_size);
-    setLocalEcho(s.local_echo);
-    localEchoRef.current = s.local_echo;
-    setLineEnding(s.line_ending);
-    setShowSidebar(s.show_sidebar);
-    setShowHexView(s.show_hex_view);
-    setShowDecoder(s.show_decoder);
-    setShowScript(s.show_script);
-    if (terminalRef.current) {
-      terminalRef.current.options.fontSize = s.font_size;
-      terminalRef.current.options.fontFamily = `'${s.font_family}', monospace`;
-      fitAddonRef.current?.fit();
-    }
   }, []);
 
   // Listen for serial data from backend (now includes sessionId)
@@ -214,37 +208,72 @@ function App() {
   const handleConnect = useCallback(
     async (config: ConnectionConfig) => {
       try {
-        const sessionId = await invoke<string>("connect", {
-          port: config.port,
-          baud: config.baud,
-          dataBits: config.dataBits,
-          stopBits: config.stopBits,
-          parity: config.parity,
-          flowControl: config.flowControl,
-        });
+        let sessionId: string;
+        let newSession: SessionInfo;
 
-        // Clear terminal for fresh session — RX data starts immediately
+        if (config.type === "shell") {
+          sessionId = await invoke<string>("connect_shell");
+          newSession = {
+            id: sessionId,
+            sessionType: "shell",
+            portName: "Local Shell",
+            baudRate: 0,
+            connected: true,
+          };
+        } else if (config.type === "ssh") {
+          sessionId = await invoke<string>("connect_ssh", {
+            host: config.host,
+            port: config.sshPort,
+            username: config.username,
+            identityFile: config.identityFile || null,
+          });
+          newSession = {
+            id: sessionId,
+            sessionType: "ssh",
+            portName: `${config.username}@${config.host}`,
+            baudRate: 0,
+            connected: true,
+          };
+        } else {
+          sessionId = await invoke<string>("connect", {
+            port: config.port,
+            baud: config.baud,
+            dataBits: config.dataBits,
+            stopBits: config.stopBits,
+            parity: config.parity,
+            flowControl: config.flowControl,
+          });
+          newSession = {
+            id: sessionId,
+            sessionType: "serial",
+            portName: config.port,
+            baudRate: config.baud,
+            connected: true,
+          };
+        }
+
+        // Clear terminal for fresh session
         terminalRef.current?.reset();
-
-        const newSession: SessionInfo = {
-          id: sessionId,
-          portName: config.port,
-          baudRate: config.baud,
-          connected: true,
-        };
 
         setSessions((prev) => [...prev, newSession]);
         setSelectedSession(sessionId);
         setConnected(true);
-        setPortName(config.port);
-        setBaudRate(config.baud);
+        setPortName(newSession.portName);
+        setBaudRate(newSession.baudRate);
+        setSessionType(newSession.sessionType || "serial");
         setTxBytes(0);
         setRxBytes(0);
         setDtr(true);
         setRts(true);
         setShowDialog(false);
+
+        // Send initial resize for PTY sessions
+        if (config.type !== "serial" && terminalRef.current) {
+          const cols = terminalRef.current.cols;
+          const rows = terminalRef.current.rows;
+          invoke("resize_terminal", { cols, rows, sessionId }).catch(() => {});
+        }
       } catch (e: any) {
-        // Only show error dialog — no terminal spam
         alert(`Connection failed: ${e}`);
       }
     },
@@ -266,6 +295,7 @@ function App() {
         setConnected(session.connected);
         setPortName(session.portName);
         setBaudRate(session.baudRate);
+        setSessionType(session.sessionType || "serial");
       }
     },
     [sessions]
@@ -287,10 +317,12 @@ function App() {
             setConnected(next.connected);
             setPortName(next.portName);
             setBaudRate(next.baudRate);
+            setSessionType(next.sessionType || "serial");
           } else {
             setSelectedSession(null);
             setConnected(false);
             setPortName("");
+            setSessionType("serial");
           }
         }
         return remaining;
@@ -435,6 +467,18 @@ function App() {
     invoke("set_font_size", { size: newSize }).catch(() => {});
   };
 
+  /** Get the icon for a session type */
+  const getSessionIcon = (type: string) => {
+    switch (type) {
+      case "ssh":
+        return Globe;
+      case "shell":
+        return TerminalIcon;
+      default:
+        return PlugsConnected;
+    }
+  };
+
   const hasRightPanels = showHexView || showDecoder;
 
   return (
@@ -446,6 +490,7 @@ function App() {
           onSelectSession={handleSelectSession}
           onCloseSession={handleCloseSession}
           onNewConnection={() => setShowDialog(true)}
+          getSessionIcon={getSessionIcon}
         />
       )}
 
@@ -463,7 +508,7 @@ function App() {
           <button
             className={`toolbar-btn ${dtr ? "active" : ""}`}
             onClick={handleToggleDtr}
-            disabled={!connected}
+            disabled={!connected || !isSerialSession}
             title="Toggle DTR"
           >
             DTR
@@ -471,7 +516,7 @@ function App() {
           <button
             className={`toolbar-btn ${rts ? "active" : ""}`}
             onClick={handleToggleRts}
-            disabled={!connected}
+            disabled={!connected || !isSerialSession}
             title="Toggle RTS"
           >
             RTS
@@ -482,7 +527,7 @@ function App() {
           <button
             className="toolbar-btn"
             onClick={handleBreak}
-            disabled={!connected}
+            disabled={!connected || !isSerialSession}
             title="Send Break"
           >
             <Lightning size={14} />
@@ -641,18 +686,6 @@ function App() {
             <option value="cr_to_lf">CR &rarr; LF</option>
             <option value="lf_to_crlf">LF &rarr; CRLF</option>
           </select>
-
-          <div className="toolbar-separator" />
-
-          <button
-            className="toolbar-btn"
-            onClick={() => setShowSettings(true)}
-            title="Settings"
-            data-testid="settings-toggle"
-          >
-            <Gear size={14} />
-            <span>Settings</span>
-          </button>
         </div>
 
         <div className="content-area">
@@ -660,7 +693,7 @@ function App() {
             <div className="welcome-screen">
               <div className="welcome-content">
                 <h1>MacTerm</h1>
-                <p>Serial Terminal</p>
+                <p>Terminal</p>
                 <button className="welcome-connect-btn" onClick={() => setShowDialog(true)}>
                   <PlugsConnected size={20} />
                   New Connection
@@ -686,6 +719,7 @@ function App() {
           baudRate={baudRate}
           txBytes={txBytes}
           rxBytes={rxBytes}
+          sessionType={sessionType}
         />
       </div>
 
@@ -699,12 +733,6 @@ function App() {
         open={showMacroEditor}
         onClose={() => setShowMacroEditor(false)}
         onMacrosChanged={() => {}}
-      />
-
-      <SettingsPanel
-        open={showSettings}
-        onClose={() => setShowSettings(false)}
-        onSettingsChanged={handleSettingsChanged}
       />
     </div>
   );

@@ -1,6 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowClockwise, FloppyDisk } from "@phosphor-icons/react";
+import {
+  ArrowClockwise,
+  FloppyDisk,
+  PlugsConnected,
+  Globe,
+  Terminal,
+} from "@phosphor-icons/react";
 import type { ConnectionProfile } from "./ProfileManager";
 
 interface PortInfo {
@@ -14,18 +20,30 @@ interface ConnectionDialogProps {
   onConnect: (config: ConnectionConfig) => void;
 }
 
+export type ConnectionType = "serial" | "ssh" | "shell";
+
 export interface ConnectionConfig {
+  type: ConnectionType;
+  // Serial fields
   port: string;
   baud: number;
   dataBits: number;
   stopBits: number;
   parity: string;
   flowControl: string;
+  // SSH fields
+  host: string;
+  sshPort: number;
+  username: string;
+  identityFile: string;
 }
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
 function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
+  const [activeTab, setActiveTab] = useState<ConnectionType>("serial");
+
+  // Serial state
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [selectedPort, setSelectedPort] = useState("");
   const [baudRate, setBaudRate] = useState(115200);
@@ -37,6 +55,12 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   const [selectedProfile, setSelectedProfile] = useState("");
   const [saveProfileName, setSaveProfileName] = useState("");
   const [showSaveProfile, setShowSaveProfile] = useState(false);
+
+  // SSH state
+  const [sshHost, setSshHost] = useState("");
+  const [sshPort, setSshPort] = useState(22);
+  const [sshUsername, setSshUsername] = useState("");
+  const [sshIdentityFile, setSshIdentityFile] = useState("");
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -105,15 +129,58 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   }, [open, refreshPorts, loadProfiles]);
 
   const handleConnect = () => {
-    if (!selectedPort) return;
-    onConnect({
-      port: selectedPort,
-      baud: baudRate,
-      dataBits,
-      stopBits,
-      parity,
-      flowControl,
-    });
+    if (activeTab === "serial") {
+      if (!selectedPort) return;
+      onConnect({
+        type: "serial",
+        port: selectedPort,
+        baud: baudRate,
+        dataBits,
+        stopBits,
+        parity,
+        flowControl,
+        host: "",
+        sshPort: 22,
+        username: "",
+        identityFile: "",
+      });
+    } else if (activeTab === "ssh") {
+      if (!sshHost || !sshUsername) return;
+      onConnect({
+        type: "ssh",
+        port: "",
+        baud: 0,
+        dataBits: 8,
+        stopBits: 1,
+        parity: "none",
+        flowControl: "none",
+        host: sshHost,
+        sshPort,
+        username: sshUsername,
+        identityFile: sshIdentityFile,
+      });
+    } else {
+      // shell
+      onConnect({
+        type: "shell",
+        port: "",
+        baud: 0,
+        dataBits: 8,
+        stopBits: 1,
+        parity: "none",
+        flowControl: "none",
+        host: "",
+        sshPort: 22,
+        username: "",
+        identityFile: "",
+      });
+    }
+  };
+
+  const isConnectDisabled = () => {
+    if (activeTab === "serial") return !selectedPort;
+    if (activeTab === "ssh") return !sshHost || !sshUsername;
+    return false; // shell always connectable
   };
 
   if (!open) return null;
@@ -123,124 +190,224 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
         <h2 className="dialog-title">New Connection</h2>
 
-        <div className="dialog-form">
-          {profiles.length > 0 && (
-            <div className="form-row" data-testid="profile-selector">
-              <label>Profile</label>
-              <select
-                value={selectedProfile}
-                onChange={(e) => handleProfileSelect(e.target.value)}
-                className="form-select"
-                data-testid="profile-select"
-              >
-                <option value="">Select a profile...</option>
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.port} @ {p.baud_rate})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="form-row">
-            <label>Port</label>
-            <div className="port-row">
-              <select
-                value={selectedPort}
-                onChange={(e) => setSelectedPort(e.target.value)}
-                className="form-select port-select"
-              >
-                <option value="">Select port...</option>
-                {ports.map((p) => (
-                  <option key={p.path} value={p.path}>
-                    {p.description ? `${p.path} \u2014 ${p.description}` : p.path}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="icon-button"
-                onClick={refreshPorts}
-                title="Refresh ports"
-              >
-                <ArrowClockwise size={16} />
-              </button>
-            </div>
-          </div>
-
-          <div className="form-row">
-            <label>Baud Rate</label>
-            <select
-              value={baudRate}
-              onChange={(e) => setBaudRate(Number(e.target.value))}
-              className="form-select"
-            >
-              {BAUD_RATES.map((rate) => (
-                <option key={rate} value={rate}>
-                  {rate}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-row">
-            <label>Data Bits</label>
-            <select
-              value={dataBits}
-              onChange={(e) => setDataBits(Number(e.target.value))}
-              className="form-select"
-            >
-              {[5, 6, 7, 8].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-row">
-            <label>Stop Bits</label>
-            <select
-              value={stopBits}
-              onChange={(e) => setStopBits(Number(e.target.value))}
-              className="form-select"
-            >
-              {[1, 2].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-row">
-            <label>Parity</label>
-            <select
-              value={parity}
-              onChange={(e) => setParity(e.target.value)}
-              className="form-select"
-            >
-              <option value="none">None</option>
-              <option value="odd">Odd</option>
-              <option value="even">Even</option>
-            </select>
-          </div>
-
-          <div className="form-row">
-            <label>Flow Control</label>
-            <select
-              value={flowControl}
-              onChange={(e) => setFlowControl(e.target.value)}
-              className="form-select"
-            >
-              <option value="none">None</option>
-              <option value="rtscts">RTS/CTS</option>
-              <option value="xonxoff">XON/XOFF</option>
-            </select>
-          </div>
+        {/* Tab bar */}
+        <div className="connection-tabs" data-testid="connection-tabs">
+          <button
+            className={`connection-tab ${activeTab === "serial" ? "active" : ""}`}
+            onClick={() => setActiveTab("serial")}
+            data-testid="tab-serial"
+          >
+            <PlugsConnected size={16} />
+            <span>Serial</span>
+          </button>
+          <button
+            className={`connection-tab ${activeTab === "ssh" ? "active" : ""}`}
+            onClick={() => setActiveTab("ssh")}
+            data-testid="tab-ssh"
+          >
+            <Globe size={16} />
+            <span>SSH</span>
+          </button>
+          <button
+            className={`connection-tab ${activeTab === "shell" ? "active" : ""}`}
+            onClick={() => setActiveTab("shell")}
+            data-testid="tab-shell"
+          >
+            <Terminal size={16} />
+            <span>Shell</span>
+          </button>
         </div>
 
-        {showSaveProfile && (
+        <div className="dialog-form">
+          {/* Serial tab content */}
+          {activeTab === "serial" && (
+            <>
+              {profiles.length > 0 && (
+                <div className="form-row" data-testid="profile-selector">
+                  <label>Profile</label>
+                  <select
+                    value={selectedProfile}
+                    onChange={(e) => handleProfileSelect(e.target.value)}
+                    className="form-select"
+                    data-testid="profile-select"
+                  >
+                    <option value="">Select a profile...</option>
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.port} @ {p.baud_rate})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="form-row">
+                <label>Port</label>
+                <div className="port-row">
+                  <select
+                    value={selectedPort}
+                    onChange={(e) => setSelectedPort(e.target.value)}
+                    className="form-select port-select"
+                  >
+                    <option value="">Select port...</option>
+                    {ports.map((p) => (
+                      <option key={p.path} value={p.path}>
+                        {p.description
+                          ? `${p.path} \u2014 ${p.description}`
+                          : p.path}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="icon-button"
+                    onClick={refreshPorts}
+                    title="Refresh ports"
+                  >
+                    <ArrowClockwise size={16} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-row">
+                <label>Baud Rate</label>
+                <select
+                  value={baudRate}
+                  onChange={(e) => setBaudRate(Number(e.target.value))}
+                  className="form-select"
+                >
+                  {BAUD_RATES.map((rate) => (
+                    <option key={rate} value={rate}>
+                      {rate}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-row">
+                <label>Data Bits</label>
+                <select
+                  value={dataBits}
+                  onChange={(e) => setDataBits(Number(e.target.value))}
+                  className="form-select"
+                >
+                  {[5, 6, 7, 8].map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-row">
+                <label>Stop Bits</label>
+                <select
+                  value={stopBits}
+                  onChange={(e) => setStopBits(Number(e.target.value))}
+                  className="form-select"
+                >
+                  {[1, 2].map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-row">
+                <label>Parity</label>
+                <select
+                  value={parity}
+                  onChange={(e) => setParity(e.target.value)}
+                  className="form-select"
+                >
+                  <option value="none">None</option>
+                  <option value="odd">Odd</option>
+                  <option value="even">Even</option>
+                </select>
+              </div>
+
+              <div className="form-row">
+                <label>Flow Control</label>
+                <select
+                  value={flowControl}
+                  onChange={(e) => setFlowControl(e.target.value)}
+                  className="form-select"
+                >
+                  <option value="none">None</option>
+                  <option value="rtscts">RTS/CTS</option>
+                  <option value="xonxoff">XON/XOFF</option>
+                </select>
+              </div>
+            </>
+          )}
+
+          {/* SSH tab content */}
+          {activeTab === "ssh" && (
+            <>
+              <div className="form-row">
+                <label>Host</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={sshHost}
+                  onChange={(e) => setSshHost(e.target.value)}
+                  placeholder="hostname or IP address"
+                  data-testid="ssh-host"
+                  autoFocus
+                />
+              </div>
+
+              <div className="form-row">
+                <label>Port</label>
+                <input
+                  type="number"
+                  className="form-input"
+                  value={sshPort}
+                  onChange={(e) => setSshPort(Number(e.target.value))}
+                  min={1}
+                  max={65535}
+                  data-testid="ssh-port"
+                />
+              </div>
+
+              <div className="form-row">
+                <label>Username</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={sshUsername}
+                  onChange={(e) => setSshUsername(e.target.value)}
+                  placeholder="username"
+                  data-testid="ssh-username"
+                />
+              </div>
+
+              <div className="form-row">
+                <label>Identity File</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={sshIdentityFile}
+                  onChange={(e) => setSshIdentityFile(e.target.value)}
+                  placeholder="(optional) ~/.ssh/id_rsa"
+                  data-testid="ssh-identity-file"
+                />
+              </div>
+            </>
+          )}
+
+          {/* Shell tab content */}
+          {activeTab === "shell" && (
+            <div className="shell-tab-content" data-testid="shell-tab-content">
+              <p className="shell-description">
+                Opens a local shell session using your default shell ($SHELL).
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Save as profile — serial only */}
+        {activeTab === "serial" && showSaveProfile && (
           <div className="profile-save-inline" data-testid="save-profile-form">
             <input
               type="text"
@@ -271,16 +438,18 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
         )}
 
         <div className="dialog-buttons">
-          <button
-            className="btn btn-save-as"
-            onClick={() => setShowSaveProfile(!showSaveProfile)}
-            disabled={!selectedPort}
-            title="Save current settings as a profile"
-            data-testid="save-as-profile-btn"
-          >
-            <FloppyDisk size={14} />
-            Save as Profile
-          </button>
+          {activeTab === "serial" && (
+            <button
+              className="btn btn-save-as"
+              onClick={() => setShowSaveProfile(!showSaveProfile)}
+              disabled={!selectedPort}
+              title="Save current settings as a profile"
+              data-testid="save-as-profile-btn"
+            >
+              <FloppyDisk size={14} />
+              Save as Profile
+            </button>
+          )}
           <div style={{ flex: 1 }} />
           <button className="btn btn-cancel" onClick={onClose}>
             Cancel
@@ -288,7 +457,8 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
           <button
             className="btn btn-connect"
             onClick={handleConnect}
-            disabled={!selectedPort}
+            disabled={isConnectDisabled()}
+            data-testid="connect-btn"
           >
             Connect
           </button>
