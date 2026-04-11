@@ -11,6 +11,7 @@ vi.mock("@xterm/xterm", () => {
     write = vi.fn();
     writeln = vi.fn();
     dispose = vi.fn();
+    clear = vi.fn();
     constructor(_opts?: any) {}
   }
   return { Terminal: MockTerminal };
@@ -31,38 +32,28 @@ describe("App", () => {
 
   it("renders without crashing", () => {
     render(<App />);
-    // The app should mount without throwing
   });
 
-  it("has a port selector", () => {
+  it("shows the sidebar with Sessions title", () => {
     render(<App />);
-    const select = screen.getByRole("combobox");
-    expect(select).toBeInTheDocument();
-    // Default option should be "Select port..."
-    expect(select).toHaveTextContent("Select port...");
+    expect(screen.getByText("Sessions")).toBeInTheDocument();
   });
 
-  it("has a baud rate input", () => {
-    render(<App />);
-    const input = screen.getByPlaceholderText("Baud");
-    expect(input).toBeInTheDocument();
-    expect(input).toHaveValue("115200");
-  });
-
-  it("has a Connect button", () => {
-    render(<App />);
-    const button = screen.getByText("Connect");
-    expect(button).toBeInTheDocument();
-  });
-
-  it("has a Refresh button", () => {
-    render(<App />);
-    const button = screen.getByText("Refresh");
-    expect(button).toBeInTheDocument();
-  });
-
-  it("shows Disconnected status initially", () => {
+  it("shows the status bar with Disconnected", () => {
     render(<App />);
     expect(screen.getByText("Disconnected")).toBeInTheDocument();
+  });
+
+  it("has toolbar buttons (DTR, RTS, Break, Clear)", () => {
+    render(<App />);
+    expect(screen.getByText("DTR")).toBeInTheDocument();
+    expect(screen.getByText("RTS")).toBeInTheDocument();
+    expect(screen.getByText("Break")).toBeInTheDocument();
+    expect(screen.getByText("Clear")).toBeInTheDocument();
+  });
+
+  it("shows empty session state initially", () => {
+    render(<App />);
+    expect(screen.getByText("No active sessions")).toBeInTheDocument();
   });
 });
