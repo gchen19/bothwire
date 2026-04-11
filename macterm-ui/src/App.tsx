@@ -11,6 +11,7 @@ import {
   SpeakerSlash,
   MagnifyingGlassPlus,
   MagnifyingGlassMinus,
+  HashStraight,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -19,6 +20,7 @@ import StatusBar from "./components/StatusBar";
 import ConnectionDialog, {
   ConnectionConfig,
 } from "./components/ConnectionDialog";
+import HexView from "./components/HexView";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
@@ -44,6 +46,7 @@ function App() {
   } | null>(null);
 
   const [showDialog, setShowDialog] = useState(false);
+  const [showHexView, setShowHexView] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
 
@@ -398,6 +401,18 @@ function App() {
 
           <div className="toolbar-separator" />
 
+          <button
+            className={`toolbar-btn ${showHexView ? "active" : ""}`}
+            onClick={() => setShowHexView(!showHexView)}
+            title="Toggle Hex View"
+            data-testid="hex-view-toggle"
+          >
+            <HashStraight size={14} />
+            <span>Hex</span>
+          </button>
+
+          <div className="toolbar-separator" />
+
           <select
             className="toolbar-select"
             value={lineEnding}
@@ -411,7 +426,9 @@ function App() {
           </select>
         </div>
 
-        <div className="terminal-container" ref={termRef} />
+        <div className={`terminal-container ${showHexView ? "with-hex-view" : ""}`} ref={termRef} />
+
+        <HexView visible={showHexView} />
 
         <StatusBar
           connected={connected}
