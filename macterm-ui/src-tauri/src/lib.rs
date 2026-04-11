@@ -4,12 +4,14 @@ mod logger;
 mod macros;
 mod script_server;
 mod serial;
+mod transfer;
 
 use decoders::{DecoderEngine, DecoderInfo, DecodedMessage, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use logger::{LogFormat, SessionLogger};
 use macros::MacroStore;
 use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
+use transfer::TransferProgress;
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession, SessionStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,6 +40,10 @@ struct AppState {
     script_server: Arc<Mutex<Option<ScriptServer>>>,
     receive_buffer: Arc<Mutex<Option<Arc<ReceiveBuffer>>>>,
     macro_store: Arc<Mutex<MacroStore>>,
+    transfer_progress: Arc<Mutex<TransferProgress>>,
+    transfer_cancel: Arc<AtomicBool>,
+    transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
+    transfer_active: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -546,6 +552,11 @@ fn macro_run(id: String, state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn transfer_status(state: State<AppState>) -> TransferProgress {
+    state.transfer_progress.lock().unwrap().clone()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize MacroStore from ~/.config/macterm/macros.json
@@ -568,6 +579,10 @@ pub fn run() {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(macro_store)),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_active: Arc::new(AtomicBool::new(false)),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -603,6 +618,7 @@ pub fn run() {
             macro_save,
             macro_delete,
             macro_run,
+            transfer_status,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -643,6 +659,10 @@ mod tests {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_active: Arc::new(AtomicBool::new(false)),
         };
         assert!(!state.local_echo.load(Ordering::Relaxed));
     }
@@ -661,6 +681,10 @@ mod tests {
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_active: Arc::new(AtomicBool::new(false)),
         };
         state.local_echo.store(true, Ordering::Relaxed);
         assert!(state.local_echo.load(Ordering::Relaxed));
@@ -682,6 +706,10 @@ mod tests {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_active: Arc::new(AtomicBool::new(false)),
         };
         assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
     }
@@ -700,6 +728,10 @@ mod tests {
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_active: Arc::new(AtomicBool::new(false)),
         };
         // Valid sizes
         state.font_size.store(6, Ordering::Relaxed);
@@ -722,6 +754,10 @@ mod tests {
             script_server: Arc::new(Mutex::new(None)),
             receive_buffer: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_active: Arc::new(AtomicBool::new(false)),
         };
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
     }
@@ -740,6 +776,10 @@ mod tests {
             receive_buffer: Arc::new(Mutex::new(None)),
             script_server: Arc::new(Mutex::new(None)),
             macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("macterm-test-macros.json")))),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_active: Arc::new(AtomicBool::new(false)),
         };
         state.scrollback.store(500, Ordering::Relaxed);
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);
