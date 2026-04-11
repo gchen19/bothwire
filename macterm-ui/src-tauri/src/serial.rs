@@ -1,0 +1,558 @@
+use serde::{Deserialize, Serialize};
+use serialport::{self, DataBits, FlowControl, Parity, SerialPort, StopBits};
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Serial port configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SerialConfig {
+    pub baud_rate: u32,
+    pub data_bits: u8,
+    pub stop_bits: u8,
+    pub parity: String,
+    pub flow_control: String,
+}
+
+impl Default for SerialConfig {
+    fn default() -> Self {
+        Self {
+            baud_rate: 115200,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: "none".into(),
+            flow_control: "none".into(),
+        }
+    }
+}
+
+/// Information about a discovered serial port
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortInfo {
+    pub path: String,
+    pub description: Option<String>,
+    pub manufacturer: Option<String>,
+    pub vendor_id: Option<String>,
+    pub product_id: Option<String>,
+    pub serial_number: Option<String>,
+    pub port_type: String,
+}
+
+/// Modem signal status
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModemStatus {
+    pub cts: bool,
+    pub dsr: bool,
+    pub dcd: bool,
+    pub ri: bool,
+}
+
+/// Session status (emitted to frontend)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionStatus {
+    pub connected: bool,
+    pub port: String,
+    pub bytes_sent: u64,
+    pub bytes_received: u64,
+}
+
+/// A serial session wrapping a serial port with background read thread
+#[allow(dead_code)]
+pub struct SerialSession {
+    port: Mutex<Option<Box<dyn SerialPort>>>,
+    port_path: String,
+    running: Arc<AtomicBool>,
+    bytes_sent: Arc<AtomicU64>,
+    bytes_received: Arc<AtomicU64>,
+    read_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for SerialSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerialSession")
+            .field("port_path", &self.port_path)
+            .field("running", &self.running.load(Ordering::Relaxed))
+            .finish()
+    }
+}
+
+impl SerialSession {
+    /// Open a serial port with the given configuration
+    pub fn open(port_path: &str, config: &SerialConfig) -> Result<Self, String> {
+        let data_bits = match config.data_bits {
+            5 => DataBits::Five,
+            6 => DataBits::Six,
+            7 => DataBits::Seven,
+            8 => DataBits::Eight,
+            _ => return Err(format!("Invalid data bits: {}", config.data_bits)),
+        };
+
+        let stop_bits = match config.stop_bits {
+            1 => StopBits::One,
+            2 => StopBits::Two,
+            _ => return Err(format!("Invalid stop bits: {}", config.stop_bits)),
+        };
+
+        let parity = match config.parity.to_lowercase().as_str() {
+            "none" => Parity::None,
+            "odd" => Parity::Odd,
+            "even" => Parity::Even,
+            _ => return Err(format!("Invalid parity: {}", config.parity)),
+        };
+
+        let flow_control = match config.flow_control.to_lowercase().as_str() {
+            "none" => FlowControl::None,
+            "hardware" | "rtscts" => FlowControl::Hardware,
+            "software" | "xonxoff" => FlowControl::Software,
+            _ => return Err(format!("Invalid flow control: {}", config.flow_control)),
+        };
+
+        let port = serialport::new(port_path, config.baud_rate)
+            .data_bits(data_bits)
+            .stop_bits(stop_bits)
+            .parity(parity)
+            .flow_control(flow_control)
+            .timeout(Duration::from_millis(100))
+            .open()
+            .map_err(|e| format!("Failed to open {}: {}", port_path, e))?;
+
+        Ok(Self {
+            port: Mutex::new(Some(port)),
+            port_path: port_path.to_string(),
+            running: Arc::new(AtomicBool::new(true)),
+            bytes_sent: Arc::new(AtomicU64::new(0)),
+            bytes_received: Arc::new(AtomicU64::new(0)),
+            read_thread: Mutex::new(None),
+        })
+    }
+
+    /// Start the background read thread that calls `on_data` with received bytes
+    pub fn start_reader<F>(&self, on_data: F)
+    where
+        F: Fn(&[u8]) + Send + 'static,
+    {
+        let port_clone = {
+            let guard = self.port.lock().unwrap();
+            guard.as_ref().and_then(|p| p.try_clone().ok())
+        };
+
+        let Some(mut reader_port) = port_clone else {
+            log::error!("Cannot start reader: port not open");
+            return;
+        };
+
+        let running = self.running.clone();
+        let bytes_received = self.bytes_received.clone();
+
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while running.load(Ordering::Relaxed) {
+                match reader_port.read(&mut buf) {
+                    Ok(n) if n > 0 => {
+                        bytes_received.fetch_add(n as u64, Ordering::Relaxed);
+                        on_data(&buf[..n]);
+                    }
+                    Ok(_) => {} // zero bytes, continue
+                    Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                        continue;
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                        log::info!("Serial port disconnected (broken pipe)");
+                        break;
+                    }
+                    Err(e) => {
+                        log::error!("Serial read error: {}", e);
+                        break;
+                    }
+                }
+            }
+        });
+
+        *self.read_thread.lock().unwrap() = Some(handle);
+    }
+
+    /// Write data to the serial port
+    pub fn write(&self, data: &[u8]) -> Result<usize, String> {
+        let mut guard = self.port.lock().unwrap();
+        let port = guard.as_mut().ok_or("Port not open")?;
+        let n = port
+            .write(data)
+            .map_err(|e| format!("Write error: {}", e))?;
+        port.flush().map_err(|e| format!("Flush error: {}", e))?;
+        self.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+
+    /// Close the serial port and stop the read thread
+    pub fn close(&self) {
+        self.running.store(false, Ordering::Relaxed);
+
+        // Drop the port to unblock any pending reads
+        {
+            let mut guard = self.port.lock().unwrap();
+            *guard = None;
+        }
+
+        // Wait for read thread to finish
+        if let Some(handle) = self.read_thread.lock().unwrap().take() {
+            let _ = handle.join();
+        }
+    }
+
+    /// Set DTR signal
+    pub fn set_dtr(&self, level: bool) -> Result<(), String> {
+        let mut guard = self.port.lock().unwrap();
+        let port = guard.as_mut().ok_or("Port not open")?;
+        port.write_data_terminal_ready(level)
+            .map_err(|e| format!("DTR error: {}", e))
+    }
+
+    /// Set RTS signal
+    pub fn set_rts(&self, level: bool) -> Result<(), String> {
+        let mut guard = self.port.lock().unwrap();
+        let port = guard.as_mut().ok_or("Port not open")?;
+        port.write_request_to_send(level)
+            .map_err(|e| format!("RTS error: {}", e))
+    }
+
+    /// Read modem status signals
+    pub fn modem_status(&self) -> Result<ModemStatus, String> {
+        let mut guard = self.port.lock().unwrap();
+        let port = guard.as_mut().ok_or("Port not open")?;
+        Ok(ModemStatus {
+            cts: port
+                .read_clear_to_send()
+                .map_err(|e| format!("CTS error: {}", e))?,
+            dsr: port
+                .read_data_set_ready()
+                .map_err(|e| format!("DSR error: {}", e))?,
+            dcd: port
+                .read_carrier_detect()
+                .map_err(|e| format!("DCD error: {}", e))?,
+            ri: port
+                .read_ring_indicator()
+                .map_err(|e| format!("RI error: {}", e))?,
+        })
+    }
+
+    /// Send a break signal
+    pub fn send_break(&self) -> Result<(), String> {
+        let mut guard = self.port.lock().unwrap();
+        let port = guard.as_mut().ok_or("Port not open")?;
+        port.set_break()
+            .map_err(|e| format!("Break error: {}", e))?;
+        std::thread::sleep(Duration::from_millis(250));
+        port.clear_break()
+            .map_err(|e| format!("Clear break error: {}", e))?;
+        Ok(())
+    }
+
+    /// Get current status
+    pub fn status(&self) -> SessionStatus {
+        let connected = self.port.lock().unwrap().is_some() && self.running.load(Ordering::Relaxed);
+        SessionStatus {
+            connected,
+            port: self.port_path.clone(),
+            bytes_sent: self.bytes_sent.load(Ordering::Relaxed),
+            bytes_received: self.bytes_received.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Check if the session is still connected
+    pub fn is_connected(&self) -> bool {
+        self.port.lock().unwrap().is_some() && self.running.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for SerialSession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// List available serial ports on the system
+pub fn available_ports() -> Result<Vec<PortInfo>, String> {
+    let ports = serialport::available_ports().map_err(|e| format!("Port scan error: {}", e))?;
+
+    Ok(ports
+        .into_iter()
+        .map(|p| {
+            let (description, manufacturer, vendor_id, product_id, serial_number, port_type) =
+                match &p.port_type {
+                    serialport::SerialPortType::UsbPort(usb) => (
+                        usb.product.clone(),
+                        usb.manufacturer.clone(),
+                        Some(format!("{:04x}", usb.vid)),
+                        Some(format!("{:04x}", usb.pid)),
+                        usb.serial_number.clone(),
+                        "usb".to_string(),
+                    ),
+                    serialport::SerialPortType::PciPort => {
+                        (None, None, None, None, None, "pci".to_string())
+                    }
+                    serialport::SerialPortType::BluetoothPort => {
+                        (None, None, None, None, None, "bluetooth".to_string())
+                    }
+                    serialport::SerialPortType::Unknown => {
+                        (None, None, None, None, None, "unknown".to_string())
+                    }
+                };
+            PortInfo {
+                path: p.port_name,
+                description,
+                manufacturer,
+                vendor_id,
+                product_id,
+                serial_number,
+                port_type,
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_port_enumeration() {
+        // available_ports() should succeed (even if the list is empty on CI)
+        let result = available_ports();
+        assert!(result.is_ok(), "available_ports() failed: {:?}", result.err());
+        // The returned list is a Vec — may be empty on machines without serial hardware
+        let ports = result.unwrap();
+        // List may be empty on CI, but the call should succeed
+        let _ = ports.len();
+    }
+
+    #[test]
+    fn test_open_nonexistent_port() {
+        let config = SerialConfig::default();
+        let result = SerialSession::open("/dev/ttyNONEXISTENT_99", &config);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Failed to open"),
+            "Unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_serial_config_defaults() {
+        let config = SerialConfig::default();
+        assert_eq!(config.baud_rate, 115200);
+        assert_eq!(config.data_bits, 8);
+        assert_eq!(config.stop_bits, 1);
+        assert_eq!(config.parity, "none");
+        assert_eq!(config.flow_control, "none");
+    }
+
+    #[test]
+    fn test_invalid_data_bits() {
+        let mut config = SerialConfig::default();
+        config.data_bits = 3;
+        let result = SerialSession::open("/dev/null", &config);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Invalid data bits"));
+    }
+
+    #[test]
+    fn test_invalid_stop_bits() {
+        let mut config = SerialConfig::default();
+        config.stop_bits = 3;
+        let result = SerialSession::open("/dev/null", &config);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Invalid stop bits"));
+    }
+
+    #[test]
+    fn test_invalid_parity() {
+        let mut config = SerialConfig::default();
+        config.parity = "invalid".into();
+        let result = SerialSession::open("/dev/null", &config);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Invalid parity"));
+    }
+
+    #[test]
+    fn test_invalid_flow_control() {
+        let mut config = SerialConfig::default();
+        config.flow_control = "invalid".into();
+        let result = SerialSession::open("/dev/null", &config);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Invalid flow control"));
+    }
+
+    #[test]
+    fn test_port_info_serialization() {
+        let info = PortInfo {
+            path: "/dev/ttyUSB0".into(),
+            description: Some("USB Serial".into()),
+            manufacturer: Some("FTDI".into()),
+            vendor_id: Some("0403".into()),
+            product_id: Some("6001".into()),
+            serial_number: Some("ABC123".into()),
+            port_type: "usb".into(),
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        let deserialized: PortInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(deserialized.path, "/dev/ttyUSB0");
+        assert_eq!(deserialized.manufacturer.as_deref(), Some("FTDI"));
+    }
+
+    #[test]
+    fn test_session_status_serialization() {
+        let status = SessionStatus {
+            connected: true,
+            port: "/dev/ttyUSB0".into(),
+            bytes_sent: 100,
+            bytes_received: 200,
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert!(json.contains("\"connected\":true"));
+        assert!(json.contains("\"bytes_sent\":100"));
+    }
+
+    #[test]
+    fn test_modem_status_serialization() {
+        let status = ModemStatus {
+            cts: true,
+            dsr: false,
+            dcd: true,
+            ri: false,
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        let deserialized: ModemStatus = serde_json::from_str(&json).unwrap();
+        assert!(deserialized.cts);
+        assert!(!deserialized.dsr);
+        assert!(deserialized.dcd);
+        assert!(!deserialized.ri);
+    }
+
+    // PTY-based loopback tests (Linux only — uses openpty)
+    #[cfg(target_os = "linux")]
+    mod pty_tests {
+        use super::*;
+        use std::os::fd::{FromRawFd, AsRawFd};
+
+        /// Create a PTY pair and return (master_fd, slave_path)
+        fn create_pty_pair() -> (std::fs::File, String) {
+            use std::ffi::CStr;
+            unsafe {
+                let mut master: libc::c_int = 0;
+                let mut slave: libc::c_int = 0;
+                let mut name_buf = [0u8; 256];
+                let ret = libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    name_buf.as_mut_ptr() as *mut libc::c_char,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                assert_eq!(ret, 0, "openpty failed");
+
+                // Get slave name from the buffer
+                let slave_name = CStr::from_ptr(name_buf.as_ptr() as *const libc::c_char)
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+
+                assert!(!slave_name.is_empty(), "slave PTY name is empty");
+
+                // Close slave fd -- we'll reopen it via serialport
+                libc::close(slave);
+
+                let master_file = std::fs::File::from_raw_fd(master);
+                (master_file, slave_name)
+            }
+        }
+
+        #[test]
+        fn test_loopback_write_read() {
+            let (mut master, slave_path) = create_pty_pair();
+
+            let config = SerialConfig::default();
+            let session = SerialSession::open(&slave_path, &config).unwrap();
+
+            // Set up reader to collect received data
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let received_clone = received.clone();
+            session.start_reader(move |data| {
+                received_clone.lock().unwrap().extend_from_slice(data);
+            });
+
+            // Write from master -> should arrive at session's reader via slave
+            let test_data = b"Hello Serial!";
+            master.write_all(test_data).unwrap();
+            master.flush().unwrap();
+
+            // Wait for data to arrive
+            std::thread::sleep(Duration::from_millis(500));
+
+            let rx = received.lock().unwrap();
+            assert_eq!(&rx[..], test_data, "Loopback data mismatch");
+
+            // Write from session -> should appear on master
+            session.write(b"Response").unwrap();
+            let mut buf = [0u8; 64];
+            // Set master to non-blocking for read
+            unsafe {
+                let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let n = master.read(&mut buf).unwrap_or(0);
+            assert_eq!(&buf[..n], b"Response");
+
+            session.close();
+        }
+
+        #[test]
+        fn test_byte_counters() {
+            let (mut master, slave_path) = create_pty_pair();
+
+            let config = SerialConfig::default();
+            let session = SerialSession::open(&slave_path, &config).unwrap();
+
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let received_clone = received.clone();
+            session.start_reader(move |data| {
+                received_clone.lock().unwrap().extend_from_slice(data);
+            });
+
+            // Send some data
+            session.write(b"ABCDE").unwrap();
+            let status = session.status();
+            assert_eq!(status.bytes_sent, 5);
+
+            // Read from master to clear, then send from master
+            let mut buf = [0u8; 64];
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = master.read(&mut buf);
+
+            master.write_all(b"XYZ").unwrap();
+            master.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+
+            let status = session.status();
+            assert_eq!(status.bytes_received, 3);
+            assert!(status.connected);
+
+            session.close();
+        }
+
+        #[test]
+        fn test_disconnect_detection() {
+            let (_master, slave_path) = create_pty_pair();
+
+            let config = SerialConfig::default();
+            let session = SerialSession::open(&slave_path, &config).unwrap();
+            assert!(session.is_connected());
+
+            session.close();
+            assert!(!session.is_connected());
+        }
+    }
+}
