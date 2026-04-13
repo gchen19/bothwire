@@ -5,7 +5,7 @@
   "identifier": "com.georgechen.macterm",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:1420",
+    "devUrl": "http://localhost:1421",
     "beforeDevCommand": "npm install && npm run dev",
     "beforeBuildCommand": "npm install && npm run build"
   },

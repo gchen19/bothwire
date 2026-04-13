@@ -440,6 +440,22 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [ ] MBAP header support (Modbus TCP transport)
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 
+### Phase 5.5 — MCP Server for Agentic Control (TODO)
+
+Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server so AI agents (Claude Code, Claude Desktop, Cursor, etc.) can directly control serial devices, run protocol analysis, and manage router bridges via structured tool calls.
+
+**Architecture:** A new `macterm mcp-server` mode (or standalone `macterm-mcp` binary) that speaks MCP over stdio and translates tool calls to the existing `/tmp/macterm-*.sock` JSON protocol. No changes to the app or existing CLI needed.
+
+- [ ] MCP server binary with stdio transport (using `rmcp` crate)
+- [ ] Core serial tools: `ports_list`, `serial_connect`, `serial_send`, `serial_receive`, `session_info`, `session_disconnect`
+- [ ] Hex/decoder tools: `hex_dump`, `hex_clear`, `decoder_list`, `decoder_enable`, `decoder_disable`, `decoder_messages`
+- [ ] Router tools: `router_start`, `router_stop`, `router_pause`, `router_resume`, `router_status`, `router_traffic`, `router_clear`
+- [ ] Session management: `sessions_list`, `session_select`, `modem_status`, `modem_set`, `send_break`
+- [ ] Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` (MCP streaming notifications for live data)
+- [ ] Headless session tool: `direct_connect` (open a headless serial session from within MCP)
+- [ ] Claude Desktop / Claude Code integration config (mcp_servers entry pointing to the binary)
+- [ ] Documentation: setup guide, example agent workflows (automated device testing, protocol analysis)
+
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)
 - [ ] Tab-based UI option (alternative to sidebar)
