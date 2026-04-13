@@ -177,6 +177,8 @@ enum Commands {
     Info(InfoArgs),
     /// List running sessions / app status
     Status(StatusArgs),
+    /// Router/sniffer — bridge two serial ports and sniff traffic
+    Router(RouterArgs),
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────────
@@ -1049,6 +1051,315 @@ fn run_status(args: &StatusArgs) {
     }
 }
 
+// ── Router ───────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct RouterArgs {
+    #[command(subcommand)]
+    action: RouterAction,
+}
+
+#[derive(Subcommand)]
+enum RouterAction {
+    /// Start the router bridge between two serial ports
+    Start(RouterStartArgs),
+    /// Stop the router
+    Stop,
+    /// Pause forwarding (ports stay open)
+    Pause,
+    /// Resume forwarding
+    Resume,
+    /// Emergency stop — immediately halt all forwarding
+    EmergencyStop,
+    /// Show router status
+    Status(RouterStatusArgs),
+    /// Show traffic log
+    Traffic(RouterTrafficArgs),
+    /// Clear traffic log
+    Clear,
+}
+
+#[derive(clap::Args)]
+struct RouterStartArgs {
+    /// Port A path (e.g., /dev/ttyUSB0)
+    port_a: String,
+
+    /// Port B path (e.g., /dev/ttyUSB1)
+    port_b: String,
+
+    /// Baud rate for port A
+    #[arg(long, default_value_t = 115200)]
+    baud_a: u32,
+
+    /// Baud rate for port B
+    #[arg(long, default_value_t = 115200)]
+    baud_b: u32,
+
+    /// Data bits for both ports (5-8)
+    #[arg(long, default_value_t = 8)]
+    data_bits: u8,
+
+    /// Stop bits for both ports
+    #[arg(long, value_enum, default_value_t = StopBitsOption::One)]
+    stop_bits: StopBitsOption,
+
+    /// Parity for both ports
+    #[arg(long, value_enum, default_value_t = ParityOption::None)]
+    parity: ParityOption,
+
+    /// Flow control for both ports
+    #[arg(long, value_enum, default_value_t = FlowControlOption::None)]
+    flow_control: FlowControlOption,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Follow traffic log after starting (like tail -f)
+    #[arg(long)]
+    follow: bool,
+}
+
+#[derive(clap::Args)]
+struct RouterStatusArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct RouterTrafficArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Maximum number of entries to show
+    #[arg(long)]
+    limit: Option<usize>,
+
+    /// Filter by direction: "a2b" or "b2a"
+    #[arg(long)]
+    direction: Option<String>,
+
+    /// Follow traffic log (like tail -f)
+    #[arg(long)]
+    follow: bool,
+}
+
+fn run_router(args: &RouterArgs) {
+    match &args.action {
+        RouterAction::Start(start_args) => {
+            use app_lib::router::{RouterConfig, RouterEngine};
+            use app_lib::serial::SerialConfig;
+
+            let config = RouterConfig {
+                port_a: start_args.port_a.clone(),
+                port_b: start_args.port_b.clone(),
+                config_a: SerialConfig {
+                    baud_rate: start_args.baud_a,
+                    data_bits: start_args.data_bits,
+                    stop_bits: start_args.stop_bits.as_u8(),
+                    parity: start_args.parity.to_string(),
+                    flow_control: start_args.flow_control.to_string(),
+                },
+                config_b: SerialConfig {
+                    baud_rate: start_args.baud_b,
+                    data_bits: start_args.data_bits,
+                    stop_bits: start_args.stop_bits.as_u8(),
+                    parity: start_args.parity.to_string(),
+                    flow_control: start_args.flow_control.to_string(),
+                },
+                auto_start: true,
+            };
+
+            let engine = RouterEngine::new();
+            if let Err(e) = engine.start(config) {
+                eprintln!("Error: {}", e);
+                std::process::exit(1);
+            }
+
+            if start_args.json {
+                let status = engine.status();
+                println!("{}", serde_json::to_string_pretty(&status).unwrap());
+            } else {
+                eprintln!(
+                    "Router started: {} <-> {} (baud {}/{}). Press Ctrl+C to stop.",
+                    start_args.port_a, start_args.port_b, start_args.baud_a, start_args.baud_b
+                );
+            }
+
+            // Keep running until Ctrl+C
+            let running = Arc::new(AtomicBool::new(true));
+            let r = running.clone();
+            ctrlc::set_handler(move || {
+                r.store(false, Ordering::SeqCst);
+            })
+            .expect("Error setting Ctrl-C handler");
+
+            let mut last_index: u64 = 0;
+            while running.load(Ordering::SeqCst) {
+                if start_args.follow {
+                    let entries = engine.traffic_since(last_index);
+                    for entry in &entries {
+                        let ts = entry.timestamp;
+                        let secs = ts as u64 % 86400;
+                        let h = secs / 3600;
+                        let m = (secs % 3600) / 60;
+                        let s = secs % 60;
+                        let ms = ((ts - ts.floor()) * 1000.0) as u64;
+                        println!(
+                            "{:02}:{:02}:{:02}.{:03} {} {}  {}",
+                            h, m, s, ms,
+                            entry.direction,
+                            entry.hex_string(),
+                            entry.ascii_string()
+                        );
+                    }
+                    if let Some(last) = entries.last() {
+                        last_index = last.index + 1;
+                    }
+                }
+
+                // Check for error state
+                let status = engine.status();
+                if let app_lib::router::RouterState::Error(ref msg) = status.state {
+                    eprintln!("Router error: {}", msg);
+                    break;
+                }
+
+                std::thread::sleep(Duration::from_millis(250));
+            }
+
+            engine.stop();
+            let status = engine.status();
+            if !start_args.json {
+                eprintln!(
+                    "\nRouter stopped. A\u{2192}B: {} bytes, B\u{2192}A: {} bytes, {} entries",
+                    status.bytes_a_to_b, status.bytes_b_to_a, status.entry_count
+                );
+            }
+        }
+        RouterAction::Stop => {
+            // For headless router, stop is handled by Ctrl+C in the start command.
+            // This subcommand could be extended to talk to a running GUI app.
+            eprintln!("Use Ctrl+C to stop a running headless router, or use the GUI.");
+        }
+        RouterAction::Pause => {
+            eprintln!("Pause is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.");
+        }
+        RouterAction::Resume => {
+            eprintln!("Resume is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.");
+        }
+        RouterAction::EmergencyStop => {
+            eprintln!("Use Ctrl+C to stop a running headless router.");
+        }
+        RouterAction::Status(status_args) => {
+            // Try to get router status from the GUI app socket
+            let app_socket = "/tmp/macterm-app.sock";
+            if !std::path::Path::new(app_socket).exists() {
+                eprintln!("MacTerm app is not running (no app socket found).");
+                std::process::exit(1);
+            }
+            let cmd = json!({ "cmd": "router_status" });
+            match send_socket_command(app_socket, &cmd) {
+                Ok(resp) => {
+                    if status_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        let state = resp.get("state").and_then(|v| v.get("state")).and_then(|v| v.as_str()).unwrap_or("Unknown");
+                        let a2b = resp.get("bytes_a_to_b").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let b2a = resp.get("bytes_b_to_a").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let port_a = resp.get("port_a").and_then(|v| v.as_str()).unwrap_or("?");
+                        let port_b = resp.get("port_b").and_then(|v| v.as_str()).unwrap_or("?");
+                        let count = resp.get("entry_count").and_then(|v| v.as_u64()).unwrap_or(0);
+
+                        println!("State:      {}", state);
+                        println!("Port A:     {}", port_a);
+                        println!("Port B:     {}", port_b);
+                        println!("A\u{2192}B:       {} bytes", a2b);
+                        println!("B\u{2192}A:       {} bytes", b2a);
+                        println!("Entries:    {}", count);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        RouterAction::Traffic(traffic_args) => {
+            // Try to get router traffic from the GUI app socket
+            let app_socket = "/tmp/macterm-app.sock";
+            if !std::path::Path::new(app_socket).exists() {
+                eprintln!("MacTerm app is not running (no app socket found).");
+                std::process::exit(1);
+            }
+            let cmd = json!({ "cmd": "router_traffic" });
+            match send_socket_command(app_socket, &cmd) {
+                Ok(resp) => {
+                    if traffic_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else if let Some(entries) = resp.get("entries").and_then(|v| v.as_array()) {
+                        let mut shown = 0usize;
+                        for entry in entries {
+                            let dir = entry.get("direction").and_then(|v| v.as_str()).unwrap_or("?");
+
+                            // Direction filter
+                            if let Some(ref filter) = traffic_args.direction {
+                                match filter.as_str() {
+                                    "a2b" | "A2B" if !dir.contains("A") => continue,
+                                    "b2a" | "B2A" if !dir.contains("B\u{2192}") => continue,
+                                    _ => {}
+                                }
+                            }
+
+                            let hex = entry.get("hex").and_then(|v| v.as_str()).unwrap_or("");
+                            let ascii = entry.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
+                            let ts = entry.get("timestamp").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let secs = ts as u64 % 86400;
+                            let h = secs / 3600;
+                            let m = (secs % 3600) / 60;
+                            let s = secs % 60;
+                            let ms = ((ts - ts.floor()) * 1000.0) as u64;
+
+                            println!("{:02}:{:02}:{:02}.{:03} {} {}  {}", h, m, s, ms, dir, hex, ascii);
+
+                            shown += 1;
+                            if let Some(limit) = traffic_args.limit {
+                                if shown >= limit {
+                                    break;
+                                }
+                            }
+                        }
+                        if shown == 0 {
+                            println!("No traffic entries.");
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        RouterAction::Clear => {
+            let app_socket = "/tmp/macterm-app.sock";
+            if !std::path::Path::new(app_socket).exists() {
+                eprintln!("MacTerm app is not running (no app socket found).");
+                std::process::exit(1);
+            }
+            let cmd = json!({ "cmd": "router_clear" });
+            match send_socket_command(app_socket, &cmd) {
+                Ok(_) => println!("Traffic log cleared."),
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
 // ─── main ────────────────────────────────────────────────────────────────────
 
 fn main() {
@@ -1063,6 +1374,7 @@ fn main() {
         Commands::Settings(args) => run_settings(args),
         Commands::Info(args) => run_info(args),
         Commands::Status(args) => run_status(args),
+        Commands::Router(args) => run_router(args),
     }
 }
 
@@ -1363,5 +1675,140 @@ mod tests {
         assert_eq!(FlowControlOption::None.to_string(), "none");
         assert_eq!(FlowControlOption::Hardware.to_string(), "hardware");
         assert_eq!(FlowControlOption::Software.to_string(), "software");
+    }
+
+    // ── Router command parsing ──────────────────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_router_start() {
+        let cli = Cli::parse_from([
+            "macterm", "router", "start", "/dev/ttyUSB0", "/dev/ttyUSB1",
+        ]);
+        match cli.command {
+            Commands::Router(args) => match args.action {
+                RouterAction::Start(s) => {
+                    assert_eq!(s.port_a, "/dev/ttyUSB0");
+                    assert_eq!(s.port_b, "/dev/ttyUSB1");
+                    assert_eq!(s.baud_a, 115200);
+                    assert_eq!(s.baud_b, 115200);
+                    assert_eq!(s.data_bits, 8);
+                    assert!(!s.json);
+                    assert!(!s.follow);
+                }
+                _ => panic!("Expected Start"),
+            },
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_start_all_flags() {
+        let cli = Cli::parse_from([
+            "macterm", "router", "start",
+            "/dev/ttyS0", "/dev/ttyS1",
+            "--baud-a", "9600",
+            "--baud-b", "19200",
+            "--data-bits", "7",
+            "--stop-bits", "2",
+            "--parity", "even",
+            "--flow-control", "hardware",
+            "--json",
+            "--follow",
+        ]);
+        match cli.command {
+            Commands::Router(args) => match args.action {
+                RouterAction::Start(s) => {
+                    assert_eq!(s.port_a, "/dev/ttyS0");
+                    assert_eq!(s.port_b, "/dev/ttyS1");
+                    assert_eq!(s.baud_a, 9600);
+                    assert_eq!(s.baud_b, 19200);
+                    assert_eq!(s.data_bits, 7);
+                    assert!(matches!(s.stop_bits, StopBitsOption::Two));
+                    assert!(matches!(s.parity, ParityOption::Even));
+                    assert!(matches!(s.flow_control, FlowControlOption::Hardware));
+                    assert!(s.json);
+                    assert!(s.follow);
+                }
+                _ => panic!("Expected Start"),
+            },
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_stop() {
+        let cli = Cli::parse_from(["macterm", "router", "stop"]);
+        match cli.command {
+            Commands::Router(args) => assert!(matches!(args.action, RouterAction::Stop)),
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_pause() {
+        let cli = Cli::parse_from(["macterm", "router", "pause"]);
+        match cli.command {
+            Commands::Router(args) => assert!(matches!(args.action, RouterAction::Pause)),
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_resume() {
+        let cli = Cli::parse_from(["macterm", "router", "resume"]);
+        match cli.command {
+            Commands::Router(args) => assert!(matches!(args.action, RouterAction::Resume)),
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_emergency_stop() {
+        let cli = Cli::parse_from(["macterm", "router", "emergency-stop"]);
+        match cli.command {
+            Commands::Router(args) => assert!(matches!(args.action, RouterAction::EmergencyStop)),
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_status() {
+        let cli = Cli::parse_from(["macterm", "router", "status", "--json"]);
+        match cli.command {
+            Commands::Router(args) => match args.action {
+                RouterAction::Status(s) => assert!(s.json),
+                _ => panic!("Expected Status"),
+            },
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_traffic() {
+        let cli = Cli::parse_from([
+            "macterm", "router", "traffic",
+            "--json", "--limit", "100", "--direction", "a2b", "--follow",
+        ]);
+        match cli.command {
+            Commands::Router(args) => match args.action {
+                RouterAction::Traffic(t) => {
+                    assert!(t.json);
+                    assert_eq!(t.limit, Some(100));
+                    assert_eq!(t.direction.as_deref(), Some("a2b"));
+                    assert!(t.follow);
+                }
+                _ => panic!("Expected Traffic"),
+            },
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_clear() {
+        let cli = Cli::parse_from(["macterm", "router", "clear"]);
+        match cli.command {
+            Commands::Router(args) => assert!(matches!(args.action, RouterAction::Clear)),
+            _ => panic!("Expected Router command"),
+        }
     }
 }

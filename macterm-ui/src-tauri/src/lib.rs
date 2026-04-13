@@ -16,6 +16,7 @@ use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
 use macros::MacroStore;
 use profiles::{ConnectionProfile, ProfileStore};
+use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
 use settings::SettingsStore;
 use pty_session::PtySession;
 use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
@@ -65,6 +66,7 @@ struct AppState {
     transfer_cancel: Arc<AtomicBool>,
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
     transfer_active: Arc<AtomicBool>,
+    router_engine: Arc<Mutex<RouterEngine>>,
 }
 
 /// Resolve a session ID: if provided use it, otherwise use active session.
@@ -885,6 +887,64 @@ fn reset_settings(state: State<AppState>) -> Result<settings::AppSettings, Strin
     Ok(store.get().clone())
 }
 
+// ── Router commands ──────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn router_start(config: RouterConfig, state: State<AppState>) -> Result<(), String> {
+    let engine = state.router_engine.lock().unwrap();
+    engine.start(config)
+}
+
+#[tauri::command]
+fn router_stop(state: State<AppState>) -> Result<(), String> {
+    let engine = state.router_engine.lock().unwrap();
+    engine.stop();
+    Ok(())
+}
+
+#[tauri::command]
+fn router_pause(state: State<AppState>) -> Result<(), String> {
+    let engine = state.router_engine.lock().unwrap();
+    engine.pause();
+    Ok(())
+}
+
+#[tauri::command]
+fn router_resume(state: State<AppState>) -> Result<(), String> {
+    let engine = state.router_engine.lock().unwrap();
+    engine.resume();
+    Ok(())
+}
+
+#[tauri::command]
+fn router_emergency_stop(state: State<AppState>) -> Result<(), String> {
+    let engine = state.router_engine.lock().unwrap();
+    engine.emergency_stop();
+    Ok(())
+}
+
+#[tauri::command]
+fn router_status(state: State<AppState>) -> Result<RouterStatus, String> {
+    let engine = state.router_engine.lock().unwrap();
+    Ok(engine.status())
+}
+
+#[tauri::command]
+fn router_traffic(since: Option<u64>, state: State<AppState>) -> Result<Vec<TrafficEntry>, String> {
+    let engine = state.router_engine.lock().unwrap();
+    match since {
+        Some(idx) => Ok(engine.traffic_since(idx)),
+        None => Ok(engine.traffic()),
+    }
+}
+
+#[tauri::command]
+fn router_clear(state: State<AppState>) -> Result<(), String> {
+    let engine = state.router_engine.lock().unwrap();
+    engine.clear_traffic();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize MacroStore from ~/.config/macterm/macros.json
@@ -921,6 +981,7 @@ pub fn run() {
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
             transfer_active: Arc::new(AtomicBool::new(false)),
+            router_engine: Arc::new(Mutex::new(RouterEngine::new())),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -970,6 +1031,14 @@ pub fn run() {
             get_settings,
             update_settings,
             reset_settings,
+            router_start,
+            router_stop,
+            router_pause,
+            router_resume,
+            router_emergency_stop,
+            router_status,
+            router_traffic,
+            router_clear,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -1005,6 +1074,7 @@ mod tests {
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
             transfer_active: Arc::new(AtomicBool::new(false)),
+            router_engine: Arc::new(Mutex::new(RouterEngine::new())),
         }
     }
 
