@@ -36,12 +36,14 @@ import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
 import RouterView from "./components/RouterView";
 import ResizableSplitter from "./components/ResizableSplitter";
+import usePanelVisibility from "./hooks/usePanelVisibility";
+import useSerialControls from "./hooks/useSerialControls";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
-  const localEchoRef = useRef(false);
+
 
   const [connected, setConnected] = useState(false);
   const [txBytes, setTxBytes] = useState(0);
@@ -49,29 +51,28 @@ function App() {
   const [portName, setPortName] = useState("");
   const [baudRate, setBaudRate] = useState(115200);
   const [sessionType, setSessionType] = useState<string>("serial");
-  const [dtr, setDtr] = useState(true);
-  const [rts, setRts] = useState(true);
-  const [lineEnding, setLineEnding] = useState("cr_to_crlf");
+  const serial = useSerialControls(terminalRef);
+  const {
+    dtr, setDtr, rts, setRts, lineEnding, localEcho, fontSize,
+    sendingFile, sendFileProgress, logging, logTimestamped, setLogTimestamped,
+    handleToggleDtr, handleToggleRts, handleBreak,
+    handleLineEndingChange, handleToggleEcho, handleFontSizeChange,
+    handleSendFile, handleLogToggle, setSendFileProgress,
+    localEchoRef,
+  } = serial;
 
-  const [localEcho, setLocalEcho] = useState(false);
-  const [fontSize, setFontSize] = useState(14);
-  const [sendingFile, setSendingFile] = useState(false);
-  const [sendFileProgress, setSendFileProgress] = useState<{
-    sent: number;
-    total: number;
-  } | null>(null);
-
-  const [logging, setLogging] = useState(false);
-  const [logTimestamped, setLogTimestamped] = useState(false);
-
-  const [showDialog, setShowDialog] = useState(false);
-  const [showSidebar, setShowSidebar] = useState(true);
-  const [showHexView, setShowHexView] = useState(false);
-  const [showDecoder, setShowDecoder] = useState(false);
-  const [showScript, setShowScript] = useState(false);
-  const [showMacroList, setShowMacroList] = useState(false);
-  const [showMacroEditor, setShowMacroEditor] = useState(false);
-  const [showRouter, setShowRouter] = useState(false);
+  const panels = usePanelVisibility();
+  const {
+    showDialog, setShowDialog,
+    showSidebar, setShowSidebar,
+    showHexView, setShowHexView,
+    showDecoder,
+    showScript,
+    showMacroList, setShowMacroList,
+    showMacroEditor, setShowMacroEditor,
+    showRouter, setShowRouter,
+    toggleHexView, toggleDecoder, toggleScript, toggleMacroList,
+  } = panels;
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
@@ -390,137 +391,8 @@ function App() {
     [selectedSession]
   );
 
-  const handleToggleDtr = async () => {
-    const newVal = !dtr;
-    try {
-      await invoke("set_dtr", { level: newVal });
-      setDtr(newVal);
-    } catch (e) {
-      console.error("Failed to set DTR:", e);
-    }
-  };
-
-  const handleToggleRts = async () => {
-    const newVal = !rts;
-    try {
-      await invoke("set_rts", { level: newVal });
-      setRts(newVal);
-    } catch (e) {
-      console.error("Failed to set RTS:", e);
-    }
-  };
-
-  const handleBreak = async () => {
-    try {
-      await invoke("send_break");
-    } catch (e) {
-      console.error("Failed to send break:", e);
-    }
-  };
-
   const handleClear = () => {
     terminalRef.current?.clear();
-  };
-
-  const handleLineEndingChange = async (mode: string) => {
-    try {
-      await invoke("set_line_ending", { mode });
-      setLineEnding(mode);
-    } catch (e) {
-      console.error("Failed to set line ending:", e);
-    }
-  };
-
-  const handleToggleEcho = async () => {
-    const newVal = !localEcho;
-    try {
-      await invoke("set_local_echo", { enabled: newVal });
-      setLocalEcho(newVal);
-      localEchoRef.current = newVal;
-    } catch (e) {
-      console.error("Failed to set local echo:", e);
-    }
-  };
-
-  const handleSendFile = async () => {
-    try {
-      // Use Tauri dialog to pick a file
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const selected = await open({
-        multiple: false,
-        title: "Select file to send",
-      });
-      if (!selected) return;
-
-      const filePath = typeof selected === "string" ? selected : selected.path;
-      if (!filePath) return;
-
-      setSendingFile(true);
-      setSendFileProgress(null);
-
-      terminalRef.current?.writeln(
-        `\r\n\x1b[33mSending file: ${filePath}\x1b[0m`
-      );
-
-      const bytesSent = await invoke<number>("send_file", {
-        path: filePath,
-        delayMs: 50,
-      });
-
-      terminalRef.current?.writeln(
-        `\r\n\x1b[32mFile sent (${bytesSent} bytes)\x1b[0m\r\n`
-      );
-    } catch (e: any) {
-      terminalRef.current?.writeln(`\r\n\x1b[31mSend file error: ${e}\x1b[0m\r\n`);
-    } finally {
-      setSendingFile(false);
-      setSendFileProgress(null);
-    }
-  };
-
-  const handleLogToggle = async () => {
-    if (logging) {
-      try {
-        await invoke("log_stop");
-        setLogging(false);
-        terminalRef.current?.writeln("\r\n\x1b[33mLogging stopped.\x1b[0m");
-      } catch (e) {
-        console.error("Failed to stop logging:", e);
-      }
-    } else {
-      try {
-        const { save } = await import("@tauri-apps/plugin-dialog");
-        const selected = await save({
-          title: "Save session log",
-          defaultPath: "session.log",
-          filters: [{ name: "Log files", extensions: ["log", "txt"] }],
-        });
-        if (!selected) return;
-
-        await invoke("log_start", {
-          path: selected,
-          timestamped: logTimestamped,
-        });
-        setLogging(true);
-        terminalRef.current?.writeln(
-          `\r\n\x1b[33mLogging to: ${selected} (${logTimestamped ? "timestamped" : "raw"})\x1b[0m`
-        );
-      } catch (e: any) {
-        terminalRef.current?.writeln(
-          `\r\n\x1b[31mLog error: ${e}\x1b[0m`
-        );
-      }
-    }
-  };
-
-  const handleFontSizeChange = (delta: number) => {
-    const newSize = Math.max(6, Math.min(72, fontSize + delta));
-    setFontSize(newSize);
-    if (terminalRef.current) {
-      terminalRef.current.options.fontSize = newSize;
-      fitAddonRef.current?.fit();
-    }
-    invoke("set_font_size", { size: newSize }).catch(() => {});
   };
 
   /** Get the icon for a session type */
@@ -681,7 +553,7 @@ function App() {
 
           <button
             className={`toolbar-btn ${showHexView ? "active" : ""}`}
-            onClick={() => setShowHexView(!showHexView)}
+            onClick={toggleHexView}
             title="Toggle Hex View"
             data-testid="hex-view-toggle"
           >
@@ -691,7 +563,7 @@ function App() {
 
           <button
             className={`toolbar-btn ${showDecoder ? "active" : ""}`}
-            onClick={() => setShowDecoder(!showDecoder)}
+            onClick={toggleDecoder}
             title="Toggle Decoder Pane"
             data-testid="decoder-toggle"
           >
@@ -701,7 +573,7 @@ function App() {
 
           <button
             className={`toolbar-btn ${showScript ? "active" : ""}`}
-            onClick={() => setShowScript(!showScript)}
+            onClick={toggleScript}
             title="Toggle Script Panel"
             data-testid="script-toggle"
           >
@@ -715,7 +587,7 @@ function App() {
             <button
               ref={macroButtonRef}
               className={`toolbar-btn ${showMacroList ? "active" : ""}`}
-              onClick={() => setShowMacroList(!showMacroList)}
+              onClick={toggleMacroList}
               disabled={!connected}
               title="Macros"
               data-testid="macro-toggle"
