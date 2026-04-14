@@ -340,7 +340,8 @@ export default function RouterView({ visible }: RouterViewProps) {
 
       {/* Traffic log + optional hex/decoder side panes */}
       {(showHex || showDecoder) ? (
-        <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200}>
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+        <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200} defaultFirstPaneSize={500}>
           <div className="router-log" ref={logRef} data-testid="router-traffic-log">
             {filteredTraffic.length === 0 ? (
               <div className="router-log-empty">
@@ -375,6 +376,7 @@ export default function RouterView({ visible }: RouterViewProps) {
             )}
           </div>
         </ResizableSplitter>
+        </div>
       ) : (
         <div className="router-log" ref={logRef} data-testid="router-traffic-log">
           {filteredTraffic.length === 0 ? (

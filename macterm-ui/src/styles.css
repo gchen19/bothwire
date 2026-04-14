@@ -825,12 +825,14 @@ html, body, #root {
 .connection-tab {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 16px;
+  gap: 4px;
+  padding: 8px 10px;
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
   color: #999;
+  font-size: 12px;
+  white-space: nowrap;
   font-size: 13px;
   cursor: pointer;
   transition: color 0.15s, border-color 0.15s;

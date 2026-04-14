@@ -61,7 +61,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
     poll();
     const interval = setInterval(poll, 200);
     return () => clearInterval(interval);
-  }, [visible]);
+  }, [visible, routerMode]);
 
   // Auto-scroll to bottom
   useEffect(() => {

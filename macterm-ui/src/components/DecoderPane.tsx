@@ -34,7 +34,7 @@ interface DecoderPaneProps {
   routerMode?: boolean;
 }
 
-export default function DecoderPane({ routerMode }: DecoderPaneProps = {}) {
+export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const [messages, setMessages] = useState<DecodedMessage[]>([]);
   const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
