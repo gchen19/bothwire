@@ -119,11 +119,11 @@ export default function DecoderPane() {
 
   const formatTime = (ts: number): string => {
     const d = new Date(ts);
-    return d.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    const h = d.getHours().toString().padStart(2, "0");
+    const m = d.getMinutes().toString().padStart(2, "0");
+    const s = d.getSeconds().toString().padStart(2, "0");
+    const ms = d.getMilliseconds().toString().padStart(3, "0");
+    return `${h}:${m}:${s}.${ms}`;
   };
 
   const colorMap: Record<string, string> = {
@@ -223,14 +223,20 @@ export default function DecoderPane() {
                       {isExpanded ? <CaretDown size={10} /> : <CaretRight size={10} />}
                     </span>
                   )}
-                  <span className="decoder-name" style={{ color: msgColor }} data-testid="decoder-name">
-                    {msg.decoder_name}
-                  </span>
-                  <span className="decoder-summary" data-testid="decoder-summary">
-                    {msg.summary}
+                  <span
+                    className={`decoder-dir ${msg.direction === "TX" ? "hex-dir-tx" : "hex-dir-rx"}`}
+                    data-testid="decoder-direction"
+                  >
+                    {msg.direction}
                   </span>
                   <span className="decoder-timestamp">
                     {formatTime(msg.timestamp)}
+                  </span>
+                  <span className="decoder-name" style={{ color: msgColor }} data-testid="decoder-name">
+                    [{msg.decoder_name}]
+                  </span>
+                  <span className="decoder-summary" data-testid="decoder-summary">
+                    {msg.summary}
                   </span>
                 </div>
                 {isExpanded && msg.fields.length > 0 && (

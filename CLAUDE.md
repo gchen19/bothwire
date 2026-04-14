@@ -462,6 +462,7 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 - [ ] Option to echo serial tx as gray-colored text
 - [ ] Localization support
 - [ ] Enable user custom font size, coloring support for each viewer.
+- [ ] User-configurable hex byte coloring — allow custom color assignments per byte value or range (e.g., highlight specific protocol markers, spot patterns like STX/ETX/ACK/NAK). Default: printable=cyan, control=red, high=yellow (matching LogPalette).
 - [ ] reduce hex viewer display latency
 - [ ] reduce log display latency — see [docs/display-latency-optimization.md](docs/display-latency-optimization.md)
 - [ ] reduce latency for other displays

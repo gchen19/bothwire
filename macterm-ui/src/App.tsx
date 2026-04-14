@@ -746,16 +746,46 @@ function App() {
             </div>
           )}
           <div className="terminal-and-panels" style={{ display: sessions.length === 0 ? 'none' : 'flex' }}>
-            {hasRightPanels ? (
-              <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200}>
-                <div className="terminal-container" ref={termRef} />
+            <div className="terminal-container" ref={termRef} style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }} />
+            {hasRightPanels && (
+              <div className="splitter-and-panels" style={{ display: 'flex', flexDirection: 'row', flex: '0 0 auto', width: '50%', minWidth: 200 }}>
+                <div className="panel-splitter" style={{ width: 4, cursor: 'col-resize', background: '#404040', flexShrink: 0 }}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    const panels = e.currentTarget.parentElement!;
+                    const container = panels.parentElement!;
+                    const onMove = (ev: MouseEvent) => {
+                      const rect = container.getBoundingClientRect();
+                      const panelWidth = rect.right - ev.clientX;
+                      const clamped = Math.max(200, Math.min(panelWidth, rect.width - 200));
+                      panels.style.width = clamped + 'px';
+                    };
+                    const onUp = () => {
+                      document.removeEventListener('mousemove', onMove);
+                      document.removeEventListener('mouseup', onUp);
+                      e.currentTarget.style.background = '#404040';
+                    };
+                    e.currentTarget.style.background = '#007acc';
+                    document.addEventListener('mousemove', onMove);
+                    document.addEventListener('mouseup', onUp);
+                  }}
+                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = '#007acc'; }}
+                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = '#404040'; }}
+                />
                 <div className="right-panels">
-                  {showHexView && <HexView visible={true} />}
-                  {showDecoder && <DecoderPane />}
+                  {showHexView && showDecoder ? (
+                    <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
+                      <HexView visible={true} />
+                      <DecoderPane />
+                    </ResizableSplitter>
+                  ) : (
+                    <>
+                      {showHexView && <HexView visible={true} />}
+                      {showDecoder && <DecoderPane />}
+                    </>
+                  )}
                 </div>
-              </ResizableSplitter>
-            ) : (
-              <div className="terminal-container" ref={termRef} />
+              </div>
             )}
           </div>
           {showScript && <ScriptPanel />}
