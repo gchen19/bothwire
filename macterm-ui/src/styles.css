@@ -1874,3 +1874,66 @@ select.form-select {
   color: #888;
   margin-left: auto;
 }
+
+/* ── Alert Banner ── */
+.alert-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.alert-banner-icon {
+  flex-shrink: 0;
+}
+
+.alert-banner-message {
+  flex: 1;
+  color: #d4d4d4;
+}
+
+.alert-banner-dismiss {
+  background: none;
+  border: none;
+  color: #888;
+  cursor: pointer;
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.alert-banner-dismiss:hover {
+  color: #d4d4d4;
+}
+
+/* ── Segmented Control ── */
+.segmented-control {
+  display: flex;
+  border: 1px solid #555;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.segmented-btn {
+  padding: 3px 10px;
+  border: none;
+  background: #333;
+  color: #888;
+  font-size: 11px;
+  cursor: pointer;
+  border-right: 1px solid #555;
+}
+
+.segmented-btn:last-child {
+  border-right: none;
+}
+
+.segmented-btn:hover {
+  background: #3a3a3a;
+  color: #d4d4d4;
+}
+
+.segmented-btn.active {
+  background: #007acc;
+  color: #fff;
+}

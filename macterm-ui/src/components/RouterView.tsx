@@ -12,6 +12,8 @@ import {
 } from "@phosphor-icons/react";
 import RouterStatusBar from "./RouterStatusBar";
 import type { RouterStatusData } from "./RouterStatusBar";
+import AlertBanner from "./AlertBanner";
+import SegmentedControl from "./SegmentedControl";
 
 interface TrafficEntry {
   direction: string;
@@ -64,6 +66,7 @@ export default function RouterView({ visible }: RouterViewProps) {
   const [autoScroll, setAutoScroll] = useState(true);
   const [search, setSearch] = useState("");
   const [directionFilter, setDirectionFilter] = useState<string>("all");
+  const [dismissedAlerts, setDismissedAlerts] = useState<Set<string>>(new Set());
   const logRef = useRef<HTMLDivElement>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastIndexRef = useRef<number>(0);
@@ -268,7 +271,25 @@ export default function RouterView({ visible }: RouterViewProps) {
         </div>
       </div>
 
-      {/* Byte counters (inline, kept for compact display) */}
+      {/* Alert banners */}
+      {status && status.config_a && status.config_b && (() => {
+        const alerts: { key: string; msg: string; severity: "info" | "warning" }[] = [];
+        if (status.config_a.flow_control === "none" && status.config_b.flow_control === "none") {
+          alerts.push({ key: "no-fc", msg: "No flow control on either port. Data may be lost at high throughput.", severity: "info" });
+        }
+        if (status.config_a.baud_rate !== status.config_b.baud_rate) {
+          const ratio = Math.max(status.config_a.baud_rate, status.config_b.baud_rate) / Math.min(status.config_a.baud_rate, status.config_b.baud_rate);
+          alerts.push({ key: "baud-mismatch", msg: `Baud rate mismatch: A=${status.config_a.baud_rate}, B=${status.config_b.baud_rate} (${ratio.toFixed(0)}×). Data loss likely.`, severity: "warning" });
+        }
+        if (status.config_a.data_bits !== status.config_b.data_bits || status.config_a.parity !== status.config_b.parity || status.config_a.stop_bits !== status.config_b.stop_bits) {
+          alerts.push({ key: "config-mismatch", msg: "Serial parameters differ between ports. Data corruption likely.", severity: "warning" });
+        }
+        return alerts
+          .filter(a => !dismissedAlerts.has(a.key))
+          .map(a => (
+            <AlertBanner key={a.key} message={a.msg} severity={a.severity} onDismiss={() => setDismissedAlerts(prev => new Set([...prev, a.key]))} />
+          ));
+      })()}
 
       {/* Search + filter */}
       <div className="router-filter-bar">
@@ -283,16 +304,15 @@ export default function RouterView({ visible }: RouterViewProps) {
             data-testid="router-search"
           />
         </div>
-        <select
-          className="router-filter-select"
+        <SegmentedControl
+          options={[
+            { value: "all", label: "Both" },
+            { value: "A\u2192B", label: "A\u2192B" },
+            { value: "B\u2192A", label: "B\u2192A" },
+          ]}
           value={directionFilter}
-          onChange={(e) => setDirectionFilter(e.target.value)}
-          data-testid="router-direction-filter"
-        >
-          <option value="all">All</option>
-          <option value="A&#x2192;B">A{"\u2192"}B</option>
-          <option value="B&#x2192;A">B{"\u2192"}A</option>
-        </select>
+          onChange={setDirectionFilter}
+        />
       </div>
 
       {/* Traffic log table */}

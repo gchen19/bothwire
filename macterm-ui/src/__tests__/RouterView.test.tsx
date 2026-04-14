@@ -139,7 +139,7 @@ describe("RouterView", () => {
       render(<RouterView visible={true} />);
     });
     expect(screen.getByTestId("router-search")).toBeInTheDocument();
-    expect(screen.getByTestId("router-direction-filter")).toBeInTheDocument();
+    expect(screen.getByTestId("segmented-control")).toBeInTheDocument();
   });
 
   it("shows empty state when idle", async () => {
