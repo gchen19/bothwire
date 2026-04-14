@@ -89,6 +89,9 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   const [routerParityB, setRouterParityB] = useState("none");
   const [routerFlowControlA, setRouterFlowControlA] = useState("none");
   const [routerFlowControlB, setRouterFlowControlB] = useState("none");
+  const [routerAdvancedA, setRouterAdvancedA] = useState(false);
+  const [routerAdvancedB, setRouterAdvancedB] = useState(false);
+  const [routerAutoStart, setRouterAutoStart] = useState(false);
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -284,6 +287,14 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             <ArrowsLeftRight size={16} />
             <span>Router</span>
           </button>
+          <button
+            className={`connection-tab ${activeTab === "modbus" ? "active" : ""}`}
+            onClick={() => setActiveTab("modbus")}
+            data-testid="tab-modbus"
+          >
+            <PlugsConnected size={16} />
+            <span>Modbus Client</span>
+          </button>
         </div>
 
         <div className="dialog-form">
@@ -473,132 +484,159 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             </div>
           )}
 
-          {/* Router tab content */}
+          {/* Router tab content — stacked Port A / Port B with collapsible Advanced */}
           {activeTab === "router" && (
             <div className="router-tab-content" data-testid="router-tab-content">
-              <p className="router-description" style={{ marginBottom: 12, color: "#888", fontSize: 12 }}>
-                Bridge two serial ports — data flows bidirectionally between Port A and Port B.
-              </p>
-              <div className="router-ports-grid">
-                {/* Port A */}
-                <div className="router-port-column">
+              {/* Port A */}
+              <div className="router-port-section">
+                <div className="router-port-header">
                   <h4 className="router-port-heading">Port A</h4>
-                  <div className="form-row">
-                    <label>Port</label>
-                    <div className="port-row">
-                      <select
-                        value={routerPortA}
-                        onChange={(e) => setRouterPortA(e.target.value)}
-                        className="form-select port-select"
-                        data-testid="router-port-a"
-                      >
-                        <option value="">Select port...</option>
-                        {ports.map((p) => (
-                          <option key={p.path} value={p.path}>
-                            {p.description ? `${p.path} \u2014 ${p.description}` : p.path}
-                          </option>
-                        ))}
+                  <button
+                    className="collapsible-toggle"
+                    onClick={() => setRouterAdvancedA(!routerAdvancedA)}
+                    data-testid="router-advanced-a-toggle"
+                  >
+                    {routerAdvancedA ? "▽" : "▷"} Advanced
+                  </button>
+                </div>
+                <div className="form-row">
+                  <label>Port</label>
+                  <div className="port-row">
+                    <select value={routerPortA} onChange={(e) => setRouterPortA(e.target.value)} className="form-select port-select" data-testid="router-port-a">
+                      <option value="">Select...</option>
+                      {ports.map((p) => (
+                        <option key={p.path} value={p.path}>{p.description ? `${p.path} \u2014 ${p.description}` : p.path}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="form-row">
+                  <label>Baud Rate</label>
+                  <select value={routerBaudA} onChange={(e) => setRouterBaudA(Number(e.target.value))} className="form-select">
+                    {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                </div>
+                {routerAdvancedA && (
+                  <div className="collapsible-body" data-testid="router-advanced-a-body">
+                    <div className="form-row">
+                      <label>Data Bits</label>
+                      <select value={routerDataBitsA} onChange={(e) => setRouterDataBitsA(Number(e.target.value))} className="form-select">
+                        {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
                     </div>
-                  </div>
-                  <div className="form-row">
-                    <label>Baud Rate</label>
-                    <select value={routerBaudA} onChange={(e) => setRouterBaudA(Number(e.target.value))} className="form-select">
-                      {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Data Bits</label>
-                    <select value={routerDataBitsA} onChange={(e) => setRouterDataBitsA(Number(e.target.value))} className="form-select">
-                      {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Stop Bits</label>
-                    <select value={routerStopBitsA} onChange={(e) => setRouterStopBitsA(Number(e.target.value))} className="form-select">
-                      {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Parity</label>
-                    <select value={routerParityA} onChange={(e) => setRouterParityA(e.target.value)} className="form-select">
-                      <option value="none">None</option>
-                      <option value="odd">Odd</option>
-                      <option value="even">Even</option>
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Flow Control</label>
-                    <select value={routerFlowControlA} onChange={(e) => setRouterFlowControlA(e.target.value)} className="form-select">
-                      <option value="none">None</option>
-                      <option value="rtscts">RTS/CTS</option>
-                      <option value="xonxoff">XON/XOFF</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Divider with icon */}
-                <div className="router-divider">
-                  <ArrowsLeftRight size={24} weight="bold" style={{ color: "#4ec9b0" }} />
-                </div>
-
-                {/* Port B */}
-                <div className="router-port-column">
-                  <h4 className="router-port-heading">Port B</h4>
-                  <div className="form-row">
-                    <label>Port</label>
-                    <div className="port-row">
-                      <select
-                        value={routerPortB}
-                        onChange={(e) => setRouterPortB(e.target.value)}
-                        className="form-select port-select"
-                        data-testid="router-port-b"
-                      >
-                        <option value="">Select port...</option>
-                        {ports.map((p) => (
-                          <option key={p.path} value={p.path}>
-                            {p.description ? `${p.path} \u2014 ${p.description}` : p.path}
-                          </option>
-                        ))}
+                    <div className="form-row">
+                      <label>Stop Bits</label>
+                      <select value={routerStopBitsA} onChange={(e) => setRouterStopBitsA(Number(e.target.value))} className="form-select">
+                        {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
                     </div>
+                    <div className="form-row">
+                      <label>Parity</label>
+                      <select value={routerParityA} onChange={(e) => setRouterParityA(e.target.value)} className="form-select">
+                        <option value="none">None</option>
+                        <option value="odd">Odd</option>
+                        <option value="even">Even</option>
+                      </select>
+                    </div>
+                    <div className="form-row">
+                      <label>Flow Control</label>
+                      <div className="flow-control-checkboxes">
+                        <label className="checkbox-label">
+                          <input type="checkbox" checked={routerFlowControlA === "rtscts"} onChange={(e) => setRouterFlowControlA(e.target.checked ? "rtscts" : "none")} />
+                          CTS (Hardware)
+                        </label>
+                        <label className="checkbox-label">
+                          <input type="checkbox" checked={routerFlowControlA === "xonxoff"} onChange={(e) => setRouterFlowControlA(e.target.checked ? "xonxoff" : "none")} />
+                          XON/XOFF (Software)
+                        </label>
+                      </div>
+                    </div>
                   </div>
-                  <div className="form-row">
-                    <label>Baud Rate</label>
-                    <select value={routerBaudB} onChange={(e) => setRouterBaudB(Number(e.target.value))} className="form-select">
-                      {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Data Bits</label>
-                    <select value={routerDataBitsB} onChange={(e) => setRouterDataBitsB(Number(e.target.value))} className="form-select">
-                      {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Stop Bits</label>
-                    <select value={routerStopBitsB} onChange={(e) => setRouterStopBitsB(Number(e.target.value))} className="form-select">
-                      {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Parity</label>
-                    <select value={routerParityB} onChange={(e) => setRouterParityB(e.target.value)} className="form-select">
-                      <option value="none">None</option>
-                      <option value="odd">Odd</option>
-                      <option value="even">Even</option>
-                    </select>
-                  </div>
-                  <div className="form-row">
-                    <label>Flow Control</label>
-                    <select value={routerFlowControlB} onChange={(e) => setRouterFlowControlB(e.target.value)} className="form-select">
-                      <option value="none">None</option>
-                      <option value="rtscts">RTS/CTS</option>
-                      <option value="xonxoff">XON/XOFF</option>
-                    </select>
-                  </div>
-                </div>
+                )}
               </div>
+
+              {/* Port B */}
+              <div className="router-port-section">
+                <div className="router-port-header">
+                  <h4 className="router-port-heading">Port B</h4>
+                  <button
+                    className="collapsible-toggle"
+                    onClick={() => setRouterAdvancedB(!routerAdvancedB)}
+                    data-testid="router-advanced-b-toggle"
+                  >
+                    {routerAdvancedB ? "▽" : "▷"} Advanced
+                  </button>
+                </div>
+                <div className="form-row">
+                  <label>Port</label>
+                  <div className="port-row">
+                    <select value={routerPortB} onChange={(e) => setRouterPortB(e.target.value)} className="form-select port-select" data-testid="router-port-b">
+                      <option value="">Select...</option>
+                      {ports.map((p) => (
+                        <option key={p.path} value={p.path}>{p.description ? `${p.path} \u2014 ${p.description}` : p.path}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="form-row">
+                  <label>Baud Rate</label>
+                  <select value={routerBaudB} onChange={(e) => setRouterBaudB(Number(e.target.value))} className="form-select">
+                    {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                </div>
+                {routerAdvancedB && (
+                  <div className="collapsible-body" data-testid="router-advanced-b-body">
+                    <div className="form-row">
+                      <label>Data Bits</label>
+                      <select value={routerDataBitsB} onChange={(e) => setRouterDataBitsB(Number(e.target.value))} className="form-select">
+                        {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
+                      </select>
+                    </div>
+                    <div className="form-row">
+                      <label>Stop Bits</label>
+                      <select value={routerStopBitsB} onChange={(e) => setRouterStopBitsB(Number(e.target.value))} className="form-select">
+                        {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
+                      </select>
+                    </div>
+                    <div className="form-row">
+                      <label>Parity</label>
+                      <select value={routerParityB} onChange={(e) => setRouterParityB(e.target.value)} className="form-select">
+                        <option value="none">None</option>
+                        <option value="odd">Odd</option>
+                        <option value="even">Even</option>
+                      </select>
+                    </div>
+                    <div className="form-row">
+                      <label>Flow Control</label>
+                      <div className="flow-control-checkboxes">
+                        <label className="checkbox-label">
+                          <input type="checkbox" checked={routerFlowControlB === "rtscts"} onChange={(e) => setRouterFlowControlB(e.target.checked ? "rtscts" : "none")} />
+                          CTS (Hardware)
+                        </label>
+                        <label className="checkbox-label">
+                          <input type="checkbox" checked={routerFlowControlB === "xonxoff"} onChange={(e) => setRouterFlowControlB(e.target.checked ? "xonxoff" : "none")} />
+                          XON/XOFF (Software)
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Auto-start checkbox */}
+              <label className="checkbox-label" style={{ marginTop: 8 }}>
+                <input type="checkbox" checked={routerAutoStart} onChange={(e) => setRouterAutoStart(e.target.checked)} data-testid="router-auto-start" />
+                Start routing automatically on connect
+              </label>
+            </div>
+          )}
+
+          {/* Modbus Client tab (placeholder) */}
+          {activeTab === "modbus" && (
+            <div className="modbus-tab-content" data-testid="modbus-tab-content">
+              <p style={{ color: "#888", fontSize: 12, padding: "16px 0" }}>
+                Modbus Client functionality is coming soon. This will support RTU (serial), ASCII, and TCP transports with register polling and device profiles.
+              </p>
             </div>
           )}
         </div>

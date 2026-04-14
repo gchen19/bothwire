@@ -84,6 +84,7 @@ function App() {
 
   // Determine if the current session is serial (for serial-only toolbar buttons)
   const isSerialSession = sessionType === "serial";
+  const isRouterSession = sessions.find(s => s.id === selectedSession)?.sessionType === "router";
 
   // Initialize terminal
   useEffect(() => {
@@ -216,7 +217,7 @@ function App() {
         let newSession: SessionInfo;
 
         if (config.type === "router") {
-          // Router mode: start the router engine directly, no terminal session
+          // Router mode: start the router engine, add as a session
           await invoke("router_start", {
             config: {
               port_a: config.portA,
@@ -238,6 +239,18 @@ function App() {
               auto_start: true,
             },
           });
+          const routerSessionId = `router-${Date.now()}`;
+          const portAShort = (config.portA || "?").split("/").pop() || "?";
+          const portBShort = (config.portB || "?").split("/").pop() || "?";
+          newSession = {
+            id: routerSessionId,
+            sessionType: "router",
+            portName: `${portAShort} \u2194 ${portBShort}`,
+            baudRate: config.baudA || 115200,
+            connected: true,
+          };
+          setSessions((prev) => [...prev, newSession]);
+          setSelectedSession(routerSessionId);
           setShowRouter(true);
           setShowDialog(false);
           return;
@@ -685,16 +698,6 @@ function App() {
             <span>Script</span>
           </button>
 
-          <button
-            className={`toolbar-btn ${showRouter ? "active" : ""}`}
-            onClick={() => setShowRouter(!showRouter)}
-            title="Toggle Router View"
-            data-testid="router-toggle"
-          >
-            <ArrowsLeftRight size={14} />
-            <span>Router</span>
-          </button>
-
           <div className="toolbar-separator" />
 
           <div className="macro-toolbar-wrapper">
@@ -745,7 +748,10 @@ function App() {
               </div>
             </div>
           )}
-          <div className="terminal-and-panels" style={{ display: sessions.length === 0 ? 'none' : 'flex' }}>
+          {/* Router session: show RouterView as main content */}
+          {isRouterSession && <RouterView visible={true} />}
+          {/* Terminal sessions: show terminal + panels */}
+          <div className="terminal-and-panels" style={{ display: (sessions.length === 0 || isRouterSession) ? 'none' : 'flex' }}>
             <div className="terminal-container" ref={termRef} style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }} />
             {hasRightPanels && (
               <div className="splitter-and-panels" style={{ display: 'flex', flexDirection: 'row', flex: '0 0 auto', width: '50%', minWidth: 200 }}>
@@ -789,7 +795,6 @@ function App() {
             )}
           </div>
           {showScript && <ScriptPanel />}
-          {showRouter && <RouterView visible={showRouter} />}
         </div>
 
         <StatusBar
