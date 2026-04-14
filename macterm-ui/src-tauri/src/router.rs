@@ -1,3 +1,5 @@
+use crate::decoders::{DecoderEngine, DecodedMessage, Direction};
+use crate::hex_store::{HexStore, HexDumpResponse, HexEntryJson};
 use crate::serial::{SerialConfig, SerialSession};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -214,6 +216,10 @@ pub struct RouterEngine {
     /// Stored config for status reporting.
     config_a: Arc<Mutex<Option<SerialConfig>>>,
     config_b: Arc<Mutex<Option<SerialConfig>>>,
+    /// Hex store for router traffic (A-received → RX, B-received → TX)
+    hex_store: Arc<Mutex<HexStore>>,
+    /// Decoder engine for router traffic
+    decoder_engine: Arc<Mutex<DecoderEngine>>,
 }
 
 impl RouterEngine {
@@ -231,6 +237,8 @@ impl RouterEngine {
             bytes_b_to_a: Arc::new(AtomicU64::new(0)),
             config_a: Arc::new(Mutex::new(None)),
             config_b: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
         }
     }
 
@@ -285,6 +293,8 @@ impl RouterEngine {
         let paused_a = self.paused.clone();
         let bytes_ab = self.bytes_a_to_b.clone();
         let state_a = self.state.clone();
+        let hex_a = self.hex_store.clone();
+        let dec_a = self.decoder_engine.clone();
 
         if let Some(writer_b) = port_b_for_a {
             let writer_b = std::sync::Mutex::new(writer_b);
@@ -295,6 +305,9 @@ impl RouterEngine {
                 if paused_a.load(Ordering::Relaxed) {
                     return;
                 }
+                // Feed hex store and decoder (A-received = RX)
+                if let Ok(mut h) = hex_a.lock() { h.append_rx(data); }
+                if let Ok(mut d) = dec_a.lock() { d.process(data, Direction::Rx); }
                 // Forward A -> B
                 use std::io::Write;
                 let mut wb = writer_b.lock().unwrap();
@@ -331,6 +344,8 @@ impl RouterEngine {
         let paused_b = self.paused.clone();
         let bytes_ba = self.bytes_b_to_a.clone();
         let state_b = self.state.clone();
+        let hex_b = self.hex_store.clone();
+        let dec_b = self.decoder_engine.clone();
 
         if let Some(writer_a) = port_a_for_b {
             let writer_a = std::sync::Mutex::new(writer_a);
@@ -341,6 +356,9 @@ impl RouterEngine {
                 if paused_b.load(Ordering::Relaxed) {
                     return;
                 }
+                // Feed hex store and decoder (B-received = TX)
+                if let Ok(mut h) = hex_b.lock() { h.append_tx(data); }
+                if let Ok(mut d) = dec_b.lock() { d.process(data, Direction::Tx); }
                 // Forward B -> A
                 use std::io::Write;
                 let mut wa = writer_a.lock().unwrap();
@@ -423,9 +441,49 @@ impl RouterEngine {
         self.traffic.lock().unwrap().all_entries().to_vec()
     }
 
-    /// Clear traffic log.
+    /// Clear traffic log and hex/decoder stores.
     pub fn clear_traffic(&self) {
         self.traffic.lock().unwrap().clear();
+        self.hex_store.lock().unwrap().clear();
+        self.decoder_engine.lock().unwrap().clear();
+    }
+
+    /// Get hex dump from router traffic.
+    pub fn hex_dump(&self, since_index: Option<usize>) -> HexDumpResponse {
+        let mut store = self.hex_store.lock().unwrap();
+        store.flush_pending();
+        let idx = since_index.unwrap_or(0);
+        let entries: Vec<HexEntryJson> = store.entries_since(idx).iter().map(|e| e.into()).collect();
+        HexDumpResponse {
+            entries,
+            total_entries: store.entry_count(),
+            rx_bytes: store.rx_bytes(),
+            tx_bytes: store.tx_bytes(),
+        }
+    }
+
+    /// Get decoded messages from router traffic.
+    pub fn decoder_messages(&self, since: Option<u64>, limit: Option<usize>) -> Vec<DecodedMessage> {
+        let engine = self.decoder_engine.lock().unwrap();
+        engine.messages(since, limit)
+    }
+
+    /// List available decoders.
+    pub fn decoder_list(&self) -> Vec<crate::decoders::DecoderInfo> {
+        let engine = self.decoder_engine.lock().unwrap();
+        engine.list()
+    }
+
+    /// Enable a decoder by ID.
+    pub fn decoder_enable(&self, id: &str) -> bool {
+        let mut engine = self.decoder_engine.lock().unwrap();
+        engine.enable(id)
+    }
+
+    /// Disable a decoder by ID.
+    pub fn decoder_disable(&self, id: &str) -> bool {
+        let mut engine = self.decoder_engine.lock().unwrap();
+        engine.disable(id)
     }
 
     /// Get current router status.

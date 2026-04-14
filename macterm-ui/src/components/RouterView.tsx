@@ -338,68 +338,17 @@ export default function RouterView({ visible }: RouterViewProps) {
         />
       </div>
 
-      {/* Traffic log + optional side panes */}
-      <div className="router-content-row" style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        {(showHex || showDecoder) ? (
-          <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200}>
-            <div className="router-log" ref={logRef} data-testid="router-traffic-log">
-              {filteredTraffic.length === 0 ? (
-                <div className="router-log-empty">
-                  {isIdle ? "Start the router to see traffic" : "No traffic yet"}
-                </div>
-              ) : (
-                <table className="router-traffic-table">
-                  <thead>
-                    <tr>
-                      <th className="col-time">Time</th>
-                      <th className="col-dir">Dir</th>
-                      <th className="col-hex">Hex</th>
-                      <th className="col-ascii">ASCII</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredTraffic.map((entry) => (
-                      <tr key={entry.index} className="traffic-row">
-                        <td className="col-time traffic-time">{formatTimestamp(entry.timestamp)}</td>
-                        <td className={`col-dir traffic-dir ${entry.direction.includes("A") ? "dir-a-to-b" : "dir-b-to-a"}`}>{entry.direction}</td>
-                        <td className="col-hex traffic-hex">{bytesToHex(entry.data)}</td>
-                        <td className="col-ascii traffic-ascii">{bytesToAscii(entry.data)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-            <div className="router-side-panes" style={{ display: 'flex', flexDirection: 'row', flex: 1 }}>
-              {showHex && showDecoder ? (
-                <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
-                  <HexView visible={true} />
-                  <DecoderPane />
-                </ResizableSplitter>
-              ) : (
-                <>
-                  {showHex && <HexView visible={true} />}
-                  {showDecoder && <DecoderPane />}
-                </>
-              )}
-            </div>
-          </ResizableSplitter>
-        ) : (
-          <div className="router-log" ref={logRef} data-testid="router-traffic-log" style={{ flex: 1 }}>
+      {/* Traffic log + optional hex/decoder side panes */}
+      {(showHex || showDecoder) ? (
+        <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200}>
+          <div className="router-log" ref={logRef} data-testid="router-traffic-log">
             {filteredTraffic.length === 0 ? (
               <div className="router-log-empty">
                 {isIdle ? "Start the router to see traffic" : "No traffic yet"}
               </div>
             ) : (
               <table className="router-traffic-table">
-                <thead>
-                  <tr>
-                    <th className="col-time">Time</th>
-                    <th className="col-dir">Dir</th>
-                    <th className="col-hex">Hex</th>
-                    <th className="col-ascii">ASCII</th>
-                  </tr>
-                </thead>
+                <thead><tr><th className="col-time">Time</th><th className="col-dir">Dir</th><th className="col-hex">Hex</th><th className="col-ascii">ASCII</th></tr></thead>
                 <tbody>
                   {filteredTraffic.map((entry) => (
                     <tr key={entry.index} className="traffic-row">
@@ -413,8 +362,42 @@ export default function RouterView({ visible }: RouterViewProps) {
               </table>
             )}
           </div>
-        )}
-      </div>
+          <div style={{ display: 'flex', flex: 1, height: '100%' }}>
+            {showHex && showDecoder ? (
+              <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
+                <HexView visible={true} routerMode />
+                <DecoderPane routerMode />
+              </ResizableSplitter>
+            ) : showHex ? (
+              <HexView visible={true} routerMode />
+            ) : (
+              <DecoderPane routerMode />
+            )}
+          </div>
+        </ResizableSplitter>
+      ) : (
+        <div className="router-log" ref={logRef} data-testid="router-traffic-log">
+          {filteredTraffic.length === 0 ? (
+            <div className="router-log-empty">
+              {isIdle ? "Start the router to see traffic" : "No traffic yet"}
+            </div>
+          ) : (
+            <table className="router-traffic-table">
+              <thead><tr><th className="col-time">Time</th><th className="col-dir">Dir</th><th className="col-hex">Hex</th><th className="col-ascii">ASCII</th></tr></thead>
+              <tbody>
+                {filteredTraffic.map((entry) => (
+                  <tr key={entry.index} className="traffic-row">
+                    <td className="col-time traffic-time">{formatTimestamp(entry.timestamp)}</td>
+                    <td className={`col-dir traffic-dir ${entry.direction.includes("A") ? "dir-a-to-b" : "dir-b-to-a"}`}>{entry.direction}</td>
+                    <td className="col-hex traffic-hex">{bytesToHex(entry.data)}</td>
+                    <td className="col-ascii traffic-ascii">{bytesToAscii(entry.data)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
 
       {/* 3-row status bar */}
       {status && <RouterStatusBar status={status} />}

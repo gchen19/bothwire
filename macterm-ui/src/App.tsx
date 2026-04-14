@@ -349,9 +349,20 @@ function App() {
   const handleCloseSession = useCallback(
     async (id: string) => {
       try {
-        await invoke("close_session", { sessionId: id });
+        // Router sessions need router_stop, not close_session
+        const session = sessions.find((s) => s.id === id);
+        if (session?.sessionType === "router") {
+          await invoke("router_stop");
+        } else {
+          await invoke("close_session", { sessionId: id });
+        }
       } catch {
         // Ignore
+      }
+      // Clear router state if closing a router session
+      const closingSession = sessions.find((s) => s.id === id);
+      if (closingSession?.sessionType === "router") {
+        setShowRouter(false);
       }
       setSessions((prev) => {
         const remaining = prev.filter((s) => s.id !== id);

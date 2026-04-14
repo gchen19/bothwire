@@ -803,6 +803,9 @@ html, body, #root {
   padding: 24px;
   width: 400px;
   max-width: 90vw;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
 
@@ -874,6 +877,9 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
 }
 
 .form-row {
@@ -1525,9 +1531,8 @@ select.form-select {
   display: flex;
   flex-direction: column;
   background: #1e1e1e;
-  border-top: 1px solid #404040;
-  min-height: 200px;
-  max-height: 50%;
+  flex: 1;
+  min-height: 0;
 }
 
 .router-toolbar {

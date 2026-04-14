@@ -19,6 +19,8 @@ interface HexDumpResponse {
 
 interface HexViewProps {
   visible: boolean;
+  /** When true, polls router_hex_dump instead of hex_dump */
+  routerMode?: boolean;
 }
 
 /** Per-byte color classification matching Swift LogPalette.byteColor() */
@@ -30,7 +32,7 @@ function byteColor(hexPair: string): string {
   return "#FFFF55"; // high bytes → yellow
 }
 
-export default function HexView({ visible }: HexViewProps) {
+export default function HexView({ visible, routerMode }: HexViewProps) {
   const [entries, setEntries] = useState<HexEntryJson[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -42,7 +44,8 @@ export default function HexView({ visible }: HexViewProps) {
 
     const poll = async () => {
       try {
-        const resp = await invoke<HexDumpResponse>("hex_dump", {
+        const cmd = routerMode ? "router_hex_dump" : "hex_dump";
+        const resp = await invoke<HexDumpResponse>(cmd, {
           sinceIndex: fetchIndexRef.current,
         });
         if (resp.entries.length > 0) {

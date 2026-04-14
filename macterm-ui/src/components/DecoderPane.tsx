@@ -30,7 +30,11 @@ interface DecoderInfo {
   enabled: boolean;
 }
 
-export default function DecoderPane() {
+interface DecoderPaneProps {
+  routerMode?: boolean;
+}
+
+export default function DecoderPane({ routerMode }: DecoderPaneProps = {}) {
   const [messages, setMessages] = useState<DecodedMessage[]>([]);
   const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -43,7 +47,8 @@ export default function DecoderPane() {
   useEffect(() => {
     const fetchDecoders = async () => {
       try {
-        const list = await invoke<DecoderInfo[]>("decoder_list");
+        const cmd = routerMode ? "router_decoder_list" : "decoder_list";
+        const list = await invoke<DecoderInfo[]>(cmd);
         setDecoders(list);
       } catch {
         // not connected
@@ -58,7 +63,8 @@ export default function DecoderPane() {
   useEffect(() => {
     const poll = async () => {
       try {
-        const msgs = await invoke<DecodedMessage[]>("decoder_messages", {
+        const decCmd = routerMode ? "router_decoder_messages" : "decoder_messages";
+        const msgs = await invoke<DecodedMessage[]>(decCmd, {
           since: fetchTimestampRef.current,
           limit: 200,
         });
@@ -90,10 +96,12 @@ export default function DecoderPane() {
 
   const handleToggleDecoder = useCallback(async (decoder: DecoderInfo) => {
     try {
+      const disableCmd = routerMode ? "router_decoder_disable" : "decoder_disable";
+      const enableCmd = routerMode ? "router_decoder_enable" : "decoder_enable";
       if (decoder.enabled) {
-        await invoke("decoder_disable", { id: decoder.id });
+        await invoke(disableCmd, { id: decoder.id });
       } else {
-        await invoke("decoder_enable", { id: decoder.id });
+        await invoke(enableCmd, { id: decoder.id });
       }
       setDecoders((prev) =>
         prev.map((d) =>

@@ -945,6 +945,36 @@ fn router_clear(state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn router_hex_dump(since_index: Option<usize>, state: State<AppState>) -> Result<HexDumpResponse, String> {
+    let engine = state.router_engine.lock().unwrap();
+    Ok(engine.hex_dump(since_index))
+}
+
+#[tauri::command]
+fn router_decoder_list(state: State<AppState>) -> Result<Vec<decoders::DecoderInfo>, String> {
+    let engine = state.router_engine.lock().unwrap();
+    Ok(engine.decoder_list())
+}
+
+#[tauri::command]
+fn router_decoder_enable(id: String, state: State<AppState>) -> Result<bool, String> {
+    let engine = state.router_engine.lock().unwrap();
+    Ok(engine.decoder_enable(&id))
+}
+
+#[tauri::command]
+fn router_decoder_disable(id: String, state: State<AppState>) -> Result<bool, String> {
+    let engine = state.router_engine.lock().unwrap();
+    Ok(engine.decoder_disable(&id))
+}
+
+#[tauri::command]
+fn router_decoder_messages(since: Option<u64>, limit: Option<usize>, state: State<AppState>) -> Result<Vec<DecodedMessage>, String> {
+    let engine = state.router_engine.lock().unwrap();
+    Ok(engine.decoder_messages(since, limit))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize MacroStore from ~/.config/macterm/macros.json
@@ -1039,6 +1069,11 @@ pub fn run() {
             router_status,
             router_traffic,
             router_clear,
+            router_hex_dump,
+            router_decoder_list,
+            router_decoder_enable,
+            router_decoder_disable,
+            router_decoder_messages,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
