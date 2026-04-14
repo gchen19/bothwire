@@ -35,6 +35,7 @@ import ScriptPanel from "./components/ScriptPanel";
 import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
 import RouterView from "./components/RouterView";
+import ResizableSplitter from "./components/ResizableSplitter";
 
 function App() {
   const termRef = useRef<HTMLDivElement>(null);
@@ -745,12 +746,16 @@ function App() {
             </div>
           )}
           <div className="terminal-and-panels" style={{ display: sessions.length === 0 ? 'none' : 'flex' }}>
-            <div className={`terminal-container ${hasRightPanels ? "with-right-panels" : ""}`} ref={termRef} />
-            {hasRightPanels && (
-              <div className="right-panels">
-                {showHexView && <HexView visible={true} />}
-                {showDecoder && <DecoderPane />}
-              </div>
+            {hasRightPanels ? (
+              <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200}>
+                <div className="terminal-container" ref={termRef} />
+                <div className="right-panels">
+                  {showHexView && <HexView visible={true} />}
+                  {showDecoder && <DecoderPane />}
+                </div>
+              </ResizableSplitter>
+            ) : (
+              <div className="terminal-container" ref={termRef} />
             )}
           </div>
           {showScript && <ScriptPanel />}

@@ -46,9 +46,8 @@ html, body, #root {
 .right-panels {
   display: flex;
   flex-direction: row;
-  width: 50%;
-  min-width: 200px;
-  border-left: 1px solid #404040;
+  flex: 1;
+  min-width: 0;
 }
 
 /* ── Sidebar ── */
@@ -302,9 +301,10 @@ html, body, #root {
   min-width: 0;
 }
 
-.terminal-container.with-right-panels {
-  flex: 1;
-  min-width: 200px;
+/* When inside a splitter, terminal fills its pane */
+.resizable-splitter__pane > .terminal-container {
+  width: 100%;
+  height: 100%;
 }
 
 /* ── Hex View ── */

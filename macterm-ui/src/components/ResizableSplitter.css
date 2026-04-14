@@ -1,0 +1,43 @@
+.resizable-splitter {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.resizable-splitter--horizontal {
+  flex-direction: row;
+}
+
+.resizable-splitter--vertical {
+  flex-direction: column;
+}
+
+.resizable-splitter__pane {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ── Drag Handle ── */
+.resizable-splitter__handle {
+  flex-shrink: 0;
+  background: #404040;
+  transition: background 0.15s;
+  position: relative;
+}
+
+.resizable-splitter--horizontal > .resizable-splitter__handle {
+  width: 4px;
+  cursor: col-resize;
+}
+
+.resizable-splitter--vertical > .resizable-splitter__handle {
+  height: 4px;
+  cursor: row-resize;
+}
+
+.resizable-splitter__handle:hover,
+.resizable-splitter__handle--dragging {
+  background: #007acc;
+}
