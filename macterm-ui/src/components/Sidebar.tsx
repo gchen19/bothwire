@@ -1,5 +1,7 @@
-import { PlugsConnected, Plus, X } from "@phosphor-icons/react";
+import { useState, useCallback } from "react";
+import { PlugsConnected, Plus, X, Swap } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
+import ContextMenu from "./ContextMenu";
 
 export interface SessionInfo {
   id: string;
@@ -15,7 +17,13 @@ interface SidebarProps {
   onSelectSession: (id: string) => void;
   onCloseSession: (id: string) => void;
   onNewConnection: () => void;
+  onSaveProfile?: (id: string) => void;
   getSessionIcon?: (type: string) => Icon;
+}
+
+function getDefaultIcon(type: string): Icon {
+  if (type === "router") return Swap;
+  return PlugsConnected;
 }
 
 function Sidebar({
@@ -24,8 +32,23 @@ function Sidebar({
   onSelectSession,
   onCloseSession,
   onNewConnection,
+  onSaveProfile,
   getSessionIcon,
 }: SidebarProps) {
+  const [contextMenu, setContextMenu] = useState<{
+    sessionId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent, sessionId: string) => {
+      e.preventDefault();
+      setContextMenu({ sessionId, x: e.clientX, y: e.clientY });
+    },
+    []
+  );
+
   return (
     <div className="sidebar">
       <div className="sidebar-header">
@@ -47,10 +70,12 @@ function Sidebar({
         {sessions.map((session) => {
           const IconComponent = getSessionIcon
             ? getSessionIcon(session.sessionType || "serial")
-            : PlugsConnected;
+            : getDefaultIcon(session.sessionType || "serial");
           const subtitle =
             session.sessionType === "shell"
               ? "Local Shell"
+              : session.sessionType === "router"
+              ? "Router"
               : session.sessionType === "ssh"
               ? session.portName
               : `${session.baudRate} baud`;
@@ -62,6 +87,7 @@ function Sidebar({
                 session.id === selectedSessionId ? "selected" : ""
               }`}
               onClick={() => onSelectSession(session.id)}
+              onContextMenu={(e) => handleContextMenu(e, session.id)}
             >
               <IconComponent
                 size={16}
@@ -85,6 +111,19 @@ function Sidebar({
           );
         })}
       </div>
+
+      {contextMenu && (
+        <ContextMenu
+          position={{ x: contextMenu.x, y: contextMenu.y }}
+          onClose={() => setContextMenu(null)}
+          items={[
+            ...(onSaveProfile
+              ? [{ label: "Save as Profile", onClick: () => onSaveProfile(contextMenu.sessionId) }]
+              : []),
+            { label: "Close", onClick: () => onCloseSession(contextMenu.sessionId) },
+          ]}
+        />
+      )}
     </div>
   );
 }
