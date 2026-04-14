@@ -10,6 +10,8 @@ import {
   MagnifyingGlass,
   ArrowDown,
 } from "@phosphor-icons/react";
+import RouterStatusBar from "./RouterStatusBar";
+import type { RouterStatusData } from "./RouterStatusBar";
 
 interface TrafficEntry {
   direction: string;
@@ -18,14 +20,8 @@ interface TrafficEntry {
   index: number;
 }
 
-interface RouterStatus {
-  state: { state: string; message?: string } | string;
-  bytes_a_to_b: number;
-  bytes_b_to_a: number;
-  port_a: string;
-  port_b: string;
-  entry_count: number;
-}
+// Use RouterStatusData from RouterStatusBar (extended with per-port config/modem)
+type RouterStatus = RouterStatusData;
 
 interface RouterViewProps {
   visible: boolean;
@@ -272,20 +268,7 @@ export default function RouterView({ visible }: RouterViewProps) {
         </div>
       </div>
 
-      {/* Byte counters */}
-      {status && (isRunning || isPaused || isStopped) && (
-        <div className="router-counters" data-testid="router-counters">
-          <span className="router-counter a-to-b">
-            A{"\u2192"}B: {formatBytes(status.bytes_a_to_b)}
-          </span>
-          <span className="router-counter b-to-a">
-            B{"\u2192"}A: {formatBytes(status.bytes_b_to_a)}
-          </span>
-          <span className="router-counter entries">
-            {status.entry_count} entries
-          </span>
-        </div>
-      )}
+      {/* Byte counters (inline, kept for compact display) */}
 
       {/* Search + filter */}
       <div className="router-filter-bar">
@@ -355,6 +338,9 @@ export default function RouterView({ visible }: RouterViewProps) {
           </table>
         )}
       </div>
+
+      {/* 3-row status bar */}
+      {status && <RouterStatusBar status={status} />}
     </div>
   );
 }

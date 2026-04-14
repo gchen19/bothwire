@@ -179,6 +179,20 @@ pub struct RouterStatus {
     pub port_a: String,
     pub port_b: String,
     pub entry_count: usize,
+    /// Per-port serial config (available after start)
+    pub config_a: Option<SerialConfig>,
+    pub config_b: Option<SerialConfig>,
+    /// Per-port modem signals (available while ports are open)
+    pub modem_a: Option<crate::serial::ModemStatus>,
+    pub modem_b: Option<crate::serial::ModemStatus>,
+    /// Per-port TX/RX byte counters
+    pub bytes_sent_a: u64,
+    pub bytes_received_a: u64,
+    pub bytes_sent_b: u64,
+    pub bytes_received_b: u64,
+    /// Per-port connection state
+    pub connected_a: bool,
+    pub connected_b: bool,
 }
 
 /// The router engine — bidirectional serial-to-serial bridge.
@@ -197,6 +211,9 @@ pub struct RouterEngine {
     /// Forwarding byte counters (atomic for lock-free access from read threads).
     bytes_a_to_b: Arc<AtomicU64>,
     bytes_b_to_a: Arc<AtomicU64>,
+    /// Stored config for status reporting.
+    config_a: Arc<Mutex<Option<SerialConfig>>>,
+    config_b: Arc<Mutex<Option<SerialConfig>>>,
 }
 
 impl RouterEngine {
@@ -212,6 +229,8 @@ impl RouterEngine {
             port_b_name: Arc::new(Mutex::new(String::new())),
             bytes_a_to_b: Arc::new(AtomicU64::new(0)),
             bytes_b_to_a: Arc::new(AtomicU64::new(0)),
+            config_a: Arc::new(Mutex::new(None)),
+            config_b: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -241,9 +260,11 @@ impl RouterEngine {
                 format!("Port B ({}): {}", config.port_b, e)
             })?;
 
-        // Store port names
+        // Store port names and config for status reporting
         *self.port_a_name.lock().unwrap() = config.port_a.clone();
         *self.port_b_name.lock().unwrap() = config.port_b.clone();
+        *self.config_a.lock().unwrap() = Some(config.config_a.clone());
+        *self.config_b.lock().unwrap() = Some(config.config_b.clone());
 
         // Reset counters
         self.bytes_a_to_b.store(0, Ordering::Relaxed);
@@ -411,6 +432,29 @@ impl RouterEngine {
     pub fn status(&self) -> RouterStatus {
         let state = self.state.lock().unwrap().clone();
         let store = self.traffic.lock().unwrap();
+
+        // Read per-port modem status and session info
+        let port_a_guard = self.port_a.lock().unwrap();
+        let port_b_guard = self.port_b.lock().unwrap();
+
+        let modem_a = port_a_guard.as_ref().and_then(|s| s.modem_status().ok());
+        let modem_b = port_b_guard.as_ref().and_then(|s| s.modem_status().ok());
+
+        let (bytes_sent_a, bytes_received_a, connected_a) = match port_a_guard.as_ref() {
+            Some(s) => {
+                let st = s.status();
+                (st.bytes_sent, st.bytes_received, st.connected)
+            }
+            None => (0, 0, false),
+        };
+        let (bytes_sent_b, bytes_received_b, connected_b) = match port_b_guard.as_ref() {
+            Some(s) => {
+                let st = s.status();
+                (st.bytes_sent, st.bytes_received, st.connected)
+            }
+            None => (0, 0, false),
+        };
+
         RouterStatus {
             state,
             bytes_a_to_b: self.bytes_a_to_b.load(Ordering::Relaxed),
@@ -418,6 +462,16 @@ impl RouterEngine {
             port_a: self.port_a_name.lock().unwrap().clone(),
             port_b: self.port_b_name.lock().unwrap().clone(),
             entry_count: store.entry_count(),
+            config_a: self.config_a.lock().unwrap().clone(),
+            config_b: self.config_b.lock().unwrap().clone(),
+            modem_a,
+            modem_b,
+            bytes_sent_a,
+            bytes_received_a,
+            bytes_sent_b,
+            bytes_received_b,
+            connected_a,
+            connected_b,
         }
     }
 }
