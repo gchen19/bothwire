@@ -293,7 +293,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             data-testid="tab-modbus"
           >
             <PlugsConnected size={16} />
-            <span>Modbus Client</span>
+            <span>Modbus</span>
           </button>
         </div>
 

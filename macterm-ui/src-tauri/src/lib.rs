@@ -405,16 +405,22 @@ fn resize_terminal(
 fn disconnect(session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
 
-    let next_active = {
+    // Remove entry from map and release lock BEFORE shutdown.
+    // shutdown() can block (PTY reader thread join), and holding the
+    // mutex would deadlock all other IPC commands that need sessions.
+    let (removed_entry, next_active) = {
         let mut sessions = state.sessions.lock().unwrap();
-        if let Some(mut entry) = sessions.remove(&sid) {
-            entry.shutdown();
-        } else {
-            return Err(format!("Session not found: {}", sid));
-        }
-        // Find a replacement active session if needed
-        sessions.keys().next().cloned()
+        let entry = sessions.remove(&sid);
+        let next = sessions.keys().next().cloned();
+        (entry, next)
     };
+
+    // Now shutdown outside the lock
+    if let Some(mut entry) = removed_entry {
+        entry.shutdown();
+    } else {
+        return Err(format!("Session not found: {}", sid));
+    }
 
     // If this was the active session, clear active or pick another
     let mut active = state.active_session_id.lock().unwrap();

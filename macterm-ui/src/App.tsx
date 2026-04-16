@@ -21,6 +21,11 @@ import {
   Globe,
   Terminal as TerminalIcon,
   ArrowsLeftRight,
+  Play,
+  Stop,
+  Pause,
+  Warning,
+  ArrowDown,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -74,6 +79,10 @@ function App() {
     toggleHexView, toggleDecoder, toggleScript, toggleMacroList,
   } = panels;
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+
+  // Router-specific panel state (lifted from RouterView so top toolbar can control it)
+  const [routerShowHex, setRouterShowHex] = useState(false);
+  const [routerShowDecoder, setRouterShowDecoder] = useState(false);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
   const selectedSessionRef = useRef<string | null>(null);
@@ -83,9 +92,12 @@ function App() {
     selectedSessionRef.current = selectedSession;
   }, [selectedSession]);
 
-  // Determine if the current session is serial (for serial-only toolbar buttons)
-  const isSerialSession = sessionType === "serial";
-  const isRouterSession = sessions.find(s => s.id === selectedSession)?.sessionType === "router";
+  // Session type flags for conditional toolbar rendering
+  const hasSession = sessions.length > 0 && selectedSession !== null;
+  const isSerialSession = hasSession && sessionType === "serial";
+  const isProcessSession = hasSession && (sessionType === "ssh" || sessionType === "shell");
+  const isRouterSession = hasSession && sessionType === "router";
+  const hasTerminal = isSerialSession || isProcessSession;
 
   // Initialize terminal
   useEffect(() => {
@@ -252,6 +264,8 @@ function App() {
           };
           setSessions((prev) => [...prev, newSession]);
           setSelectedSession(routerSessionId);
+          setSessionType("router");
+          setConnected(true);
           setShowRouter(true);
           setShowDialog(false);
           return;
@@ -349,19 +363,16 @@ function App() {
 
   const handleCloseSession = useCallback(
     async (id: string) => {
-      try {
-        // Router sessions need router_stop, not close_session
-        const session = sessions.find((s) => s.id === id);
-        if (session?.sessionType === "router") {
-          await invoke("router_stop");
-        } else {
-          await invoke("close_session", { sessionId: id });
-        }
-      } catch {
-        // Ignore
-      }
-      // Clear router state if closing a router session
+      // Update UI immediately — don't block on backend close which may hang
+      // (PTY reader thread join can block if read syscall is stuck)
       const closingSession = sessions.find((s) => s.id === id);
+
+      // Fire backend close without awaiting
+      if (closingSession?.sessionType === "router") {
+        invoke("router_stop").catch(() => {});
+      } else {
+        invoke("close_session", { sessionId: id }).catch(() => {});
+      }
       if (closingSession?.sessionType === "router") {
         setShowRouter(false);
       }
@@ -409,7 +420,7 @@ function App() {
     }
   };
 
-  const hasRightPanels = showHexView || showDecoder;
+  const hasRightPanels = isSerialSession && (showHexView || showDecoder);
 
   return (
     <div className="app">
@@ -425,7 +436,11 @@ function App() {
       )}
 
       <div className="main-panel">
+        {/* Toolbar: session-type-specific, matching Swift architecture.
+            Router has its own toolbar in RouterView. Empty state shows minimal bar. */}
+        {sessions.length > 0 && (
         <div className="toolbar">
+          {/* Sidebar toggle — always available */}
           <button
             className={`toolbar-btn ${showSidebar ? "active" : ""}`}
             onClick={() => setShowSidebar(!showSidebar)}
@@ -434,189 +449,307 @@ function App() {
             <List size={14} />
           </button>
 
-          <div className="toolbar-separator" />
-          <button
-            className={`toolbar-btn ${dtr ? "active" : ""}`}
-            onClick={handleToggleDtr}
-            disabled={!connected || !isSerialSession}
-            title="Toggle DTR"
-          >
-            DTR
-          </button>
-          <button
-            className={`toolbar-btn ${rts ? "active" : ""}`}
-            onClick={handleToggleRts}
-            disabled={!connected || !isSerialSession}
-            title="Toggle RTS"
-          >
-            RTS
-          </button>
+          {/* Serial-only: modem signals, break, echo, send file */}
+          {isSerialSession && (
+            <>
+              <div className="toolbar-separator" />
+              <button
+                className={`toolbar-btn ${dtr ? "active" : ""}`}
+                onClick={handleToggleDtr}
+                disabled={!connected}
+                title="Toggle DTR"
+              >
+                DTR
+              </button>
+              <button
+                className={`toolbar-btn ${rts ? "active" : ""}`}
+                onClick={handleToggleRts}
+                disabled={!connected}
+                title="Toggle RTS"
+              >
+                RTS
+              </button>
 
-          <div className="toolbar-separator" />
+              <div className="toolbar-separator" />
 
-          <button
-            className="toolbar-btn"
-            onClick={handleBreak}
-            disabled={!connected || !isSerialSession}
-            title="Send Break"
-          >
-            <Lightning size={14} />
-            <span>Break</span>
-          </button>
-
-          <button
-            className="toolbar-btn"
-            onClick={handleClear}
-            title="Clear Terminal"
-          >
-            <Eraser size={14} />
-            <span>Clear</span>
-          </button>
-
-          <div className="toolbar-separator" />
-
-          <button
-            className={`toolbar-btn ${localEcho ? "active" : ""}`}
-            onClick={handleToggleEcho}
-            title="Toggle Local Echo"
-            data-testid="echo-toggle"
-          >
-            {localEcho ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
-            <span>Echo</span>
-          </button>
-
-          <button
-            className="toolbar-btn"
-            onClick={handleSendFile}
-            disabled={!connected || sendingFile}
-            title="Send File"
-            data-testid="send-file-btn"
-          >
-            <FileArrowUp size={14} />
-            <span>{sendingFile ? "Sending..." : "Send File"}</span>
-          </button>
-
-          {sendFileProgress && (
-            <span className="toolbar-progress" data-testid="send-file-progress">
-              {sendFileProgress.sent}/{sendFileProgress.total} lines
-            </span>
+              <button
+                className="toolbar-btn"
+                onClick={handleBreak}
+                disabled={!connected}
+                title="Send Break"
+              >
+                <Lightning size={14} />
+                <span>Break</span>
+              </button>
+            </>
           )}
 
-          <div className="toolbar-separator" />
+          {/* Terminal sessions (Serial + SSH/Shell): clear, log, font size */}
+          {hasTerminal && (
+            <>
+              <div className="toolbar-separator" />
 
-          <button
-            className={`toolbar-btn ${logging ? "active" : ""}`}
-            onClick={handleLogToggle}
-            disabled={!connected}
-            title={logging ? "Stop Logging" : "Start Logging"}
-            data-testid="log-toggle"
-          >
-            <FileText size={14} />
-            <span>{logging ? "Stop Log" : "Log"}</span>
-          </button>
+              <button
+                className="toolbar-btn"
+                onClick={handleClear}
+                title="Clear Terminal"
+              >
+                <Eraser size={14} />
+                <span>Clear</span>
+              </button>
+            </>
+          )}
 
-          <select
-            className="toolbar-select"
-            value={logTimestamped ? "timestamped" : "raw"}
-            onChange={(e) => setLogTimestamped(e.target.value === "timestamped")}
-            disabled={logging}
-            title="Log format"
-            data-testid="log-format-select"
-          >
-            <option value="raw">Raw</option>
-            <option value="timestamped">Timestamped</option>
-          </select>
+          {/* Serial-only: echo, send file */}
+          {isSerialSession && (
+            <>
+              <div className="toolbar-separator" />
 
-          <div className="toolbar-separator" />
+              <button
+                className={`toolbar-btn ${localEcho ? "active" : ""}`}
+                onClick={handleToggleEcho}
+                title="Toggle Local Echo"
+                data-testid="echo-toggle"
+              >
+                {localEcho ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
+                <span>Echo</span>
+              </button>
 
-          <button
-            className="toolbar-btn"
-            onClick={() => handleFontSizeChange(-1)}
-            title="Decrease Font Size"
-            data-testid="font-size-decrease"
-          >
-            <MagnifyingGlassMinus size={14} />
-          </button>
-          <span className="toolbar-font-size" data-testid="font-size-label">
-            {fontSize}px
-          </span>
-          <button
-            className="toolbar-btn"
-            onClick={() => handleFontSizeChange(1)}
-            title="Increase Font Size"
-            data-testid="font-size-increase"
-          >
-            <MagnifyingGlassPlus size={14} />
-          </button>
+              <button
+                className="toolbar-btn"
+                onClick={handleSendFile}
+                disabled={!connected || sendingFile}
+                title="Send File"
+                data-testid="send-file-btn"
+              >
+                <FileArrowUp size={14} />
+                <span>{sendingFile ? "Sending..." : "Send File"}</span>
+              </button>
 
-          <div className="toolbar-separator" />
+              {sendFileProgress && (
+                <span className="toolbar-progress" data-testid="send-file-progress">
+                  {sendFileProgress.sent}/{sendFileProgress.total} lines
+                </span>
+              )}
+            </>
+          )}
 
-          <button
-            className={`toolbar-btn ${showHexView ? "active" : ""}`}
-            onClick={toggleHexView}
-            title="Toggle Hex View"
-            data-testid="hex-view-toggle"
-          >
-            <HashStraight size={14} />
-            <span>Hex</span>
-          </button>
+          {/* Serial + Router: logging */}
+          {(isSerialSession || isRouterSession) && (
+            <>
+              <div className="toolbar-separator" />
 
-          <button
-            className={`toolbar-btn ${showDecoder ? "active" : ""}`}
-            onClick={toggleDecoder}
-            title="Toggle Decoder Pane"
-            data-testid="decoder-toggle"
-          >
-            <Waveform size={14} />
-            <span>Decoder</span>
-          </button>
+              <button
+                className={`toolbar-btn ${logging ? "active" : ""}`}
+                onClick={handleLogToggle}
+                disabled={!connected}
+                title={logging ? "Stop Logging" : "Start Logging"}
+                data-testid="log-toggle"
+              >
+                <FileText size={14} />
+                <span>{logging ? "Stop Log" : "Log"}</span>
+              </button>
 
-          <button
-            className={`toolbar-btn ${showScript ? "active" : ""}`}
-            onClick={toggleScript}
-            title="Toggle Script Panel"
-            data-testid="script-toggle"
-          >
-            <FileCode size={14} />
-            <span>Script</span>
-          </button>
+              <select
+                className="toolbar-select"
+                value={logTimestamped ? "timestamped" : "raw"}
+                onChange={(e) => setLogTimestamped(e.target.value === "timestamped")}
+                disabled={logging}
+                title="Log format"
+                data-testid="log-format-select"
+              >
+                <option value="raw">Raw</option>
+                <option value="timestamped">Timestamped</option>
+              </select>
+            </>
+          )}
 
-          <div className="toolbar-separator" />
+          {/* Terminal sessions: font size */}
+          {hasTerminal && (
+            <>
+              <div className="toolbar-separator" />
 
-          <div className="macro-toolbar-wrapper">
-            <button
-              ref={macroButtonRef}
-              className={`toolbar-btn ${showMacroList ? "active" : ""}`}
-              onClick={toggleMacroList}
-              disabled={!connected}
-              title="Macros"
-              data-testid="macro-toggle"
-            >
-              <Command size={14} />
-              <span>Macros</span>
-            </button>
-            <MacroList
-              open={showMacroList}
-              onClose={() => setShowMacroList(false)}
-              onEditMacros={() => setShowMacroEditor(true)}
-              anchorRef={macroButtonRef}
-            />
-          </div>
+              <button
+                className="toolbar-btn"
+                onClick={() => handleFontSizeChange(-1)}
+                title="Decrease Font Size"
+                data-testid="font-size-decrease"
+              >
+                <MagnifyingGlassMinus size={14} />
+              </button>
+              <span className="toolbar-font-size" data-testid="font-size-label">
+                {fontSize}px
+              </span>
+              <button
+                className="toolbar-btn"
+                onClick={() => handleFontSizeChange(1)}
+                title="Increase Font Size"
+                data-testid="font-size-increase"
+              >
+                <MagnifyingGlassPlus size={14} />
+              </button>
+            </>
+          )}
 
-          <div className="toolbar-separator" />
+          {/* Serial-only: hex, decoder, script panels */}
+          {isSerialSession && (
+            <>
+              <div className="toolbar-separator" />
 
-          <select
-            className="toolbar-select"
-            value={lineEnding}
-            onChange={(e) => handleLineEndingChange(e.target.value)}
-            title="Line ending mode"
-          >
-            <option value="raw">Raw (no translation)</option>
-            <option value="cr_to_crlf">CR &rarr; CRLF</option>
-            <option value="cr_to_lf">CR &rarr; LF</option>
-            <option value="lf_to_crlf">LF &rarr; CRLF</option>
-          </select>
+              <button
+                className={`toolbar-btn ${showHexView ? "active" : ""}`}
+                onClick={toggleHexView}
+                title="Toggle Hex View"
+                data-testid="hex-view-toggle"
+              >
+                <HashStraight size={14} />
+                <span>Hex</span>
+              </button>
+
+              <button
+                className={`toolbar-btn ${showDecoder ? "active" : ""}`}
+                onClick={toggleDecoder}
+                title="Toggle Decoder Pane"
+                data-testid="decoder-toggle"
+              >
+                <Waveform size={14} />
+                <span>Decoder</span>
+              </button>
+
+              <button
+                className={`toolbar-btn ${showScript ? "active" : ""}`}
+                onClick={toggleScript}
+                title="Toggle Script Panel"
+                data-testid="script-toggle"
+              >
+                <FileCode size={14} />
+                <span>Script</span>
+              </button>
+            </>
+          )}
+
+          {/* Router: hex, decoder, route controls, clear */}
+          {isRouterSession && (
+            <>
+              <div className="toolbar-separator" />
+
+              <button
+                className={`toolbar-btn ${routerShowHex ? "active" : ""}`}
+                onClick={() => setRouterShowHex(!routerShowHex)}
+                title="Toggle Hex View"
+                data-testid="router-hex-toggle"
+              >
+                <HashStraight size={14} />
+                <span>Hex</span>
+              </button>
+
+              <button
+                className={`toolbar-btn ${routerShowDecoder ? "active" : ""}`}
+                onClick={() => setRouterShowDecoder(!routerShowDecoder)}
+                title="Toggle Decoder"
+                data-testid="router-decoder-toggle"
+              >
+                <Waveform size={14} />
+                <span>Decoder</span>
+              </button>
+
+              <div className="toolbar-separator" />
+
+              <button
+                className="toolbar-btn"
+                onClick={() => invoke("router_pause").catch(() => {})}
+                title="Pause forwarding"
+              >
+                <Pause size={14} />
+                <span>Pause</span>
+              </button>
+
+              <button
+                className="toolbar-btn"
+                onClick={() => invoke("router_resume").catch(() => {})}
+                title="Resume forwarding"
+              >
+                <Play size={14} />
+                <span>Resume</span>
+              </button>
+
+              <button
+                className="toolbar-btn"
+                onClick={() => invoke("router_stop").catch(() => {})}
+                title="Stop router"
+              >
+                <Stop size={14} />
+                <span>Stop</span>
+              </button>
+
+              <button
+                className="toolbar-btn router-emergency-btn"
+                onClick={() => invoke("router_emergency_stop").catch(() => {})}
+                title="Emergency Stop"
+              >
+                <Warning size={14} weight="fill" />
+              </button>
+
+              <div className="toolbar-separator" />
+
+              <button
+                className="toolbar-btn"
+                onClick={() => invoke("router_clear").catch(() => {})}
+                title="Clear traffic log"
+              >
+                <Eraser size={14} />
+                <span>Clear</span>
+              </button>
+            </>
+          )}
+
+          {/* Serial + SSH/Shell: macros */}
+          {(isSerialSession || isProcessSession) && (
+            <>
+              <div className="toolbar-separator" />
+
+              <div className="macro-toolbar-wrapper">
+                <button
+                  ref={macroButtonRef}
+                  className={`toolbar-btn ${showMacroList ? "active" : ""}`}
+                  onClick={toggleMacroList}
+                  disabled={!connected}
+                  title="Macros"
+                  data-testid="macro-toggle"
+                >
+                  <Command size={14} />
+                  <span>Macros</span>
+                </button>
+                <MacroList
+                  open={showMacroList}
+                  onClose={() => setShowMacroList(false)}
+                  onEditMacros={() => setShowMacroEditor(true)}
+                  anchorRef={macroButtonRef}
+                />
+              </div>
+            </>
+          )}
+
+          {/* Serial-only: line ending */}
+          {isSerialSession && (
+            <>
+              <div className="toolbar-separator" />
+
+              <select
+                className="toolbar-select"
+                value={lineEnding}
+                onChange={(e) => handleLineEndingChange(e.target.value)}
+                title="Line ending mode"
+              >
+                <option value="raw">Raw (no translation)</option>
+                <option value="cr_to_crlf">CR &rarr; CRLF</option>
+                <option value="cr_to_lf">CR &rarr; LF</option>
+                <option value="lf_to_crlf">LF &rarr; CRLF</option>
+              </select>
+            </>
+          )}
         </div>
+        )}
 
         <div className="content-area">
           {sessions.length === 0 && (
@@ -632,7 +765,7 @@ function App() {
             </div>
           )}
           {/* Router session: show RouterView as main content */}
-          {isRouterSession && <RouterView visible={true} />}
+          {isRouterSession && <RouterView visible={true} showHex={routerShowHex} showDecoder={routerShowDecoder} />}
           {/* Terminal sessions: show terminal + panels */}
           <div className="terminal-and-panels" style={{ display: (sessions.length === 0 || isRouterSession) ? 'none' : 'flex' }}>
             <div className="terminal-container" ref={termRef} style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }} />

@@ -1,16 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Play,
-  Stop,
-  Pause,
-  Eraser,
-  Warning,
   ArrowsLeftRight,
   MagnifyingGlass,
-  ArrowDown,
-  HashStraight,
-  Waveform,
 } from "@phosphor-icons/react";
 import HexView from "./HexView";
 import DecoderPane from "./DecoderPane";
@@ -32,6 +24,8 @@ type RouterStatus = RouterStatusData;
 
 interface RouterViewProps {
   visible: boolean;
+  showHex: boolean;
+  showDecoder: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -65,28 +59,17 @@ function getRouterStateName(state: RouterStatus["state"]): string {
   return "Unknown";
 }
 
-export default function RouterView({ visible }: RouterViewProps) {
+export default function RouterView({ visible, showHex, showDecoder }: RouterViewProps) {
   const [traffic, setTraffic] = useState<TrafficEntry[]>([]);
   const [status, setStatus] = useState<RouterStatus | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [search, setSearch] = useState("");
   const [directionFilter, setDirectionFilter] = useState<string>("all");
   const [dismissedAlerts, setDismissedAlerts] = useState<Set<string>>(new Set());
-  const [showHex, setShowHex] = useState(false);
-  const [showDecoder, setShowDecoder] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastIndexRef = useRef<number>(0);
 
-  const isRunning = status
-    ? getRouterStateName(status.state) === "Running"
-    : false;
-  const isPaused = status
-    ? getRouterStateName(status.state) === "Paused"
-    : false;
-  const isStopped = status
-    ? getRouterStateName(status.state) === "Stopped"
-    : false;
   const isIdle = status
     ? getRouterStateName(status.state) === "Idle"
     : true;
@@ -136,52 +119,6 @@ export default function RouterView({ visible }: RouterViewProps) {
     }
   }, [traffic, autoScroll]);
 
-  const handleStop = async () => {
-    try {
-      await invoke("router_stop");
-      await pollTraffic();
-    } catch (e) {
-      console.error("Router stop failed:", e);
-    }
-  };
-
-  const handlePause = async () => {
-    try {
-      await invoke("router_pause");
-      await pollTraffic();
-    } catch (e) {
-      console.error("Router pause failed:", e);
-    }
-  };
-
-  const handleResume = async () => {
-    try {
-      await invoke("router_resume");
-      await pollTraffic();
-    } catch (e) {
-      console.error("Router resume failed:", e);
-    }
-  };
-
-  const handleClear = async () => {
-    try {
-      await invoke("router_clear");
-      setTraffic([]);
-      lastIndexRef.current = 0;
-    } catch (e) {
-      console.error("Router clear failed:", e);
-    }
-  };
-
-  const handleEmergencyStop = async () => {
-    try {
-      await invoke("router_emergency_stop");
-      await pollTraffic();
-    } catch (e) {
-      console.error("Router emergency stop failed:", e);
-    }
-  };
-
   // Filter traffic
   const filteredTraffic = traffic.filter((entry) => {
     if (directionFilter !== "all" && entry.direction !== directionFilter) {
@@ -204,94 +141,16 @@ export default function RouterView({ visible }: RouterViewProps) {
 
   return (
     <div className="router-view" data-testid="router-view">
-      {/* Toolbar */}
-      <div className="router-toolbar" data-testid="router-toolbar">
-        <div className="router-toolbar-left">
-          <ArrowsLeftRight size={16} weight="bold" style={{ color: "#4ec9b0" }} />
-          <span className="router-label">Router</span>
-          <span
-            className={`router-state router-state-${stateName.toLowerCase()}`}
-            data-testid="router-state"
-          >
-            {stateName}
-          </span>
-        </div>
-
-        <div className="router-toolbar-actions">
-          <button
-            className={`toolbar-btn ${showHex ? "active" : ""}`}
-            onClick={() => setShowHex(!showHex)}
-            title="Toggle Hex View"
-            data-testid="router-hex-toggle"
-          >
-            <HashStraight size={14} />
-          </button>
-          <button
-            className={`toolbar-btn ${showDecoder ? "active" : ""}`}
-            onClick={() => setShowDecoder(!showDecoder)}
-            title="Toggle Decoder"
-            data-testid="router-decoder-toggle"
-          >
-            <Waveform size={14} />
-          </button>
-          {(isRunning || isPaused) && (
-            <>
-              {isRunning ? (
-                <button
-                  className="toolbar-btn"
-                  onClick={handlePause}
-                  title="Pause forwarding"
-                  data-testid="router-pause-btn"
-                >
-                  <Pause size={14} />
-                </button>
-              ) : (
-                <button
-                  className="toolbar-btn"
-                  onClick={handleResume}
-                  title="Resume forwarding"
-                  data-testid="router-resume-btn"
-                >
-                  <Play size={14} />
-                </button>
-              )}
-              <button
-                className="toolbar-btn"
-                onClick={handleStop}
-                title="Stop router"
-                data-testid="router-stop-btn"
-              >
-                <Stop size={14} />
-              </button>
-              <button
-                className="toolbar-btn router-emergency-btn"
-                onClick={handleEmergencyStop}
-                title="Emergency Stop"
-                data-testid="router-emergency-btn"
-              >
-                <Warning size={14} weight="fill" />
-              </button>
-            </>
-          )}
-
-          <button
-            className="toolbar-btn"
-            onClick={handleClear}
-            title="Clear traffic log"
-            data-testid="router-clear-btn"
-          >
-            <Eraser size={14} />
-          </button>
-
-          <button
-            className={`toolbar-btn ${autoScroll ? "active" : ""}`}
-            onClick={() => setAutoScroll(!autoScroll)}
-            title="Toggle auto-scroll"
-            data-testid="router-autoscroll-btn"
-          >
-            <ArrowDown size={14} />
-          </button>
-        </div>
+      {/* Status info row (not a toolbar — action buttons are in the app toolbar) */}
+      <div className="router-info-bar" data-testid="router-toolbar">
+        <ArrowsLeftRight size={16} weight="bold" style={{ color: "#4ec9b0" }} />
+        <span className="router-label">Router</span>
+        <span
+          className={`router-state router-state-${stateName.toLowerCase()}`}
+          data-testid="router-state"
+        >
+          {stateName}
+        </span>
       </div>
 
       {/* Alert banners */}
@@ -339,9 +198,44 @@ export default function RouterView({ visible }: RouterViewProps) {
       </div>
 
       {/* Traffic log + optional hex/decoder side panes */}
-      {(showHex || showDecoder) ? (
-        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200} defaultFirstPaneSize={500}>
+      <div className="router-content-area">
+        {(showHex || showDecoder) ? (
+          <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200} defaultFirstPaneSize={500}>
+            <div className="router-log" ref={logRef} data-testid="router-traffic-log">
+              {filteredTraffic.length === 0 ? (
+                <div className="router-log-empty">
+                  {isIdle ? "Start the router to see traffic" : "No traffic yet"}
+                </div>
+              ) : (
+                <table className="router-traffic-table">
+                  <thead><tr><th className="col-time">Time</th><th className="col-dir">Dir</th><th className="col-hex">Hex</th><th className="col-ascii">ASCII</th></tr></thead>
+                  <tbody>
+                    {filteredTraffic.map((entry) => (
+                      <tr key={entry.index} className="traffic-row">
+                        <td className="col-time traffic-time">{formatTimestamp(entry.timestamp)}</td>
+                        <td className={`col-dir traffic-dir ${entry.direction.includes("A") ? "dir-a-to-b" : "dir-b-to-a"}`}>{entry.direction}</td>
+                        <td className="col-hex traffic-hex">{bytesToHex(entry.data)}</td>
+                        <td className="col-ascii traffic-ascii">{bytesToAscii(entry.data)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="router-side-panes">
+              {showHex && showDecoder ? (
+                <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
+                  <HexView visible={true} routerMode />
+                  <DecoderPane routerMode />
+                </ResizableSplitter>
+              ) : showHex ? (
+                <HexView visible={true} routerMode />
+              ) : (
+                <DecoderPane routerMode />
+              )}
+            </div>
+          </ResizableSplitter>
+        ) : (
           <div className="router-log" ref={logRef} data-testid="router-traffic-log">
             {filteredTraffic.length === 0 ? (
               <div className="router-log-empty">
@@ -363,43 +257,8 @@ export default function RouterView({ visible }: RouterViewProps) {
               </table>
             )}
           </div>
-          <div style={{ display: 'flex', flex: 1, height: '100%' }}>
-            {showHex && showDecoder ? (
-              <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
-                <HexView visible={true} routerMode />
-                <DecoderPane routerMode />
-              </ResizableSplitter>
-            ) : showHex ? (
-              <HexView visible={true} routerMode />
-            ) : (
-              <DecoderPane routerMode />
-            )}
-          </div>
-        </ResizableSplitter>
-        </div>
-      ) : (
-        <div className="router-log" ref={logRef} data-testid="router-traffic-log">
-          {filteredTraffic.length === 0 ? (
-            <div className="router-log-empty">
-              {isIdle ? "Start the router to see traffic" : "No traffic yet"}
-            </div>
-          ) : (
-            <table className="router-traffic-table">
-              <thead><tr><th className="col-time">Time</th><th className="col-dir">Dir</th><th className="col-hex">Hex</th><th className="col-ascii">ASCII</th></tr></thead>
-              <tbody>
-                {filteredTraffic.map((entry) => (
-                  <tr key={entry.index} className="traffic-row">
-                    <td className="col-time traffic-time">{formatTimestamp(entry.timestamp)}</td>
-                    <td className={`col-dir traffic-dir ${entry.direction.includes("A") ? "dir-a-to-b" : "dir-b-to-a"}`}>{entry.direction}</td>
-                    <td className="col-hex traffic-hex">{bytesToHex(entry.data)}</td>
-                    <td className="col-ascii traffic-ascii">{bytesToAscii(entry.data)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
+        )}
+      </div>
 
       {/* 3-row status bar */}
       {status && <RouterStatusBar status={status} />}

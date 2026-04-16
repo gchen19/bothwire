@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import RouterView from "../components/RouterView";
 
@@ -25,6 +24,15 @@ describe("RouterView", () => {
       if (cmd === "router_traffic") {
         return [];
       }
+      if (cmd === "router_decoder_list" || cmd === "decoder_list") {
+        return [];
+      }
+      if (cmd === "router_decoder_messages" || cmd === "decoder_messages") {
+        return [];
+      }
+      if (cmd === "router_hex_dump" || cmd === "hex_dump") {
+        return { entries: [], total_entries: 0, rx_bytes: 0, tx_bytes: 0 };
+      }
       return null;
     });
   });
@@ -35,19 +43,19 @@ describe("RouterView", () => {
 
   it("renders the router view container when visible", async () => {
     await act(async () => {
-      render(<RouterView visible={true} />);
+      render(<RouterView visible={true} showHex={false} showDecoder={false} />);
     });
     expect(screen.getByTestId("router-view")).toBeInTheDocument();
   });
 
   it("does not render when not visible", () => {
-    render(<RouterView visible={false} />);
+    render(<RouterView visible={false} showHex={false} showDecoder={false} />);
     expect(screen.queryByTestId("router-view")).not.toBeInTheDocument();
   });
 
   it("shows the Router label and state", async () => {
     await act(async () => {
-      render(<RouterView visible={true} />);
+      render(<RouterView visible={true} showHex={false} showDecoder={false} />);
     });
     expect(screen.getByText("Router")).toBeInTheDocument();
     expect(screen.getByTestId("router-state")).toBeInTheDocument();
@@ -85,58 +93,20 @@ describe("RouterView", () => {
     });
 
     await act(async () => {
-      render(<RouterView visible={true} />);
+      render(<RouterView visible={true} showHex={false} showDecoder={false} />);
     });
 
-    // Wait for poll to resolve
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
 
-    // Should show direction labels
     const aToBElements = screen.getAllByText(/A.*B/);
     expect(aToBElements.length).toBeGreaterThan(0);
   });
 
-  it("has start/stop/pause buttons when running", async () => {
-    mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "router_status") {
-        return {
-          state: "Running",
-          bytes_a_to_b: 0,
-          bytes_b_to_a: 0,
-          port_a: "/dev/ttyUSB0",
-          port_b: "/dev/ttyUSB1",
-          entry_count: 0,
-        };
-      }
-      if (cmd === "router_traffic") return [];
-      return null;
-    });
-
-    await act(async () => {
-      render(<RouterView visible={true} />);
-    });
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300);
-    });
-
-    expect(screen.getByTestId("router-stop-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("router-pause-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("router-emergency-btn")).toBeInTheDocument();
-  });
-
-  it("has clear button", async () => {
-    await act(async () => {
-      render(<RouterView visible={true} />);
-    });
-    expect(screen.getByTestId("router-clear-btn")).toBeInTheDocument();
-  });
-
   it("has search input and direction filter", async () => {
     await act(async () => {
-      render(<RouterView visible={true} />);
+      render(<RouterView visible={true} showHex={false} showDecoder={false} />);
     });
     expect(screen.getByTestId("router-search")).toBeInTheDocument();
     expect(screen.getByTestId("segmented-control")).toBeInTheDocument();
@@ -144,19 +114,30 @@ describe("RouterView", () => {
 
   it("shows empty state when idle", async () => {
     await act(async () => {
-      render(<RouterView visible={true} />);
+      render(<RouterView visible={true} showHex={false} showDecoder={false} />);
     });
     expect(screen.getByText(/start the router/i)).toBeInTheDocument();
   });
 
-  it("calls router_clear on clear button click", async () => {
+  it("renders hex view when showHex is true", async () => {
     await act(async () => {
-      render(<RouterView visible={true} />);
+      render(<RouterView visible={true} showHex={true} showDecoder={false} />);
     });
+    expect(screen.getByTestId("hex-view")).toBeInTheDocument();
+  });
 
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    await user.click(screen.getByTestId("router-clear-btn"));
+  it("renders decoder pane when showDecoder is true", async () => {
+    await act(async () => {
+      render(<RouterView visible={true} showHex={false} showDecoder={true} />);
+    });
+    expect(screen.getByTestId("decoder-pane")).toBeInTheDocument();
+  });
 
-    expect(mockInvoke).toHaveBeenCalledWith("router_clear");
+  it("renders both hex and decoder when both are true", async () => {
+    await act(async () => {
+      render(<RouterView visible={true} showHex={true} showDecoder={true} />);
+    });
+    expect(screen.getByTestId("hex-view")).toBeInTheDocument();
+    expect(screen.getByTestId("decoder-pane")).toBeInTheDocument();
   });
 });

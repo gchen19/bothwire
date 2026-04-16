@@ -178,6 +178,11 @@ html, body, #root {
   flex-wrap: wrap;
 }
 
+.toolbar-minimal {
+  padding: 2px 8px;
+  border-bottom: 1px solid #333;
+}
+
 .toolbar-btn {
   display: flex;
   align-items: center;
@@ -801,7 +806,7 @@ html, body, #root {
   border: 1px solid #555;
   border-radius: 8px;
   padding: 24px;
-  width: 400px;
+  width: 520px;
   max-width: 90vw;
   max-height: 85vh;
   display: flex;
@@ -820,6 +825,8 @@ html, body, #root {
   gap: 0;
   margin-bottom: 16px;
   border-bottom: 1px solid #444;
+  overflow-x: auto;
+  flex-shrink: 0;
 }
 
 .connection-tab {
@@ -828,6 +835,8 @@ html, body, #root {
   gap: 4px;
   padding: 8px 10px;
   background: none;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: none;
   border-bottom: 2px solid transparent;
   color: #999;
@@ -881,6 +890,7 @@ html, body, #root {
   gap: 12px;
   overflow-y: auto;
   flex: 1;
+  padding-right: 8px;
   min-height: 0;
 }
 
@@ -1537,19 +1547,12 @@ select.form-select {
   min-height: 0;
 }
 
-.router-toolbar {
+.router-info-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 8px;
+  padding: 3px 8px;
   background: #252526;
   border-bottom: 1px solid #333;
-  gap: 8px;
-}
-
-.router-toolbar-left {
-  display: flex;
-  align-items: center;
   gap: 6px;
 }
 
@@ -1638,6 +1641,25 @@ select.form-select {
   border-radius: 3px;
   font-size: 11px;
   padding: 2px 4px;
+}
+
+.router-content-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.router-content-area > .resizable-splitter,
+.router-content-area > .router-log {
+  position: absolute;
+  inset: 0;
+}
+
+.router-side-panes {
+  display: flex;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
 }
 
 .router-log {
