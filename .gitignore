@@ -21,3 +21,6 @@ MacTerm/Info.plist
 # Claude
 .claude/
 __pycache__/
+
+# Local screenshots (reference-only, not pushed)
+screenshots/

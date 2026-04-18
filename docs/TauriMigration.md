@@ -1,8 +1,8 @@
 # Tauri Migration — Rust + TypeScript Cross-Platform Rewrite
 
-> **Last updated:** 2026-04-11
+> **Last updated:** 2026-04-18
 >
-> **Status:** Migration is **essentially complete**. All major features have been ported from Swift to Rust + TypeScript. What remains: UI polish, Modbus active client, and Windows testing.
+> **Status:** Migration is **essentially complete**. All major features have been ported from Swift to Rust + TypeScript. Since the 2026-04-11 status update, a 7-phase Router UI polish pass has landed (see §3.5). What remains: Modbus active client, JSON-plugin + Protocol Dictionary decoders in Rust, Windows E2E testing, a few CLI subcommands, and keyboard-shortcut customization.
 >
 > **Goal:** Replace the Swift CLI backend + macOS-only SwiftUI frontend with a fully cross-platform Rust + TypeScript stack via Tauri. One codebase produces native apps for Linux, Windows, and macOS.
 
@@ -257,6 +257,19 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
   - [x] Font, colors, terminal size
   - [x] Scrollback size
   - [ ] Keyboard shortcut customization
+
+### Phase 3.5: Router UI Polish (DONE, 2026-04-12 → 2026-04-15)
+
+**Goal:** Bring the Tauri Router view to visual parity with the Swift reference (see `docs/RouterGUI-SwiftReference.md`).
+
+- [x] Phase 1 — `ResizableSplitter` component for draggable pane resizing
+- [x] Phase 2 — Router 3-row status bar with per-port config and modem LEDs (`RouterStatusBar`)
+- [x] Phase 3 — Connection dialog overhaul; router promoted to a main session type
+- [x] Phase 4 — Alert banners (`AlertBanner`) and segmented direction filter (`SegmentedControl`)
+- [x] Phase 5 — Hex + Decoder side panes inside `RouterView`
+- [x] Phase 6 — Sidebar context menu (`ContextMenu`) and distinct router icon
+- [x] Phase 7 — Extract `App.tsx` state into custom hooks (`usePanelVisibility`, `useSerialControls`)
+- [x] Follow-up fixes — router hex/decoder pane visibility, Modbus-tab overflow in connection dialog, USB cleanup, dialog scroll, per-session toolbars, close-freeze
 
 ### Phase 10: Rust CLI (DONE)
 
