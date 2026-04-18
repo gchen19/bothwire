@@ -1,6 +1,14 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowCounterClockwise, X } from "@phosphor-icons/react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { ArrowCounterClockwise, Plus, Trash, X } from "@phosphor-icons/react";
+
+interface JSONPluginInfo {
+  id: string;
+  name: string;
+  description?: string;
+  rule_count: number;
+}
 
 export interface AppSettings {
   font_size: number;
@@ -37,14 +45,49 @@ const BAUD_RATES = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 23
 
 export default function SettingsPanel({ open, onClose, onSettingsChanged }: SettingsPanelProps) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [plugins, setPlugins] = useState<JSONPluginInfo[]>([]);
+  const [pluginError, setPluginError] = useState<string | null>(null);
+
+  const refreshPlugins = useCallback(() => {
+    invoke<JSONPluginInfo[]>("json_plugins_list")
+      .then((list) => {
+        setPlugins(list);
+        setPluginError(null);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (open) {
       invoke<AppSettings>("get_settings")
         .then(setSettings)
         .catch(() => {});
+      refreshPlugins();
     }
-  }, [open]);
+  }, [open, refreshPlugins]);
+
+  const handleImportPlugin = async () => {
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        filters: [{ name: "JSON decoder plugin", extensions: ["json"] }],
+      });
+      if (typeof selected !== "string") return;
+      await invoke<JSONPluginInfo>("json_plugin_import", { sourcePath: selected });
+      refreshPlugins();
+    } catch (e: unknown) {
+      setPluginError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDeletePlugin = async (id: string) => {
+    try {
+      await invoke("json_plugin_delete", { id });
+      refreshPlugins();
+    } catch (e: unknown) {
+      setPluginError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const save = useCallback(
     (updated: AppSettings) => {
@@ -250,6 +293,53 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                 <option value="software">Software (XON/XOFF)</option>
               </select>
             </div>
+          </div>
+
+          {/* -- Decoder Plugins -- */}
+          <div className="settings-section">
+            <div className="settings-section-header">
+              <h3 className="settings-section-title">Decoder Plugins</h3>
+              <button
+                className="btn btn-small"
+                onClick={handleImportPlugin}
+                data-testid="plugin-import"
+                title="Import a JSON decoder plugin"
+              >
+                <Plus size={14} />
+                Import…
+              </button>
+            </div>
+            <p className="settings-hint">
+              User-defined decoders with regex/hex patterns. New imports apply to sessions opened after import.
+            </p>
+            {pluginError && (
+              <p className="settings-error" data-testid="plugin-error">{pluginError}</p>
+            )}
+            {plugins.length === 0 ? (
+              <p className="settings-empty">No plugins loaded.</p>
+            ) : (
+              <ul className="settings-plugin-list" data-testid="plugin-list">
+                {plugins.map((p) => (
+                  <li key={p.id} className="settings-plugin-item">
+                    <div className="settings-plugin-info">
+                      <div className="settings-plugin-name">{p.name}</div>
+                      {p.description && (
+                        <div className="settings-plugin-desc">{p.description}</div>
+                      )}
+                      <div className="settings-plugin-meta">{p.rule_count} rule{p.rule_count === 1 ? "" : "s"}</div>
+                    </div>
+                    <button
+                      className="icon-button"
+                      onClick={() => handleDeletePlugin(p.id)}
+                      data-testid={`plugin-delete-${p.id}`}
+                      title="Remove plugin"
+                    >
+                      <Trash size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
 

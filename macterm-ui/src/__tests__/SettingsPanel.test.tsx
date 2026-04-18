@@ -2,25 +2,41 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import SettingsPanel from "../components/SettingsPanel";
 
-// Mock Tauri invoke
+// Mock Tauri invoke — route each command to a canned response so the panel
+// can render. Add a new branch when you wire a new IPC command into the panel.
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn().mockResolvedValue({
-    font_size: 14,
-    font_family: "JetBrains Mono",
-    line_ending: "cr_to_crlf",
-    local_echo: false,
-    scrollback: 10000,
-    theme: "dark",
-    show_sidebar: true,
-    show_hex_view: false,
-    show_decoder: false,
-    show_script: false,
-    default_baud: 115200,
-    default_data_bits: 8,
-    default_stop_bits: 1,
-    default_parity: "none",
-    default_flow_control: "none",
+  invoke: vi.fn().mockImplementation((cmd: string) => {
+    switch (cmd) {
+      case "get_settings":
+      case "reset_settings":
+      case "update_settings":
+        return Promise.resolve({
+          font_size: 14,
+          font_family: "JetBrains Mono",
+          line_ending: "cr_to_crlf",
+          local_echo: false,
+          scrollback: 10000,
+          theme: "dark",
+          show_sidebar: true,
+          show_hex_view: false,
+          show_decoder: false,
+          show_script: false,
+          default_baud: 115200,
+          default_data_bits: 8,
+          default_stop_bits: 1,
+          default_parity: "none",
+          default_flow_control: "none",
+        });
+      case "json_plugins_list":
+        return Promise.resolve([]);
+      default:
+        return Promise.resolve(null);
+    }
   }),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn().mockResolvedValue(null),
 }));
 
 describe("SettingsPanel", () => {
@@ -46,6 +62,15 @@ describe("SettingsPanel", () => {
     expect(await screen.findByText("Appearance")).toBeInTheDocument();
     expect(screen.getByText("Terminal")).toBeInTheDocument();
     expect(screen.getByText("Default Serial Config")).toBeInTheDocument();
+    expect(screen.getByText("Decoder Plugins")).toBeInTheDocument();
+  });
+
+  it("shows empty state when no decoder plugins are loaded", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    expect(await screen.findByText("No plugins loaded.")).toBeInTheDocument();
+    expect(screen.getByTestId("plugin-import")).toBeInTheDocument();
   });
 
   it("renders font family dropdown", async () => {

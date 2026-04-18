@@ -773,6 +773,24 @@ struct JSONPluginInfo {
     rule_count: usize,
 }
 
+/// The directory we scan for JSON decoder plugins. XDG on Linux,
+/// Application Support on macOS, AppData on Windows.
+fn decoder_plugins_dir() -> std::path::PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("macterm")
+        .join("decoders")
+}
+
+fn plugin_info_from(def: &JSONDecoderDefinition) -> JSONPluginInfo {
+    JSONPluginInfo {
+        id: format!("json-{}", def.id),
+        name: def.name.clone(),
+        description: def.description.clone(),
+        rule_count: def.rules.len(),
+    }
+}
+
 #[tauri::command]
 fn json_plugins_list(state: State<AppState>) -> Vec<JSONPluginInfo> {
     state
@@ -780,13 +798,50 @@ fn json_plugins_list(state: State<AppState>) -> Vec<JSONPluginInfo> {
         .lock()
         .unwrap()
         .iter()
-        .map(|d| JSONPluginInfo {
-            id: format!("json-{}", d.id),
-            name: d.name.clone(),
-            description: d.description.clone(),
-            rule_count: d.rules.len(),
-        })
+        .map(plugin_info_from)
         .collect()
+}
+
+/// Validate `source_path` as a JSON decoder plugin, copy it into the
+/// plugins directory (named `<id>.json`), then rescan so new sessions
+/// pick it up. Existing sessions keep their previous plugin set.
+#[tauri::command]
+fn json_plugin_import(source_path: String, state: State<AppState>) -> Result<JSONPluginInfo, String> {
+    let source = std::path::Path::new(&source_path);
+    let def = JSONDecoderDefinition::load_from_path(source)?;
+    let dir = decoder_plugins_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create plugins dir: {}", e))?;
+    let dest = dir.join(format!("{}.json", def.id));
+    std::fs::copy(source, &dest).map_err(|e| format!("Could not copy plugin file: {}", e))?;
+
+    let info = plugin_info_from(&def);
+
+    // Rescan from disk so future sessions see the import.
+    let defs = decoders::json_plugin::scan_plugins_dir(&dir);
+    *state.json_plugin_defs.lock().unwrap() = defs;
+
+    Ok(info)
+}
+
+/// Remove the plugin whose decoder-id matches `id` from disk and the
+/// in-memory list. `id` is the UI-facing `json-<uuid>` form.
+#[tauri::command]
+fn json_plugin_delete(id: String, state: State<AppState>) -> Result<(), String> {
+    let uuid = id
+        .strip_prefix("json-")
+        .ok_or_else(|| format!("Not a JSON plugin id: {}", id))?;
+    let dir = decoder_plugins_dir();
+    let target = decoders::json_plugin::scan_plugin_files(&dir)
+        .into_iter()
+        .find(|(_, d)| d.id == uuid)
+        .map(|(p, _)| p)
+        .ok_or_else(|| format!("Plugin not found: {}", id))?;
+    std::fs::remove_file(&target)
+        .map_err(|e| format!("Could not delete {}: {}", target.display(), e))?;
+
+    let defs = decoders::json_plugin::scan_plugins_dir(&dir);
+    *state.json_plugin_defs.lock().unwrap() = defs;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1103,16 +1158,13 @@ pub fn run() {
         .join("settings.json");
     let settings_store = SettingsStore::load(settings_path);
 
-    let decoder_plugins_dir = dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("macterm")
-        .join("decoders");
-    let json_plugin_defs = decoders::json_plugin::scan_plugins_dir(&decoder_plugins_dir);
+    let plugins_dir = decoder_plugins_dir();
+    let json_plugin_defs = decoders::json_plugin::scan_plugins_dir(&plugins_dir);
     if !json_plugin_defs.is_empty() {
         log::info!(
             "Loaded {} JSON decoder plugin(s) from {}",
             json_plugin_defs.len(),
-            decoder_plugins_dir.display()
+            plugins_dir.display()
         );
     }
 
@@ -1173,6 +1225,8 @@ pub fn run() {
             log_stop,
             log_status,
             json_plugins_list,
+            json_plugin_import,
+            json_plugin_delete,
             macro_list,
             macro_save,
             macro_delete,

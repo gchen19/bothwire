@@ -1995,3 +1995,80 @@ select.form-select {
   background: #094771;
   color: #fff;
 }
+
+/* ── Settings: Decoder Plugins section ── */
+.settings-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.settings-hint {
+  color: #9a9a9a;
+  font-size: 11px;
+  margin: 0 0 8px 0;
+}
+
+.settings-empty {
+  color: #777;
+  font-style: italic;
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+.settings-error {
+  color: #e06c75;
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+.btn-small {
+  padding: 4px 10px;
+  font-size: 11px;
+  gap: 4px;
+}
+
+.settings-plugin-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-plugin-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+}
+
+.settings-plugin-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-plugin-name {
+  font-size: 13px;
+  color: #f0f0f0;
+  font-weight: 500;
+}
+
+.settings-plugin-desc {
+  font-size: 11px;
+  color: #bcbcbc;
+}
+
+.settings-plugin-meta {
+  font-size: 11px;
+  color: #888;
+}

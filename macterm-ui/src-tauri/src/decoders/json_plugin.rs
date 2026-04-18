@@ -43,11 +43,12 @@ impl JSONDecoderDefinition {
     }
 }
 
-/// Scan a directory for `*.json` plugin files and return the definitions
-/// that parsed successfully. Missing directory → empty Vec (not an error).
-/// Files that fail to read or parse are logged and skipped so one bad
-/// plugin doesn't break the rest.
-pub fn scan_plugins_dir(dir: &Path) -> Vec<JSONDecoderDefinition> {
+/// Scan a directory for `*.json` plugin files and return `(path, definition)`
+/// pairs for each file that parsed successfully. Missing directory → empty
+/// Vec (not an error). Files that fail to read or parse are logged and
+/// skipped so one bad plugin doesn't break the rest. Sorted by path for
+/// deterministic ordering.
+pub fn scan_plugin_files(dir: &Path) -> Vec<(std::path::PathBuf, JSONDecoderDefinition)> {
     let mut out = Vec::new();
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -60,11 +61,17 @@ pub fn scan_plugins_dir(dir: &Path) -> Vec<JSONDecoderDefinition> {
     paths.sort();
     for path in paths {
         match JSONDecoderDefinition::load_from_path(&path) {
-            Ok(def) => out.push(def),
+            Ok(def) => out.push((path, def)),
             Err(e) => log::warn!("Skipping decoder plugin {}: {}", path.display(), e),
         }
     }
     out
+}
+
+/// Convenience wrapper around `scan_plugin_files` that returns just the
+/// definitions — used when callers don't care where each one lives on disk.
+pub fn scan_plugins_dir(dir: &Path) -> Vec<JSONDecoderDefinition> {
+    scan_plugin_files(dir).into_iter().map(|(_, d)| d).collect()
 }
 
 /// User-extensible decoder driven by a JSON definition. Supports regex patterns
@@ -557,6 +564,45 @@ mod tests {
         let defs = scan_plugins_dir(&dir);
         let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, vec!["A", "B"], "sorted by filename, bad JSON skipped");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_scan_plugin_files_returns_paths() {
+        let dir = std::env::temp_dir().join(format!("macterm-plugins-paths-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let plugin = r#"{"id":"abc-123","name":"P","rules":[{"label":"x","pattern":"X","color":"cyan"}]}"#;
+        let path = dir.join("p.json");
+        fs::write(&path, plugin).unwrap();
+
+        let files = scan_plugin_files(&dir);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, path);
+        assert_eq!(files[0].1.id, "abc-123");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_scan_plugin_files_finds_target_by_id() {
+        // Simulates the delete command's "find file by inner id" logic.
+        let dir = std::env::temp_dir().join(format!("macterm-plugins-find-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let plugin_a = r#"{"id":"aaaa","name":"A","rules":[]}"#;
+        let plugin_b = r#"{"id":"bbbb","name":"B","rules":[]}"#;
+        fs::write(dir.join("any.json"), plugin_a).unwrap();
+        fs::write(dir.join("other.json"), plugin_b).unwrap();
+
+        let hit = scan_plugin_files(&dir)
+            .into_iter()
+            .find(|(_, d)| d.id == "bbbb")
+            .map(|(p, _)| p);
+
+        assert!(hit.is_some());
+        assert_eq!(hit.unwrap().file_name().unwrap(), "other.json");
 
         fs::remove_dir_all(&dir).ok();
     }
