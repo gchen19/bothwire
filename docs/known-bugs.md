@@ -2,15 +2,15 @@
 
 ## Open
 
-### 3. Macro hotkeys don't work on Linux/Windows
-**Severity:** Medium
-**Where:** Macro keyboard shortcuts (Cmd/Ctrl+1-9) in Tauri webview
-**Expected:** Pressing Ctrl+1-9 triggers the corresponding macro
-**Actual:** Shortcuts are intercepted by the window manager or webview before reaching the app
-**Root cause:** Web-level `keydown` events are lower priority than native shortcuts. On macOS Swift, this worked because shortcuts were registered via `NSMenuItem.keyEquivalent` in the native menu bar. The Tauri webview (WebKitGTK on Linux, WebView2 on Windows) intercepts Ctrl+1-9 for its own purposes (tab switching, etc.).
-**Fix:** Register shortcuts via Tauri's `global_shortcut` plugin or `tauri::menu` (native menu bar) instead of relying on web-level keyboard events.
+_(none)_
 
 ## Resolved
+
+### 3. Macro hotkeys don't work on Linux/Windows
+**Status:** Fixed
+**Where:** Macro keyboard shortcuts (Cmd/Ctrl+1–9) in Tauri webview
+**Root cause:** The shortcuts were never wired up at all — `shortcut_number` was stored on each `Macro` but no keydown handler or native menu bound them. A web-level `keydown` handler wouldn't have worked either, since the Tauri webview (WebKitGTK on Linux, WebView2 on Windows) claims `Ctrl+1–9` before the page sees them.
+**Fix:** Added a native Tauri menu with a "Macros" submenu of 9 items bound to `CmdOrCtrl+1` … `CmdOrCtrl+9` in `lib.rs` (`build_app_menu` / `handle_menu_event`). On fire, the Rust side looks up the macro whose `shortcut_number` matches the slot and runs it via the same `run_macro_by_id` helper the `macro_run` command uses. Accelerators fire at the native layer, before the webview can grab them.
 
 ### 1. Router hex viewer and decoder panes do not appear
 **Status:** Fixed

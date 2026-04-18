@@ -27,7 +27,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 /// Line ending translation mode for RX data display
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -777,13 +778,23 @@ fn macro_delete(id: String, state: State<AppState>) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
-    let sid = resolve_session_id(&state, session_id)?;
+/// Execute a macro's action sequence against a resolved session.
+///
+/// Shared by the `macro_run` Tauri command and the native menu event handler
+/// (Ctrl/Cmd+1–9 accelerators) so both paths go through the same logic.
+fn run_macro_by_id(
+    state: &AppState,
+    macro_id: &str,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let sid = resolve_session_id(state, session_id)?;
 
     let mac = {
         let store = state.macro_store.lock().unwrap();
-        store.get(&id).cloned().ok_or_else(|| format!("Macro not found: {}", id))?
+        store
+            .get(macro_id)
+            .cloned()
+            .ok_or_else(|| format!("Macro not found: {}", macro_id))?
     };
 
     let sessions_arc = state.sessions.clone();
@@ -828,6 +839,11 @@ fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> 
     }
 
     Ok(())
+}
+
+#[tauri::command]
+fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+    run_macro_by_id(&state, &id, session_id)
 }
 
 #[tauri::command]
@@ -981,6 +997,57 @@ fn router_decoder_messages(since: Option<u64>, limit: Option<usize>, state: Stat
     Ok(engine.decoder_messages(since, limit))
 }
 
+/// Menu-item ID prefix for macro accelerators. `macro_run_1` … `macro_run_9`
+/// are bound to `CmdOrCtrl+1` … `CmdOrCtrl+9` and look up the macro whose
+/// `shortcut_number` matches the slot at fire time.
+const MACRO_MENU_ID_PREFIX: &str = "macro_run_";
+
+/// Build the native application menu. A single "Macros" submenu holds
+/// Ctrl/Cmd+1–9 accelerators. Macro names aren't shown here because the menu
+/// is built once at startup; users see live names in the Macros popover.
+fn build_app_menu<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let mut macro_submenu = SubmenuBuilder::new(handle, "Macros");
+    for i in 1u32..=9 {
+        let item = MenuItemBuilder::with_id(
+            format!("{}{}", MACRO_MENU_ID_PREFIX, i),
+            format!("Run Macro {}", i),
+        )
+        .accelerator(format!("CmdOrCtrl+{}", i))
+        .build(handle)?;
+        macro_submenu = macro_submenu.item(&item);
+    }
+    let macro_submenu = macro_submenu.build()?;
+    MenuBuilder::new(handle).item(&macro_submenu).build()
+}
+
+/// Dispatch native menu events. For `macro_run_N` IDs, look up the macro whose
+/// `shortcut_number` is `N` and run it in a background thread so macro delays
+/// don't block the UI event loop.
+fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) {
+    let id = event.id().as_ref().to_string();
+    let Some(num_str) = id.strip_prefix(MACRO_MENU_ID_PREFIX) else {
+        return;
+    };
+    let Ok(slot) = num_str.parse::<u32>() else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let macro_id = {
+            let store = state.macro_store.lock().unwrap();
+            store.get_by_shortcut(slot).map(|m| m.id.clone())
+        };
+        if let Some(mid) = macro_id {
+            if let Err(e) = run_macro_by_id(&state, &mid, None) {
+                log::warn!("Macro slot {} failed: {}", slot, e);
+            }
+        } else {
+            log::debug!("Macro slot {} fired but no macro is assigned", slot);
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize MacroStore from ~/.config/macterm/macros.json
@@ -1003,6 +1070,8 @@ pub fn run() {
     let settings_store = SettingsStore::load(settings_path);
 
     tauri::Builder::default()
+        .menu(build_app_menu)
+        .on_menu_event(handle_menu_event)
         .manage(AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             active_session_id: Arc::new(Mutex::new(None)),
