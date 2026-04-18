@@ -761,7 +761,8 @@ impl ProtocolDictionaryDecoder {
             .unwrap_or("delimiter");
         match method {
             "delimiter" => self.extract_delimiter(text, mt, fields),
-            // "regex" and "sequential" arrive in L3+.
+            "sequential" => extract_sequential(text, fields),
+            // "regex" arrives later.
             _ => Vec::new(),
         }
     }
@@ -791,6 +792,7 @@ impl ProtocolDictionaryDecoder {
             .unwrap_or(self.quote_char);
 
         let values = split_quoted(&work, delim, quote);
+        let binary = is_binary_content(text);
 
         let mut out = Vec::new();
         for fd in fields {
@@ -798,6 +800,15 @@ impl ProtocolDictionaryDecoder {
                 Some(i) => i,
                 None => continue,
             };
+
+            // Bitfield / byte-indexed extraction over hex-text frames.
+            if binary {
+                if let Some(f) = extract_binary_field(&values, fd) {
+                    out.push(f);
+                    continue;
+                }
+            }
+
             let raw = match values.get(idx) {
                 Some(v) => v.clone(),
                 None => continue,
@@ -935,6 +946,328 @@ fn resolve_field_value(raw: &str, fd: &FieldDef) -> String {
         },
         None => raw.to_string(),
     }
+}
+
+// ---------- Binary / sequential extraction helpers ----------
+
+/// Return true if `text` looks like a hex-encoded frame — `"AA BB 01 2F"`
+/// style (at least two two-digit hex tokens separated by single spaces).
+fn is_binary_content(text: &str) -> bool {
+    let mut count = 0usize;
+    for tok in text.split(' ') {
+        if tok.len() != 2 || !tok.chars().all(|c| c.is_ascii_hexdigit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 2
+}
+
+fn hex_string_to_bytes(text: &str) -> Vec<u8> {
+    text.split_whitespace()
+        .filter_map(|tok| u8::from_str_radix(tok, 16).ok())
+        .collect()
+}
+
+/// Format a decoded unsigned value for display based on `format` field.
+fn format_field_value(value: u64, fd: &FieldDef) -> String {
+    match fd.format.as_deref().unwrap_or("decimal") {
+        "hex" => format!("0x{:02X}", value),
+        "binary" => format!("0b{:b}", value),
+        "ascii" => {
+            if value < 128 {
+                if let Some(ch) = char::from_u32(value as u32) {
+                    return ch.to_string();
+                }
+            }
+            value.to_string()
+        }
+        _ => value.to_string(), // "decimal"
+    }
+}
+
+/// Byte-indexed field extraction over a hex-text frame. Combines `byte_count`
+/// bytes big-endian into a `u64`, then applies optional `bits` masking.
+fn extract_binary_field(values: &[String], fd: &FieldDef) -> Option<ExtractedField> {
+    let idx = fd.index?;
+    let hex: String = values.join(" ");
+    let bytes = hex_string_to_bytes(&hex);
+    if idx >= bytes.len() {
+        return None;
+    }
+    let byte_count = fd.byte_count.unwrap_or(1);
+    if idx + byte_count > bytes.len() {
+        return None;
+    }
+
+    let mut combined: u64 = 0;
+    for b in 0..byte_count {
+        combined = (combined << 8) | (bytes[idx + b] as u64);
+    }
+
+    if let Some(bits) = fd.bits.as_ref() {
+        let mask: u64 = if bits.length >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits.length) - 1
+        };
+        combined = (combined >> bits.offset) & mask;
+    }
+
+    let formatted = format_field_value(combined, fd);
+    let resolved = resolve_field_value(&formatted, fd);
+    Some(ExtractedField {
+        name: fd.name.clone(),
+        label: fd.label.clone(),
+        value: resolved,
+    })
+}
+
+/// Protobuf-style base-128 varint decoder. Returns `(value, bytes_consumed)`
+/// or `None` on truncation / overflow.
+fn decode_varint(data: &[u8], offset: usize) -> Option<(u64, usize)> {
+    let mut value: u64 = 0;
+    let mut shift: u32 = 0;
+    let mut consumed = 0usize;
+    let mut i = offset;
+    while i < data.len() {
+        let b = data[i];
+        let chunk = (b & 0x7F) as u64;
+        value = value.checked_add(chunk.checked_shl(shift)?)?;
+        consumed += 1;
+        i += 1;
+        if (b & 0x80) == 0 {
+            return Some((value, consumed));
+        }
+        shift = shift.checked_add(7)?;
+        if shift >= 64 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Sequential field extraction. `text` is a hex-encoded frame body; each
+/// field's `encoding` advances an offset pointer through the byte stream.
+fn extract_sequential(text: &str, fields: &[FieldDef]) -> Vec<ExtractedField> {
+    let bytes = hex_string_to_bytes(text);
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut offset: usize = 0;
+
+    for fd in fields {
+        if offset > bytes.len() {
+            break;
+        }
+        let encoding = fd.encoding.as_deref().unwrap_or("uint8");
+
+        match encoding {
+            "skip" => {
+                offset = offset.saturating_add(fd.byte_count.unwrap_or(1));
+            }
+            "varint" => {
+                let Some((value, consumed)) = decode_varint(&bytes, offset) else {
+                    break;
+                };
+                let display = format_field_value(value, fd);
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&display, fd),
+                });
+                offset += consumed;
+            }
+            "zigzag" => {
+                let Some((raw, consumed)) = decode_varint(&bytes, offset) else {
+                    break;
+                };
+                let signed: i64 = ((raw >> 1) as i64) ^ -((raw & 1) as i64);
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&signed.to_string(), fd),
+                });
+                offset += consumed;
+            }
+            "uint8" => {
+                if offset >= bytes.len() {
+                    break;
+                }
+                let value = bytes[offset] as u64;
+                let display = format_field_value(value, fd);
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&display, fd),
+                });
+                offset += 1;
+            }
+            "uint16be" | "uint16le" => {
+                if offset + 2 > bytes.len() {
+                    break;
+                }
+                let value = if encoding == "uint16be" {
+                    u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as u64
+                } else {
+                    u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as u64
+                };
+                let display = format_field_value(value, fd);
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&display, fd),
+                });
+                offset += 2;
+            }
+            "uint32be" | "uint32le" => {
+                if offset + 4 > bytes.len() {
+                    break;
+                }
+                let chunk = [
+                    bytes[offset],
+                    bytes[offset + 1],
+                    bytes[offset + 2],
+                    bytes[offset + 3],
+                ];
+                let value = if encoding == "uint32be" {
+                    u32::from_be_bytes(chunk) as u64
+                } else {
+                    u32::from_le_bytes(chunk) as u64
+                };
+                let display = format_field_value(value, fd);
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&display, fd),
+                });
+                offset += 4;
+            }
+            "float32le" => {
+                if offset + 4 > bytes.len() {
+                    break;
+                }
+                let chunk = [
+                    bytes[offset],
+                    bytes[offset + 1],
+                    bytes[offset + 2],
+                    bytes[offset + 3],
+                ];
+                let value = f32::from_le_bytes(chunk);
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&format!("{:.2}", value), fd),
+                });
+                offset += 4;
+            }
+            "float64le" => {
+                if offset + 8 > bytes.len() {
+                    break;
+                }
+                let mut chunk = [0u8; 8];
+                chunk.copy_from_slice(&bytes[offset..offset + 8]);
+                let value = f64::from_le_bytes(chunk);
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&format!("{:.4}", value), fd),
+                });
+                offset += 8;
+            }
+            "utf8" => {
+                let count = fd.byte_count.unwrap_or(0);
+                if count == 0 || offset + count > bytes.len() {
+                    break;
+                }
+                let Ok(s) = std::str::from_utf8(&bytes[offset..offset + count]) else {
+                    break;
+                };
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(s, fd),
+                });
+                offset += count;
+            }
+            "utf8_prefixed" => {
+                if offset + 2 > bytes.len() {
+                    break;
+                }
+                let length = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as usize;
+                let start = offset + 2;
+                if start + length > bytes.len() {
+                    break;
+                }
+                let Ok(s) = std::str::from_utf8(&bytes[start..start + length]) else {
+                    break;
+                };
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(s, fd),
+                });
+                offset = start + length;
+            }
+            "raw" => {
+                let count = fd.byte_count.unwrap_or(1);
+                if offset + count > bytes.len() {
+                    break;
+                }
+                let hex: Vec<String> = bytes[offset..offset + count]
+                    .iter()
+                    .map(|b| format!("{:02X}", b))
+                    .collect();
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&hex.join(" "), fd),
+                });
+                offset += count;
+            }
+            "ber_tlv" => {
+                if offset + 1 >= bytes.len() {
+                    break;
+                }
+                let tag = bytes[offset];
+                let len_byte = bytes[offset + 1];
+                let (length, length_consumed) = if len_byte < 0x80 {
+                    (len_byte as usize, 1usize)
+                } else {
+                    let n = (len_byte & 0x7F) as usize;
+                    if offset + 2 + n > bytes.len() {
+                        break;
+                    }
+                    let mut len: usize = 0;
+                    for j in 0..n {
+                        len = (len << 8) | bytes[offset + 2 + j] as usize;
+                    }
+                    (len, 1 + n)
+                };
+                let value_start = offset + 1 + length_consumed;
+                let value_end = value_start + length;
+                if value_end > bytes.len() {
+                    break;
+                }
+                let hex_value: Vec<String> = bytes[value_start..value_end]
+                    .iter()
+                    .map(|b| format!("{:02X}", b))
+                    .collect();
+                let display = format!("tag=0x{:02X} len={} value={}", tag, length, hex_value.join(" "));
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(&display, fd),
+                });
+                offset = value_end;
+            }
+            _ => break,
+        }
+    }
+
+    out
 }
 
 fn build_summary(text: &str, mt: &MessageTypeDef, fields: &[ExtractedField]) -> String {
@@ -1908,6 +2241,298 @@ mod tests {
         let mut decoder = make_at_decoder();
         let msgs = decoder.process(b"+CSQ: 15,99\r\n", Direction::Rx);
         assert_eq!(msgs[0].raw, "+CSQ: 15,99");
+    }
+
+    // ============================================================
+    // L3 — Sequential binary decoding + bitfields.
+    //
+    // All L3 fixtures use newline framing with hex-encoded text input
+    // (e.g. "01 2F\r\n") so we can exercise the extractors without
+    // needing L4's byteFlag framer in place yet.
+    // ============================================================
+
+    fn bitfield_field(name: &str, label: &str, index: usize, offset: u32, length: u32, values: &[(&str, &str)]) -> FieldDef {
+        let mut fd = simple_field(name, index);
+        fd.label = Some(label.into());
+        fd.bits = Some(BitsDef { offset, length });
+        if !values.is_empty() {
+            let mut m = BTreeMap::new();
+            for (k, v) in values {
+                m.insert((*k).into(), (*v).into());
+            }
+            fd.values = Some(m);
+        }
+        fd
+    }
+
+    fn make_hex_newline_def(mt_id: &str, extraction_method: &str, fields: Vec<FieldDef>) -> ProtocolDictionaryDefinition {
+        ProtocolDictionaryDefinition {
+            id: new_uuid_string(),
+            kind: "protocol-dictionary".into(),
+            name: "Binary".into(),
+            description: None,
+            version: None,
+            vendor: None,
+            framing: Some(FramingDef {
+                method: Some("newline".into()),
+                start_pattern: None,
+                end_pattern: None,
+                flag_byte: None,
+                byte_stuffing: None,
+                length_field: None,
+            }),
+            protocol_settings: Some(ProtocolSettings {
+                delimiter: Some(" ".into()),
+                quote_char: None,
+                case_sensitive: Some(true),
+            }),
+            categories: None,
+            message_types: vec![MessageTypeDef {
+                id: mt_id.into(),
+                label: "Message".into(),
+                pattern: ".".into(),
+                direction: None,
+                category: None,
+                color: None,
+                summary_template: None,
+                extraction: Some(ExtractionDef {
+                    method: Some(extraction_method.into()),
+                    prefix_pattern: None,
+                    delimiter: Some(" ".into()),
+                    quote_char: None,
+                    pattern: None,
+                }),
+                fields: Some(fields),
+            }],
+            errors: None,
+        }
+    }
+
+    #[test]
+    fn test_bitfield_high_nibble() {
+        let def = make_hex_newline_def(
+            "msg",
+            "delimiter",
+            vec![bitfield_field("hi", "High Nibble", 1, 4, 4, &[("1", "Request"), ("2", "Response")])],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // Byte 1 = 0x2F, high nibble = 0x2 → "Response"
+        let msgs = decoder.process(b"01 2F\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        let hi = msgs[0].fields.iter().find(|f| f.name == "High Nibble").unwrap();
+        assert_eq!(hi.value, "2 (Response)");
+    }
+
+    #[test]
+    fn test_bitfield_low_nibble() {
+        let def = make_hex_newline_def(
+            "msg",
+            "delimiter",
+            vec![bitfield_field("lo", "Low Nibble", 1, 0, 4, &[])],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"01 AB\r\n", Direction::Rx);
+        let lo = msgs[0].fields.iter().find(|f| f.name == "Low Nibble").unwrap();
+        assert_eq!(lo.value, "11"); // 0xB
+    }
+
+    #[test]
+    fn test_bitfield_single_bit() {
+        let def = make_hex_newline_def(
+            "msg",
+            "delimiter",
+            vec![bitfield_field("flag", "Flag", 1, 2, 1, &[("0", "Off"), ("1", "On")])],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // byte 1 = 0x04 = bit 2 set
+        let msgs = decoder.process(b"01 04\r\n", Direction::Rx);
+        let f = msgs[0].fields.iter().find(|f| f.name == "Flag").unwrap();
+        assert_eq!(f.value, "1 (On)");
+    }
+
+    #[test]
+    fn test_bitfield_format_hex() {
+        let mut fd = simple_field("val", 1);
+        fd.label = Some("Value".into());
+        fd.format = Some("hex".into());
+        let def = make_hex_newline_def("msg", "delimiter", vec![fd]);
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"01 FF\r\n", Direction::Rx);
+        let v = msgs[0].fields.iter().find(|f| f.name == "Value").unwrap();
+        assert_eq!(v.value, "0xFF");
+    }
+
+    fn encoding_field(name: &str, encoding: &str, label: Option<&str>, byte_count: Option<usize>) -> FieldDef {
+        FieldDef {
+            name: name.into(),
+            label: label.map(String::from),
+            index: None,
+            description: None,
+            values: None,
+            color: None,
+            byte_count,
+            bits: None,
+            format: None,
+            encoding: Some(encoding.into()),
+        }
+    }
+
+    #[test]
+    fn test_sequential_varint() {
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![
+                encoding_field("tag1", "varint", None, None),
+                encoding_field("temp", "varint", Some("Temperature"), None),
+            ],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // 0x08 = 8, 0x96 0x01 = 150
+        let msgs = decoder.process(b"08 96 01\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        let tag = msgs[0].fields.iter().find(|f| f.name == "tag1").unwrap();
+        assert_eq!(tag.value, "8");
+        let temp = msgs[0].fields.iter().find(|f| f.name == "Temperature").unwrap();
+        assert_eq!(temp.value, "150");
+    }
+
+    #[test]
+    fn test_sequential_zigzag_signed() {
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![encoding_field("val", "zigzag", Some("Signed Value"), None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // zigzag(varint=3) → (3 >> 1) ^ -(3 & 1) = 1 ^ -1 = -2
+        let msgs = decoder.process(b"03\r\n", Direction::Rx);
+        let v = msgs[0].fields.iter().find(|f| f.name == "Signed Value").unwrap();
+        assert_eq!(v.value, "-2");
+    }
+
+    #[test]
+    fn test_sequential_uint16be() {
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![encoding_field("val", "uint16be", None, None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // 0x01 0x00 = 256 BE
+        let msgs = decoder.process(b"01 00\r\n", Direction::Rx);
+        let v = &msgs[0].fields[0];
+        assert_eq!(v.value, "256");
+    }
+
+    #[test]
+    fn test_sequential_uint16le() {
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![encoding_field("val", "uint16le", None, None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // 0x01 0x00 = 1 LE
+        let msgs = decoder.process(b"01 00\r\n", Direction::Rx);
+        assert_eq!(msgs[0].fields[0].value, "1");
+    }
+
+    #[test]
+    fn test_sequential_float32le() {
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![encoding_field("val", "float32le", None, None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // 42.0f32 IEEE 754 LE → 0x00 0x00 0x28 0x42
+        let bytes = 42.0f32.to_le_bytes();
+        let hex = format!("{:02X} {:02X} {:02X} {:02X}\r\n", bytes[0], bytes[1], bytes[2], bytes[3]);
+        let msgs = decoder.process(hex.as_bytes(), Direction::Rx);
+        assert_eq!(msgs[0].fields[0].value, "42.00");
+    }
+
+    #[test]
+    fn test_sequential_utf8_with_skip() {
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![
+                encoding_field("skip", "skip", None, Some(1)),
+                encoding_field("text", "utf8", None, Some(3)),
+            ],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // skip 0xFF, then "ABC" = 0x41 0x42 0x43
+        let msgs = decoder.process(b"FF 41 42 43\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        // Skip encoding doesn't emit a field.
+        assert_eq!(msgs[0].fields.len(), 1);
+        assert_eq!(msgs[0].fields[0].name, "text");
+        assert_eq!(msgs[0].fields[0].value, "ABC");
+    }
+
+    #[test]
+    fn test_sequential_utf8_prefixed() {
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![encoding_field("topic", "utf8_prefixed", None, None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // BE length 0x00 0x05, then "hello"
+        let msgs = decoder.process(b"00 05 68 65 6C 6C 6F\r\n", Direction::Rx);
+        assert_eq!(msgs[0].fields[0].value, "hello");
+    }
+
+    #[test]
+    fn test_sequential_raw_byte_count() {
+        let mut fd = encoding_field("raw", "raw", None, Some(3));
+        fd.label = Some("Header".into());
+        let def = make_hex_newline_def("msg", "sequential", vec![fd]);
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"AA BB CC\r\n", Direction::Rx);
+        assert_eq!(msgs[0].fields[0].value, "AA BB CC");
+    }
+
+    #[test]
+    fn test_sequential_truncated_break_stops_extraction() {
+        // Ask for a uint32be but only give 2 bytes — extractor must stop cleanly.
+        let def = make_hex_newline_def(
+            "msg",
+            "sequential",
+            vec![encoding_field("val", "uint32be", None, None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"01 00\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].fields.is_empty());
+    }
+
+    #[test]
+    fn test_varint_decoder_multi_byte() {
+        // 0x96 0x01 = 150 per Protobuf encoding.
+        let (value, consumed) = decode_varint(&[0x96, 0x01], 0).unwrap();
+        assert_eq!(value, 150);
+        assert_eq!(consumed, 2);
+
+        // Single byte path.
+        let (value, consumed) = decode_varint(&[0x08], 0).unwrap();
+        assert_eq!(value, 8);
+        assert_eq!(consumed, 1);
+
+        // Truncated (MSB set but no continuation byte).
+        assert!(decode_varint(&[0x96], 0).is_none());
+    }
+
+    #[test]
+    fn test_is_binary_content_matches_hex_only() {
+        assert!(is_binary_content("AA BB CC"));
+        assert!(is_binary_content("01 2F"));
+        assert!(!is_binary_content("hello world"));
+        assert!(!is_binary_content("AA"));
+        assert!(!is_binary_content("+CSQ: 15"));
     }
 
     #[test]
