@@ -1,5 +1,6 @@
 pub mod at;
 pub mod frame;
+pub mod json_plugin;
 pub mod modbus_ascii;
 pub mod modbus_pdu;
 pub mod modbus_rtu;
