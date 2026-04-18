@@ -43,6 +43,30 @@ impl JSONDecoderDefinition {
     }
 }
 
+/// Scan a directory for `*.json` plugin files and return the definitions
+/// that parsed successfully. Missing directory → empty Vec (not an error).
+/// Files that fail to read or parse are logged and skipped so one bad
+/// plugin doesn't break the rest.
+pub fn scan_plugins_dir(dir: &Path) -> Vec<JSONDecoderDefinition> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return out,
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
+        .collect();
+    paths.sort();
+    for path in paths {
+        match JSONDecoderDefinition::load_from_path(&path) {
+            Ok(def) => out.push(def),
+            Err(e) => log::warn!("Skipping decoder plugin {}: {}", path.display(), e),
+        }
+    }
+    out
+}
+
 /// User-extensible decoder driven by a JSON definition. Supports regex patterns
 /// for text and hex-byte patterns (with `??` wildcards) for binary.
 pub struct JSONPluginDecoder {
@@ -503,6 +527,38 @@ mod tests {
 
         let msgs = decoder.process(b"LO\r\n", Direction::Rx);
         assert_eq!(msgs.len(), 1);
+    }
+
+    #[test]
+    fn test_scan_plugins_dir_missing_is_empty() {
+        let dir = std::env::temp_dir().join(format!("macterm-plugins-missing-{}", Uuid::new_v4()));
+        // Do not create the dir.
+        let defs = scan_plugins_dir(&dir);
+        assert!(defs.is_empty());
+    }
+
+    #[test]
+    fn test_scan_plugins_dir_reads_json_files() {
+        let dir = std::env::temp_dir().join(format!("macterm-plugins-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let plugin_a = r#"{"name":"A","rules":[{"label":"ping","pattern":"PING","color":"cyan"}]}"#;
+        fs::write(dir.join("a.json"), plugin_a).unwrap();
+
+        let plugin_b = r#"{"name":"B","rules":[{"label":"pong","pattern":"PONG","color":"green"}]}"#;
+        fs::write(dir.join("b.json"), plugin_b).unwrap();
+
+        // Non-JSON files must be ignored.
+        fs::write(dir.join("readme.txt"), "not a plugin").unwrap();
+
+        // Malformed JSON must be skipped, not crash.
+        fs::write(dir.join("broken.json"), "{ this is not json").unwrap();
+
+        let defs = scan_plugins_dir(&dir);
+        let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["A", "B"], "sorted by filename, bad JSON skipped");
+
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

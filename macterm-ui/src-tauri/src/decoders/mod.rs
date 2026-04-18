@@ -95,6 +95,18 @@ impl DecoderEngine {
         self.decoders.push((decoder, enabled));
     }
 
+    /// Register user-defined JSON plugin decoders. Each definition becomes a
+    /// `JSONPluginDecoder` instance with its own RX/TX buffers, so the same
+    /// definition can be registered on multiple engines independently.
+    pub fn add_json_plugins(&mut self, defs: &[json_plugin::JSONDecoderDefinition]) {
+        for def in defs {
+            self.add_decoder(
+                Box::new(json_plugin::JSONPluginDecoder::new(def.clone())),
+                false,
+            );
+        }
+    }
+
     /// List all decoders with their enabled status
     pub fn list(&self) -> Vec<DecoderInfo> {
         self.decoders

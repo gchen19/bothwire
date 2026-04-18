@@ -1,7 +1,7 @@
 //! Per-session container that bundles a connection backend (serial or PTY)
 //! with all its associated subsystems (hex store, decoder engine, logger, scripting).
 
-use crate::decoders::DecoderEngine;
+use crate::decoders::{json_plugin::JSONDecoderDefinition, DecoderEngine};
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
 use crate::pty_session::PtySession;
@@ -87,6 +87,12 @@ impl SessionEntry {
             script_server: None,
             receive_buffer: None,
         }
+    }
+
+    /// Register user-defined JSON plugin decoders on this session's engine.
+    /// Added disabled; users enable them from the decoders UI.
+    pub fn apply_json_plugins(&mut self, defs: &[JSONDecoderDefinition]) {
+        self.decoder_engine.add_json_plugins(defs);
     }
 
     /// Write data to the session (delegates to the appropriate backend).

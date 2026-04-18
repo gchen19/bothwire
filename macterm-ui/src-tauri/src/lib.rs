@@ -11,7 +11,7 @@ pub mod session;
 pub mod settings;
 pub mod transfer;
 
-use decoders::{DecoderInfo, DecodedMessage, Direction};
+use decoders::{json_plugin::JSONDecoderDefinition, DecodedMessage, DecoderInfo, Direction};
 use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
 use macros::MacroStore;
@@ -63,6 +63,9 @@ struct AppState {
     macro_store: Arc<Mutex<MacroStore>>,
     profile_store: Arc<Mutex<ProfileStore>>,
     settings_store: Arc<Mutex<SettingsStore>>,
+    /// JSON plugin decoder definitions loaded from disk at startup. Copied
+    /// into each new session's DecoderEngine via `SessionEntry::apply_json_plugins`.
+    json_plugin_defs: Arc<Mutex<Vec<JSONDecoderDefinition>>>,
     transfer_progress: Arc<Mutex<TransferProgress>>,
     transfer_cancel: Arc<AtomicBool>,
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
@@ -224,6 +227,7 @@ fn connect(
 
     // Create session entry
     let mut entry = SessionEntry::new(session_id.clone(), port.clone(), baud, serial);
+    entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
 
     // Create receive buffer for scripting bridge
     let receive_buffer = Arc::new(ReceiveBuffer::new());
@@ -292,6 +296,7 @@ fn connect_shell(
         "Local Shell".to_string(),
         pty,
     );
+    entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
 
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
@@ -352,6 +357,7 @@ fn connect_ssh(
         display_name.clone(),
         pty,
     );
+    entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
 
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
@@ -755,6 +761,34 @@ fn send_file(
     Ok(bytes_sent)
 }
 
+/// A compact description of a loaded JSON decoder plugin for UI listing.
+/// Doesn't include rule details — those belong to the `JSONDecoderDefinition`
+/// itself and can be fetched separately if the UI needs to edit.
+#[derive(Debug, Clone, serde::Serialize)]
+struct JSONPluginInfo {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    rule_count: usize,
+}
+
+#[tauri::command]
+fn json_plugins_list(state: State<AppState>) -> Vec<JSONPluginInfo> {
+    state
+        .json_plugin_defs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|d| JSONPluginInfo {
+            id: format!("json-{}", d.id),
+            name: d.name.clone(),
+            description: d.description.clone(),
+            rule_count: d.rules.len(),
+        })
+        .collect()
+}
+
 #[tauri::command]
 fn macro_list(state: State<AppState>) -> Vec<macros::Macro> {
     let store = state.macro_store.lock().unwrap();
@@ -1069,6 +1103,19 @@ pub fn run() {
         .join("settings.json");
     let settings_store = SettingsStore::load(settings_path);
 
+    let decoder_plugins_dir = dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("macterm")
+        .join("decoders");
+    let json_plugin_defs = decoders::json_plugin::scan_plugins_dir(&decoder_plugins_dir);
+    if !json_plugin_defs.is_empty() {
+        log::info!(
+            "Loaded {} JSON decoder plugin(s) from {}",
+            json_plugin_defs.len(),
+            decoder_plugins_dir.display()
+        );
+    }
+
     tauri::Builder::default()
         .menu(build_app_menu)
         .on_menu_event(handle_menu_event)
@@ -1082,6 +1129,7 @@ pub fn run() {
             macro_store: Arc::new(Mutex::new(macro_store)),
             profile_store: Arc::new(Mutex::new(profile_store)),
             settings_store: Arc::new(Mutex::new(settings_store)),
+            json_plugin_defs: Arc::new(Mutex::new(json_plugin_defs)),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -1124,6 +1172,7 @@ pub fn run() {
             log_start,
             log_stop,
             log_status,
+            json_plugins_list,
             macro_list,
             macro_save,
             macro_delete,
@@ -1185,6 +1234,7 @@ mod tests {
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
             transfer_active: Arc::new(AtomicBool::new(false)),
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
+            json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
