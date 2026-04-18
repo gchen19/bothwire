@@ -5,6 +5,7 @@
 
 use app_lib::decoders::{DecoderEngine, Direction};
 use app_lib::hex_store::HexStore;
+use app_lib::logger::SessionLogger;
 use app_lib::script_server::{ReceiveBuffer, ScriptServer};
 use app_lib::serial::{self, SerialConfig, SerialSession};
 
@@ -179,6 +180,8 @@ enum Commands {
     Status(StatusArgs),
     /// Router/sniffer — bridge two serial ports and sniff traffic
     Router(RouterArgs),
+    /// Session logging control
+    Log(LogArgs),
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────────
@@ -342,6 +345,7 @@ fn run_direct(args: &DirectArgs) {
     let hex_store = Arc::new(Mutex::new(HexStore::new()));
     let decoder_engine = Arc::new(Mutex::new(DecoderEngine::with_defaults()));
     let receive_buffer = Arc::new(ReceiveBuffer::new());
+    let logger = Arc::new(Mutex::new(SessionLogger::new()));
 
     // Start the reader on the session (need to borrow from the holder)
     {
@@ -350,6 +354,7 @@ fn run_direct(args: &DirectArgs) {
             let hex_rx = hex_store.clone();
             let dec_rx = decoder_engine.clone();
             let buf_rx = receive_buffer.clone();
+            let log_rx = logger.clone();
             let is_background = args.background;
 
             session.start_reader(move |data| {
@@ -361,6 +366,9 @@ fn run_direct(args: &DirectArgs) {
 
                 // Feed receive buffer
                 buf_rx.feed(data);
+
+                // Feed the session logger (no-op if not started)
+                log_rx.lock().unwrap().log(data);
 
                 // In foreground mode, print received data to stdout
                 if !is_background {
@@ -377,6 +385,7 @@ fn run_direct(args: &DirectArgs) {
         hex_store: hex_store.clone(),
         decoder_engine: decoder_engine.clone(),
         receive_buffer: receive_buffer.clone(),
+        logger: logger.clone(),
     });
     let mut script_server = ScriptServer::new(&session_id);
     script_server.start(deps);
@@ -1360,6 +1369,134 @@ fn run_router(args: &RouterArgs) {
     }
 }
 
+// ── Log ──────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct LogArgs {
+    #[command(subcommand)]
+    action: LogAction,
+}
+
+#[derive(Subcommand)]
+enum LogAction {
+    /// Start logging session data to a file
+    Start(LogStartArgs),
+    /// Stop logging
+    Stop(LogStopArgs),
+}
+
+#[derive(clap::Args)]
+struct LogStartArgs {
+    /// File path to write the log to
+    path: String,
+
+    /// Use timestamped format (default: raw)
+    #[arg(long)]
+    timestamped: bool,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct LogStopArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_log(args: &LogArgs) {
+    match &args.action {
+        LogAction::Start(start_args) => {
+            let socket_path = match find_session_socket(start_args.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            // Resolve relative paths against the current working directory so
+            // the session (which may have a different cwd) writes where the
+            // user expects.
+            let resolved_path = if start_args.path.starts_with('/') {
+                start_args.path.clone()
+            } else {
+                match std::env::current_dir() {
+                    Ok(cwd) => cwd.join(&start_args.path).to_string_lossy().to_string(),
+                    Err(e) => {
+                        eprintln!("Error: could not get current directory: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+            };
+
+            let mut cmd = json!({
+                "cmd": "log_start",
+                "path": resolved_path,
+            });
+            if start_args.timestamped {
+                cmd["timestamped"] = json!(true);
+            }
+
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                    if start_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("Logging started: {}", resolved_path);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        LogAction::Stop(stop_args) => {
+            let socket_path = match find_session_socket(stop_args.session.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            let cmd = json!({ "cmd": "log_stop" });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                    if stop_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("Logging stopped.");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
 // ─── main ────────────────────────────────────────────────────────────────────
 
 fn main() {
@@ -1375,6 +1512,7 @@ fn main() {
         Commands::Info(args) => run_info(args),
         Commands::Status(args) => run_status(args),
         Commands::Router(args) => run_router(args),
+        Commands::Log(args) => run_log(args),
     }
 }
 
@@ -1810,5 +1948,93 @@ mod tests {
             Commands::Router(args) => assert!(matches!(args.action, RouterAction::Clear)),
             _ => panic!("Expected Router command"),
         }
+    }
+
+    // ── Log command parsing ────────────────────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_log_start() {
+        let cli = Cli::parse_from(["macterm", "log", "start", "session.log"]);
+        match cli.command {
+            Commands::Log(args) => match args.action {
+                LogAction::Start(s) => {
+                    assert_eq!(s.path, "session.log");
+                    assert!(!s.timestamped);
+                    assert!(!s.json);
+                    assert!(s.session.is_none());
+                }
+                _ => panic!("Expected Start"),
+            },
+            _ => panic!("Expected Log command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_log_start_all_flags() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "log",
+            "start",
+            "/tmp/foo.log",
+            "--timestamped",
+            "--json",
+            "--session",
+            "abc-123",
+        ]);
+        match cli.command {
+            Commands::Log(args) => match args.action {
+                LogAction::Start(s) => {
+                    assert_eq!(s.path, "/tmp/foo.log");
+                    assert!(s.timestamped);
+                    assert!(s.json);
+                    assert_eq!(s.session.as_deref(), Some("abc-123"));
+                }
+                _ => panic!("Expected Start"),
+            },
+            _ => panic!("Expected Log command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_log_stop() {
+        let cli = Cli::parse_from(["macterm", "log", "stop"]);
+        match cli.command {
+            Commands::Log(args) => match args.action {
+                LogAction::Stop(s) => {
+                    assert!(!s.json);
+                    assert!(s.session.is_none());
+                }
+                _ => panic!("Expected Stop"),
+            },
+            _ => panic!("Expected Log command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_log_stop_all_flags() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "log",
+            "stop",
+            "--json",
+            "--session",
+            "xyz-999",
+        ]);
+        match cli.command {
+            Commands::Log(args) => match args.action {
+                LogAction::Stop(s) => {
+                    assert!(s.json);
+                    assert_eq!(s.session.as_deref(), Some("xyz-999"));
+                }
+                _ => panic!("Expected Stop"),
+            },
+            _ => panic!("Expected Log command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_log_requires_subcommand() {
+        let result = Cli::try_parse_from(["macterm", "log"]);
+        assert!(result.is_err());
     }
 }

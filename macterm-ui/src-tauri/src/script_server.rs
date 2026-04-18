@@ -7,6 +7,7 @@
 
 use crate::decoders::{DecoderEngine, Direction};
 use crate::hex_store::HexStore;
+use crate::logger::{LogFormat, SessionLogger};
 use crate::serial::SerialSession;
 
 use std::io::{BufRead, BufReader, Write};
@@ -103,6 +104,7 @@ pub struct ScriptDeps {
     pub hex_store: Arc<Mutex<HexStore>>,
     pub decoder_engine: Arc<Mutex<DecoderEngine>>,
     pub receive_buffer: Arc<ReceiveBuffer>,
+    pub logger: Arc<Mutex<SessionLogger>>,
 }
 
 /// Per-session Unix domain socket server for the Python scripting bridge.
@@ -296,6 +298,8 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         "decoder_messages" => handle_decoder_messages(&parsed, deps),
         "sleep" => handle_sleep(&parsed),
         "log" => handle_log(&parsed),
+        "log_start" => handle_log_start(&parsed, deps),
+        "log_stop" => handle_log_stop(&parsed, deps),
         _ => error_response(&format!("Unknown command: {}", cmd)),
     }
 }
@@ -631,6 +635,33 @@ fn handle_log(parsed: &serde_json::Value) -> String {
     ok_response()
 }
 
+fn handle_log_start(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let path = match parsed.get("path").and_then(|v| v.as_str()) {
+        Some(p) => p,
+        None => return error_response("Missing or invalid 'path' field"),
+    };
+    let timestamped = parsed
+        .get("timestamped")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let format = if timestamped {
+        LogFormat::Timestamped
+    } else {
+        LogFormat::Raw
+    };
+    let mut logger = deps.logger.lock().unwrap();
+    match logger.start(path, format) {
+        Ok(()) => ok_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_log_stop(_parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let mut logger = deps.logger.lock().unwrap();
+    logger.stop();
+    ok_response()
+}
+
 // ── JSON Helpers ──────────────────────────────────────────────────────
 
 fn ok_response() -> String {
@@ -749,6 +780,7 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         });
 
         server.start(deps);
@@ -772,6 +804,7 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         }
     }
 
@@ -904,6 +937,7 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
         let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -919,6 +953,7 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
 
         // Enable
@@ -956,6 +991,7 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         };
 
         // Enable AT decoder and process data
@@ -1063,6 +1099,113 @@ mod tests {
         assert_eq!(v["match"], "temp=23.5");
     }
 
+    // ── log_start / log_stop Tests ────────────────────────────────────
+
+    #[test]
+    fn test_log_start_requires_path() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "log_start"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("path"));
+    }
+
+    #[test]
+    fn test_log_start_and_stop_raw() {
+        let deps = make_deps();
+        let log_path = std::env::temp_dir()
+            .join(format!(
+                "macterm-test-log-start-{}-{}.log",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .to_string();
+
+        let cmd = format!(r#"{{"cmd": "log_start", "path": "{}"}}"#, log_path);
+        let resp = dispatch_command(&cmd, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(deps.logger.lock().unwrap().is_active());
+
+        // Feed a byte through the logger directly (the server path fills this
+        // in from the serial reader in real use).
+        deps.logger.lock().unwrap().log(b"hello");
+
+        let resp2 = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+        assert_eq!(v2["ok"], true);
+        assert!(!deps.logger.lock().unwrap().is_active());
+
+        let contents = std::fs::read(&log_path).unwrap();
+        assert_eq!(contents, b"hello");
+        let _ = std::fs::remove_file(&log_path);
+    }
+
+    #[test]
+    fn test_log_start_timestamped_flag() {
+        let deps = make_deps();
+        let log_path = std::env::temp_dir()
+            .join(format!(
+                "macterm-test-log-ts-{}-{}.log",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .to_string();
+
+        let cmd = format!(
+            r#"{{"cmd": "log_start", "path": "{}", "timestamped": true}}"#,
+            log_path
+        );
+        let resp = dispatch_command(&cmd, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+
+        let resp2 = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+        assert_eq!(v2["ok"], true);
+
+        // Timestamped format writes header + footer
+        let contents = std::fs::read_to_string(&log_path).unwrap();
+        assert!(contents.contains("--- Session log started at"));
+        assert!(contents.contains("--- Session log ended at"));
+        let _ = std::fs::remove_file(&log_path);
+    }
+
+    #[test]
+    fn test_log_stop_idempotent_without_start() {
+        let deps = make_deps();
+        // Calling stop when not started should not be an error.
+        let resp = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(!deps.logger.lock().unwrap().is_active());
+
+        // Calling twice in a row is likewise fine.
+        let resp2 = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+        assert_eq!(v2["ok"], true);
+    }
+
+    #[test]
+    fn test_log_start_invalid_path() {
+        let deps = make_deps();
+        // A path inside a non-existent parent dir should fail start().
+        let cmd =
+            r#"{"cmd": "log_start", "path": "/this/surely/does/not/exist/macterm.log"}"#;
+        let resp = dispatch_command(cmd, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(!deps.logger.lock().unwrap().is_active());
+    }
+
     // ── Python Client Compatibility Test ──────────────────────────────
 
     #[test]
@@ -1081,6 +1224,7 @@ mod tests {
             hex_store: Arc::new(Mutex::new(HexStore::new())),
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer,
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
         });
 
         server.start(deps);
