@@ -23,4 +23,7 @@ MacTerm/Info.plist
 __pycache__/
 
 # Local screenshots (reference-only, not pushed)
-screenshots/
+# Note: use per-file glob so the negation below can re-include tracked files
+screenshots/*
+# Exception: the main layout reference is tracked so doc references resolve
+!screenshots/Macterm_swift.png
