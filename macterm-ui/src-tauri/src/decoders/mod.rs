@@ -108,6 +108,21 @@ impl DecoderEngine {
         }
     }
 
+    /// Register user-defined Protocol Dictionary decoders (per-session).
+    pub fn add_protocol_dictionaries(
+        &mut self,
+        defs: &[protocol_dictionary::ProtocolDictionaryDefinition],
+    ) {
+        for def in defs {
+            self.add_decoder(
+                Box::new(protocol_dictionary::ProtocolDictionaryDecoder::new(
+                    def.clone(),
+                )),
+                false,
+            );
+        }
+    }
+
     /// List all decoders with their enabled status
     pub fn list(&self) -> Vec<DecoderInfo> {
         self.decoders

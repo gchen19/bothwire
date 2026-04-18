@@ -11,7 +11,10 @@ pub mod session;
 pub mod settings;
 pub mod transfer;
 
-use decoders::{json_plugin::JSONDecoderDefinition, DecodedMessage, DecoderInfo, Direction};
+use decoders::{
+    json_plugin::JSONDecoderDefinition,
+    protocol_dictionary::ProtocolDictionaryDefinition, DecodedMessage, DecoderInfo, Direction,
+};
 use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
 use macros::MacroStore;
@@ -66,6 +69,8 @@ struct AppState {
     /// JSON plugin decoder definitions loaded from disk at startup. Copied
     /// into each new session's DecoderEngine via `SessionEntry::apply_json_plugins`.
     json_plugin_defs: Arc<Mutex<Vec<JSONDecoderDefinition>>>,
+    /// Protocol Dictionary definitions (incl. migrated legacy AT dictionaries).
+    protocol_dict_defs: Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
     transfer_progress: Arc<Mutex<TransferProgress>>,
     transfer_cancel: Arc<AtomicBool>,
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
@@ -228,6 +233,7 @@ fn connect(
     // Create session entry
     let mut entry = SessionEntry::new(session_id.clone(), port.clone(), baud, serial);
     entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
+    entry.apply_protocol_dictionaries(&state.protocol_dict_defs.lock().unwrap());
 
     // Create receive buffer for scripting bridge
     let receive_buffer = Arc::new(ReceiveBuffer::new());
@@ -297,6 +303,7 @@ fn connect_shell(
         pty,
     );
     entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
+    entry.apply_protocol_dictionaries(&state.protocol_dict_defs.lock().unwrap());
 
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
@@ -358,6 +365,7 @@ fn connect_ssh(
         pty,
     );
     entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
+    entry.apply_protocol_dictionaries(&state.protocol_dict_defs.lock().unwrap());
 
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
@@ -791,6 +799,35 @@ fn plugin_info_from(def: &JSONDecoderDefinition) -> JSONPluginInfo {
     }
 }
 
+/// Summary of a loaded Protocol Dictionary definition for UI listing.
+#[derive(Debug, Clone, serde::Serialize)]
+struct ProtocolDictInfo {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vendor: Option<String>,
+    message_type_count: usize,
+}
+
+#[tauri::command]
+fn protocol_dictionaries_list(state: State<AppState>) -> Vec<ProtocolDictInfo> {
+    state
+        .protocol_dict_defs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|d| ProtocolDictInfo {
+            id: format!("proto-dict-{}", d.id),
+            name: d.name.clone(),
+            description: d.description.clone(),
+            vendor: d.vendor.clone(),
+            message_type_count: d.message_types.len(),
+        })
+        .collect()
+}
+
 #[tauri::command]
 fn json_plugins_list(state: State<AppState>) -> Vec<JSONPluginInfo> {
     state
@@ -1167,6 +1204,15 @@ pub fn run() {
             plugins_dir.display()
         );
     }
+    let protocol_dict_defs =
+        decoders::protocol_dictionary::scan_protocol_dictionaries(&plugins_dir);
+    if !protocol_dict_defs.is_empty() {
+        log::info!(
+            "Loaded {} protocol dictionary/dictionaries from {}",
+            protocol_dict_defs.len(),
+            plugins_dir.display()
+        );
+    }
 
     tauri::Builder::default()
         .menu(build_app_menu)
@@ -1182,6 +1228,7 @@ pub fn run() {
             profile_store: Arc::new(Mutex::new(profile_store)),
             settings_store: Arc::new(Mutex::new(settings_store)),
             json_plugin_defs: Arc::new(Mutex::new(json_plugin_defs)),
+            protocol_dict_defs: Arc::new(Mutex::new(protocol_dict_defs)),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -1227,6 +1274,7 @@ pub fn run() {
             json_plugins_list,
             json_plugin_import,
             json_plugin_delete,
+            protocol_dictionaries_list,
             macro_list,
             macro_save,
             macro_delete,
@@ -1289,6 +1337,7 @@ mod tests {
             transfer_active: Arc::new(AtomicBool::new(false)),
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
             json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
+            protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
         }
     }
 

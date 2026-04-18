@@ -260,6 +260,41 @@ fn field_from_legacy(f: LegacyFieldDef) -> FieldDef {
     }
 }
 
+/// Scan `dir` for `*.json` files that declare `"type": "protocol-dictionary"`
+/// or the legacy `"at-dictionary"`. Returns successfully-parsed definitions
+/// only; files with other types are silently skipped so this can coexist in
+/// the same directory as plain JSON plugins.
+pub fn scan_protocol_dictionaries(dir: &Path) -> Vec<ProtocolDictionaryDefinition> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
+        .collect();
+    paths.sort();
+    for path in paths {
+        // Peek at the `type` field without fully decoding.
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(value): Result<serde_json::Value, _> = serde_json::from_slice(&bytes) else {
+            continue;
+        };
+        let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if kind == "protocol-dictionary" || kind == "at-dictionary" {
+            match ProtocolDictionaryDefinition::load_from_path(&path) {
+                Ok(def) => out.push(def),
+                Err(e) => log::warn!(
+                    "Skipping protocol dictionary {}: {}",
+                    path.display(),
+                    e
+                ),
+            }
+        }
+    }
+    out
+}
+
 impl ProtocolDictionaryDefinition {
     /// Read and parse either a new-format `"protocol-dictionary"` or legacy
     /// `"at-dictionary"` JSON file. Legacy files are migrated on the fly.
