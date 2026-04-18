@@ -536,6 +536,13 @@ struct ExtractedField {
 /// Protocol-agnostic decoder built from a `ProtocolDictionaryDefinition`.
 /// L2 supports newline framing + delimiter-based field extraction — enough
 /// for AT commands, NMEA, HL7, and similar text protocols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StuffingMethod {
+    None,
+    Xor,
+    Cobs,
+}
+
 pub struct ProtocolDictionaryDecoder {
     name: String,
     decoder_id: String,
@@ -548,6 +555,14 @@ pub struct ProtocolDictionaryDecoder {
     framing: FramingMethod,
     delimiter: char,
     quote_char: char,
+    // L4 framing state
+    start_pattern_regex: Option<Regex>,
+    end_pattern_regex: Option<Regex>,
+    flag_byte: Option<u8>,
+    escape_char: Option<u8>,
+    xor_mask: Option<u8>,
+    stuffing: StuffingMethod,
+    length_field: Option<LengthFieldDef>,
     rx_buffer: Vec<u8>,
     tx_buffer: Vec<u8>,
 }
@@ -572,12 +587,41 @@ impl ProtocolDictionaryDecoder {
             None => (',', '"', false),
         };
 
-        let framing = FramingMethod::parse(
-            definition
-                .framing
-                .as_ref()
-                .and_then(|f| f.method.as_deref()),
-        );
+        let framing_def = definition.framing.as_ref();
+        let framing = FramingMethod::parse(framing_def.and_then(|f| f.method.as_deref()));
+
+        let flag_byte = framing_def
+            .and_then(|f| f.flag_byte.as_deref())
+            .and_then(parse_hex_byte);
+        let escape_char = framing_def
+            .and_then(|f| f.byte_stuffing.as_ref())
+            .and_then(|s| s.escape_char.as_deref())
+            .and_then(parse_hex_byte);
+        let xor_mask = framing_def
+            .and_then(|f| f.byte_stuffing.as_ref())
+            .and_then(|s| s.xor_mask.as_deref())
+            .and_then(parse_hex_byte);
+        let stuffing = match framing_def
+            .and_then(|f| f.byte_stuffing.as_ref())
+            .and_then(|s| s.method.as_deref())
+        {
+            Some("cobs") => StuffingMethod::Cobs,
+            Some("xor") => StuffingMethod::Xor,
+            _ => {
+                if escape_char.is_some() {
+                    StuffingMethod::Xor
+                } else {
+                    StuffingMethod::None
+                }
+            }
+        };
+        let start_pattern_regex = framing_def
+            .and_then(|f| f.start_pattern.as_deref())
+            .and_then(|p| compile_regex(p, case_sensitive));
+        let end_pattern_regex = framing_def
+            .and_then(|f| f.end_pattern.as_deref())
+            .and_then(|p| compile_regex(p, case_sensitive));
+        let length_field = framing_def.and_then(|f| f.length_field.clone());
 
         let mut compiled_patterns = Vec::new();
         let mut extraction_prefixes = HashMap::new();
@@ -603,6 +647,13 @@ impl ProtocolDictionaryDecoder {
             framing,
             delimiter,
             quote_char,
+            start_pattern_regex,
+            end_pattern_regex,
+            flag_byte,
+            escape_char,
+            xor_mask,
+            stuffing,
+            length_field,
             rx_buffer: Vec::new(),
             tx_buffer: Vec::new(),
         }
@@ -667,6 +718,181 @@ impl ProtocolDictionaryDecoder {
             out.push(current);
         }
         out
+    }
+
+    // ---- L4 framers ----
+
+    /// Find frames delimited by start/end regexes. Incomplete frames stay
+    /// buffered until both ends are seen.
+    fn buffer_start_end(&mut self, data: &[u8], direction: Direction) -> Vec<String> {
+        // Clone regexes so we don't hold a borrow on self while mutating the buffer.
+        let start_re = self.start_pattern_regex.clone();
+        let end_re = self.end_pattern_regex.clone();
+
+        let buf = self.buffer_mut(direction);
+        buf.extend_from_slice(data);
+        let text = match std::str::from_utf8(buf) {
+            Ok(s) => s.to_string(),
+            Err(_) => return Vec::new(),
+        };
+        let (Some(start_re), Some(end_re)) = (start_re, end_re) else {
+            return Vec::new();
+        };
+
+        let mut messages = Vec::new();
+        let mut search_from = 0usize;
+        let mut last_consumed = 0usize;
+        while search_from < text.len() {
+            let Some(start_match) = start_re.find_at(&text, search_from) else {
+                break;
+            };
+            let Some(end_match) = end_re.find_at(&text, start_match.end()) else {
+                break;
+            };
+            let frame = &text[start_match.start()..end_match.end()];
+            let trimmed = frame.trim();
+            if !trimmed.is_empty() {
+                messages.push(trimmed.to_string());
+            }
+            search_from = end_match.end();
+            last_consumed = end_match.end();
+        }
+
+        if last_consumed > 0 {
+            let remainder = text[last_consumed..].as_bytes().to_vec();
+            *buf = remainder;
+        }
+        messages
+    }
+
+    /// End-pattern-only framing: emit each match-delimited segment.
+    fn buffer_regex(&mut self, data: &[u8], direction: Direction) -> Vec<String> {
+        let end_re = self.end_pattern_regex.clone();
+        let buf = self.buffer_mut(direction);
+        buf.extend_from_slice(data);
+        let text = match std::str::from_utf8(buf) {
+            Ok(s) => s.to_string(),
+            Err(_) => return Vec::new(),
+        };
+        let Some(end_re) = end_re else {
+            return Vec::new();
+        };
+
+        let mut messages = Vec::new();
+        let mut last_end = 0usize;
+        for m in end_re.find_iter(&text) {
+            let frame = &text[last_end..m.end()];
+            let trimmed = frame.trim();
+            if !trimmed.is_empty() {
+                messages.push(trimmed.to_string());
+            }
+            last_end = m.end();
+        }
+        if last_end > 0 {
+            let remainder = text[last_end..].as_bytes().to_vec();
+            *buf = remainder;
+        }
+        messages
+    }
+
+    /// Byte-flag framing. Frames are delimited by a single flag byte; between
+    /// delimiters the content may be byte-stuffed (XOR or COBS). Output is
+    /// hex-formatted ("AA BB CC") so downstream extractors can treat frames
+    /// uniformly with the delimiter/sequential paths in L2/L3.
+    fn buffer_byte_flag(&mut self, data: &[u8], direction: Direction) -> Vec<String> {
+        // Snapshot fields before the mutable borrow on the direction buffer.
+        let Some(flag) = self.flag_byte else {
+            return Vec::new();
+        };
+        let stuffing = self.stuffing;
+        let escape = self.escape_char;
+        let xor_mask = self.xor_mask;
+
+        let buf = self.buffer_mut(direction);
+        buf.extend_from_slice(data);
+
+        let mut messages = Vec::new();
+        // If the buffer starts with non-flag bytes, that's the tail of a
+        // frame whose opening flag was consumed on a previous call. Start
+        // "inside" the frame at index 0 so the next flag closes it.
+        let mut frame_start: Option<usize> =
+            if !buf.is_empty() && buf[0] != flag { Some(0) } else { None };
+        let mut last_consumed = 0usize;
+
+        let mut i = 0usize;
+        while i < buf.len() {
+            if buf[i] == flag {
+                if let Some(start) = frame_start {
+                    let frame_bytes: Vec<u8> = buf[start..i].to_vec();
+                    if !frame_bytes.is_empty() {
+                        let destuffed = match stuffing {
+                            StuffingMethod::None => frame_bytes,
+                            StuffingMethod::Xor => destuff_xor(&frame_bytes, escape, xor_mask),
+                            StuffingMethod::Cobs => destuff_cobs(&frame_bytes),
+                        };
+                        if !destuffed.is_empty() {
+                            let hex: Vec<String> =
+                                destuffed.iter().map(|b| format!("{:02X}", b)).collect();
+                            messages.push(hex.join(" "));
+                        }
+                    }
+                    frame_start = Some(i + 1);
+                    last_consumed = i + 1;
+                } else {
+                    frame_start = Some(i + 1);
+                    last_consumed = i + 1;
+                }
+            }
+            i += 1;
+        }
+
+        buf.drain(..last_consumed);
+        messages
+    }
+
+    /// Header + length-field framing (MQTT / Modbus TCP style). Reads the
+    /// length at the configured offset, then consumes header + payload.
+    fn buffer_length_field(&mut self, data: &[u8], direction: Direction) -> Vec<String> {
+        let Some(cfg) = self.length_field.clone() else {
+            return Vec::new();
+        };
+
+        let buf = self.buffer_mut(direction);
+        buf.extend_from_slice(data);
+
+        let mut messages = Vec::new();
+        let mut consumed = 0usize;
+        let encoding = cfg.length_encoding.as_deref().unwrap_or("uint8").to_string();
+
+        loop {
+            let available = &buf[consumed..];
+            let Some((length, length_size)) =
+                decode_length_field(available, cfg.length_offset, &encoding)
+            else {
+                break;
+            };
+            let adjusted = (length as i64) + cfg.length_adjust.unwrap_or(0) as i64;
+            if adjusted < 0 {
+                break;
+            }
+            let length = adjusted as usize;
+
+            let header_bytes = match encoding.as_str() {
+                "varint" | "ber" => cfg.length_offset + length_size,
+                _ => cfg.header_size,
+            };
+            let total = header_bytes + length;
+            if available.len() < total {
+                break;
+            }
+            let frame = &available[..total];
+            let hex: Vec<String> = frame.iter().map(|b| format!("{:02X}", b)).collect();
+            messages.push(hex.join(" "));
+            consumed += total;
+        }
+
+        buf.drain(..consumed);
+        messages
     }
 
     fn classify(&self, trimmed: &str, direction: Direction) -> DecodedMessage {
@@ -826,10 +1052,21 @@ impl ProtocolDictionaryDecoder {
     /// classified line. Returns `None` for framing methods that don't have a
     /// per-line colorize view yet (everything except newline in this layer).
     pub fn colorize(&self, data: &[u8], direction: Direction) -> Option<Vec<u8>> {
-        if self.framing != FramingMethod::Newline {
-            return None;
-        }
-        let segments = self.split_preserving_endings(data);
+        // Only newline framing has a stable per-line mapping between raw
+        // bytes and decoded text — other framings colorize by round-tripping
+        // through a fresh decoder instance so extractor state doesn't leak.
+        let segments: Vec<String> = if self.framing == FramingMethod::Newline {
+            self.split_preserving_endings(data)
+        } else {
+            let mut scratch = ProtocolDictionaryDecoder::new(self.definition.clone());
+            match scratch.framing {
+                FramingMethod::StartEnd => scratch.buffer_start_end(data, direction),
+                FramingMethod::Regex => scratch.buffer_regex(data, direction),
+                FramingMethod::ByteFlag => scratch.buffer_byte_flag(data, direction),
+                FramingMethod::LengthField => scratch.buffer_length_field(data, direction),
+                FramingMethod::Newline => scratch.buffer_and_split_lines(data, direction),
+            }
+        };
         if segments.is_empty() {
             return None;
         }
@@ -857,14 +1094,16 @@ impl ProtocolDecoder for ProtocolDictionaryDecoder {
         &self.decoder_id
     }
     fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
-        // L2 only handles newline framing; other framings arrive in L4.
-        let lines = match self.framing {
+        let messages = match self.framing {
             FramingMethod::Newline => self.buffer_and_split_lines(data, direction),
-            _ => Vec::new(),
+            FramingMethod::StartEnd => self.buffer_start_end(data, direction),
+            FramingMethod::Regex => self.buffer_regex(data, direction),
+            FramingMethod::ByteFlag => self.buffer_byte_flag(data, direction),
+            FramingMethod::LengthField => self.buffer_length_field(data, direction),
         };
-        lines
+        messages
             .into_iter()
-            .map(|l| self.classify(&l, direction))
+            .map(|m| self.classify(&m, direction))
             .collect()
     }
     fn reset(&mut self) {
@@ -1021,6 +1260,116 @@ fn extract_binary_field(values: &[String], fd: &FieldDef) -> Option<ExtractedFie
         label: fd.label.clone(),
         value: resolved,
     })
+}
+
+fn parse_hex_byte(s: &str) -> Option<u8> {
+    let cleaned = s.trim_start_matches("0x").trim_start_matches("0X");
+    u8::from_str_radix(cleaned, 16).ok()
+}
+
+/// HDLC/XBee-style XOR byte destuffing: whenever the escape byte is seen,
+/// the next byte is XORed with the mask.
+fn destuff_xor(data: &[u8], escape: Option<u8>, mask: Option<u8>) -> Vec<u8> {
+    let (Some(esc), Some(xm)) = (escape, mask) else {
+        return data.to_vec();
+    };
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        if data[i] == esc && i + 1 < data.len() {
+            out.push(data[i + 1] ^ xm);
+            i += 2;
+        } else {
+            out.push(data[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// COBS (Consistent Overhead Byte Stuffing) decode. Each block starts with
+/// a code byte = distance to the next zero (or 0xFF = 254 non-zero bytes
+/// with no implicit zero appended at the end of the block).
+fn destuff_cobs(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        let code = data[i] as usize;
+        i += 1;
+        if code == 0 {
+            break; // unexpected zero inside COBS data
+        }
+        let count = code - 1;
+        if i + count > data.len() {
+            break; // truncated
+        }
+        out.extend_from_slice(&data[i..i + count]);
+        i += count;
+        // Implicit zero unless code was 0xFF (block-fill) or we're at end.
+        if code < 0xFF && i < data.len() {
+            out.push(0x00);
+        }
+    }
+    out
+}
+
+/// Decode a length field per the given `encoding`. Returns `(length, bytes_consumed)`
+/// where `bytes_consumed` is the on-wire width of the length field itself
+/// (not the full frame). `offset` is where the length starts in `data`.
+fn decode_length_field(data: &[u8], offset: usize, encoding: &str) -> Option<(u64, usize)> {
+    match encoding {
+        "uint8" => data.get(offset).map(|b| (*b as u64, 1)),
+        "uint16be" => {
+            if offset + 2 > data.len() {
+                return None;
+            }
+            Some((
+                u16::from_be_bytes([data[offset], data[offset + 1]]) as u64,
+                2,
+            ))
+        }
+        "uint16le" => {
+            if offset + 2 > data.len() {
+                return None;
+            }
+            Some((
+                u16::from_le_bytes([data[offset], data[offset + 1]]) as u64,
+                2,
+            ))
+        }
+        "uint32be" => {
+            if offset + 4 > data.len() {
+                return None;
+            }
+            Some((
+                u32::from_be_bytes([
+                    data[offset],
+                    data[offset + 1],
+                    data[offset + 2],
+                    data[offset + 3],
+                ]) as u64,
+                4,
+            ))
+        }
+        "varint" => decode_varint(data, offset),
+        "ber" => {
+            let first = *data.get(offset)?;
+            if first < 0x80 {
+                Some((first as u64, 1))
+            } else {
+                let n = (first & 0x7F) as usize;
+                if offset + 1 + n > data.len() {
+                    return None;
+                }
+                let mut v = 0u64;
+                for j in 0..n {
+                    v = (v << 8) | data[offset + 1 + j] as u64;
+                }
+                Some((v, 1 + n))
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Protobuf-style base-128 varint decoder. Returns `(value, bytes_consumed)`
@@ -2570,5 +2919,292 @@ mod tests {
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         let msgs = decoder.process(b"hello\r\n", Direction::Rx);
         assert_eq!(msgs[0].summary, "Got: hello");
+    }
+
+    // ============================================================
+    // L4 — Binary framing + byte stuffing (startEnd, byteFlag,
+    // lengthField) + XOR + COBS destuffing.
+    // ============================================================
+
+    fn any_match_def(framing: FramingDef) -> ProtocolDictionaryDefinition {
+        ProtocolDictionaryDefinition {
+            id: new_uuid_string(),
+            kind: "protocol-dictionary".into(),
+            name: "F".into(),
+            description: None,
+            version: None,
+            vendor: None,
+            framing: Some(framing),
+            protocol_settings: None,
+            categories: None,
+            message_types: vec![MessageTypeDef {
+                id: "any".into(),
+                label: "Any".into(),
+                pattern: ".".into(),
+                direction: None,
+                category: None,
+                color: Some("cyan".into()),
+                summary_template: None,
+                extraction: None,
+                fields: None,
+            }],
+            errors: None,
+        }
+    }
+
+    #[test]
+    fn test_start_end_framing() {
+        let def = any_match_def(FramingDef {
+            method: Some("startEnd".into()),
+            start_pattern: Some(":".into()),
+            end_pattern: Some("\r\n".into()),
+            flag_byte: None,
+            byte_stuffing: None,
+            length_field: None,
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b":0103006B00038E\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+    }
+
+    #[test]
+    fn test_start_end_partial_keeps_buffer() {
+        let def = any_match_def(FramingDef {
+            method: Some("startEnd".into()),
+            start_pattern: Some(":".into()),
+            end_pattern: Some("\r\n".into()),
+            flag_byte: None,
+            byte_stuffing: None,
+            length_field: None,
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let first = decoder.process(b":abc", Direction::Rx);
+        assert!(first.is_empty());
+        let second = decoder.process(b"def\r\n", Direction::Rx);
+        assert_eq!(second.len(), 1);
+    }
+
+    #[test]
+    fn test_byte_flag_framing_no_stuffing() {
+        let def = any_match_def(FramingDef {
+            method: Some("byteFlag".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: Some("0x7E".into()),
+            byte_stuffing: None,
+            length_field: None,
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(&[0x7E, 0x01, 0x03, 0x7E], Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].raw, "01 03");
+    }
+
+    #[test]
+    fn test_byte_flag_with_xor_stuffing() {
+        let def = any_match_def(FramingDef {
+            method: Some("byteFlag".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: Some("0x7E".into()),
+            byte_stuffing: Some(ByteStuffingDef {
+                method: Some("xor".into()),
+                escape_char: Some("0x7D".into()),
+                xor_mask: Some("0x20".into()),
+            }),
+            length_field: None,
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // [flag, 0x7D, 0x5E → 0x7E, 0x7D, 0x5D → 0x7D, flag]
+        let msgs = decoder.process(&[0x7E, 0x7D, 0x5E, 0x7D, 0x5D, 0x7E], Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].raw, "7E 7D");
+    }
+
+    #[test]
+    fn test_destuff_xor_preserves_unescaped() {
+        let out = destuff_xor(&[0x01, 0x7D, 0x5E, 0x02], Some(0x7D), Some(0x20));
+        assert_eq!(out, vec![0x01, 0x7E, 0x02]);
+    }
+
+    #[test]
+    fn test_destuff_cobs_simple() {
+        // [0x04, 0x01, 0x02, 0x03] → [0x01, 0x02, 0x03]
+        let out = destuff_cobs(&[0x04, 0x01, 0x02, 0x03]);
+        assert_eq!(out, vec![0x01, 0x02, 0x03]);
+    }
+
+    #[test]
+    fn test_destuff_cobs_with_embedded_zeros() {
+        // [0x02, 0x01, 0x02, 0x02] → [0x01, 0x00, 0x02]
+        let out = destuff_cobs(&[0x02, 0x01, 0x02, 0x02]);
+        assert_eq!(out, vec![0x01, 0x00, 0x02]);
+    }
+
+    #[test]
+    fn test_destuff_cobs_all_zeros() {
+        // [0x01, 0x01, 0x01, 0x01] → [0x00, 0x00, 0x00]
+        let out = destuff_cobs(&[0x01, 0x01, 0x01, 0x01]);
+        assert_eq!(out, vec![0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn test_destuff_cobs_single_zero() {
+        // [0x01, 0x01] → [0x00]
+        let out = destuff_cobs(&[0x01, 0x01]);
+        assert_eq!(out, vec![0x00]);
+    }
+
+    #[test]
+    fn test_byte_flag_cobs_multi_frame() {
+        let def = any_match_def(FramingDef {
+            method: Some("byteFlag".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: Some("0x00".into()),
+            byte_stuffing: Some(ByteStuffingDef {
+                method: Some("cobs".into()),
+                escape_char: None,
+                xor_mask: None,
+            }),
+            length_field: None,
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // Two COBS-encoded frames delimited by 0x00 flag:
+        //   frame A: [0x04, 0x01, 0x02, 0x03] → [0x01, 0x02, 0x03]
+        //   frame B: [0x03, 0xAA, 0xBB] → [0xAA, 0xBB]
+        let data = [0x00, 0x04, 0x01, 0x02, 0x03, 0x00, 0x03, 0xAA, 0xBB, 0x00];
+        let msgs = decoder.process(&data, Direction::Rx);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].raw, "01 02 03");
+        assert_eq!(msgs[1].raw, "AA BB");
+    }
+
+    #[test]
+    fn test_byte_flag_frames_across_calls() {
+        let def = any_match_def(FramingDef {
+            method: Some("byteFlag".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: Some("0x7E".into()),
+            byte_stuffing: None,
+            length_field: None,
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // Start a frame, finish it in the next call.
+        let first = decoder.process(&[0x7E, 0xAA], Direction::Rx);
+        assert!(first.is_empty());
+        let second = decoder.process(&[0xBB, 0x7E], Direction::Rx);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].raw, "AA BB");
+    }
+
+    #[test]
+    fn test_length_field_uint8() {
+        let def = any_match_def(FramingDef {
+            method: Some("lengthField".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: None,
+            byte_stuffing: None,
+            length_field: Some(LengthFieldDef {
+                header_size: 2,
+                length_offset: 1,
+                length_encoding: Some("uint8".into()),
+                length_adjust: None,
+            }),
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // Header 2 bytes: [type=0x10, length=0x03]; payload: 0xAA 0xBB 0xCC.
+        let msgs = decoder.process(&[0x10, 0x03, 0xAA, 0xBB, 0xCC], Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].raw, "10 03 AA BB CC");
+    }
+
+    #[test]
+    fn test_length_field_uint16be() {
+        // Modbus MBAP-like: 4 bytes of header before length, length is uint16be.
+        let def = any_match_def(FramingDef {
+            method: Some("lengthField".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: None,
+            byte_stuffing: None,
+            length_field: Some(LengthFieldDef {
+                header_size: 6,
+                length_offset: 4,
+                length_encoding: Some("uint16be".into()),
+                length_adjust: None,
+            }),
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // 4 header bytes + [0x00, 0x03] length + 3 payload bytes.
+        let data = [0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0x03, 0x11, 0x22, 0x33];
+        let msgs = decoder.process(&data, Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].raw, "AA BB CC DD 00 03 11 22 33");
+    }
+
+    #[test]
+    fn test_length_field_varint() {
+        // MQTT-like: 1 byte fixed-header type, then varint remaining-length.
+        let def = any_match_def(FramingDef {
+            method: Some("lengthField".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: None,
+            byte_stuffing: None,
+            length_field: Some(LengthFieldDef {
+                header_size: 2, // ignored for varint — computed dynamically
+                length_offset: 1,
+                length_encoding: Some("varint".into()),
+                length_adjust: None,
+            }),
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // type=0x30, varint remaining-len 0x02, then 2 payload bytes.
+        let msgs = decoder.process(&[0x30, 0x02, 0x11, 0x22], Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].raw, "30 02 11 22");
+    }
+
+    #[test]
+    fn test_length_field_partial_buffered() {
+        let def = any_match_def(FramingDef {
+            method: Some("lengthField".into()),
+            start_pattern: None,
+            end_pattern: None,
+            flag_byte: None,
+            byte_stuffing: None,
+            length_field: Some(LengthFieldDef {
+                header_size: 2,
+                length_offset: 1,
+                length_encoding: Some("uint8".into()),
+                length_adjust: None,
+            }),
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        // Just the header — payload not arrived yet.
+        let first = decoder.process(&[0x10, 0x03], Direction::Rx);
+        assert!(first.is_empty());
+        let second = decoder.process(&[0xAA], Direction::Rx);
+        assert!(second.is_empty());
+        let third = decoder.process(&[0xBB, 0xCC], Direction::Rx);
+        assert_eq!(third.len(), 1);
+    }
+
+    #[test]
+    fn test_regex_framing_end_pattern_only() {
+        let def = any_match_def(FramingDef {
+            method: Some("regex".into()),
+            start_pattern: None,
+            end_pattern: Some(r"\r\n".into()),
+            flag_byte: None,
+            byte_stuffing: None,
+            length_field: None,
+        });
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"one\r\ntwo\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 2);
     }
 }
