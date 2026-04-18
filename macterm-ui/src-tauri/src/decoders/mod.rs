@@ -5,6 +5,7 @@ pub mod modbus_ascii;
 pub mod modbus_pdu;
 pub mod modbus_rtu;
 pub mod nmea;
+pub mod protocol_dictionary;
 
 use serde::Serialize;
 use std::time::SystemTime;
