@@ -8,7 +8,9 @@ pub mod nmea;
 pub mod protocol_dictionary;
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::time::SystemTime;
+use uuid::Uuid;
 
 /// Direction of data flow
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,11 +67,19 @@ pub struct DecoderInfo {
     pub enabled: bool,
 }
 
+/// Observer callback invoked with the batch of new messages produced by
+/// a single `DecoderEngine::process` call.
+pub type MessagesDecodedObserver = Box<dyn Fn(&[DecodedMessage]) + Send + Sync>;
+
 /// The decoder engine holds all decoders, routes data, stores messages
 pub struct DecoderEngine {
     decoders: Vec<(Box<dyn ProtocolDecoder>, bool)>, // (decoder, enabled)
     messages: Vec<DecodedMessage>,
     max_messages: usize,
+    /// Observers called with each batch of newly-decoded messages. Multi-
+    /// subscriber dictionary (keyed by UUID) mirrors Swift's
+    /// `messagesDecodedObservers`.
+    pub messages_decoded_observers: HashMap<Uuid, MessagesDecodedObserver>,
 }
 
 impl DecoderEngine {
@@ -78,6 +88,7 @@ impl DecoderEngine {
             decoders: Vec::new(),
             messages: Vec::new(),
             max_messages: 10000,
+            messages_decoded_observers: HashMap::new(),
         }
     }
 
@@ -172,6 +183,13 @@ impl DecoderEngine {
         if self.messages.len() > self.max_messages {
             let excess = self.messages.len() - self.max_messages;
             self.messages.drain(..excess);
+        }
+
+        // Notify observers with the newly-produced batch (if any).
+        if !new_messages.is_empty() && !self.messages_decoded_observers.is_empty() {
+            for cb in self.messages_decoded_observers.values() {
+                cb(&new_messages);
+            }
         }
 
         new_messages

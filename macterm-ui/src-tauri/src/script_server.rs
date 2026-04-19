@@ -5,17 +5,66 @@
 //! the same wire protocol as the Swift `ScriptServer.swift` so the existing
 //! Python `macterm` client works unchanged.
 
-use crate::decoders::{DecoderEngine, Direction};
-use crate::hex_store::HexStore;
+use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
+use crate::hex_store::{HexEntry, HexStore};
 use crate::logger::{LogFormat, SessionLogger};
 use crate::serial::{SerialConfig, SerialSession};
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+/// RX observer callback type.
+pub type RxObserver = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// Multi-observer registry for RX bytes. Separate from `SerialSession` so the
+/// single reader callback in `run_direct` can tap it without any multi-
+/// observer plumbing in `SerialSession` itself (matches the minimum-invasive
+/// design note in CLAUDE.md).
+#[derive(Default)]
+pub struct RxObservers {
+    observers: Mutex<HashMap<Uuid, RxObserver>>,
+}
+
+impl RxObservers {
+    pub fn new() -> Self {
+        Self {
+            observers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Register an observer; returns the token used to remove it later.
+    pub fn register(&self, cb: RxObserver) -> Uuid {
+        let token = Uuid::new_v4();
+        self.observers.lock().unwrap().insert(token, cb);
+        token
+    }
+
+    pub fn remove(&self, token: &Uuid) {
+        self.observers.lock().unwrap().remove(token);
+    }
+
+    /// Fan out raw RX bytes to all registered observers.
+    pub fn dispatch(&self, data: &[u8]) {
+        let guard = self.observers.lock().unwrap();
+        if guard.is_empty() {
+            return;
+        }
+        for cb in guard.values() {
+            cb(data);
+        }
+    }
+
+    /// Total observers currently registered (for tests).
+    pub fn len(&self) -> usize {
+        self.observers.lock().unwrap().len()
+    }
+}
 
 /// Accumulates RX data for pattern matching and buffer inspection.
 pub struct ReceiveBuffer {
@@ -105,6 +154,12 @@ pub struct ScriptDeps {
     pub decoder_engine: Arc<Mutex<DecoderEngine>>,
     pub receive_buffer: Arc<ReceiveBuffer>,
     pub logger: Arc<Mutex<SessionLogger>>,
+    /// RX byte dispatcher — the reader callback in `run_direct` /
+    /// session setup should call `rx_observers.dispatch(data)` alongside
+    /// the hex/decoder/buffer/logger calls so streaming subscribers see
+    /// raw RX bytes. Defaults to an empty dispatcher; subscribe handlers
+    /// register into it.
+    pub rx_observers: Arc<RxObservers>,
 }
 
 /// Per-session Unix domain socket server for the Python scripting bridge.
@@ -223,9 +278,18 @@ impl Drop for ScriptServer {
     }
 }
 
+/// Per-client state: tokens of registered observers so they can be torn
+/// down on disconnect or when `unsubscribe` is received.
+#[derive(Default)]
+struct ClientSubscriptions {
+    hex_token: Option<Uuid>,
+    decoder_token: Option<Uuid>,
+    rx_token: Option<Uuid>,
+}
+
 /// Handle a single connected client — read lines, dispatch commands, write responses.
 fn handle_client(
-    stream: std::os::unix::net::UnixStream,
+    stream: UnixStream,
     deps: &Arc<ScriptDeps>,
     running: &Arc<AtomicBool>,
 ) {
@@ -235,7 +299,10 @@ fn handle_client(
         .ok();
 
     let reader = BufReader::new(stream.try_clone().expect("stream clone"));
-    let mut writer = stream;
+    // Shared writer — response thread (this thread) and observer callbacks
+    // (called from the serial reader thread) both write through this mutex.
+    let writer = Arc::new(Mutex::new(stream));
+    let subs: Arc<Mutex<ClientSubscriptions>> = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
     for line_result in reader.lines() {
         if !running.load(Ordering::Relaxed) {
@@ -256,14 +323,59 @@ fn handle_client(
             continue;
         }
 
-        let response = dispatch_command(&line, deps);
-        let response_line = format!("{}\n", response);
-        if writer.write_all(response_line.as_bytes()).is_err() {
+        // Parse once for dispatch so subscribe/unsubscribe can access writer/subs.
+        let parsed: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => {
+                if write_line(&writer, &error_response("Invalid JSON command")).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+        let cmd = match parsed.get("cmd").and_then(|v| v.as_str()) {
+            Some(c) => c.to_string(),
+            None => {
+                if write_line(&writer, &error_response("Missing 'cmd' field")).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let response = match cmd.as_str() {
+            "subscribe" => handle_subscribe(&parsed, deps, &writer, &subs),
+            "unsubscribe" => {
+                teardown_subscriptions(&subs, deps);
+                ok_response()
+            }
+            _ => dispatch_command(&line, deps),
+        };
+
+        if write_line(&writer, &response).is_err() {
             break;
         }
-        if writer.flush().is_err() {
-            break;
-        }
+    }
+
+    // Client disconnected — tear down any subscriptions.
+    teardown_subscriptions(&subs, deps);
+}
+
+/// Write a newline-terminated response to the client.
+fn write_line(writer: &Arc<Mutex<UnixStream>>, line: &str) -> std::io::Result<()> {
+    let mut w = writer.lock().unwrap();
+    w.write_all(line.as_bytes())?;
+    w.write_all(b"\n")?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Write a raw line (assumed already newline-terminated) to the client —
+/// used by observer callbacks to push events.
+fn write_raw(writer: &Arc<Mutex<UnixStream>>, line: &str) {
+    if let Ok(mut w) = writer.lock() {
+        let _ = w.write_all(line.as_bytes());
+        let _ = w.flush();
     }
 }
 
@@ -303,6 +415,187 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         "log_start" => handle_log_start(&parsed, deps),
         "log_stop" => handle_log_stop(&parsed, deps),
         _ => error_response(&format!("Unknown command: {}", cmd)),
+    }
+}
+
+// ── Subscribe / Unsubscribe ───────────────────────────────────────────
+
+/// Format "now" as an ISO-8601 string with millisecond precision (UTC).
+/// Matches Swift's `ISO8601DateFormatter` with `.withFractionalSeconds`.
+fn iso8601_now() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let ms = now.subsec_millis();
+    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0).unwrap_or_default();
+    format!("{}.{:03}Z", dt.format("%Y-%m-%dT%H:%M:%S"), ms)
+}
+
+/// Format a millisecond-precision epoch timestamp as ISO-8601.
+fn iso8601_from_millis(ms_since_epoch: u64) -> String {
+    let secs = (ms_since_epoch / 1000) as i64;
+    let ms = (ms_since_epoch % 1000) as u32;
+    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0).unwrap_or_default();
+    format!("{}.{:03}Z", dt.format("%Y-%m-%dT%H:%M:%S"), ms)
+}
+
+fn push_hex_event(writer: &Arc<Mutex<UnixStream>>, entry: &HexEntry) {
+    let event = serde_json::json!({
+        "event": "hex",
+        "data": {
+            "offset": entry.offset,
+            "hex": entry.hex_string(),
+            "ascii": entry.ascii_string(),
+            "direction": entry.direction,
+            "timestamp": iso8601_now(),
+        }
+    });
+    let mut s = event.to_string();
+    s.push('\n');
+    write_raw(writer, &s);
+}
+
+fn push_decoder_event(writer: &Arc<Mutex<UnixStream>>, msg: &DecodedMessage) {
+    let fields: Vec<serde_json::Value> = msg
+        .fields
+        .iter()
+        .map(|f| serde_json::json!({"name": f.name, "value": f.value}))
+        .collect();
+    let direction = match msg.direction {
+        Direction::Tx => "tx",
+        Direction::Rx => "rx",
+    };
+    let event = serde_json::json!({
+        "event": "decoder",
+        "data": {
+            "timestamp": iso8601_from_millis(msg.timestamp),
+            "direction": direction,
+            "decoder": msg.decoder_name,
+            "summary": msg.summary,
+            "fields": fields,
+        }
+    });
+    let mut s = event.to_string();
+    s.push('\n');
+    write_raw(writer, &s);
+}
+
+fn push_rx_event(writer: &Arc<Mutex<UnixStream>>, data: &[u8]) {
+    let hex_str: String = data.iter().map(|b| format!("{:02X}", b)).collect();
+    let text = String::from_utf8_lossy(data).to_string();
+    let event = serde_json::json!({
+        "event": "rx",
+        "data": {
+            "bytes": hex_str,
+            "text": text,
+            "length": data.len(),
+            "timestamp": iso8601_now(),
+        }
+    });
+    let mut s = event.to_string();
+    s.push('\n');
+    write_raw(writer, &s);
+}
+
+fn handle_subscribe(
+    parsed: &serde_json::Value,
+    deps: &Arc<ScriptDeps>,
+    writer: &Arc<Mutex<UnixStream>>,
+    subs: &Arc<Mutex<ClientSubscriptions>>,
+) -> String {
+    let channels_val = match parsed.get("channels") {
+        Some(v) => v,
+        None => return error_response("Missing or empty 'channels' array"),
+    };
+    let channels = match channels_val.as_array() {
+        Some(a) if !a.is_empty() => a,
+        _ => return error_response("Missing or empty 'channels' array"),
+    };
+
+    let valid: std::collections::HashSet<&str> =
+        ["hex", "decoder", "rx"].iter().copied().collect();
+    let mut requested: Vec<String> = Vec::new();
+    for v in channels {
+        match v.as_str() {
+            Some(s) if valid.contains(s) => {
+                if !requested.iter().any(|r| r == s) {
+                    requested.push(s.to_string());
+                }
+            }
+            Some(s) => {
+                return error_response(&format!(
+                    "Invalid channels: {}. Valid: hex, decoder, rx",
+                    s
+                ));
+            }
+            None => return error_response("'channels' must be an array of strings"),
+        }
+    }
+
+    // Tear down any previous subscription first.
+    teardown_subscriptions(subs, deps);
+
+    // Register new observers.
+    if requested.iter().any(|s| s == "hex") {
+        let w = writer.clone();
+        let cb: crate::hex_store::LinesFlushedObserver = Box::new(move |entries: &[HexEntry]| {
+            for e in entries {
+                push_hex_event(&w, e);
+            }
+        });
+        let token = Uuid::new_v4();
+        if let Ok(mut hs) = deps.hex_store.lock() {
+            hs.lines_flushed_observers.insert(token, cb);
+        }
+        subs.lock().unwrap().hex_token = Some(token);
+    }
+
+    if requested.iter().any(|s| s == "decoder") {
+        let w = writer.clone();
+        let cb: crate::decoders::MessagesDecodedObserver =
+            Box::new(move |messages: &[DecodedMessage]| {
+                for m in messages {
+                    push_decoder_event(&w, m);
+                }
+            });
+        let token = Uuid::new_v4();
+        if let Ok(mut eng) = deps.decoder_engine.lock() {
+            eng.messages_decoded_observers.insert(token, cb);
+        }
+        subs.lock().unwrap().decoder_token = Some(token);
+    }
+
+    if requested.iter().any(|s| s == "rx") {
+        let w = writer.clone();
+        let token = deps.rx_observers.register(Box::new(move |data: &[u8]| {
+            push_rx_event(&w, data);
+        }));
+        subs.lock().unwrap().rx_token = Some(token);
+    }
+
+    let mut sorted = requested.clone();
+    sorted.sort();
+    serde_json::json!({"ok": true, "subscribed": sorted}).to_string()
+}
+
+fn teardown_subscriptions(subs: &Arc<Mutex<ClientSubscriptions>>, deps: &ScriptDeps) {
+    let (hex_t, dec_t, rx_t) = {
+        let mut s = subs.lock().unwrap();
+        (s.hex_token.take(), s.decoder_token.take(), s.rx_token.take())
+    };
+    if let Some(t) = hex_t {
+        if let Ok(mut hs) = deps.hex_store.lock() {
+            hs.lines_flushed_observers.remove(&t);
+        }
+    }
+    if let Some(t) = dec_t {
+        if let Ok(mut eng) = deps.decoder_engine.lock() {
+            eng.messages_decoded_observers.remove(&t);
+        }
+    }
+    if let Some(t) = rx_t {
+        deps.rx_observers.remove(&t);
     }
 }
 
@@ -910,6 +1203,7 @@ mod tests {
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
         });
 
         server.start(deps);
@@ -934,6 +1228,7 @@ mod tests {
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
         }
     }
 
@@ -1067,6 +1362,7 @@ mod tests {
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
         };
         let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -1083,6 +1379,7 @@ mod tests {
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
         };
 
         // Enable
@@ -1121,6 +1418,7 @@ mod tests {
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
         };
 
         // Enable AT decoder and process data
@@ -1416,6 +1714,7 @@ mod tests {
             decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
             receive_buffer,
             logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
         });
 
         server.start(deps);
@@ -1471,6 +1770,320 @@ mod tests {
 
         // Clean up
         drop(reader);
+        server.stop();
+    }
+
+    // ── Subscribe / Unsubscribe Tests ─────────────────────────────────
+
+    fn make_arc_deps() -> Arc<ScriptDeps> {
+        Arc::new(ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+        })
+    }
+
+    /// Connect a pair of UnixStreams (client_side, server_side) for in-process
+    /// testing of subscribe handlers without needing a full ScriptServer.
+    fn unix_pair() -> (UnixStream, UnixStream) {
+        UnixStream::pair().expect("UnixStream::pair")
+    }
+
+    #[test]
+    fn test_subscribe_missing_channels() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("channels"));
+    }
+
+    #[test]
+    fn test_subscribe_empty_array() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":[]}"#).unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn test_subscribe_invalid_channel() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["bogus"]}"#).unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("Invalid"));
+    }
+
+    #[test]
+    fn test_subscribe_all_channels_registers_observers() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
+                .unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        let subscribed = v["subscribed"].as_array().unwrap();
+        // Returned in sorted order.
+        assert_eq!(subscribed[0], "decoder");
+        assert_eq!(subscribed[1], "hex");
+        assert_eq!(subscribed[2], "rx");
+
+        // Verify observers are registered.
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+        assert_eq!(
+            deps.decoder_engine
+                .lock()
+                .unwrap()
+                .messages_decoded_observers
+                .len(),
+            1
+        );
+        assert_eq!(deps.rx_observers.len(), 1);
+    }
+
+    #[test]
+    fn test_unsubscribe_removes_observers() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
+                .unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        teardown_subscriptions(&subs, &deps);
+
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 0);
+        assert_eq!(
+            deps.decoder_engine
+                .lock()
+                .unwrap()
+                .messages_decoded_observers
+                .len(),
+            0
+        );
+        assert_eq!(deps.rx_observers.len(), 0);
+    }
+
+    #[test]
+    fn test_subscribe_replaces_previous_subscription() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        // Subscribe to all three
+        let p1: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
+                .unwrap();
+        let _ = handle_subscribe(&p1, &deps, &writer, &subs);
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+
+        // Re-subscribe to just hex — should tear down the decoder/rx subscriptions.
+        let p2: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex"]}"#).unwrap();
+        let resp = handle_subscribe(&p2, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+        assert_eq!(
+            deps.decoder_engine
+                .lock()
+                .unwrap()
+                .messages_decoded_observers
+                .len(),
+            0
+        );
+        assert_eq!(deps.rx_observers.len(), 0);
+    }
+
+    #[test]
+    fn test_subscribed_client_receives_hex_event() {
+        // Register a hex subscription then simulate RX data into the hex store
+        // and verify an event line is written to the client side of the socket pair.
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        client_side
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .ok();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex"]}"#).unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        // Simulate 16 bytes of RX data — this should produce one hex line and
+        // dispatch to our observer, which writes to the server_side socket.
+        deps.hex_store.lock().unwrap().append_rx(&[0x41u8; 16]);
+
+        let mut reader = BufReader::new(client_side);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read event line");
+
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["event"], "hex");
+        assert_eq!(v["data"]["direction"], "RX");
+        assert!(v["data"]["hex"].as_str().unwrap().contains("41"));
+    }
+
+    #[test]
+    fn test_subscribed_client_receives_rx_event() {
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        client_side
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .ok();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["rx"]}"#).unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        deps.rx_observers.dispatch(b"hello\r\n");
+
+        let mut reader = BufReader::new(client_side);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read event line");
+
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["event"], "rx");
+        assert_eq!(v["data"]["text"], "hello\r\n");
+        assert_eq!(v["data"]["length"], 7);
+    }
+
+    #[test]
+    fn test_subscribed_client_receives_decoder_event() {
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        client_side
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .ok();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        // Enable AT decoder so `process("OK\r\n")` produces a message.
+        deps.decoder_engine.lock().unwrap().enable("at-commands");
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["decoder"]}"#).unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        deps.decoder_engine
+            .lock()
+            .unwrap()
+            .process(b"OK\r\n", Direction::Rx);
+
+        let mut reader = BufReader::new(client_side);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read event line");
+
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["event"], "decoder");
+        assert!(v["data"]["summary"].as_str().unwrap().contains("OK"));
+    }
+
+    #[test]
+    fn test_rx_observers_register_and_remove() {
+        let obs = RxObservers::new();
+        let counter = Arc::new(Mutex::new(0u32));
+        let c = counter.clone();
+        let token = obs.register(Box::new(move |_| {
+            *c.lock().unwrap() += 1;
+        }));
+        obs.dispatch(b"x");
+        obs.dispatch(b"y");
+        assert_eq!(*counter.lock().unwrap(), 2);
+        obs.remove(&token);
+        obs.dispatch(b"z");
+        assert_eq!(*counter.lock().unwrap(), 2);
+        assert_eq!(obs.len(), 0);
+    }
+
+    // ── Subscribe via live socket (end-to-end) ────────────────────────
+
+    #[test]
+    fn test_subscribe_via_live_socket() {
+        let socket_path = format!(
+            "/tmp/macterm-test-subscribe-{}.sock",
+            std::process::id()
+        );
+        let mut server = ScriptServer::with_path(&socket_path);
+        let deps = make_arc_deps();
+        let deps_clone = deps.clone();
+        server.start(deps_clone);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let stream = UnixStream::connect(&socket_path).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+
+        // Send subscribe
+        writer
+            .write_all(b"{\"cmd\":\"subscribe\",\"channels\":[\"hex\"]}\n")
+            .unwrap();
+        writer.flush().unwrap();
+
+        let mut resp_line = String::new();
+        reader.read_line(&mut resp_line).expect("response");
+        let v: serde_json::Value = serde_json::from_str(resp_line.trim()).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(v.get("subscribed").is_some());
+
+        // Feed hex data — should produce one event line.
+        deps.hex_store.lock().unwrap().append_rx(&[0x58u8; 16]);
+
+        let mut event_line = String::new();
+        reader.read_line(&mut event_line).expect("event");
+        let ev: serde_json::Value = serde_json::from_str(event_line.trim()).unwrap();
+        assert_eq!(ev["event"], "hex");
+
+        // Send unsubscribe
+        writer.write_all(b"{\"cmd\":\"unsubscribe\"}\n").unwrap();
+        writer.flush().unwrap();
+
+        let mut resp2 = String::new();
+        reader.read_line(&mut resp2).expect("unsubscribe response");
+        let v2: serde_json::Value = serde_json::from_str(resp2.trim()).unwrap();
+        assert_eq!(v2["ok"], true);
+
+        // After unsubscribe the observers should be gone.
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 0);
+
         server.stop();
     }
 }

@@ -6,7 +6,7 @@
 use app_lib::decoders::{DecoderEngine, Direction};
 use app_lib::hex_store::HexStore;
 use app_lib::logger::SessionLogger;
-use app_lib::script_server::{ReceiveBuffer, ScriptServer};
+use app_lib::script_server::{ReceiveBuffer, RxObservers, ScriptServer};
 use app_lib::serial::{self, SerialConfig, SerialSession};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -128,6 +128,141 @@ fn send_socket_command(
     serde_json::from_str(line).map_err(|e| format!("JSON parse error: {}", e))
 }
 
+// ─── Streaming socket client ─────────────────────────────────────────────────
+//
+// Persistent Unix-domain socket client that stays connected and multiplexes
+// pushed events (`{"event": ...}`) with normal command responses
+// (`{"ok": ...}`). Mirrors MacTermCLI/StreamingSocketClient.swift — a
+// background thread reads from the socket, accumulates bytes into a line
+// buffer, and dispatches each complete JSON line to either the event or
+// response callback.
+
+type EventCb = Box<dyn Fn(&serde_json::Value) + Send + 'static>;
+type DisconnectCb = Box<dyn Fn() + Send + 'static>;
+
+struct StreamingSocketClient {
+    socket_path: String,
+    /// Writer side. Stays Some while connected; taken on disconnect so
+    /// subsequent `send` calls are no-ops.
+    writer: Arc<Mutex<Option<UnixStream>>>,
+    reader_handle: Option<std::thread::JoinHandle<()>>,
+    running: Arc<AtomicBool>,
+}
+
+impl StreamingSocketClient {
+    fn new(socket_path: &str) -> Self {
+        Self {
+            socket_path: socket_path.to_string(),
+            writer: Arc::new(Mutex::new(None)),
+            reader_handle: None,
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Connect, then spawn a reader thread that invokes `on_event`/`on_response`
+    /// for each newline-delimited JSON line; `on_disconnect` fires on EOF/error.
+    fn connect(
+        &mut self,
+        on_event: EventCb,
+        on_response: EventCb,
+        on_disconnect: DisconnectCb,
+    ) -> Result<(), String> {
+        let stream = UnixStream::connect(&self.socket_path)
+            .map_err(|e| format!("Socket connect error: {}", e))?;
+
+        // Use a read timeout so the reader thread can check `running` periodically.
+        stream
+            .set_read_timeout(Some(Duration::from_millis(250)))
+            .ok();
+
+        let reader_stream = stream
+            .try_clone()
+            .map_err(|e| format!("Socket clone error: {}", e))?;
+        *self.writer.lock().unwrap() = Some(stream);
+        self.running.store(true, Ordering::SeqCst);
+        let running = self.running.clone();
+
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            let mut line_buf: Vec<u8> = Vec::new();
+            let mut reader = reader_stream;
+            loop {
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                match reader.read(&mut buf) {
+                    Ok(0) => break, // EOF
+                    Ok(n) => {
+                        line_buf.extend_from_slice(&buf[..n]);
+                        // Process complete lines
+                        while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
+                            let line_bytes: Vec<u8> = line_buf.drain(..=pos).collect();
+                            let line_str = match std::str::from_utf8(&line_bytes[..pos]) {
+                                Ok(s) => s.trim(),
+                                Err(_) => continue,
+                            };
+                            if line_str.is_empty() {
+                                continue;
+                            }
+                            let parsed: serde_json::Value = match serde_json::from_str(line_str) {
+                                Ok(v) => v,
+                                Err(_) => continue,
+                            };
+                            if parsed.get("event").is_some() {
+                                on_event(&parsed);
+                            } else if parsed.get("ok").is_some() {
+                                on_response(&parsed);
+                            }
+                        }
+                    }
+                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            }
+            running.store(false, Ordering::SeqCst);
+            on_disconnect();
+        });
+        self.reader_handle = Some(handle);
+        Ok(())
+    }
+
+    /// Send a JSON command (fire-and-forget).
+    fn send(&self, cmd: &serde_json::Value) -> Result<(), String> {
+        let mut guard = self.writer.lock().unwrap();
+        let w = guard.as_mut().ok_or_else(|| "Not connected".to_string())?;
+        let mut msg =
+            serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
+        msg.push('\n');
+        w.write_all(msg.as_bytes())
+            .map_err(|e| format!("Socket write error: {}", e))?;
+        w.flush().ok();
+        Ok(())
+    }
+
+    fn subscribe(&self, channels: &[&str]) -> Result<(), String> {
+        self.send(&json!({"cmd": "subscribe", "channels": channels}))
+    }
+
+    fn unsubscribe(&self) -> Result<(), String> {
+        self.send(&json!({"cmd": "unsubscribe"}))
+    }
+
+    fn disconnect(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+        // Close the writer to unblock the reader thread.
+        if let Some(w) = self.writer.lock().unwrap().take() {
+            let _ = w.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(h) = self.reader_handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Discover the socket path for a session (by ID or default to first available).
 fn find_session_socket(session_id: Option<&str>) -> Result<String, String> {
     if let Some(id) = session_id {
@@ -192,6 +327,8 @@ enum Commands {
     Receive(ReceiveArgs),
     /// Session logging control
     Log(LogArgs),
+    /// Stream live data from a serial session (like tail -f)
+    Follow(FollowArgs),
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────────
@@ -356,6 +493,7 @@ fn run_direct(args: &DirectArgs) {
     let decoder_engine = Arc::new(Mutex::new(DecoderEngine::with_defaults()));
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     let logger = Arc::new(Mutex::new(SessionLogger::new()));
+    let rx_observers = Arc::new(RxObservers::new());
 
     // Start the reader on the session (need to borrow from the holder)
     {
@@ -365,6 +503,7 @@ fn run_direct(args: &DirectArgs) {
             let dec_rx = decoder_engine.clone();
             let buf_rx = receive_buffer.clone();
             let log_rx = logger.clone();
+            let rx_obs = rx_observers.clone();
             let is_background = args.background;
 
             session.start_reader(move |data| {
@@ -379,6 +518,9 @@ fn run_direct(args: &DirectArgs) {
 
                 // Feed the session logger (no-op if not started)
                 log_rx.lock().unwrap().log(data);
+
+                // Fan out to any subscribed streaming clients.
+                rx_obs.dispatch(data);
 
                 // In foreground mode, print received data to stdout
                 if !is_background {
@@ -396,6 +538,7 @@ fn run_direct(args: &DirectArgs) {
         decoder_engine: decoder_engine.clone(),
         receive_buffer: receive_buffer.clone(),
         logger: logger.clone(),
+        rx_observers: rx_observers.clone(),
     });
     let mut script_server = ScriptServer::new(&session_id);
     script_server.start(deps);
@@ -610,6 +753,10 @@ struct HexDumpArgs {
     #[arg(long)]
     json: bool,
 
+    /// Stream new hex lines as they arrive (like tail -f)
+    #[arg(long)]
+    follow: bool,
+
     /// Target session ID
     #[arg(long)]
     session: Option<String>,
@@ -636,7 +783,7 @@ fn run_hex(args: &HexArgs) {
             let cmd = json!({ "cmd": "hex_dump" });
             match send_socket_command(&socket_path, &cmd) {
                 Ok(resp) => {
-                    if dump_args.json {
+                    if dump_args.json && !dump_args.follow {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
                     } else if let Some(entries) = resp.get("entries").and_then(|v| v.as_array()) {
                         for entry in entries {
@@ -660,6 +807,10 @@ fn run_hex(args: &HexArgs) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
+            }
+
+            if dump_args.follow {
+                run_follow_loop(&socket_path, &["hex"], dump_args.json);
             }
         }
         HexAction::Clear(clear_args) => {
@@ -733,6 +884,10 @@ struct DecoderMessagesArgs {
     /// Maximum number of messages to show
     #[arg(long)]
     limit: Option<usize>,
+
+    /// Stream new decoded messages as they arrive (like tail -f)
+    #[arg(long)]
+    follow: bool,
 
     /// Target session ID
     #[arg(long)]
@@ -838,7 +993,7 @@ fn run_decoders(args: &DecodersArgs) {
 
             match send_socket_command(&socket_path, &cmd) {
                 Ok(resp) => {
-                    if msg_args.json {
+                    if msg_args.json && !msg_args.follow {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
                     } else if let Some(messages) =
                         resp.get("messages").and_then(|v| v.as_array())
@@ -854,7 +1009,7 @@ fn run_decoders(args: &DecodersArgs) {
                                 .unwrap_or("?");
                             println!("[{}] {} — {}", dir, decoder, summary);
                         }
-                        if messages.is_empty() {
+                        if messages.is_empty() && !msg_args.follow {
                             println!("No decoded messages.");
                         }
                     }
@@ -863,6 +1018,10 @@ fn run_decoders(args: &DecodersArgs) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
+            }
+
+            if msg_args.follow {
+                run_follow_loop(&socket_path, &["decoder"], msg_args.json);
             }
         }
     }
@@ -1857,7 +2016,7 @@ struct ReceiveArgs {
     #[arg(long, default_value_t = 10.0)]
     timeout: f64,
 
-    /// Stream raw received data continuously (not yet supported)
+    /// Stream raw received data continuously (like tail -f)
     #[arg(long)]
     follow: bool,
 
@@ -1871,9 +2030,17 @@ struct ReceiveArgs {
 }
 
 fn run_receive(args: &ReceiveArgs) {
-    if args.follow {
-        eprintln!("Error: --follow not yet supported in Rust CLI");
-        std::process::exit(1);
+    // --follow mode (only when no --wait-for/--wait-for-regex pattern)
+    if args.follow && args.wait_for.is_none() && args.wait_for_regex.is_none() {
+        let socket_path = match find_session_socket(args.session.as_deref()) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                std::process::exit(1);
+            }
+        };
+        run_follow_loop(&socket_path, &["rx"], args.json);
+        return;
     }
 
     let socket_path = match find_session_socket(args.session.as_deref()) {
@@ -2068,6 +2235,177 @@ fn run_log(args: &LogArgs) {
     }
 }
 
+// ── Follow ───────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct FollowArgs {
+    /// Stream hex dump lines
+    #[arg(long)]
+    hex: bool,
+
+    /// Stream decoded protocol messages
+    #[arg(long)]
+    decoder: bool,
+
+    /// Stream raw received data
+    #[arg(long)]
+    rx: bool,
+
+    /// Output events as raw JSON lines (one per event)
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+/// Print a streaming event in the requested format. Returns true so the
+/// caller can reuse this from other `--follow` subcommands.
+fn print_event(event: &serde_json::Value, json_mode: bool) {
+    if json_mode {
+        if let Ok(s) = serde_json::to_string(event) {
+            println!("{}", s);
+        }
+        let _ = io::stdout().flush();
+        return;
+    }
+    let event_type = event
+        .get("event")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let data = match event.get("data") {
+        Some(d) => d,
+        None => return,
+    };
+    match event_type {
+        "hex" => {
+            let dir = data.get("direction").and_then(|v| v.as_str()).unwrap_or("??");
+            let offset = data.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+            let hex = data.get("hex").and_then(|v| v.as_str()).unwrap_or("");
+            let ascii = data.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
+            println!("{} {:08X}  {}  {}", dir, offset, hex, ascii);
+        }
+        "decoder" => {
+            let timestamp = data
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let direction = data
+                .get("direction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let decoder = data.get("decoder").and_then(|v| v.as_str()).unwrap_or("");
+            let summary = data.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+            let time_part = match (timestamp.find('T'), timestamp.find('.').or_else(|| timestamp.find('Z'))) {
+                (Some(t), Some(d)) if d > t + 1 => &timestamp[t + 1..d],
+                _ => timestamp,
+            };
+            println!("[{}] {} [{}] {}", time_part, direction, decoder, summary);
+            if let Some(fields) = data.get("fields").and_then(|v| v.as_array()) {
+                for field in fields {
+                    let name = field.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let value = field.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                    println!("  {}: {}", name, value);
+                }
+            }
+        }
+        "rx" => {
+            if let Some(text) = data.get("text").and_then(|v| v.as_str()) {
+                if !text.is_empty() {
+                    print!("{}", text);
+                    let _ = io::stdout().flush();
+                }
+            }
+        }
+        _ => {}
+    }
+    let _ = io::stdout().flush();
+}
+
+fn run_follow(args: &FollowArgs) {
+    let mut channels: Vec<&str> = Vec::new();
+    if args.hex {
+        channels.push("hex");
+    }
+    if args.decoder {
+        channels.push("decoder");
+    }
+    if args.rx {
+        channels.push("rx");
+    }
+    if channels.is_empty() {
+        channels = vec!["hex", "decoder", "rx"];
+    }
+
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    run_follow_loop(&socket_path, &channels, args.json);
+}
+
+/// Shared helper that connects, subscribes, prints events, and blocks until
+/// Ctrl+C — used by `macterm follow` and the three `--follow` subcommand modes.
+fn run_follow_loop(socket_path: &str, channels: &[&str], json_mode: bool) {
+    let mut client = StreamingSocketClient::new(socket_path);
+
+    let on_event: EventCb = Box::new(move |event| {
+        print_event(event, json_mode);
+    });
+    let on_response: EventCb = Box::new(move |response| {
+        if json_mode {
+            if let Ok(s) = serde_json::to_string(response) {
+                println!("{}", s);
+                let _ = io::stdout().flush();
+            }
+        }
+    });
+    let on_disconnect: DisconnectCb = Box::new(|| {
+        eprintln!("Connection lost.");
+        std::process::exit(1);
+    });
+
+    if let Err(e) = client.connect(on_event, on_response, on_disconnect) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+
+    if let Err(e) = client.subscribe(channels) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+
+    if !json_mode {
+        eprintln!(
+            "Streaming {}... Press Ctrl+C to stop.",
+            channels.join(", ")
+        );
+    }
+
+    // Ctrl+C handling: unsubscribe + disconnect + exit cleanly.
+    let running = Arc::new(AtomicBool::new(true));
+    let r = running.clone();
+    ctrlc::set_handler(move || {
+        r.store(false, Ordering::SeqCst);
+    })
+    .expect("Error setting Ctrl-C handler");
+
+    while running.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let _ = client.unsubscribe();
+    client.disconnect();
+    if !json_mode {
+        eprintln!("\nDisconnected.");
+    }
+}
+
 // ─── main ────────────────────────────────────────────────────────────────────
 
 fn main() {
@@ -2089,6 +2427,7 @@ fn main() {
         Commands::Modem(args) => run_modem(args),
         Commands::Receive(args) => run_receive(args),
         Commands::Log(args) => run_log(args),
+        Commands::Follow(args) => run_follow(args),
     }
 }
 
@@ -2722,5 +3061,193 @@ mod tests {
     fn test_cli_parsing_log_requires_subcommand() {
         let result = Cli::try_parse_from(["macterm", "log"]);
         assert!(result.is_err());
+    }
+
+    // ── Follow command parsing ────────────────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_follow_defaults() {
+        let cli = Cli::parse_from(["macterm", "follow"]);
+        match cli.command {
+            Commands::Follow(args) => {
+                assert!(!args.hex);
+                assert!(!args.decoder);
+                assert!(!args.rx);
+                assert!(!args.json);
+                assert!(args.session.is_none());
+            }
+            _ => panic!("Expected Follow command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_follow_all_flags() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "follow",
+            "--hex",
+            "--decoder",
+            "--rx",
+            "--json",
+            "--session",
+            "abc-123",
+        ]);
+        match cli.command {
+            Commands::Follow(args) => {
+                assert!(args.hex);
+                assert!(args.decoder);
+                assert!(args.rx);
+                assert!(args.json);
+                assert_eq!(args.session.as_deref(), Some("abc-123"));
+            }
+            _ => panic!("Expected Follow command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_follow_single_channel() {
+        let cli = Cli::parse_from(["macterm", "follow", "--rx"]);
+        match cli.command {
+            Commands::Follow(args) => {
+                assert!(!args.hex);
+                assert!(!args.decoder);
+                assert!(args.rx);
+            }
+            _ => panic!("Expected Follow command"),
+        }
+    }
+
+    // ── --follow flag on existing commands ────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_hex_dump_follow() {
+        let cli = Cli::parse_from(["macterm", "hex", "dump", "--follow"]);
+        match cli.command {
+            Commands::Hex(args) => match args.action {
+                HexAction::Dump(d) => {
+                    assert!(d.follow);
+                }
+                _ => panic!("Expected Dump"),
+            },
+            _ => panic!("Expected Hex command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_decoders_messages_follow() {
+        let cli = Cli::parse_from(["macterm", "decoders", "messages", "--follow"]);
+        match cli.command {
+            Commands::Decoders(args) => match args.action {
+                DecodersAction::Messages(m) => {
+                    assert!(m.follow);
+                }
+                _ => panic!("Expected Messages"),
+            },
+            _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_receive_follow() {
+        let cli = Cli::parse_from(["macterm", "receive", "--follow"]);
+        match cli.command {
+            Commands::Receive(args) => {
+                assert!(args.follow);
+                assert!(args.wait_for.is_none());
+                assert!(args.wait_for_regex.is_none());
+            }
+            _ => panic!("Expected Receive command"),
+        }
+    }
+
+    // ── StreamingSocketClient sanity tests ────────────────────────────────
+
+    #[test]
+    fn test_streaming_client_not_connected_send_errors() {
+        let client = StreamingSocketClient::new("/nonexistent/path.sock");
+        let result = client.send(&json!({"cmd":"subscribe","channels":["hex"]}));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_streaming_client_connect_nonexistent_path() {
+        let mut client = StreamingSocketClient::new("/tmp/macterm-no-such-socket-xyz.sock");
+        let result = client.connect(
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            Box::new(|| {}),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_streaming_client_event_vs_response_routing() {
+        // Stand up a minimal script server, subscribe, send one raw command,
+        // then verify that the client sees an event line routed to on_event
+        // and a subscribe-response line routed to on_response.
+        use app_lib::script_server::{ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer};
+        use app_lib::hex_store::HexStore;
+        use app_lib::decoders::DecoderEngine;
+        use app_lib::logger::SessionLogger;
+
+        let session_id = format!("stream-client-{}", std::process::id());
+        let socket_path = format!("/tmp/macterm-{}.sock", session_id);
+        let hex_store = Arc::new(Mutex::new(HexStore::new()));
+        let deps = Arc::new(ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: hex_store.clone(),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+        });
+        let mut server = ScriptServer::new(&session_id);
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let events: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let responses: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let e = events.clone();
+        let r = responses.clone();
+
+        let mut client = StreamingSocketClient::new(&socket_path);
+        client
+            .connect(
+                Box::new(move |ev| e.lock().unwrap().push(ev.clone())),
+                Box::new(move |rp| r.lock().unwrap().push(rp.clone())),
+                Box::new(|| {}),
+            )
+            .unwrap();
+
+        client.subscribe(&["hex"]).unwrap();
+        // Wait for subscribe response.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while responses.lock().unwrap().is_empty() {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !responses.lock().unwrap().is_empty(),
+            "no subscribe response received"
+        );
+
+        // Emit a hex line and wait for the event.
+        hex_store.lock().unwrap().append_rx(&[0x41u8; 16]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while events.lock().unwrap().is_empty() {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let captured = events.lock().unwrap();
+        assert!(!captured.is_empty(), "no event received");
+        assert_eq!(captured[0]["event"], "hex");
+
+        drop(captured);
+        client.disconnect();
+        server.stop();
     }
 }
