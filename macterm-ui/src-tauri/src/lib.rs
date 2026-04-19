@@ -256,12 +256,15 @@ fn connect(
         let session_proxy: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
         let hex_proxy: Arc<Mutex<hex_store::HexStore>> = Arc::new(Mutex::new(hex_store::HexStore::new()));
         let decoder_proxy: Arc<Mutex<decoders::DecoderEngine>> = Arc::new(Mutex::new(decoders::DecoderEngine::new()));
+        let logger_proxy: Arc<Mutex<logger::SessionLogger>> =
+            Arc::new(Mutex::new(logger::SessionLogger::new()));
 
         let deps = Arc::new(ScriptDeps {
             session: session_proxy,
             hex_store: hex_proxy,
             decoder_engine: decoder_proxy,
             receive_buffer,
+            logger: logger_proxy,
         });
         script_server.start(deps);
         log::info!("ScriptServer started at {}", script_server.socket_path());
