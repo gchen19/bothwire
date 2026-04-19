@@ -21,6 +21,12 @@ use decoders::{
 use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
 use macros::MacroStore;
+use modbus::{
+    client::{ModbusClient, ModbusClientError, ModbusFrameLogEntry, RegisterValue, TransportKind},
+    config::{ModbusClientConfig, ModbusDeviceProfile, ModbusProfileStore, ModbusTransportType},
+    ipc::{ModbusSessionEntry, ModbusSessionInfo, PollTarget},
+    transport::SerialRTUTransport,
+};
 use profiles::{ConnectionProfile, ProfileStore};
 use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
 use settings::SettingsStore;
@@ -79,6 +85,10 @@ struct AppState {
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
     transfer_active: Arc<AtomicBool>,
     router_engine: Arc<Mutex<RouterEngine>>,
+    /// Live Modbus client sessions keyed by session id.
+    modbus_clients: Arc<Mutex<HashMap<String, ModbusSessionEntry>>>,
+    /// Persisted Modbus device profiles.
+    modbus_profile_store: Arc<Mutex<ModbusProfileStore>>,
 }
 
 /// Resolve a session ID: if provided use it, otherwise use active session.
@@ -1245,6 +1255,395 @@ fn router_decoder_messages(since: Option<u64>, limit: Option<usize>, state: Stat
     Ok(engine.decoder_messages(since, limit))
 }
 
+// ===========================================================================
+// Modbus client commands
+// ===========================================================================
+
+fn modbus_err_to_string(err: ModbusClientError) -> String {
+    err.to_string()
+}
+
+fn with_modbus_client<T>(
+    state: &State<AppState>,
+    session_id: &str,
+    f: impl FnOnce(&Arc<ModbusClient>) -> Result<T, String>,
+) -> Result<T, String> {
+    let guard = state.modbus_clients.lock().unwrap();
+    let entry = guard
+        .get(session_id)
+        .ok_or_else(|| format!("Modbus session not found: {}", session_id))?;
+    let client = entry.client.clone();
+    drop(guard);
+    f(&client)
+}
+
+/// Connect a new Modbus client session. Returns the new session id.
+#[tauri::command]
+fn modbus_connect(
+    config: ModbusClientConfig,
+    name: Option<String>,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let client = match config.transport_type {
+        ModbusTransportType::SerialRtu => {
+            if config.serial_port.is_empty() {
+                return Err("serial_port is required for Serial RTU".into());
+            }
+            let serial = SerialSession::open(&config.serial_port, &config.serial_config)?;
+            let transport = SerialRTUTransport::with_default_framing(Arc::new(serial));
+            let client = ModbusClient::new(Box::new(transport), TransportKind::Rtu);
+            client.set_timeout(Duration::from_millis(config.timeout_ms));
+            client.set_retries(config.retries);
+            client
+        }
+        ModbusTransportType::SerialAscii | ModbusTransportType::Tcp => {
+            return Err(format!(
+                "{:?} transport not yet implemented",
+                config.transport_type
+            ));
+        }
+    };
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let display_name = name.unwrap_or_else(|| {
+        format!(
+            "Modbus {} @ {}",
+            config.unit_id,
+            if config.serial_port.is_empty() {
+                config.tcp_host.clone()
+            } else {
+                config.serial_port.clone()
+            }
+        )
+    });
+
+    let entry = ModbusSessionEntry {
+        id: session_id.clone(),
+        name: display_name,
+        config,
+        client,
+    };
+
+    state
+        .modbus_clients
+        .lock()
+        .unwrap()
+        .insert(session_id.clone(), entry);
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+fn modbus_disconnect(session_id: String, state: State<AppState>) -> Result<(), String> {
+    let entry = state.modbus_clients.lock().unwrap().remove(&session_id);
+    if let Some(entry) = entry {
+        entry.client.stop_polling();
+        // Dropping `entry` here drops the client and transport, which drops
+        // the Arc<SerialSession>. SerialSession::Drop closes the port.
+        Ok(())
+    } else {
+        Err(format!("Modbus session not found: {}", session_id))
+    }
+}
+
+#[tauri::command]
+fn modbus_sessions_list(state: State<AppState>) -> Vec<ModbusSessionInfo> {
+    state
+        .modbus_clients
+        .lock()
+        .unwrap()
+        .values()
+        .map(ModbusSessionInfo::from)
+        .collect()
+}
+
+#[tauri::command]
+fn modbus_read_holding_registers(
+    session_id: String,
+    unit_id: u8,
+    start_address: u16,
+    quantity: u16,
+    state: State<AppState>,
+) -> Result<Vec<RegisterValue>, String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .read_holding_registers(unit_id, start_address, quantity)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_read_input_registers(
+    session_id: String,
+    unit_id: u8,
+    start_address: u16,
+    quantity: u16,
+    state: State<AppState>,
+) -> Result<Vec<RegisterValue>, String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .read_input_registers(unit_id, start_address, quantity)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_read_coils(
+    session_id: String,
+    unit_id: u8,
+    start_address: u16,
+    quantity: u16,
+    state: State<AppState>,
+) -> Result<Vec<bool>, String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .read_coils(unit_id, start_address, quantity)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_read_discrete_inputs(
+    session_id: String,
+    unit_id: u8,
+    start_address: u16,
+    quantity: u16,
+    state: State<AppState>,
+) -> Result<Vec<bool>, String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .read_discrete_inputs(unit_id, start_address, quantity)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_read_exception_status(
+    session_id: String,
+    unit_id: u8,
+    state: State<AppState>,
+) -> Result<u8, String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .read_exception_status(unit_id)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_write_single_coil(
+    session_id: String,
+    unit_id: u8,
+    address: u16,
+    value: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .write_single_coil(unit_id, address, value)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_write_single_register(
+    session_id: String,
+    unit_id: u8,
+    address: u16,
+    value: u16,
+    state: State<AppState>,
+) -> Result<(), String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .write_single_register(unit_id, address, value)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_write_multiple_coils(
+    session_id: String,
+    unit_id: u8,
+    start_address: u16,
+    values: Vec<bool>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .write_multiple_coils(unit_id, start_address, &values)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+#[tauri::command]
+fn modbus_write_multiple_registers(
+    session_id: String,
+    unit_id: u8,
+    start_address: u16,
+    values: Vec<u16>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client
+            .write_multiple_registers(unit_id, start_address, &values)
+            .map_err(modbus_err_to_string)
+    })
+}
+
+/// Payload emitted to the frontend on each successful poll tick.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModbusDataChangedEvent {
+    session_id: String,
+    /// Register results flattened across all targets.
+    registers: Vec<RegisterValue>,
+    /// Coil results flattened across coil-reading targets.
+    coils: Vec<bool>,
+}
+
+/// Payload emitted if a poll tick's request fails.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModbusPollErrorEvent {
+    session_id: String,
+    error: String,
+}
+
+#[tauri::command]
+fn modbus_poll_start(
+    session_id: String,
+    targets: Vec<PollTarget>,
+    interval_ms: u64,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<bool, String> {
+    let client = {
+        let guard = state.modbus_clients.lock().unwrap();
+        guard
+            .get(&session_id)
+            .map(|e| e.client.clone())
+            .ok_or_else(|| format!("Modbus session not found: {}", session_id))?
+    };
+
+    let session_id_for_tick = session_id.clone();
+    let app_for_tick = app.clone();
+
+    let started = client.start_polling(Duration::from_millis(interval_ms.max(10)), move |c| {
+        let mut registers: Vec<RegisterValue> = Vec::new();
+        let mut coils: Vec<bool> = Vec::new();
+        for t in &targets {
+            let res = match t.function_code & 0x7F {
+                0x01 => c
+                    .read_coils(t.unit_id, t.start_address, t.quantity)
+                    .map(|bits| {
+                        coils.extend(bits);
+                    }),
+                0x02 => c
+                    .read_discrete_inputs(t.unit_id, t.start_address, t.quantity)
+                    .map(|bits| {
+                        coils.extend(bits);
+                    }),
+                0x03 => c
+                    .read_holding_registers(t.unit_id, t.start_address, t.quantity)
+                    .map(|regs| {
+                        registers.extend(regs);
+                    }),
+                0x04 => c
+                    .read_input_registers(t.unit_id, t.start_address, t.quantity)
+                    .map(|regs| {
+                        registers.extend(regs);
+                    }),
+                other => Err(ModbusClientError::Transport(
+                    modbus::transport::ModbusTransportError::SendFailed(format!(
+                        "Unsupported poll function code 0x{:02X}",
+                        other
+                    )),
+                )),
+            };
+            if let Err(err) = res {
+                let _ = app_for_tick.emit(
+                    "modbus-poll-error",
+                    ModbusPollErrorEvent {
+                        session_id: session_id_for_tick.clone(),
+                        error: err.to_string(),
+                    },
+                );
+                return;
+            }
+        }
+
+        let _ = app_for_tick.emit(
+            "modbus-data-changed",
+            ModbusDataChangedEvent {
+                session_id: session_id_for_tick.clone(),
+                registers,
+                coils,
+            },
+        );
+    });
+
+    Ok(started)
+}
+
+#[tauri::command]
+fn modbus_poll_stop(session_id: String, state: State<AppState>) -> Result<(), String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client.stop_polling();
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn modbus_frame_log(
+    session_id: String,
+    state: State<AppState>,
+) -> Result<Vec<ModbusFrameLogEntry>, String> {
+    with_modbus_client(&state, &session_id, |client| Ok(client.frame_log()))
+}
+
+#[tauri::command]
+fn modbus_clear_frame_log(session_id: String, state: State<AppState>) -> Result<(), String> {
+    with_modbus_client(&state, &session_id, |client| {
+        client.clear_frame_log();
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn modbus_profiles_list(state: State<AppState>) -> Vec<ModbusDeviceProfile> {
+    state.modbus_profile_store.lock().unwrap().list()
+}
+
+#[tauri::command]
+fn modbus_profile_save(
+    profile: ModbusDeviceProfile,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let mut store = state.modbus_profile_store.lock().unwrap();
+    store.add(profile);
+    store.save()
+}
+
+#[tauri::command]
+fn modbus_profile_delete(id: String, state: State<AppState>) -> Result<bool, String> {
+    let mut store = state.modbus_profile_store.lock().unwrap();
+    let removed = store.remove(&id);
+    if removed {
+        store.save()?;
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+fn modbus_profile_mark_used(id: String, state: State<AppState>) -> Result<bool, String> {
+    let mut store = state.modbus_profile_store.lock().unwrap();
+    let ok = store.mark_used(&id);
+    if ok {
+        store.save()?;
+    }
+    Ok(ok)
+}
+
 /// Menu-item ID prefix for macro accelerators. `macro_run_1` … `macro_run_9`
 /// are bound to `CmdOrCtrl+1` … `CmdOrCtrl+9` and look up the macro whose
 /// `shortcut_number` matches the slot at fire time.
@@ -1317,6 +1716,9 @@ pub fn run() {
         .join("settings.json");
     let settings_store = SettingsStore::load(settings_path);
 
+    let modbus_profile_store =
+        ModbusProfileStore::load(modbus::config::default_profile_path());
+
     let plugins_dir = decoder_plugins_dir();
     let json_plugin_defs = decoders::json_plugin::scan_plugins_dir(&plugins_dir);
     if !json_plugin_defs.is_empty() {
@@ -1356,6 +1758,8 @@ pub fn run() {
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
             transfer_active: Arc::new(AtomicBool::new(false)),
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
+            modbus_clients: Arc::new(Mutex::new(HashMap::new())),
+            modbus_profile_store: Arc::new(Mutex::new(modbus_profile_store)),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -1424,6 +1828,26 @@ pub fn run() {
             router_decoder_enable,
             router_decoder_disable,
             router_decoder_messages,
+            modbus_connect,
+            modbus_disconnect,
+            modbus_sessions_list,
+            modbus_read_holding_registers,
+            modbus_read_input_registers,
+            modbus_read_coils,
+            modbus_read_discrete_inputs,
+            modbus_read_exception_status,
+            modbus_write_single_coil,
+            modbus_write_single_register,
+            modbus_write_multiple_coils,
+            modbus_write_multiple_registers,
+            modbus_poll_start,
+            modbus_poll_stop,
+            modbus_frame_log,
+            modbus_clear_frame_log,
+            modbus_profiles_list,
+            modbus_profile_save,
+            modbus_profile_delete,
+            modbus_profile_mark_used,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -1478,6 +1902,13 @@ mod tests {
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
             json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
             protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
+            modbus_clients: Arc::new(Mutex::new(HashMap::new())),
+            modbus_profile_store: Arc::new(Mutex::new(ModbusProfileStore::load(
+                std::env::temp_dir().join(format!(
+                    "macterm-test-modbus-{}.json",
+                    uuid::Uuid::new_v4()
+                )),
+            ))),
         }
     }
 
@@ -1604,6 +2035,78 @@ mod tests {
         }
         let result = resolve_session_id(&state, None);
         assert_eq!(result.unwrap(), "test-123");
+    }
+
+    #[test]
+    fn test_modbus_clients_map_initially_empty() {
+        let state = make_test_state();
+        assert!(state.modbus_clients.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_modbus_profile_store_initially_empty() {
+        let state = make_test_state();
+        assert!(state.modbus_profile_store.lock().unwrap().list().is_empty());
+    }
+
+    #[test]
+    fn test_modbus_profile_save_and_list() {
+        let state = make_test_state();
+        let profile = ModbusDeviceProfile {
+            id: "test-1".into(),
+            name: "Test PLC".into(),
+            config: ModbusClientConfig::default(),
+            poll_interval_ms: 500,
+            registers: Vec::new(),
+            last_used: None,
+        };
+        {
+            let mut store = state.modbus_profile_store.lock().unwrap();
+            store.add(profile.clone());
+            store.save().unwrap();
+        }
+        let list = state.modbus_profile_store.lock().unwrap().list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "test-1");
+    }
+
+    #[test]
+    fn test_modbus_session_info_from_entry() {
+        use modbus::transport::{
+            FrameObserver, ModbusResponse, ModbusTransport, ModbusTransportError,
+        };
+
+        // Stub transport that never sees traffic — just for is_connected() surface.
+        struct Stub;
+        impl ModbusTransport for Stub {
+            fn send_request(
+                &mut self,
+                _u: u8,
+                _f: u8,
+                _d: &[u8],
+                _t: Duration,
+            ) -> Result<ModbusResponse, ModbusTransportError> {
+                Err(ModbusTransportError::NotConnected)
+            }
+            fn is_connected(&self) -> bool {
+                true
+            }
+            fn set_on_frame_sent(&mut self, _: Option<FrameObserver>) {}
+            fn set_on_frame_received(&mut self, _: Option<FrameObserver>) {}
+        }
+
+        let client = ModbusClient::new(Box::new(Stub), TransportKind::Rtu);
+        let entry = ModbusSessionEntry {
+            id: "s1".into(),
+            name: "Stub".into(),
+            config: ModbusClientConfig::default(),
+            client,
+        };
+        let info = ModbusSessionInfo::from(&entry);
+        assert_eq!(info.id, "s1");
+        assert_eq!(info.name, "Stub");
+        assert!(info.connected);
+        assert!(!info.polling);
     }
 
     #[test]
