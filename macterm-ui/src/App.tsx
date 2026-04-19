@@ -27,6 +27,7 @@ import {
   Warning,
   ArrowDown,
   Gear,
+  Broadcast,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -41,6 +42,7 @@ import ScriptPanel from "./components/ScriptPanel";
 import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
 import RouterView from "./components/RouterView";
+import ModbusClientPanel from "./components/ModbusClientPanel";
 import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel from "./components/SettingsPanel";
 import usePanelVisibility from "./hooks/usePanelVisibility";
@@ -78,6 +80,7 @@ function App() {
     showMacroList, setShowMacroList,
     showMacroEditor, setShowMacroEditor,
     showRouter, setShowRouter,
+    showModbus, setShowModbus,
     toggleHexView, toggleDecoder, toggleScript, toggleMacroList,
   } = panels;
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -462,6 +465,16 @@ function App() {
             <Gear size={14} />
           </button>
 
+          {/* Modbus Client — always available */}
+          <button
+            className={`toolbar-btn ${showModbus ? "active" : ""}`}
+            onClick={() => setShowModbus(!showModbus)}
+            title="Toggle Modbus Client"
+            data-testid="modbus-toggle"
+          >
+            <Broadcast size={14} />
+          </button>
+
           {/* Serial-only: modem signals, break, echo, send file */}
           {isSerialSession && (
             <>
@@ -778,9 +791,11 @@ function App() {
             </div>
           )}
           {/* Router session: show RouterView as main content */}
-          {isRouterSession && <RouterView visible={true} showHex={routerShowHex} showDecoder={routerShowDecoder} />}
+          {isRouterSession && !showModbus && <RouterView visible={true} showHex={routerShowHex} showDecoder={routerShowDecoder} />}
+          {/* Modbus Client takes over the content area when toggled on */}
+          {showModbus && <ModbusClientPanel visible={true} />}
           {/* Terminal sessions: show terminal + panels */}
-          <div className="terminal-and-panels" style={{ display: (sessions.length === 0 || isRouterSession) ? 'none' : 'flex' }}>
+          <div className="terminal-and-panels" style={{ display: (sessions.length === 0 || isRouterSession || showModbus) ? 'none' : 'flex' }}>
             <div className="terminal-container" ref={termRef} style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }} />
             {hasRightPanels && (
               <div className="splitter-and-panels" style={{ display: 'flex', flexDirection: 'row', flex: '0 0 auto', width: '50%', minWidth: 200 }}>
