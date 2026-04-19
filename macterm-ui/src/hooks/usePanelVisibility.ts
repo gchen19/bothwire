@@ -9,6 +9,7 @@ export interface PanelVisibility {
   showMacroList: boolean;
   showMacroEditor: boolean;
   showRouter: boolean;
+  showModbus: boolean;
 }
 
 export interface PanelActions {
@@ -20,10 +21,12 @@ export interface PanelActions {
   setShowMacroList: (v: boolean) => void;
   setShowMacroEditor: (v: boolean) => void;
   setShowRouter: (v: boolean) => void;
+  setShowModbus: (v: boolean) => void;
   toggleHexView: () => void;
   toggleDecoder: () => void;
   toggleScript: () => void;
   toggleMacroList: () => void;
+  toggleModbus: () => void;
 }
 
 export default function usePanelVisibility(): PanelVisibility & PanelActions {
@@ -35,11 +38,13 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
   const [showMacroList, setShowMacroList] = useState(false);
   const [showMacroEditor, setShowMacroEditor] = useState(false);
   const [showRouter, setShowRouter] = useState(false);
+  const [showModbus, setShowModbus] = useState(false);
 
   const toggleHexView = useCallback(() => setShowHexView((v) => !v), []);
   const toggleDecoder = useCallback(() => setShowDecoder((v) => !v), []);
   const toggleScript = useCallback(() => setShowScript((v) => !v), []);
   const toggleMacroList = useCallback(() => setShowMacroList((v) => !v), []);
+  const toggleModbus = useCallback(() => setShowModbus((v) => !v), []);
 
   return {
     showDialog, setShowDialog,
@@ -50,9 +55,11 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     showMacroList, setShowMacroList,
     showMacroEditor, setShowMacroEditor,
     showRouter, setShowRouter,
+    showModbus, setShowModbus,
     toggleHexView,
     toggleDecoder,
     toggleScript,
     toggleMacroList,
+    toggleModbus,
   };
 }

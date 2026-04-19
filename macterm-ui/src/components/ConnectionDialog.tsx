@@ -21,7 +21,7 @@ interface ConnectionDialogProps {
   onConnect: (config: ConnectionConfig) => void;
 }
 
-export type ConnectionType = "serial" | "ssh" | "shell" | "router";
+export type ConnectionType = "serial" | "ssh" | "shell" | "router" | "modbus";
 
 export interface ConnectionConfig {
   type: ConnectionType;
@@ -631,11 +631,14 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             </div>
           )}
 
-          {/* Modbus Client tab (placeholder) */}
+          {/* Modbus Client tab — points at the dedicated panel */}
           {activeTab === "modbus" && (
             <div className="modbus-tab-content" data-testid="modbus-tab-content">
               <p style={{ color: "#888", fontSize: 12, padding: "16px 0" }}>
-                Modbus Client functionality is coming soon. This will support RTU (serial), ASCII, and TCP transports with register polling and device profiles.
+                Open the Modbus Client from the toolbar (broadcast icon).
+                Supports Serial RTU today; ASCII and TCP transports land in
+                follow-up commits. Device profiles, register polling, and raw
+                frame logging are all in the panel.
               </p>
             </div>
           )}

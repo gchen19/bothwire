@@ -2169,3 +2169,233 @@ select.form-select {
   font-size: 11px;
   color: #888;
 }
+
+/* ==========================================================================
+   Modbus Client panel
+   ========================================================================== */
+
+.modbus-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: #1e1e1e;
+  color: #f0f0f0;
+  overflow: hidden;
+}
+
+.modbus-session-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #252525;
+  border-bottom: 1px solid #3a3a3a;
+}
+
+.modbus-label {
+  color: #4ec9b0;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.modbus-session-select {
+  background: #333;
+  color: #f0f0f0;
+  border: 1px solid #555;
+  padding: 4px 8px;
+  border-radius: 3px;
+  font-size: 12px;
+  min-width: 240px;
+}
+
+.modbus-section {
+  padding: 10px 12px;
+  border-bottom: 1px solid #2a2a2a;
+}
+
+.modbus-section-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #bbb;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 8px;
+}
+
+.modbus-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: flex-end;
+}
+
+.modbus-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: #bcbcbc;
+}
+
+.modbus-form input,
+.modbus-form select {
+  background: #333;
+  color: #f0f0f0;
+  border: 1px solid #555;
+  padding: 4px 6px;
+  border-radius: 3px;
+  font-size: 12px;
+  min-width: 90px;
+}
+
+.modbus-form input[type="number"] {
+  width: 80px;
+}
+
+.modbus-connect-btn,
+.modbus-read-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #2d5a8a;
+  color: #fff;
+  border: 1px solid #3a6aa0;
+  padding: 5px 12px;
+  border-radius: 3px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.modbus-connect-btn:hover:not(:disabled),
+.modbus-read-btn:hover:not(:disabled) {
+  background: #3a6aa0;
+}
+
+.modbus-connect-btn:disabled,
+.modbus-read-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.modbus-error {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: #4a2020;
+  border: 1px solid #6a3030;
+  color: #ffb0b0;
+  font-size: 12px;
+  border-radius: 3px;
+}
+
+.modbus-table-wrap {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid #333;
+}
+
+.modbus-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.modbus-table th,
+.modbus-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid #2a2a2a;
+  text-align: left;
+}
+
+.modbus-table th {
+  background: #252525;
+  color: #bbb;
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+}
+
+.modbus-table .mono {
+  font-family: "Menlo", "Monaco", "Courier New", monospace;
+  color: #d0d0d0;
+}
+
+.coil-on {
+  color: #4ec9b0;
+  font-weight: 600;
+}
+
+.coil-off {
+  color: #888;
+}
+
+.modbus-frame-log-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.modbus-frame-log {
+  flex: 1;
+  overflow: auto;
+  background: #181818;
+  border: 1px solid #2a2a2a;
+  padding: 4px 6px;
+  font-family: "Menlo", "Monaco", "Courier New", monospace;
+  font-size: 11px;
+}
+
+.modbus-frame {
+  display: grid;
+  grid-template-columns: 90px 20px 1fr 2fr;
+  gap: 6px;
+  padding: 1px 0;
+  align-items: baseline;
+}
+
+.modbus-frame-ts {
+  color: #888;
+}
+
+.modbus-frame-dir {
+  text-align: center;
+  color: #aaa;
+}
+
+.modbus-frame-summary {
+  color: #d0d0d0;
+}
+
+.modbus-frame-bytes {
+  color: #888;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modbus-frame-cyan .modbus-frame-summary {
+  color: #4ec9b0;
+}
+
+.modbus-frame-green .modbus-frame-summary {
+  color: #9cdcfe;
+}
+
+.modbus-frame-yellow .modbus-frame-summary {
+  color: #ffcc66;
+}
+
+.modbus-frame-gray .modbus-frame-summary {
+  color: #888;
+}
+
+.modbus-empty {
+  color: #666;
+  font-style: italic;
+  padding: 20px;
+  text-align: center;
+}
