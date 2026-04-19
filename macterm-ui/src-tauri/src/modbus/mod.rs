@@ -3,6 +3,7 @@ pub mod client;
 pub mod config;
 pub mod ipc;
 pub mod tcp_transport;
+pub mod tcp_tunnel_transport;
 pub mod transport;
 
 #[cfg(test)]

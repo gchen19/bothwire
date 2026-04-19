@@ -36,6 +36,7 @@
 use app_lib::modbus::{
     client::{ModbusClient, TransportKind},
     tcp_transport::ModbusTCPTransport,
+    tcp_tunnel_transport::ModbusTCPTunnelTransport,
 };
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -79,7 +80,15 @@ struct ServerGuard {
 }
 
 impl ServerGuard {
+    /// Spawn a Modbus TCP server (MBAP framing) on a free port.
     fn spawn() -> Self {
+        Self::spawn_with_framer("socket")
+    }
+
+    /// Spawn a server with a specific wire framer. `framer="socket"` is
+    /// standard Modbus TCP with MBAP; `framer="rtu"` is RTU-over-TCP (the
+    /// TCP Tunnel wire format).
+    fn spawn_with_framer(framer: &str) -> Self {
         let python = find_python();
         let fixture = fixture_path();
         assert!(
@@ -92,6 +101,8 @@ impl ServerGuard {
             .arg(&fixture)
             .arg("--port")
             .arg("0")
+            .arg("--framer")
+            .arg(framer)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -280,6 +291,97 @@ fn illegal_address_returns_exception() {
     // "Illegal" for this exception code on either side. The client's
     // Exception error variant includes the FC name plus the human-readable
     // exception description.
+    assert!(
+        s.to_lowercase().contains("illegal") || s.contains("0x02"),
+        "expected illegal-address exception, got: {}",
+        s
+    );
+}
+
+// ─── TCP Tunnel (RTU-over-TCP) ──────────────────────────────────────────────
+//
+// These tests spawn the fixture with `--framer rtu`, so the server speaks
+// raw RTU frames over the TCP socket — no MBAP header, CRC16 like serial
+// RTU. They validate that ModbusTCPTunnelTransport interops with a real
+// third-party RTU-over-TCP endpoint the same way ModbusTCPTransport does
+// for plain Modbus TCP.
+
+/// Build a connected `ModbusClient` using the RTU-over-TCP transport.
+fn tunnel_client(port: u16) -> Arc<ModbusClient> {
+    let transport = ModbusTCPTunnelTransport::new("127.0.0.1", port);
+    transport
+        .connect(Duration::from_secs(2))
+        .expect("connect to pymodbus RTU-over-TCP");
+    // TcpTunnel carries RTU frames — TransportKind::Rtu matches the wire.
+    let c = ModbusClient::new(Box::new(transport), TransportKind::Rtu);
+    c.set_timeout(Duration::from_secs(2));
+    c.set_retries(0);
+    c
+}
+
+#[test]
+#[ignore]
+fn tunnel_fc03_read_holding_registers_matches_server_seed() {
+    let server = ServerGuard::spawn_with_framer("rtu");
+    let c = tunnel_client(server.port);
+
+    let regs = c
+        .read_holding_registers(UNIT, 0, 5)
+        .expect("tunnel read_holding_registers");
+    let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
+    assert_eq!(raws, vec![100, 200, 300, 400, 500]);
+}
+
+#[test]
+#[ignore]
+fn tunnel_fc01_read_coils_matches_server_seed() {
+    let server = ServerGuard::spawn_with_framer("rtu");
+    let c = tunnel_client(server.port);
+
+    let coils = c.read_coils(UNIT, 0, 5).expect("tunnel read_coils");
+    assert_eq!(coils, vec![true, false, true, false, true]);
+}
+
+#[test]
+#[ignore]
+fn tunnel_fc06_write_single_register_roundtrip() {
+    let server = ServerGuard::spawn_with_framer("rtu");
+    let c = tunnel_client(server.port);
+
+    c.write_single_register(UNIT, 42, 0xC0DE)
+        .expect("tunnel write_single_register");
+    let regs = c
+        .read_holding_registers(UNIT, 42, 1)
+        .expect("tunnel read back");
+    assert_eq!(regs[0].raw_value, 0xC0DE);
+}
+
+#[test]
+#[ignore]
+fn tunnel_fc10_write_multiple_registers_roundtrip() {
+    let server = ServerGuard::spawn_with_framer("rtu");
+    let c = tunnel_client(server.port);
+
+    let values = vec![0x0011, 0x0022, 0x0033, 0xCAFE];
+    c.write_multiple_registers(UNIT, 50, &values)
+        .expect("tunnel write_multiple_registers");
+    let regs = c
+        .read_holding_registers(UNIT, 50, 4)
+        .expect("tunnel read back");
+    let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
+    assert_eq!(raws, values);
+}
+
+#[test]
+#[ignore]
+fn tunnel_illegal_address_returns_exception() {
+    let server = ServerGuard::spawn_with_framer("rtu");
+    let c = tunnel_client(server.port);
+
+    let err = c
+        .read_holding_registers(UNIT, 9_999, 5)
+        .expect_err("out-of-range read must exception");
+    let s = err.to_string();
     assert!(
         s.to_lowercase().contains("illegal") || s.contains("0x02"),
         "expected illegal-address exception, got: {}",

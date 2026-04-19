@@ -366,6 +366,7 @@ enum Commands {
 
 use app_lib::modbus::client::{ModbusClient, TransportKind};
 use app_lib::modbus::tcp_transport::ModbusTCPTransport;
+use app_lib::modbus::tcp_tunnel_transport::ModbusTCPTunnelTransport;
 use app_lib::modbus::transport::SerialRTUTransport;
 
 #[derive(clap::Args)]
@@ -412,16 +413,36 @@ enum PollKind {
     Discrete,
 }
 
-/// Shared transport + timing flags. Either --rtu OR --tcp must be set.
+/// Shared transport + timing flags. Exactly one of --rtu / --tcp /
+/// --tcp-tunnel must be set.
 #[derive(clap::Args, Clone)]
 struct ModbusTransportArgs {
     /// Serial port path for RTU transport (e.g. /dev/ttyUSB0)
-    #[arg(long, conflicts_with = "tcp", required_unless_present = "tcp")]
+    #[arg(
+        long,
+        conflicts_with_all = ["tcp", "tcp_tunnel"],
+        required_unless_present_any = ["tcp", "tcp_tunnel"],
+    )]
     rtu: Option<String>,
 
-    /// TCP host[:port] for Modbus TCP transport (default port 502)
-    #[arg(long, conflicts_with = "rtu", required_unless_present = "rtu")]
+    /// TCP host[:port] for Modbus TCP transport with MBAP header
+    /// (default port 502)
+    #[arg(
+        long,
+        conflicts_with_all = ["rtu", "tcp_tunnel"],
+        required_unless_present_any = ["rtu", "tcp_tunnel"],
+    )]
     tcp: Option<String>,
+
+    /// TCP host[:port] for RTU-over-TCP (TCP Tunnel) transport — raw RTU
+    /// frames over a TCP socket, as used by Moxa/Lantronix Ethernet-to-serial
+    /// gateways. No MBAP header, CRC16 like serial RTU (default port 502)
+    #[arg(
+        long = "tcp-tunnel",
+        conflicts_with_all = ["rtu", "tcp"],
+        required_unless_present_any = ["rtu", "tcp"],
+    )]
+    tcp_tunnel: Option<String>,
 
     /// Baud rate (RTU only)
     #[arg(long, default_value_t = 115200)]
@@ -630,8 +651,20 @@ fn build_modbus_client(
         client.set_timeout(Duration::from_millis(args.timeout));
         client.set_retries(args.retries);
         Ok(client)
+    } else if let Some(endpoint) = &args.tcp_tunnel {
+        let (host, port) = parse_tcp_endpoint(endpoint);
+        let transport = ModbusTCPTunnelTransport::new(&host, port);
+        transport
+            .connect(Duration::from_millis(args.timeout))
+            .map_err(|e| format!("TCP Tunnel connect {}:{}: {}", host, port, e))?;
+        // RTU frames on the wire — use the RTU TransportKind so the frame
+        // log doesn't try to parse MBAP headers.
+        let client = ModbusClient::new(Box::new(transport), TransportKind::Rtu);
+        client.set_timeout(Duration::from_millis(args.timeout));
+        client.set_retries(args.retries);
+        Ok(client)
     } else {
-        Err("one of --rtu or --tcp is required".to_string())
+        Err("one of --rtu, --tcp, or --tcp-tunnel is required".to_string())
     }
 }
 
@@ -5662,6 +5695,100 @@ mod tests {
             result.is_err(),
             "expected rejection when both --rtu and --tcp set"
         );
+    }
+
+    #[test]
+    fn test_modbus_read_holding_tcp_tunnel_parses() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "read-holding",
+            "100",
+            "--count",
+            "5",
+            "--tcp-tunnel",
+            "10.0.0.5:4001",
+            "--unit",
+            "3",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::ReadHolding(args) => {
+                    assert_eq!(args.address, 100);
+                    assert_eq!(args.count, 5);
+                    assert_eq!(args.transport.rtu, None);
+                    assert_eq!(args.transport.tcp, None);
+                    assert_eq!(args.transport.tcp_tunnel.as_deref(), Some("10.0.0.5:4001"));
+                    assert_eq!(args.transport.unit, 3);
+                }
+                _ => panic!("Expected ReadHolding"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_rejects_rtu_plus_tcp_tunnel() {
+        let result = Cli::try_parse_from([
+            "macterm",
+            "modbus",
+            "read-holding",
+            "100",
+            "--rtu",
+            "/dev/ttyUSB0",
+            "--tcp-tunnel",
+            "10.0.0.5:4001",
+        ]);
+        assert!(
+            result.is_err(),
+            "expected rejection when --rtu and --tcp-tunnel both set"
+        );
+    }
+
+    #[test]
+    fn test_modbus_rejects_tcp_plus_tcp_tunnel() {
+        let result = Cli::try_parse_from([
+            "macterm",
+            "modbus",
+            "read-holding",
+            "100",
+            "--tcp",
+            "localhost",
+            "--tcp-tunnel",
+            "10.0.0.5:4001",
+        ]);
+        assert!(
+            result.is_err(),
+            "expected rejection when --tcp and --tcp-tunnel both set"
+        );
+    }
+
+    #[test]
+    fn test_modbus_poll_accepts_tcp_tunnel() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "poll",
+            "holding",
+            "0",
+            "--tcp-tunnel",
+            "gateway.local:4001",
+            "--interval-ms",
+            "250",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::Poll(args) => {
+                    assert_eq!(
+                        args.transport.tcp_tunnel.as_deref(),
+                        Some("gateway.local:4001"),
+                    );
+                    assert_eq!(args.interval_ms, 250);
+                }
+                _ => panic!("Expected Poll"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
     }
 
     // ── Modbus helper parsers ──────────────────────────────────────────────

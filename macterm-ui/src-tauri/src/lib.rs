@@ -27,6 +27,7 @@ use modbus::{
     ipc::{ModbusSessionEntry, ModbusSessionInfo, PollTarget},
     ascii_transport::SerialASCIITransport,
     tcp_transport::ModbusTCPTransport,
+    tcp_tunnel_transport::ModbusTCPTunnelTransport,
     transport::SerialRTUTransport,
 };
 use profiles::{ConnectionProfile, ProfileStore};
@@ -1333,6 +1334,21 @@ fn modbus_connect(
             let serial = SerialSession::open(&config.serial_port, &config.serial_config)?;
             let transport = SerialASCIITransport::new(Arc::new(serial));
             let client = ModbusClient::new(Box::new(transport), TransportKind::Ascii);
+            client.set_timeout(Duration::from_millis(config.timeout_ms));
+            client.set_retries(config.retries);
+            client
+        }
+        ModbusTransportType::TcpTunnel => {
+            if config.tcp_host.is_empty() {
+                return Err("tcp_host is required for TCP Tunnel".into());
+            }
+            let transport = ModbusTCPTunnelTransport::new(&config.tcp_host, config.tcp_port);
+            transport
+                .connect(Duration::from_millis(config.timeout_ms))
+                .map_err(|e| format!("Failed to connect TCP Tunnel: {}", e))?;
+            // TcpTunnel carries RTU frames — use the RTU TransportKind so
+            // the frame log formats them as raw RTU (no MBAP expected).
+            let client = ModbusClient::new(Box::new(transport), TransportKind::Rtu);
             client.set_timeout(Duration::from_millis(config.timeout_ms));
             client.set_retries(config.retries);
             client

@@ -22,6 +22,8 @@ pub enum ModbusTransportType {
     SerialRtu,
     SerialAscii,
     Tcp,
+    /// RTU frames tunnelled over a TCP socket (Moxa/Lantronix gateways).
+    TcpTunnel,
 }
 
 impl Default for ModbusTransportType {

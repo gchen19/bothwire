@@ -26,6 +26,7 @@ from pymodbus.datastore import (
     ModbusServerContext,
     ModbusSlaveContext,
 )
+from pymodbus.framer import FramerType
 from pymodbus.server import StartAsyncTcpServer
 
 
@@ -66,13 +67,24 @@ async def main() -> None:
         default=0,
         help="0 = pick a free port and print it on stdout",
     )
+    parser.add_argument(
+        "--framer",
+        choices=("socket", "rtu"),
+        default="socket",
+        help=(
+            "Wire framing. 'socket' = Modbus TCP (MBAP header). "
+            "'rtu' = RTU-over-TCP (raw RTU frames with CRC16, no MBAP) — "
+            "used by the TCP Tunnel integration tests."
+        ),
+    )
     args = parser.parse_args()
 
     port = args.port or pick_free_port(args.host)
     print(f"PORT={port}", flush=True)
 
+    framer = FramerType.RTU if args.framer == "rtu" else FramerType.SOCKET
     ctx = build_context()
-    await StartAsyncTcpServer(context=ctx, address=(args.host, port))
+    await StartAsyncTcpServer(context=ctx, address=(args.host, port), framer=framer)
 
 
 if __name__ == "__main__":
