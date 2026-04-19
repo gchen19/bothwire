@@ -286,7 +286,20 @@ pub fn scan_protocol_dictionary_files(
         let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if kind == "protocol-dictionary" || kind == "at-dictionary" {
             match ProtocolDictionaryDefinition::load_from_path(&path) {
-                Ok(def) => out.push((path, def)),
+                Ok(mut def) => {
+                    // Use filename stem as the authoritative id if it parses
+                    // as a UUID. Our imports always name files `<id>.json`,
+                    // so this keeps id stable across scans even when the
+                    // source JSON omits the `id` field (otherwise serde's
+                    // #[serde(default)] generates a fresh UUID every parse
+                    // and delete-by-id never matches).
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if Uuid::parse_str(stem).is_ok() {
+                            def.id = stem.to_string();
+                        }
+                    }
+                    out.push((path, def));
+                }
                 Err(e) => log::warn!(
                     "Skipping protocol dictionary {}: {}",
                     path.display(),
@@ -3290,5 +3303,45 @@ mod tests {
         // Don't create it.
         assert!(scan_protocol_dictionary_files(&dir).is_empty());
         assert!(scan_protocol_dictionaries(&dir).is_empty());
+    }
+
+    #[test]
+    fn test_scan_uses_filename_stem_as_id_when_uuid() {
+        // A file whose JSON omits `id` but whose filename stem is a valid
+        // UUID should report that UUID as the id — and it should be stable
+        // across repeat scans (regression for the delete-after-import bug
+        // where every scan generated a fresh UUID).
+        let dir = std::env::temp_dir().join(format!("macterm-pd-stem-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let stem = "3aba385d-6ffd-4fa8-85e8-37abf456ecd5";
+        let path = dir.join(format!("{}.json", stem));
+        fs::write(
+            &path,
+            r#"{"type":"protocol-dictionary","name":"NoId","messageTypes":[]}"#,
+        )
+        .unwrap();
+
+        let first = scan_protocol_dictionary_files(&dir);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1.id, stem);
+        // Second scan must produce the same id.
+        let second = scan_protocol_dictionary_files(&dir);
+        assert_eq!(second[0].1.id, stem);
+
+        // When the filename stem is NOT a UUID, we fall back to serde's
+        // default (a fresh UUID each time — acceptable; only filename-based
+        // files get the stable-id guarantee).
+        let odd = dir.join("not-a-uuid.json");
+        fs::write(
+            &odd,
+            r#"{"type":"protocol-dictionary","name":"Odd","messageTypes":[]}"#,
+        )
+        .unwrap();
+        let pairs = scan_protocol_dictionary_files(&dir);
+        let odd_def = pairs.iter().find(|(p, _)| p == &odd).unwrap();
+        assert!(Uuid::parse_str(&odd_def.1.id).is_ok());
+        assert_ne!(odd_def.1.id, stem);
+
+        fs::remove_dir_all(&dir).ok();
     }
 }
