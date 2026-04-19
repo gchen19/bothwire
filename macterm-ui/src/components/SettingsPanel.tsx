@@ -353,7 +353,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
               </button>
             </div>
             <p className="settings-hint">
-              User-defined decoders with regex/hex patterns. New imports apply to sessions opened after import.
+              User-defined decoders with regex/hex patterns. Changes apply to all open sessions.
             </p>
             {pluginError && (
               <p className="settings-error" data-testid="plugin-error">{pluginError}</p>
@@ -400,7 +400,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
               </button>
             </div>
             <p className="settings-hint">
-              Schema-driven decoders for structured protocols (AT, NMEA, HL7, custom). New imports apply to sessions opened after import.
+              Schema-driven decoders for structured protocols (AT, NMEA, HL7, custom). Changes apply to all open sessions.
             </p>
             {dictError && (
               <p className="settings-error" data-testid="dictionary-error">{dictError}</p>

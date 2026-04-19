@@ -869,6 +869,14 @@ fn protocol_dictionary_import(
     let defs = decoders::protocol_dictionary::scan_protocol_dictionaries(&dir);
     *state.protocol_dict_defs.lock().unwrap() = defs;
 
+    // Register the newly-imported dictionary with every live session's
+    // engine so it shows up in the Decoder pane immediately (symmetric
+    // with delete, which already unregisters in-place).
+    let single = [def];
+    for entry in state.sessions.lock().unwrap().values_mut() {
+        entry.decoder_engine.add_protocol_dictionaries(&single);
+    }
+
     Ok(info)
 }
 
@@ -934,6 +942,13 @@ fn json_plugin_import(source_path: String, state: State<AppState>) -> Result<JSO
     // Rescan from disk so future sessions see the import.
     let defs = decoders::json_plugin::scan_plugins_dir(&dir);
     *state.json_plugin_defs.lock().unwrap() = defs;
+
+    // Register the newly-imported plugin with every live session's engine
+    // (symmetric with delete).
+    let single = [def];
+    for entry in state.sessions.lock().unwrap().values_mut() {
+        entry.decoder_engine.add_json_plugins(&single);
+    }
 
     Ok(info)
 }
