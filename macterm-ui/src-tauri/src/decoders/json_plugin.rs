@@ -61,7 +61,17 @@ pub fn scan_plugin_files(dir: &Path) -> Vec<(std::path::PathBuf, JSONDecoderDefi
     paths.sort();
     for path in paths {
         match JSONDecoderDefinition::load_from_path(&path) {
-            Ok(def) => out.push((path, def)),
+            Ok(mut def) => {
+                // Use filename stem as authoritative id when it parses as a
+                // UUID — see the same rationale in protocol_dictionary.rs's
+                // scan_protocol_dictionary_files.
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if Uuid::parse_str(stem).is_ok() {
+                        def.id = stem.to_string();
+                    }
+                }
+                out.push((path, def));
+            }
             Err(e) => log::warn!("Skipping decoder plugin {}: {}", path.display(), e),
         }
     }
