@@ -168,6 +168,15 @@ impl DecoderEngine {
         false
     }
 
+    /// Remove a decoder by ID. Returns true if one was removed. Used when a
+    /// user-defined decoder file gets deleted from disk while live sessions
+    /// still have it registered.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let len_before = self.decoders.len();
+        self.decoders.retain(|(d, _)| d.id() != id);
+        self.decoders.len() != len_before
+    }
+
     /// Feed data to all enabled decoders and collect messages
     pub fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
         let mut new_messages = Vec::new();
@@ -262,6 +271,25 @@ mod tests {
         // Non-existent decoder
         assert!(!engine.enable("nonexistent"));
         assert!(!engine.disable("nonexistent"));
+    }
+
+    #[test]
+    fn test_engine_remove() {
+        let mut engine = DecoderEngine::with_defaults();
+        let before = engine.list().len();
+
+        // Remove an existing decoder — returns true and shrinks the list.
+        assert!(engine.remove("at-commands"));
+        let after = engine.list();
+        assert_eq!(after.len(), before - 1);
+        assert!(after.iter().all(|d| d.id != "at-commands"));
+
+        // Remove again — no match, returns false, list unchanged.
+        assert!(!engine.remove("at-commands"));
+        assert_eq!(engine.list().len(), before - 1);
+
+        // Remove never-existed decoder — returns false.
+        assert!(!engine.remove("nonexistent"));
     }
 
     #[test]

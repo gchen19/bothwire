@@ -890,6 +890,13 @@ fn protocol_dictionary_delete(id: String, state: State<AppState>) -> Result<(), 
 
     let defs = decoders::protocol_dictionary::scan_protocol_dictionaries(&dir);
     *state.protocol_dict_defs.lock().unwrap() = defs;
+
+    // Unregister from every live session's engine so the Decoder pane
+    // updates immediately instead of waiting for a session restart.
+    for entry in state.sessions.lock().unwrap().values_mut() {
+        entry.decoder_engine.remove(&id);
+    }
+
     Ok(())
 }
 
@@ -949,6 +956,13 @@ fn json_plugin_delete(id: String, state: State<AppState>) -> Result<(), String> 
 
     let defs = decoders::json_plugin::scan_plugins_dir(&dir);
     *state.json_plugin_defs.lock().unwrap() = defs;
+
+    // Unregister from every live session's engine (same rationale as
+    // protocol_dictionary_delete).
+    for entry in state.sessions.lock().unwrap().values_mut() {
+        entry.decoder_engine.remove(&id);
+    }
+
     Ok(())
 }
 
