@@ -25,6 +25,7 @@ use modbus::{
     client::{ModbusClient, ModbusClientError, ModbusFrameLogEntry, RegisterValue, TransportKind},
     config::{ModbusClientConfig, ModbusDeviceProfile, ModbusProfileStore, ModbusTransportType},
     ipc::{ModbusSessionEntry, ModbusSessionInfo, PollTarget},
+    ascii_transport::SerialASCIITransport,
     tcp_transport::ModbusTCPTransport,
     transport::SerialRTUTransport,
 };
@@ -1326,10 +1327,15 @@ fn modbus_connect(
             client
         }
         ModbusTransportType::SerialAscii => {
-            return Err(format!(
-                "{:?} transport not yet implemented",
-                config.transport_type
-            ));
+            if config.serial_port.is_empty() {
+                return Err("serial_port is required for Serial ASCII".into());
+            }
+            let serial = SerialSession::open(&config.serial_port, &config.serial_config)?;
+            let transport = SerialASCIITransport::new(Arc::new(serial));
+            let client = ModbusClient::new(Box::new(transport), TransportKind::Ascii);
+            client.set_timeout(Duration::from_millis(config.timeout_ms));
+            client.set_retries(config.retries);
+            client
         }
     };
 

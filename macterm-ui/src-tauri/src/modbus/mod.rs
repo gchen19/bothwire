@@ -1,3 +1,4 @@
+pub mod ascii_transport;
 pub mod client;
 pub mod config;
 pub mod ipc;
