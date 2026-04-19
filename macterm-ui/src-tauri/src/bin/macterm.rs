@@ -9,7 +9,8 @@ use app_lib::logger::SessionLogger;
 use app_lib::script_server::{ReceiveBuffer, RxObservers, ScriptServer};
 use app_lib::serial::{self, SerialConfig, SerialSession};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{generate, Shell};
 use crossterm::terminal;
 use serde_json::json;
 use std::io::{self, Read, Write};
@@ -355,6 +356,23 @@ enum Commands {
     Sessions(SessionsArgs),
     /// Manage saved connection profiles
     Profiles(ProfilesArgs),
+    /// Generate shell completion script
+    Completions(CompletionsArgs),
+}
+
+// ── Completions ──────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct CompletionsArgs {
+    /// Shell to generate completions for
+    #[arg(value_enum)]
+    shell: Shell,
+}
+
+fn run_completions(args: &CompletionsArgs) {
+    let mut cmd = Cli::command();
+    let bin_name = cmd.get_name().to_string();
+    generate(args.shell, &mut cmd, bin_name, &mut io::stdout());
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────────
@@ -717,6 +735,10 @@ struct SendArgs {
     #[arg(long)]
     hex: bool,
 
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
     /// Target session ID (default: auto-discover)
     #[arg(long)]
     session: Option<String>,
@@ -746,8 +768,15 @@ fn run_send(args: &SendArgs) {
     match send_socket_command(&socket_path, &cmd) {
         Ok(resp) => {
             if let Some(err) = resp.get("error") {
-                eprintln!("Error: {}", err);
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                } else {
+                    eprintln!("Error: {}", err);
+                }
                 std::process::exit(1);
+            }
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
             }
         }
         Err(e) => {
@@ -790,6 +819,10 @@ struct HexDumpArgs {
 
 #[derive(clap::Args)]
 struct HexClearArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
     /// Target session ID
     #[arg(long)]
     session: Option<String>,
@@ -850,7 +883,13 @@ fn run_hex(args: &HexArgs) {
 
             let cmd = json!({ "cmd": "hex_clear" });
             match send_socket_command(&socket_path, &cmd) {
-                Ok(_) => println!("Hex data cleared."),
+                Ok(resp) => {
+                    if clear_args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("Hex data cleared.");
+                    }
+                }
                 Err(e) => {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
@@ -895,6 +934,10 @@ struct DecodersListArgs {
 struct DecoderToggleArgs {
     /// Decoder ID (e.g., "at-commands", "nmea", "modbus-rtu")
     id: String,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
 
     /// Target session ID
     #[arg(long)]
@@ -969,10 +1012,18 @@ fn run_decoders(args: &DecodersArgs) {
             match send_socket_command(&socket_path, &cmd) {
                 Ok(resp) => {
                     if let Some(err) = resp.get("error") {
-                        eprintln!("Error: {}", err);
+                        if toggle.json {
+                            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                        } else {
+                            eprintln!("Error: {}", err);
+                        }
                         std::process::exit(1);
                     }
-                    println!("Decoder '{}' enabled.", toggle.id);
+                    if toggle.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("Decoder '{}' enabled.", toggle.id);
+                    }
                 }
                 Err(e) => {
                     eprintln!("Error: {}", e);
@@ -992,10 +1043,18 @@ fn run_decoders(args: &DecodersArgs) {
             match send_socket_command(&socket_path, &cmd) {
                 Ok(resp) => {
                     if let Some(err) = resp.get("error") {
-                        eprintln!("Error: {}", err);
+                        if toggle.json {
+                            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                        } else {
+                            eprintln!("Error: {}", err);
+                        }
                         std::process::exit(1);
                     }
-                    println!("Decoder '{}' disabled.", toggle.id);
+                    if toggle.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("Decoder '{}' disabled.", toggle.id);
+                    }
                 }
                 Err(e) => {
                     eprintln!("Error: {}", e);
@@ -1287,6 +1346,10 @@ fn run_config(args: &ConfigArgs) {
 struct SettingsArgs {
     #[command(subcommand)]
     action: SettingsAction,
+
+    /// Output as JSON
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
@@ -1313,6 +1376,8 @@ fn run_settings(args: &SettingsArgs) {
     match &args.action {
         SettingsAction::Show => {
             let config = CliConfig::load();
+            // Show always emits JSON (CliConfig is Serialize) — `--json` is a
+            // no-op here, kept for symmetry with other commands.
             let json = serde_json::to_string_pretty(&config).unwrap();
             println!("{}", json);
         }
@@ -1338,17 +1403,45 @@ fn run_settings(args: &SettingsArgs) {
                     config.json_output = set_args.value.parse().ok();
                 }
                 _ => {
-                    eprintln!("Unknown setting: {}", set_args.key);
-                    eprintln!(
-                        "Valid keys: default_baud, default_data_bits, default_stop_bits, default_parity, default_flow_control, json_output"
-                    );
+                    if args.json {
+                        let out = json!({
+                            "ok": false,
+                            "error": format!("Unknown setting: {}", set_args.key),
+                            "valid_keys": [
+                                "default_baud", "default_data_bits", "default_stop_bits",
+                                "default_parity", "default_flow_control", "json_output"
+                            ],
+                        });
+                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    } else {
+                        eprintln!("Unknown setting: {}", set_args.key);
+                        eprintln!(
+                            "Valid keys: default_baud, default_data_bits, default_stop_bits, default_parity, default_flow_control, json_output"
+                        );
+                    }
                     std::process::exit(1);
                 }
             }
             match config.save() {
-                Ok(()) => println!("Set {} = {}", set_args.key, set_args.value),
+                Ok(()) => {
+                    if args.json {
+                        let out = json!({
+                            "ok": true,
+                            "key": set_args.key,
+                            "value": set_args.value,
+                        });
+                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    } else {
+                        println!("Set {} = {}", set_args.key, set_args.value);
+                    }
+                }
                 Err(e) => {
-                    eprintln!("Error saving config: {}", e);
+                    if args.json {
+                        let out = json!({ "ok": false, "error": e });
+                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    } else {
+                        eprintln!("Error saving config: {}", e);
+                    }
                     std::process::exit(1);
                 }
             }
@@ -1357,15 +1450,32 @@ fn run_settings(args: &SettingsArgs) {
             let mut config = CliConfig::load();
             config.reset();
             match config.save() {
-                Ok(()) => println!("Settings reset to defaults."),
+                Ok(()) => {
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&json!({"ok": true})).unwrap());
+                    } else {
+                        println!("Settings reset to defaults.");
+                    }
+                }
                 Err(e) => {
-                    eprintln!("Error saving config: {}", e);
+                    if args.json {
+                        let out = json!({ "ok": false, "error": e });
+                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    } else {
+                        eprintln!("Error saving config: {}", e);
+                    }
                     std::process::exit(1);
                 }
             }
         }
         SettingsAction::Path => {
-            println!("{}", CliConfig::config_path().display());
+            let path = CliConfig::config_path().display().to_string();
+            if args.json {
+                let out = json!({ "ok": true, "path": path });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                println!("{}", path);
+            }
         }
     }
 }
@@ -1489,6 +1599,11 @@ fn run_status(args: &StatusArgs) {
 struct RouterArgs {
     #[command(subcommand)]
     action: RouterAction,
+
+    /// Output as JSON (applies to stop/pause/resume/emergency-stop/clear;
+    /// start/status/traffic have their own --json flags for historical reasons)
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
@@ -1674,16 +1789,40 @@ fn run_router(args: &RouterArgs) {
         RouterAction::Stop => {
             // For headless router, stop is handled by Ctrl+C in the start command.
             // This subcommand could be extended to talk to a running GUI app.
-            eprintln!("Use Ctrl+C to stop a running headless router, or use the GUI.");
+            let msg = "Use Ctrl+C to stop a running headless router, or use the GUI.";
+            if args.json {
+                let out = json!({ "ok": false, "error": msg });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("{}", msg);
+            }
         }
         RouterAction::Pause => {
-            eprintln!("Pause is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.");
+            let msg = "Pause is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.";
+            if args.json {
+                let out = json!({ "ok": false, "error": msg });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("{}", msg);
+            }
         }
         RouterAction::Resume => {
-            eprintln!("Resume is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.");
+            let msg = "Resume is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.";
+            if args.json {
+                let out = json!({ "ok": false, "error": msg });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("{}", msg);
+            }
         }
         RouterAction::EmergencyStop => {
-            eprintln!("Use Ctrl+C to stop a running headless router.");
+            let msg = "Use Ctrl+C to stop a running headless router.";
+            if args.json {
+                let out = json!({ "ok": false, "error": msg });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("{}", msg);
+            }
         }
         RouterAction::Status(status_args) => {
             // Try to get router status from the GUI app socket
@@ -1777,12 +1916,24 @@ fn run_router(args: &RouterArgs) {
         RouterAction::Clear => {
             let app_socket = "/tmp/macterm-app.sock";
             if !std::path::Path::new(app_socket).exists() {
-                eprintln!("MacTerm app is not running (no app socket found).");
+                let msg = "MacTerm app is not running (no app socket found).";
+                if args.json {
+                    let out = json!({ "ok": false, "error": msg });
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                } else {
+                    eprintln!("{}", msg);
+                }
                 std::process::exit(1);
             }
             let cmd = json!({ "cmd": "router_clear" });
             match send_socket_command(app_socket, &cmd) {
-                Ok(_) => println!("Traffic log cleared."),
+                Ok(resp) => {
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("Traffic log cleared.");
+                    }
+                }
                 Err(e) => {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
@@ -2310,7 +2461,13 @@ fn run_sessions(args: &SessionsArgs) {
     match action {
         SessionsAction::List => run_sessions_list(args.json),
         SessionsAction::Create(_) | SessionsAction::Close(_) | SessionsAction::Select(_) => {
-            eprintln!("not yet supported in Rust backend");
+            let msg = "not yet supported in Rust backend";
+            if args.json {
+                let out = json!({ "ok": false, "error": msg });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("{}", msg);
+            }
             std::process::exit(1);
         }
     }
@@ -2454,7 +2611,13 @@ fn run_profiles(args: &ProfilesArgs) {
     match action {
         ProfilesAction::List => run_profiles_list(args.json),
         ProfilesAction::Connect(_) | ProfilesAction::Delete(_) => {
-            eprintln!("not yet supported in Rust backend");
+            let msg = "not yet supported in Rust backend";
+            if args.json {
+                let out = json!({ "ok": false, "error": msg });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("{}", msg);
+            }
             std::process::exit(1);
         }
     }
@@ -3075,6 +3238,7 @@ fn main() {
         Commands::Follow(args) => run_follow(args),
         Commands::Sessions(args) => run_sessions(args),
         Commands::Profiles(args) => run_profiles(args),
+        Commands::Completions(args) => run_completions(args),
     }
 }
 
@@ -4173,5 +4337,213 @@ mod tests {
     #[test]
     fn test_app_socket_path_constant() {
         assert_eq!(APP_SOCKET_PATH, "/tmp/macterm-app.sock");
+    }
+
+    // ── Completions command parsing ───────────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_completions_bash() {
+        let cli = Cli::parse_from(["macterm", "completions", "bash"]);
+        match cli.command {
+            Commands::Completions(args) => assert!(matches!(args.shell, Shell::Bash)),
+            _ => panic!("Expected Completions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_completions_zsh() {
+        let cli = Cli::parse_from(["macterm", "completions", "zsh"]);
+        match cli.command {
+            Commands::Completions(args) => assert!(matches!(args.shell, Shell::Zsh)),
+            _ => panic!("Expected Completions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_completions_fish() {
+        let cli = Cli::parse_from(["macterm", "completions", "fish"]);
+        match cli.command {
+            Commands::Completions(args) => assert!(matches!(args.shell, Shell::Fish)),
+            _ => panic!("Expected Completions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_completions_powershell() {
+        let cli = Cli::parse_from(["macterm", "completions", "powershell"]);
+        match cli.command {
+            Commands::Completions(args) => assert!(matches!(args.shell, Shell::PowerShell)),
+            _ => panic!("Expected Completions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_completions_elvish() {
+        let cli = Cli::parse_from(["macterm", "completions", "elvish"]);
+        match cli.command {
+            Commands::Completions(args) => assert!(matches!(args.shell, Shell::Elvish)),
+            _ => panic!("Expected Completions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_completions_requires_shell() {
+        let result = Cli::try_parse_from(["macterm", "completions"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_cli_parsing_completions_rejects_invalid_shell() {
+        let result = Cli::try_parse_from(["macterm", "completions", "cmd"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_completions_actually_generates_script() {
+        // Sanity: calling clap_complete::generate() should produce non-empty output.
+        let mut cmd = Cli::command();
+        let mut buf: Vec<u8> = Vec::new();
+        generate(Shell::Bash, &mut cmd, "macterm", &mut buf);
+        let script = String::from_utf8(buf).unwrap();
+        assert!(!script.is_empty());
+        assert!(script.contains("macterm"));
+    }
+
+    // ── --json audit: commands that previously lacked --json ───────────────
+
+    #[test]
+    fn test_cli_parsing_send_json() {
+        let cli = Cli::parse_from(["macterm", "send", "hello", "--json"]);
+        match cli.command {
+            Commands::Send(args) => assert!(args.json),
+            _ => panic!("Expected Send command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_hex_clear_json() {
+        let cli = Cli::parse_from(["macterm", "hex", "clear", "--json"]);
+        match cli.command {
+            Commands::Hex(args) => match args.action {
+                HexAction::Clear(c) => assert!(c.json),
+                _ => panic!("Expected Clear"),
+            },
+            _ => panic!("Expected Hex command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_decoders_enable_json() {
+        let cli = Cli::parse_from(["macterm", "decoders", "enable", "nmea", "--json"]);
+        match cli.command {
+            Commands::Decoders(args) => match args.action {
+                DecodersAction::Enable(t) => {
+                    assert_eq!(t.id, "nmea");
+                    assert!(t.json);
+                }
+                _ => panic!("Expected Enable"),
+            },
+            _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_decoders_disable_json() {
+        let cli = Cli::parse_from(["macterm", "decoders", "disable", "nmea", "--json"]);
+        match cli.command {
+            Commands::Decoders(args) => match args.action {
+                DecodersAction::Disable(t) => {
+                    assert_eq!(t.id, "nmea");
+                    assert!(t.json);
+                }
+                _ => panic!("Expected Disable"),
+            },
+            _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_show_json() {
+        // settings has a global --json flag — accept it on show.
+        let cli = Cli::parse_from(["macterm", "settings", "show", "--json"]);
+        match cli.command {
+            Commands::Settings(args) => {
+                assert!(args.json);
+                assert!(matches!(args.action, SettingsAction::Show));
+            }
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_set_json() {
+        let cli = Cli::parse_from(["macterm", "settings", "set", "default_baud", "9600", "--json"]);
+        match cli.command {
+            Commands::Settings(args) => {
+                assert!(args.json);
+                assert!(matches!(args.action, SettingsAction::Set(_)));
+            }
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_reset_json() {
+        let cli = Cli::parse_from(["macterm", "settings", "reset", "--json"]);
+        match cli.command {
+            Commands::Settings(args) => {
+                assert!(args.json);
+                assert!(matches!(args.action, SettingsAction::Reset));
+            }
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_settings_path_json() {
+        let cli = Cli::parse_from(["macterm", "settings", "path", "--json"]);
+        match cli.command {
+            Commands::Settings(args) => {
+                assert!(args.json);
+                assert!(matches!(args.action, SettingsAction::Path));
+            }
+            _ => panic!("Expected Settings command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_stop_json() {
+        let cli = Cli::parse_from(["macterm", "router", "stop", "--json"]);
+        match cli.command {
+            Commands::Router(args) => {
+                assert!(args.json);
+                assert!(matches!(args.action, RouterAction::Stop));
+            }
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_clear_json() {
+        let cli = Cli::parse_from(["macterm", "router", "clear", "--json"]);
+        match cli.command {
+            Commands::Router(args) => {
+                assert!(args.json);
+                assert!(matches!(args.action, RouterAction::Clear));
+            }
+            _ => panic!("Expected Router command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_router_pause_json() {
+        let cli = Cli::parse_from(["macterm", "router", "pause", "--json"]);
+        match cli.command {
+            Commands::Router(args) => {
+                assert!(args.json);
+                assert!(matches!(args.action, RouterAction::Pause));
+            }
+            _ => panic!("Expected Router command"),
+        }
     }
 }

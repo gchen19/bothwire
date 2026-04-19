@@ -28,6 +28,7 @@ uuid = { version = "1", features = ["v4"] }
 dirs = "5"
 portable-pty = "0.8"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 crossterm = "0.28"
 ctrlc = "3"
 
