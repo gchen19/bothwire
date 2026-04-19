@@ -1,0 +1,320 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, within } from "@testing-library/react";
+import ModbusClientPanel from "../components/ModbusClientPanel";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+// ---------------------------------------------------------------------------
+// Event bus mock — captures the `listen()` callbacks so tests can simulate
+// backend-emitted events by calling `emitEvent()`.
+// ---------------------------------------------------------------------------
+
+type EventCallback = (event: { payload: unknown }) => void;
+const eventCallbacks = new Map<string, EventCallback>();
+
+vi.mocked(listen).mockImplementation(async (name, cb) => {
+  eventCallbacks.set(name, cb as EventCallback);
+  return () => {
+    eventCallbacks.delete(name);
+  };
+});
+
+function emitEvent(name: string, payload: unknown) {
+  const cb = eventCallbacks.get(name);
+  if (cb) cb({ payload });
+}
+
+// ---------------------------------------------------------------------------
+// Invoke mock — most tests override this per-test. Takes a handler that
+// maps (cmd, args) → response. Returning `undefined` means "not stubbed,
+// resolve to null" so the component's error paths stay quiet.
+// ---------------------------------------------------------------------------
+
+function setInvokeMock(
+  handler: (cmd: string, args?: Record<string, unknown>) => unknown,
+) {
+  vi.mocked(invoke).mockImplementation((cmd, args) => {
+    const out = handler(cmd, args as Record<string, unknown> | undefined);
+    return Promise.resolve(out ?? null);
+  });
+}
+
+const SEED_SESSION = {
+  id: "sess-1",
+  name: "Test session",
+  config: {
+    transportType: "tcp",
+    serialPort: "",
+    serialConfig: {
+      baud_rate: 115200,
+      data_bits: 8,
+      stop_bits: 1,
+      parity: "none",
+      flow_control: "none",
+    },
+    tcpHost: "127.0.0.1",
+    tcpPort: 502,
+    unitId: 1,
+    timeoutMs: 1000,
+    retries: 0,
+  },
+  connected: true,
+  polling: false,
+};
+
+function invokeForActiveSession(session = SEED_SESSION) {
+  return (cmd: string) => {
+    switch (cmd) {
+      case "modbus_sessions_list":
+        return [session];
+      case "list_ports":
+      case "modbus_frame_log":
+        return [];
+      default:
+        return null;
+    }
+  };
+}
+
+describe("ModbusClientPanel", () => {
+  beforeEach(() => {
+    eventCallbacks.clear();
+    vi.clearAllMocks();
+  });
+
+  it("renders nothing when visible is false", () => {
+    setInvokeMock(() => []);
+    const { container } = render(<ModbusClientPanel visible={false} />);
+    expect(
+      container.querySelector('[data-testid="modbus-panel"]'),
+    ).toBeNull();
+  });
+
+  it("renders connection form with serial defaults when visible", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      return null;
+    });
+    render(<ModbusClientPanel visible={true} />);
+
+    expect(await screen.findByText("Modbus Client")).toBeInTheDocument();
+    expect(screen.getByText("New Connection")).toBeInTheDocument();
+    // Default transport is serialRtu → Port/Baud/Parity fields, no Host input.
+    expect(screen.getByText("Port")).toBeInTheDocument();
+    expect(screen.getByText("Baud")).toBeInTheDocument();
+    expect(screen.getByText("Parity")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("192.168.1.10")).toBeNull();
+  });
+
+  it("switches form fields when transport changes to Modbus TCP", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      return null;
+    });
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    const transportSelect = screen.getByLabelText(/Transport/);
+    fireEvent.change(transportSelect, { target: { value: "tcp" } });
+
+    expect(screen.getByText("Host")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("192.168.1.10")).toBeInTheDocument();
+    // Serial-only fields are now gone.
+    expect(screen.queryByText("Baud")).toBeNull();
+  });
+
+  it("disables Connect until TCP host is provided, enables once filled", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      return null;
+    });
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    fireEvent.change(screen.getByLabelText(/Transport/), {
+      target: { value: "tcp" },
+    });
+
+    const connectBtn = screen.getByRole("button", { name: /Connect/ });
+    expect(connectBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByPlaceholderText("192.168.1.10"), {
+      target: { value: "10.0.0.5" },
+    });
+    expect(connectBtn).not.toBeDisabled();
+  });
+
+  it("calls modbus_connect with the configured settings", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "modbus_sessions_list") return Promise.resolve([]);
+      if (cmd === "list_ports") return Promise.resolve([]);
+      if (cmd === "modbus_connect") return Promise.resolve("sess-42");
+      return Promise.resolve(null);
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    fireEvent.change(screen.getByLabelText(/Transport/), {
+      target: { value: "tcp" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("192.168.1.10"), {
+      target: { value: "192.168.1.42" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Connect/ }));
+
+    await vi.waitFor(() => {
+      const connectCall = calls.find((c) => c.cmd === "modbus_connect");
+      expect(connectCall).toBeDefined();
+      const args = connectCall!.args as {
+        config: { tcpHost: string; transportType: string };
+        name: string | null;
+      };
+      expect(args.config.transportType).toBe("tcp");
+      expect(args.config.tcpHost).toBe("192.168.1.42");
+      expect(args.name).toBeNull();
+    });
+  });
+
+  it("shows Request form and Raw Frame Log when a session is active", async () => {
+    setInvokeMock(invokeForActiveSession());
+    render(<ModbusClientPanel visible={true} />);
+
+    expect(await screen.findByText("Request")).toBeInTheDocument();
+    expect(screen.getByText("Raw Frame Log")).toBeInTheDocument();
+    expect(screen.getByText("No frames yet.")).toBeInTheDocument();
+    // New Connection form should be gone now.
+    expect(screen.queryByText("New Connection")).toBeNull();
+  });
+
+  it("renders registers when a modbus-data-changed event fires for the active session", async () => {
+    setInvokeMock(invokeForActiveSession());
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    emitEvent("modbus-data-changed", {
+      sessionId: "sess-1",
+      registers: [
+        { address: 100, raw_value: 0x1234, timestamp: Date.now() },
+        { address: 101, raw_value: 0x00FF, timestamp: Date.now() },
+      ],
+      coils: [],
+    });
+
+    // Table header appears once data is present.
+    const heading = await screen.findByText(/Registers \(2\)/);
+    const section = heading.closest(".modbus-section") as HTMLElement;
+    expect(section).toBeTruthy();
+    const rows = within(section).getAllByRole("row");
+    // Header + 2 data rows.
+    expect(rows.length).toBe(3);
+    // Default dataType=uint16, default addressBase=zero → "100" / "101".
+    expect(within(section).getByText("100")).toBeInTheDocument();
+    expect(within(section).getByText("101")).toBeInTheDocument();
+    // Raw column shows zero-padded hex.
+    expect(within(section).getByText(/0x1234/)).toBeInTheDocument();
+    // Value column: uint16 decimal → 0x1234 = 4660, 0x00FF = 255.
+    expect(within(section).getByText("4660")).toBeInTheDocument();
+    expect(within(section).getByText("255")).toBeInTheDocument();
+  });
+
+  it("ignores modbus-data-changed for a different session id", async () => {
+    setInvokeMock(invokeForActiveSession());
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    emitEvent("modbus-data-changed", {
+      sessionId: "sess-OTHER",
+      registers: [
+        { address: 999, raw_value: 0xBEEF, timestamp: Date.now() },
+      ],
+      coils: [],
+    });
+
+    // Allow any pending updates to flush before asserting absence.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText(/Registers \(/)).toBeNull();
+    expect(screen.queryByText(/0xBEEF/)).toBeNull();
+  });
+
+  it("surfaces modbus-poll-error event messages for the active session", async () => {
+    setInvokeMock(invokeForActiveSession({ ...SEED_SESSION, polling: true }));
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    emitEvent("modbus-poll-error", {
+      sessionId: "sess-1",
+      error: "Response timeout",
+    });
+
+    expect(await screen.findByText("Response timeout")).toBeInTheDocument();
+  });
+
+  it("ignores modbus-poll-error for a different session id", async () => {
+    setInvokeMock(invokeForActiveSession());
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    emitEvent("modbus-poll-error", {
+      sessionId: "sess-other",
+      error: "Should not appear",
+    });
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText("Should not appear")).toBeNull();
+  });
+
+  it("calls modbus_disconnect when the session disconnect button is clicked", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return Promise.resolve([SEED_SESSION]);
+        case "list_ports":
+        case "modbus_frame_log":
+          return Promise.resolve([]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    // The session-bar disconnect button has title "Disconnect this session".
+    fireEvent.click(
+      screen.getByRole("button", { name: /Disconnect this session/ }),
+    );
+
+    await vi.waitFor(() => {
+      const disc = calls.find((c) => c.cmd === "modbus_disconnect");
+      expect(disc).toBeDefined();
+      expect(
+        (disc!.args as { sessionId: string }).sessionId,
+      ).toBe("sess-1");
+    });
+  });
+
+  it("clamps register address input to 0–65535 via HTML min/max attributes", async () => {
+    setInvokeMock(invokeForActiveSession());
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    // The Start Address input is inside the Request section.
+    const addrInputs = screen.getAllByLabelText(/Start|Address/i);
+    // First labelled "Start Address" is the one we want (others are label/form inputs inside the request form).
+    const startAddr = addrInputs.find(
+      (el) =>
+        el instanceof HTMLInputElement &&
+        el.getAttribute("type") === "number" &&
+        el.getAttribute("max") === "65535",
+    ) as HTMLInputElement | undefined;
+    expect(startAddr).toBeDefined();
+    expect(startAddr!.min).toBe("0");
+    expect(startAddr!.max).toBe("65535");
+  });
+});
