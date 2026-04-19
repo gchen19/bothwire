@@ -358,6 +358,473 @@ enum Commands {
     Profiles(ProfilesArgs),
     /// Generate shell completion script
     Completions(CompletionsArgs),
+    /// Modbus client — read/write registers and coils (standalone, no GUI required)
+    Modbus(ModbusArgs),
+}
+
+// ── Modbus ───────────────────────────────────────────────────────────────────
+
+use app_lib::modbus::client::{ModbusClient, TransportKind};
+use app_lib::modbus::tcp_transport::ModbusTCPTransport;
+use app_lib::modbus::transport::SerialRTUTransport;
+
+#[derive(clap::Args)]
+struct ModbusArgs {
+    #[command(subcommand)]
+    action: ModbusAction,
+}
+
+#[derive(Subcommand)]
+enum ModbusAction {
+    /// FC03 — Read holding registers
+    ReadHolding(ModbusReadArgs),
+    /// FC04 — Read input registers
+    ReadInput(ModbusReadArgs),
+    /// FC01 — Read coils
+    ReadCoils(ModbusReadArgs),
+    /// FC02 — Read discrete inputs
+    ReadDiscrete(ModbusReadArgs),
+    /// FC06 — Write single register
+    WriteRegister(ModbusWriteRegisterArgs),
+    /// FC05 — Write single coil
+    WriteCoil(ModbusWriteCoilArgs),
+    /// FC10 — Write multiple registers
+    WriteRegisters(ModbusWriteRegistersArgs),
+    /// FC0F — Write multiple coils
+    WriteCoils(ModbusWriteCoilsArgs),
+    /// FC07 — Read exception status
+    ReadException(ModbusExceptionArgs),
+}
+
+/// Shared transport + timing flags. Either --rtu OR --tcp must be set.
+#[derive(clap::Args, Clone)]
+struct ModbusTransportArgs {
+    /// Serial port path for RTU transport (e.g. /dev/ttyUSB0)
+    #[arg(long, conflicts_with = "tcp", required_unless_present = "tcp")]
+    rtu: Option<String>,
+
+    /// TCP host[:port] for Modbus TCP transport (default port 502)
+    #[arg(long, conflicts_with = "rtu", required_unless_present = "rtu")]
+    tcp: Option<String>,
+
+    /// Baud rate (RTU only)
+    #[arg(long, default_value_t = 115200)]
+    baud: u32,
+
+    /// Data bits (RTU only)
+    #[arg(long, default_value_t = 8)]
+    data_bits: u8,
+
+    /// Stop bits (RTU only)
+    #[arg(long, value_enum, default_value_t = StopBitsOption::One)]
+    stop_bits: StopBitsOption,
+
+    /// Parity (RTU only)
+    #[arg(long, value_enum, default_value_t = ParityOption::None)]
+    parity: ParityOption,
+
+    /// Modbus unit ID (slave address)
+    #[arg(long, short = 'u', default_value_t = 1)]
+    unit: u8,
+
+    /// Request timeout in milliseconds
+    #[arg(long, default_value_t = 1000)]
+    timeout: u64,
+
+    /// Number of retries on timeout/error
+    #[arg(long, default_value_t = 0)]
+    retries: usize,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct ModbusReadArgs {
+    /// Starting address (0-based)
+    address: u16,
+
+    /// Number of items to read (registers or coils)
+    #[arg(long, short, default_value_t = 1)]
+    count: u16,
+
+    #[command(flatten)]
+    transport: ModbusTransportArgs,
+}
+
+#[derive(clap::Args)]
+struct ModbusWriteRegisterArgs {
+    /// Register address (0-based)
+    address: u16,
+
+    /// Register value (decimal, or 0x-prefixed hex)
+    value: String,
+
+    #[command(flatten)]
+    transport: ModbusTransportArgs,
+}
+
+#[derive(clap::Args)]
+struct ModbusWriteCoilArgs {
+    /// Coil address (0-based)
+    address: u16,
+
+    /// Coil value: on/off/1/0/true/false
+    value: String,
+
+    #[command(flatten)]
+    transport: ModbusTransportArgs,
+}
+
+#[derive(clap::Args)]
+struct ModbusWriteRegistersArgs {
+    /// Starting register address (0-based)
+    address: u16,
+
+    /// Comma-separated values (decimal, or 0x-prefixed hex)
+    values: String,
+
+    #[command(flatten)]
+    transport: ModbusTransportArgs,
+}
+
+#[derive(clap::Args)]
+struct ModbusWriteCoilsArgs {
+    /// Starting coil address (0-based)
+    address: u16,
+
+    /// Comma-separated booleans (on/off/1/0/true/false)
+    values: String,
+
+    #[command(flatten)]
+    transport: ModbusTransportArgs,
+}
+
+#[derive(clap::Args)]
+struct ModbusExceptionArgs {
+    #[command(flatten)]
+    transport: ModbusTransportArgs,
+}
+
+/// Parse a u16 literal that may be hex (0xABCD) or decimal.
+fn parse_u16_literal(s: &str) -> Result<u16, String> {
+    let trimmed = s.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+        u16::from_str_radix(hex, 16).map_err(|e| format!("invalid hex u16 {:?}: {}", s, e))
+    } else {
+        trimmed
+            .parse::<u16>()
+            .map_err(|e| format!("invalid u16 {:?}: {}", s, e))
+    }
+}
+
+/// Parse a bool-ish literal (on/off, 1/0, true/false) — case-insensitive.
+fn parse_bool_literal(s: &str) -> Result<bool, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "t" | "yes" | "y" => Ok(true),
+        "0" | "off" | "false" | "f" | "no" | "n" => Ok(false),
+        other => Err(format!(
+            "invalid boolean {:?} (expected on/off/1/0/true/false)",
+            other
+        )),
+    }
+}
+
+fn parse_u16_list(s: &str) -> Result<Vec<u16>, String> {
+    s.split(',')
+        .filter(|p| !p.trim().is_empty())
+        .map(parse_u16_literal)
+        .collect()
+}
+
+fn parse_bool_list(s: &str) -> Result<Vec<bool>, String> {
+    s.split(',')
+        .filter(|p| !p.trim().is_empty())
+        .map(parse_bool_literal)
+        .collect()
+}
+
+/// Split `host[:port]`, defaulting to Modbus TCP port 502.
+fn parse_tcp_endpoint(raw: &str) -> (String, u16) {
+    if let Some((h, p)) = raw.rsplit_once(':') {
+        // Reject IPv6 literals without brackets — rsplit_once picks the last
+        // colon, which is correct for IPv6 only when the port is explicitly
+        // set. For bare IPv6 like "::1", treat as host-only → port 502.
+        if let Ok(port) = p.parse::<u16>() {
+            // Strip optional brackets around IPv6 host.
+            let host = h.trim_start_matches('[').trim_end_matches(']').to_string();
+            return (host, port);
+        }
+    }
+    (raw.to_string(), 502)
+}
+
+/// Build a live `ModbusClient` from the shared transport args. Returns an
+/// error string suitable for stderr / JSON error output.
+fn build_modbus_client(
+    args: &ModbusTransportArgs,
+) -> Result<std::sync::Arc<ModbusClient>, String> {
+    if let Some(port) = &args.rtu {
+        let config = SerialConfig {
+            baud_rate: args.baud,
+            data_bits: args.data_bits,
+            stop_bits: args.stop_bits.as_u8(),
+            parity: args.parity.to_string(),
+            flow_control: "none".into(),
+        };
+        let serial = SerialSession::open(port, &config)?;
+        let transport = SerialRTUTransport::with_default_framing(std::sync::Arc::new(serial));
+        let client = ModbusClient::new(Box::new(transport), TransportKind::Rtu);
+        client.set_timeout(Duration::from_millis(args.timeout));
+        client.set_retries(args.retries);
+        Ok(client)
+    } else if let Some(endpoint) = &args.tcp {
+        let (host, port) = parse_tcp_endpoint(endpoint);
+        let transport = ModbusTCPTransport::new(&host, port);
+        transport
+            .connect(Duration::from_millis(args.timeout))
+            .map_err(|e| format!("TCP connect {}:{}: {}", host, port, e))?;
+        let client = ModbusClient::new(Box::new(transport), TransportKind::Tcp);
+        client.set_timeout(Duration::from_millis(args.timeout));
+        client.set_retries(args.retries);
+        Ok(client)
+    } else {
+        Err("one of --rtu or --tcp is required".to_string())
+    }
+}
+
+/// Emit either a JSON error document or a plain-text error on stderr, then
+/// exit with code 1. Centralises the failure shape across every modbus
+/// subcommand — matches the rest of the CLI's `{"ok": false, "error": ...}`.
+fn modbus_fail(json_output: bool, msg: impl Into<String>) -> ! {
+    let msg = msg.into();
+    if json_output {
+        let err = json!({ "ok": false, "error": msg });
+        println!("{}", serde_json::to_string_pretty(&err).unwrap());
+    } else {
+        eprintln!("Error: {}", msg);
+    }
+    std::process::exit(1);
+}
+
+fn modbus_emit_registers(
+    json_output: bool,
+    fc_label: &str,
+    start_address: u16,
+    registers: &[u16],
+) {
+    if json_output {
+        let arr: Vec<_> = registers
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                json!({
+                    "address": start_address as u32 + i as u32,
+                    "value": *v,
+                    "hex": format!("0x{:04X}", v),
+                })
+            })
+            .collect();
+        let out = json!({
+            "ok": true,
+            "function": fc_label,
+            "registers": arr,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    } else {
+        for (i, v) in registers.iter().enumerate() {
+            println!(
+                "{:>5}  0x{:04X}  {}",
+                start_address as usize + i,
+                v,
+                v
+            );
+        }
+    }
+}
+
+fn modbus_emit_coils(json_output: bool, fc_label: &str, start_address: u16, coils: &[bool]) {
+    if json_output {
+        let arr: Vec<_> = coils
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                json!({
+                    "address": start_address as u32 + i as u32,
+                    "value": *v,
+                })
+            })
+            .collect();
+        let out = json!({
+            "ok": true,
+            "function": fc_label,
+            "coils": arr,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    } else {
+        for (i, v) in coils.iter().enumerate() {
+            println!(
+                "{:>5}  {}",
+                start_address as usize + i,
+                if *v { "ON" } else { "OFF" }
+            );
+        }
+    }
+}
+
+fn modbus_emit_ok(json_output: bool, fc_label: &str) {
+    if json_output {
+        let out = json!({ "ok": true, "function": fc_label });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    } else {
+        println!("OK ({})", fc_label);
+    }
+}
+
+fn run_modbus(args: &ModbusArgs) {
+    match &args.action {
+        ModbusAction::ReadHolding(a) => run_modbus_read(a, "FC03 Read Holding Registers", 0x03),
+        ModbusAction::ReadInput(a) => run_modbus_read(a, "FC04 Read Input Registers", 0x04),
+        ModbusAction::ReadCoils(a) => run_modbus_read(a, "FC01 Read Coils", 0x01),
+        ModbusAction::ReadDiscrete(a) => {
+            run_modbus_read(a, "FC02 Read Discrete Inputs", 0x02)
+        }
+        ModbusAction::WriteRegister(a) => run_modbus_write_register(a),
+        ModbusAction::WriteCoil(a) => run_modbus_write_coil(a),
+        ModbusAction::WriteRegisters(a) => run_modbus_write_registers(a),
+        ModbusAction::WriteCoils(a) => run_modbus_write_coils(a),
+        ModbusAction::ReadException(a) => run_modbus_read_exception(a),
+    }
+}
+
+fn run_modbus_read(args: &ModbusReadArgs, label: &str, fc: u8) {
+    let json_output = args.transport.json;
+    let client = match build_modbus_client(&args.transport) {
+        Ok(c) => c,
+        Err(e) => modbus_fail(json_output, e),
+    };
+
+    match fc {
+        0x01 => match client.read_coils(args.transport.unit, args.address, args.count) {
+            Ok(coils) => modbus_emit_coils(json_output, label, args.address, &coils),
+            Err(e) => modbus_fail(json_output, e.to_string()),
+        },
+        0x02 => match client.read_discrete_inputs(args.transport.unit, args.address, args.count) {
+            Ok(coils) => modbus_emit_coils(json_output, label, args.address, &coils),
+            Err(e) => modbus_fail(json_output, e.to_string()),
+        },
+        0x03 => match client.read_holding_registers(args.transport.unit, args.address, args.count)
+        {
+            Ok(regs) => {
+                let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
+                modbus_emit_registers(json_output, label, args.address, &raws)
+            }
+            Err(e) => modbus_fail(json_output, e.to_string()),
+        },
+        0x04 => match client.read_input_registers(args.transport.unit, args.address, args.count) {
+            Ok(regs) => {
+                let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
+                modbus_emit_registers(json_output, label, args.address, &raws)
+            }
+            Err(e) => modbus_fail(json_output, e.to_string()),
+        },
+        _ => modbus_fail(json_output, format!("unsupported read FC 0x{:02X}", fc)),
+    }
+}
+
+fn run_modbus_write_register(args: &ModbusWriteRegisterArgs) {
+    let json_output = args.transport.json;
+    let value = match parse_u16_literal(&args.value) {
+        Ok(v) => v,
+        Err(e) => modbus_fail(json_output, e),
+    };
+    let client = match build_modbus_client(&args.transport) {
+        Ok(c) => c,
+        Err(e) => modbus_fail(json_output, e),
+    };
+    match client.write_single_register(args.transport.unit, args.address, value) {
+        Ok(()) => modbus_emit_ok(json_output, "FC06 Write Single Register"),
+        Err(e) => modbus_fail(json_output, e.to_string()),
+    }
+}
+
+fn run_modbus_write_coil(args: &ModbusWriteCoilArgs) {
+    let json_output = args.transport.json;
+    let value = match parse_bool_literal(&args.value) {
+        Ok(v) => v,
+        Err(e) => modbus_fail(json_output, e),
+    };
+    let client = match build_modbus_client(&args.transport) {
+        Ok(c) => c,
+        Err(e) => modbus_fail(json_output, e),
+    };
+    match client.write_single_coil(args.transport.unit, args.address, value) {
+        Ok(()) => modbus_emit_ok(json_output, "FC05 Write Single Coil"),
+        Err(e) => modbus_fail(json_output, e.to_string()),
+    }
+}
+
+fn run_modbus_write_registers(args: &ModbusWriteRegistersArgs) {
+    let json_output = args.transport.json;
+    let values = match parse_u16_list(&args.values) {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) => modbus_fail(json_output, "at least one value required"),
+        Err(e) => modbus_fail(json_output, e),
+    };
+    let client = match build_modbus_client(&args.transport) {
+        Ok(c) => c,
+        Err(e) => modbus_fail(json_output, e),
+    };
+    match client.write_multiple_registers(args.transport.unit, args.address, &values) {
+        Ok(()) => modbus_emit_ok(json_output, "FC10 Write Multiple Registers"),
+        Err(e) => modbus_fail(json_output, e.to_string()),
+    }
+}
+
+fn run_modbus_write_coils(args: &ModbusWriteCoilsArgs) {
+    let json_output = args.transport.json;
+    let values = match parse_bool_list(&args.values) {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) => modbus_fail(json_output, "at least one value required"),
+        Err(e) => modbus_fail(json_output, e),
+    };
+    let client = match build_modbus_client(&args.transport) {
+        Ok(c) => c,
+        Err(e) => modbus_fail(json_output, e),
+    };
+    match client.write_multiple_coils(args.transport.unit, args.address, &values) {
+        Ok(()) => modbus_emit_ok(json_output, "FC0F Write Multiple Coils"),
+        Err(e) => modbus_fail(json_output, e.to_string()),
+    }
+}
+
+fn run_modbus_read_exception(args: &ModbusExceptionArgs) {
+    let json_output = args.transport.json;
+    let client = match build_modbus_client(&args.transport) {
+        Ok(c) => c,
+        Err(e) => modbus_fail(json_output, e),
+    };
+    match client.read_exception_status(args.transport.unit) {
+        Ok(status) => {
+            if json_output {
+                let out = json!({
+                    "ok": true,
+                    "function": "FC07 Read Exception Status",
+                    "status": status,
+                    "hex": format!("0x{:02X}", status),
+                    "binary": format!("0b{:08b}", status),
+                });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                println!(
+                    "status: 0x{:02X}  0b{:08b}  ({})",
+                    status, status, status
+                );
+            }
+        }
+        Err(e) => modbus_fail(json_output, e.to_string()),
+    }
 }
 
 // ── Completions ──────────────────────────────────────────────────────────────
@@ -3239,6 +3706,7 @@ fn main() {
         Commands::Sessions(args) => run_sessions(args),
         Commands::Profiles(args) => run_profiles(args),
         Commands::Completions(args) => run_completions(args),
+        Commands::Modbus(args) => run_modbus(args),
     }
 }
 
@@ -4545,5 +5013,338 @@ mod tests {
             }
             _ => panic!("Expected Router command"),
         }
+    }
+
+    // ── Modbus CLI parsing ─────────────────────────────────────────────────
+
+    #[test]
+    fn test_modbus_read_holding_rtu_parses() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "read-holding",
+            "100",
+            "--count",
+            "5",
+            "--rtu",
+            "/dev/ttyUSB0",
+            "--baud",
+            "9600",
+            "--unit",
+            "7",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::ReadHolding(args) => {
+                    assert_eq!(args.address, 100);
+                    assert_eq!(args.count, 5);
+                    assert_eq!(args.transport.rtu.as_deref(), Some("/dev/ttyUSB0"));
+                    assert_eq!(args.transport.tcp, None);
+                    assert_eq!(args.transport.baud, 9600);
+                    assert_eq!(args.transport.unit, 7);
+                }
+                _ => panic!("Expected ReadHolding"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_read_input_tcp_defaults() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "read-input",
+            "40001",
+            "--tcp",
+            "192.168.1.10",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::ReadInput(args) => {
+                    assert_eq!(args.address, 40001);
+                    assert_eq!(args.count, 1); // default
+                    assert_eq!(args.transport.tcp.as_deref(), Some("192.168.1.10"));
+                    assert_eq!(args.transport.unit, 1); // default
+                    assert_eq!(args.transport.timeout, 1000); // default
+                }
+                _ => panic!("Expected ReadInput"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_read_coils_json_flag() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "read-coils",
+            "0",
+            "--count",
+            "8",
+            "--tcp",
+            "localhost",
+            "--json",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::ReadCoils(args) => {
+                    assert!(args.transport.json);
+                    assert_eq!(args.count, 8);
+                }
+                _ => panic!("Expected ReadCoils"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_read_discrete_parses() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "read-discrete",
+            "50",
+            "--tcp",
+            "10.0.0.1:5020",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::ReadDiscrete(args) => {
+                    assert_eq!(args.address, 50);
+                    assert_eq!(args.transport.tcp.as_deref(), Some("10.0.0.1:5020"));
+                }
+                _ => panic!("Expected ReadDiscrete"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_write_register_parses_hex_value() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "write-register",
+            "100",
+            "0xBEEF",
+            "--rtu",
+            "/dev/ttyUSB0",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::WriteRegister(args) => {
+                    assert_eq!(args.address, 100);
+                    assert_eq!(args.value, "0xBEEF");
+                    assert_eq!(parse_u16_literal(&args.value).unwrap(), 0xBEEF);
+                }
+                _ => panic!("Expected WriteRegister"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_write_coil_accepts_various_bool_literals() {
+        for (input, expected) in [
+            ("on", true),
+            ("off", false),
+            ("1", true),
+            ("0", false),
+            ("true", true),
+            ("false", false),
+            ("ON", true),
+            ("OFF", false),
+        ] {
+            let cli = Cli::parse_from([
+                "macterm",
+                "modbus",
+                "write-coil",
+                "5",
+                input,
+                "--rtu",
+                "/dev/ttyUSB0",
+            ]);
+            match cli.command {
+                Commands::Modbus(ma) => match ma.action {
+                    ModbusAction::WriteCoil(args) => {
+                        assert_eq!(
+                            parse_bool_literal(&args.value).unwrap(),
+                            expected,
+                            "input {:?} should parse as {}",
+                            input,
+                            expected
+                        );
+                    }
+                    _ => panic!("Expected WriteCoil"),
+                },
+                _ => panic!("Expected Modbus"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_modbus_write_registers_parses_comma_list() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "write-registers",
+            "10",
+            "1,2,3,0xAB,100",
+            "--rtu",
+            "/dev/ttyUSB0",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::WriteRegisters(args) => {
+                    let parsed = parse_u16_list(&args.values).unwrap();
+                    assert_eq!(parsed, vec![1u16, 2, 3, 0xAB, 100]);
+                }
+                _ => panic!("Expected WriteRegisters"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_write_coils_parses_comma_list() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "write-coils",
+            "0",
+            "on,off,on,on",
+            "--rtu",
+            "/dev/ttyUSB0",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::WriteCoils(args) => {
+                    let parsed = parse_bool_list(&args.values).unwrap();
+                    assert_eq!(parsed, vec![true, false, true, true]);
+                }
+                _ => panic!("Expected WriteCoils"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_read_exception_minimal() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "read-exception",
+            "--rtu",
+            "/dev/ttyUSB0",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => {
+                assert!(matches!(ma.action, ModbusAction::ReadException(_)));
+            }
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_requires_transport_flag() {
+        // Neither --rtu nor --tcp — must reject.
+        let result =
+            Cli::try_parse_from(["macterm", "modbus", "read-holding", "100"]);
+        assert!(result.is_err(), "expected rejection without transport flag");
+    }
+
+    #[test]
+    fn test_modbus_rejects_both_transports() {
+        // --rtu and --tcp are mutually exclusive.
+        let result = Cli::try_parse_from([
+            "macterm",
+            "modbus",
+            "read-holding",
+            "100",
+            "--rtu",
+            "/dev/ttyUSB0",
+            "--tcp",
+            "localhost",
+        ]);
+        assert!(
+            result.is_err(),
+            "expected rejection when both --rtu and --tcp set"
+        );
+    }
+
+    // ── Modbus helper parsers ──────────────────────────────────────────────
+
+    #[test]
+    fn test_parse_u16_literal_decimal() {
+        assert_eq!(parse_u16_literal("0").unwrap(), 0);
+        assert_eq!(parse_u16_literal("65535").unwrap(), 65535);
+        assert_eq!(parse_u16_literal("  42 ").unwrap(), 42);
+    }
+
+    #[test]
+    fn test_parse_u16_literal_hex() {
+        assert_eq!(parse_u16_literal("0x0000").unwrap(), 0);
+        assert_eq!(parse_u16_literal("0xFFFF").unwrap(), 0xFFFF);
+        assert_eq!(parse_u16_literal("0XABCD").unwrap(), 0xABCD);
+    }
+
+    #[test]
+    fn test_parse_u16_literal_rejects_garbage() {
+        assert!(parse_u16_literal("notanumber").is_err());
+        assert!(parse_u16_literal("65536").is_err());
+        assert!(parse_u16_literal("0xZZZZ").is_err());
+    }
+
+    #[test]
+    fn test_parse_bool_literal_rejects_garbage() {
+        assert!(parse_bool_literal("maybe").is_err());
+        assert!(parse_bool_literal("2").is_err());
+    }
+
+    #[test]
+    fn test_parse_tcp_endpoint_with_port() {
+        assert_eq!(
+            parse_tcp_endpoint("192.168.1.10:5020"),
+            ("192.168.1.10".to_string(), 5020)
+        );
+    }
+
+    #[test]
+    fn test_parse_tcp_endpoint_default_port() {
+        assert_eq!(
+            parse_tcp_endpoint("plc.local"),
+            ("plc.local".to_string(), 502)
+        );
+    }
+
+    #[test]
+    fn test_parse_tcp_endpoint_ipv6_with_brackets_and_port() {
+        assert_eq!(
+            parse_tcp_endpoint("[::1]:5020"),
+            ("::1".to_string(), 5020)
+        );
+    }
+
+    #[test]
+    fn test_parse_u16_list_handles_mixed_formats() {
+        assert_eq!(
+            parse_u16_list("1,0x02, 3,0xFF").unwrap(),
+            vec![1u16, 2, 3, 255]
+        );
+    }
+
+    #[test]
+    fn test_parse_u16_list_empty_rejects_on_bad_element() {
+        assert!(parse_u16_list("1,notanum,3").is_err());
+    }
+
+    #[test]
+    fn test_parse_bool_list_strips_whitespace() {
+        assert_eq!(
+            parse_bool_list("on, off, on").unwrap(),
+            vec![true, false, true]
+        );
     }
 }
