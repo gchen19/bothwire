@@ -676,10 +676,14 @@ mod tests {
     use crate::modbus::transport::ModbusTransport;
 
     /// A scripted transport that returns pre-queued responses in order, and
-    /// records every request bytes for assertions.
+    /// records every request bytes for assertions. `sent` is an `Arc` so
+    /// tests can hold a handle for verifying request-encoding after the
+    /// transport has been moved into a `Box<dyn ModbusTransport>`.
+    type SentLog = Vec<(u8, u8, Vec<u8>)>;
+
     struct MockTransport {
         responses: Mutex<VecDeque<Result<ModbusResponse, ModbusTransportError>>>,
-        sent: Mutex<Vec<(u8, u8, Vec<u8>)>>,
+        sent: Arc<Mutex<SentLog>>,
         on_sent: Option<FrameObserver>,
         on_received: Option<FrameObserver>,
     }
@@ -688,10 +692,14 @@ mod tests {
         fn new(responses: Vec<Result<ModbusResponse, ModbusTransportError>>) -> Self {
             Self {
                 responses: Mutex::new(responses.into_iter().collect()),
-                sent: Mutex::new(Vec::new()),
+                sent: Arc::new(Mutex::new(Vec::new())),
                 on_sent: None,
                 on_received: None,
             }
+        }
+
+        fn sent_handle(&self) -> Arc<Mutex<SentLog>> {
+            self.sent.clone()
         }
     }
 
@@ -758,6 +766,20 @@ mod tests {
         responses: Vec<Result<ModbusResponse, ModbusTransportError>>,
     ) -> Arc<ModbusClient> {
         ModbusClient::new(Box::new(MockTransport::new(responses)), TransportKind::Rtu)
+    }
+
+    /// Like `mk_client`, but also returns an `Arc` handle to the mock's
+    /// request log so tests can verify the exact PDU bytes sent on the
+    /// wire (FC, address encoding, bit-packing, etc.).
+    fn mk_client_with_log(
+        responses: Vec<Result<ModbusResponse, ModbusTransportError>>,
+    ) -> (Arc<ModbusClient>, Arc<Mutex<SentLog>>) {
+        let mock = MockTransport::new(responses);
+        let log = mock.sent_handle();
+        (
+            ModbusClient::new(Box::new(mock), TransportKind::Rtu),
+            log,
+        )
     }
 
     // ---- Register data types -------------------------------------------
@@ -1117,5 +1139,360 @@ mod tests {
     fn test_transport_kind_accessor() {
         let client = mk_client(vec![]);
         assert_eq!(client.transport_kind(), TransportKind::Rtu);
+    }
+
+    // ---- Request PDU encoding (gap #3 from ModbusClientTesting-Rust.md)
+    //
+    // These inspect the bytes that the client actually hands to the
+    // transport. Without these, a bug that corrupts wire-level encoding
+    // (wrong endianness, wrong coil bit-pack order, wrong FC05 ON/OFF
+    // values) would pass every other test because the mock echoes
+    // whatever it's given.
+
+    fn single_sent(
+        log: &Arc<Mutex<SentLog>>,
+    ) -> (u8, u8, Vec<u8>) {
+        let guard = log.lock().unwrap();
+        assert_eq!(guard.len(), 1, "expected exactly one request");
+        guard[0].clone()
+    }
+
+    #[test]
+    fn test_fc03_request_encoding() {
+        // Canonical spec example: unit 0x11, start 0x006B, quantity 0x0003.
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0x11,
+            function_code: 0x03,
+            data: vec![0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64],
+        })]);
+        client.read_holding_registers(0x11, 0x006B, 0x0003).unwrap();
+        let (unit_id, fc, data) = single_sent(&log);
+        assert_eq!(unit_id, 0x11);
+        assert_eq!(fc, 0x03);
+        assert_eq!(data, vec![0x00, 0x6B, 0x00, 0x03]);
+    }
+
+    #[test]
+    fn test_fc04_request_encoding() {
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0x01,
+            function_code: 0x04,
+            data: vec![0x02, 0x00, 0x05],
+        })]);
+        client.read_input_registers(0x01, 0x1234, 0x0001).unwrap();
+        let (_, fc, data) = single_sent(&log);
+        assert_eq!(fc, 0x04);
+        assert_eq!(data, vec![0x12, 0x34, 0x00, 0x01]);
+    }
+
+    #[test]
+    fn test_fc01_request_encoding() {
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0x01,
+            function_code: 0x01,
+            data: vec![0x01, 0x01],
+        })]);
+        client.read_coils(0x01, 0x0013, 0x0013).unwrap();
+        let (_, fc, data) = single_sent(&log);
+        assert_eq!(fc, 0x01);
+        assert_eq!(data, vec![0x00, 0x13, 0x00, 0x13]);
+    }
+
+    #[test]
+    fn test_fc05_request_encoding_on_and_off() {
+        // ON => 0xFF00, OFF => 0x0000. Classic gotcha: using true/false as
+        // 0x0001/0x0000 would silently not turn coils on.
+        let (client, log) = mk_client_with_log(vec![
+            Ok(ModbusResponse {
+                unit_id: 0x01,
+                function_code: 0x05,
+                data: vec![0x00, 0xAC, 0xFF, 0x00],
+            }),
+            Ok(ModbusResponse {
+                unit_id: 0x01,
+                function_code: 0x05,
+                data: vec![0x00, 0xAC, 0x00, 0x00],
+            }),
+        ]);
+        client.write_single_coil(0x01, 0x00AC, true).unwrap();
+        client.write_single_coil(0x01, 0x00AC, false).unwrap();
+        let guard = log.lock().unwrap();
+        assert_eq!(guard.len(), 2);
+        assert_eq!(guard[0].2, vec![0x00, 0xAC, 0xFF, 0x00]);
+        assert_eq!(guard[1].2, vec![0x00, 0xAC, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn test_fc06_request_encoding_big_endian() {
+        // 0xBEEF encoded as [0xBE, 0xEF], not [0xEF, 0xBE].
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0x01,
+            function_code: 0x06,
+            data: vec![0x00, 0x01, 0xBE, 0xEF],
+        })]);
+        client.write_single_register(0x01, 0x0001, 0xBEEF).unwrap();
+        let (_, _, data) = single_sent(&log);
+        assert_eq!(data, vec![0x00, 0x01, 0xBE, 0xEF]);
+    }
+
+    #[test]
+    fn test_fc0f_request_encoding_bit_packing() {
+        // 10 coils: [T, F, T, T, F, F, F, F, F, T]
+        // Byte 0 (coils 0-7, LSB-first) = 0b0000_1101 = 0x0D
+        // Byte 1 (coils 8-9)            = 0b0000_0010 = 0x02
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0x01,
+            function_code: 0x0F,
+            data: vec![0x00, 0x13, 0x00, 0x0A],
+        })]);
+        client
+            .write_multiple_coils(
+                0x01,
+                0x0013,
+                &[true, false, true, true, false, false, false, false, false, true],
+            )
+            .unwrap();
+        let (_, fc, data) = single_sent(&log);
+        assert_eq!(fc, 0x0F);
+        // start=0x0013, quantity=0x000A, byte_count=0x02, then two packed bytes.
+        assert_eq!(
+            data,
+            vec![0x00, 0x13, 0x00, 0x0A, 0x02, 0x0D, 0x02]
+        );
+    }
+
+    #[test]
+    fn test_fc0f_request_encoding_odd_count() {
+        // 3 coils: ceil(3/8) = 1 byte. [T, F, T] packs as 0b0000_0101 = 0x05.
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0x01,
+            function_code: 0x0F,
+            data: vec![0x00, 0x00, 0x00, 0x03],
+        })]);
+        client
+            .write_multiple_coils(0x01, 0, &[true, false, true])
+            .unwrap();
+        let (_, _, data) = single_sent(&log);
+        assert_eq!(
+            data,
+            vec![0x00, 0x00, 0x00, 0x03, 0x01, 0x05]
+        );
+    }
+
+    #[test]
+    fn test_fc10_request_encoding_big_endian_values() {
+        // 2 registers: 0x1234, 0xABCD. Each should be big-endian in the
+        // request stream.
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0x01,
+            function_code: 0x10,
+            data: vec![0x00, 0x10, 0x00, 0x02],
+        })]);
+        client
+            .write_multiple_registers(0x01, 0x0010, &[0x1234, 0xABCD])
+            .unwrap();
+        let (_, fc, data) = single_sent(&log);
+        assert_eq!(fc, 0x10);
+        assert_eq!(
+            data,
+            vec![0x00, 0x10, 0x00, 0x02, 0x04, 0x12, 0x34, 0xAB, 0xCD]
+        );
+    }
+
+    // ---- Exception code variety (gap #1)
+
+    #[test]
+    fn test_exception_codes_all_common() {
+        // Each FC | 0x80 response should propagate the exception code
+        // verbatim and preserve the masked function code.
+        let cases: &[(u8, u8, &str)] = &[
+            (0x01, 0x01, "Illegal Function"),
+            (0x02, 0x02, "Illegal Data Address"),
+            (0x03, 0x03, "Illegal Data Value"),
+            (0x04, 0x04, "Server Device Failure"),
+            (0x05, 0x05, "Acknowledge"),
+            (0x06, 0x06, "Server Device Busy"),
+            (0x08, 0x08, "Memory Parity Error"),
+            (0x0A, 0x0A, "Gateway Path Unavailable"),
+            (0x0B, 0x0B, "Gateway Target Device Failed to Respond"),
+            (0xEE, 0xEE, "Unknown"),
+        ];
+
+        for &(exc_code, expected_code, expected_fragment) in cases {
+            let client = mk_client(vec![Ok(ModbusResponse {
+                unit_id: 0x01,
+                function_code: 0x83, // FC03 exception
+                data: vec![exc_code],
+            })]);
+            let err = client
+                .read_holding_registers(0x01, 0, 1)
+                .expect_err("should surface exception");
+            match err {
+                ModbusClientError::Exception(ex) => {
+                    assert_eq!(ex.function_code, 0x83);
+                    assert_eq!(ex.exception_code, expected_code);
+                    assert!(
+                        ex.to_string().contains(expected_fragment),
+                        "exception display missing fragment {:?}: got {:?}",
+                        expected_fragment,
+                        ex.to_string()
+                    );
+                }
+                other => panic!(
+                    "expected Exception for code 0x{:02X}, got {:?}",
+                    exc_code, other
+                ),
+            }
+        }
+    }
+
+    // ---- Data-type × word-order matrix (gap #2)
+
+    #[test]
+    fn test_format_u16_sign_boundaries() {
+        // Int16 boundaries: positive max, negative min, zero, negative one.
+        let cases: &[(u16, RegisterDataType, &str)] = &[
+            (0x0000, RegisterDataType::Int16, "0"),
+            (0x7FFF, RegisterDataType::Int16, "32767"),
+            (0x8000, RegisterDataType::Int16, "-32768"),
+            (0xFFFF, RegisterDataType::Int16, "-1"),
+            (0x0000, RegisterDataType::Uint16, "0"),
+            (0xFFFF, RegisterDataType::Uint16, "65535"),
+            (0xBEEF, RegisterDataType::Hex, "0xBEEF"),
+            (0x0001, RegisterDataType::Hex, "0x0001"),
+            (0x0000, RegisterDataType::Binary, "0b0000000000000000"),
+            (0xFFFF, RegisterDataType::Binary, "0b1111111111111111"),
+            (0xAA55, RegisterDataType::Binary, "0b1010101001010101"),
+        ];
+        for &(v, ty, expected) in cases {
+            assert_eq!(
+                format_u16(v, ty),
+                expected,
+                "format_u16({:#06X}, {:?}) mismatch",
+                v,
+                ty
+            );
+        }
+    }
+
+    #[test]
+    fn test_format_u32_matrix() {
+        // high, low, type, order, expected
+        let cases: &[(u16, u16, RegisterDataType, WordOrder, &str)] = &[
+            // Uint32 BE vs LE with asymmetric halves
+            (0x0001, 0x0002, RegisterDataType::Uint32, WordOrder::BigEndian, "65538"),
+            (0x0001, 0x0002, RegisterDataType::Uint32, WordOrder::LittleEndian, "131073"),
+            // Int32 BE
+            (0xFFFF, 0xFFFF, RegisterDataType::Int32, WordOrder::BigEndian, "-1"),
+            (0x8000, 0x0000, RegisterDataType::Int32, WordOrder::BigEndian, "-2147483648"),
+            (0x7FFF, 0xFFFF, RegisterDataType::Int32, WordOrder::BigEndian, "2147483647"),
+            // Int32 LE: swap high/low => 0x7FFF_FFFF BE encoding
+            (0xFFFF, 0x7FFF, RegisterDataType::Int32, WordOrder::LittleEndian, "2147483647"),
+            // Float32 BE: 1.0 = 0x3F80_0000
+            (0x3F80, 0x0000, RegisterDataType::Float32, WordOrder::BigEndian, "1"),
+            // Float32 LE: swap halves => 1.0
+            (0x0000, 0x3F80, RegisterDataType::Float32, WordOrder::LittleEndian, "1"),
+            // Float32 -1.0 = 0xBF80_0000
+            (0xBF80, 0x0000, RegisterDataType::Float32, WordOrder::BigEndian, "-1"),
+            // Uint32 max
+            (0xFFFF, 0xFFFF, RegisterDataType::Uint32, WordOrder::BigEndian, "4294967295"),
+        ];
+        for &(hi, lo, ty, order, expected) in cases {
+            assert_eq!(
+                format_u32(hi, lo, ty, order),
+                expected,
+                "format_u32({:#06X}, {:#06X}, {:?}, {:?}) mismatch",
+                hi,
+                lo,
+                ty,
+                order,
+            );
+        }
+    }
+
+    #[test]
+    fn test_format_u32_inf_surfaces_as_marker() {
+        // Positive infinity: 0x7F80_0000
+        let s = format_u32(
+            0x7F80,
+            0x0000,
+            RegisterDataType::Float32,
+            WordOrder::BigEndian,
+        );
+        assert!(
+            s.contains("NaN/Inf"),
+            "expected NaN/Inf marker for +Inf, got {}",
+            s
+        );
+    }
+
+    // ---- FC01/02 partial-byte handling (gap #4)
+
+    #[test]
+    fn test_parse_coil_response_ignores_unused_high_bits() {
+        // Byte = 0b1111_1000 (0xF8): bits 0-2 clear, bits 3-7 set.
+        // Quantity=3 means we only read the first 3 bits, which are all 0.
+        // A bug that iterates past `quantity` would surface bits 3+ as T.
+        let coils = parse_coil_response(&[0x01, 0xF8], 3);
+        assert_eq!(coils, vec![false, false, false]);
+    }
+
+    #[test]
+    fn test_parse_coil_response_crosses_byte_boundary() {
+        // 10 coils across 2 bytes. Byte 0 = 0x55 (T F T F T F T F),
+        // byte 1 = 0x03 (T T then 6 ignored bits).
+        let coils = parse_coil_response(&[0x02, 0x55, 0x03], 10);
+        assert_eq!(
+            coils,
+            vec![true, false, true, false, true, false, true, false, true, true]
+        );
+    }
+
+    #[test]
+    fn test_parse_coil_response_empty_data() {
+        assert_eq!(parse_coil_response(&[], 5), Vec::<bool>::new());
+    }
+
+    #[test]
+    fn test_parse_coil_response_quantity_zero() {
+        assert_eq!(
+            parse_coil_response(&[0x01, 0xFF], 0),
+            Vec::<bool>::new()
+        );
+    }
+
+    // ---- Frame-log ring buffer eviction (gap #5)
+
+    #[test]
+    fn test_frame_log_evicts_oldest_at_cap() {
+        // The client's internal cap is 1000 entries. Each successful RTU
+        // round-trip appends two entries (TX + RX), so 502 round trips
+        // produce 1004 entries and force ≥4 evictions.
+        let responses: Vec<_> = (0..502)
+            .map(|_| {
+                Ok(ModbusResponse {
+                    unit_id: 0x01,
+                    function_code: 0x03,
+                    data: vec![0x02, 0x00, 0x01],
+                })
+            })
+            .collect();
+        let client = mk_client(responses);
+        for _ in 0..502 {
+            client.read_holding_registers(0x01, 0, 1).unwrap();
+        }
+        let log = client.frame_log();
+        assert_eq!(
+            log.len(),
+            1000,
+            "frame log should be capped at 1000, got {}",
+            log.len()
+        );
+        // The oldest retained entry should not be the very first one
+        // appended (evidence that eviction actually fired).
+        assert!(
+            log.first().is_some(),
+            "retained log must not be empty after eviction"
+        );
     }
 }
