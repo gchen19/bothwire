@@ -35,6 +35,7 @@
 
 use app_lib::modbus::{
     client::{ModbusClient, TransportKind},
+    server::{DataTable, ModbusTcpServer},
     tcp_transport::ModbusTCPTransport,
     tcp_tunnel_transport::ModbusTCPTunnelTransport,
 };
@@ -386,5 +387,71 @@ fn tunnel_illegal_address_returns_exception() {
         s.to_lowercase().contains("illegal") || s.contains("0x02"),
         "expected illegal-address exception, got: {}",
         s
+    );
+}
+
+// ─── Server-side (our simulator exercised by pymodbus) ──────────────────────
+//
+// Inverse of the client-side tests: start our `ModbusTcpServer` in-process
+// and drive it with the pymodbus AsyncModbusTcpClient fixture. Validates
+// that our server speaks MBAP correctly from the wire perspective of a
+// third-party client — the complement to the existing `ServerGuard` tests
+// that use pymodbus's server.
+
+fn pymodbus_client_fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/pymodbus_client.py")
+}
+
+#[test]
+#[ignore]
+fn pymodbus_client_drives_our_server_full_suite() {
+    let table = DataTable::new();
+    // Pre-seed nothing — the fixture starts from zeros and writes values
+    // to establish state, then reads them back. This exercises FC05, FC06,
+    // FC0F, FC10 on the simulator side in the same run as FC01, FC03.
+    let server = ModbusTcpServer::start("127.0.0.1:0", table, None)
+        .expect("start ModbusTcpServer");
+    let addr = server.local_addr();
+
+    let python = find_python();
+    let fixture = pymodbus_client_fixture_path();
+    assert!(
+        fixture.exists(),
+        "fixture missing at {}",
+        fixture.display()
+    );
+
+    let output = Command::new(&python)
+        .arg(&fixture)
+        .arg("--host")
+        .arg(addr.ip().to_string())
+        .arg("--port")
+        .arg(addr.port().to_string())
+        .output()
+        .unwrap_or_else(|e| panic!("spawn pymodbus client fixture: {}", e));
+
+    server.stop();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "pymodbus client fixture failed:\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        stdout,
+        stderr,
+    );
+    // Sanity: the fixture prints "OK" on full pass.
+    assert!(
+        stdout.trim().ends_with("OK"),
+        "expected trailing OK, got stdout {:?}",
+        stdout
+    );
+
+    // The fixture runs ≥ 6 operations; counters should reflect that.
+    assert!(
+        server.request_count() >= 6,
+        "expected ≥6 requests handled, got {}",
+        server.request_count()
     );
 }

@@ -365,6 +365,7 @@ enum Commands {
 // ── Modbus ───────────────────────────────────────────────────────────────────
 
 use app_lib::modbus::client::{ModbusClient, TransportKind};
+use app_lib::modbus::server::{DataTable, ModbusTcpServer};
 use app_lib::modbus::tcp_transport::ModbusTCPTransport;
 use app_lib::modbus::tcp_tunnel_transport::ModbusTCPTunnelTransport;
 use app_lib::modbus::transport::SerialRTUTransport;
@@ -398,6 +399,10 @@ enum ModbusAction {
     /// Poll a read function at a fixed interval, streaming results as
     /// newline-delimited JSON (one event per tick).
     Poll(ModbusPollArgs),
+    /// Run a Modbus TCP server simulator. Accepts incoming client
+    /// connections and responds from an in-memory data table. Useful
+    /// for exercising a Modbus client without real hardware.
+    Serve(ModbusServeArgs),
 }
 
 /// Which read function to issue on each poll tick.
@@ -542,6 +547,43 @@ struct ModbusWriteCoilsArgs {
 struct ModbusExceptionArgs {
     #[command(flatten)]
     transport: ModbusTransportArgs,
+}
+
+#[derive(clap::Args)]
+struct ModbusServeArgs {
+    /// Bind address for the Modbus TCP server.
+    ///
+    /// Default port 1502 (non-privileged) avoids needing root for the
+    /// Modbus-standard port 502.
+    #[arg(long, default_value = "127.0.0.1:1502")]
+    bind: String,
+
+    /// Print each request frame to stderr (hex) as it arrives.
+    #[arg(long)]
+    log_requests: bool,
+
+    /// Seed holding registers: `ADDRESS=VALUE[,VALUE...]`. Can be repeated.
+    /// Values accept decimal or `0x`-prefixed hex. Example:
+    /// `--seed-holding 0=100,200,300`.
+    #[arg(long = "seed-holding", value_name = "ADDR=VALUES")]
+    seed_holding: Vec<String>,
+
+    /// Seed input registers: `ADDRESS=VALUE[,VALUE...]`. Can be repeated.
+    #[arg(long = "seed-input", value_name = "ADDR=VALUES")]
+    seed_input: Vec<String>,
+
+    /// Seed coils: `ADDRESS=BOOL[,BOOL...]` where BOOL is
+    /// `on`/`off`/`1`/`0`/`true`/`false`. Can be repeated.
+    #[arg(long = "seed-coils", value_name = "ADDR=BOOLS")]
+    seed_coils: Vec<String>,
+
+    /// Seed discrete inputs: same format as `--seed-coils`.
+    #[arg(long = "seed-discrete", value_name = "ADDR=BOOLS")]
+    seed_discrete: Vec<String>,
+
+    /// Output as JSON (one status line per event: started, request, stopped).
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -770,6 +812,7 @@ fn run_modbus(args: &ModbusArgs) {
         ModbusAction::WriteCoils(a) => run_modbus_write_coils(a),
         ModbusAction::ReadException(a) => run_modbus_read_exception(a),
         ModbusAction::Poll(a) => run_modbus_poll(a),
+        ModbusAction::Serve(a) => run_modbus_serve(a),
     }
 }
 
@@ -1107,6 +1150,156 @@ fn run_modbus_poll(args: &ModbusPollArgs) {
             let slice = Duration::from_millis(50).min(interval);
             std::thread::sleep(slice);
         }
+    }
+}
+
+// ── Modbus serve ─────────────────────────────────────────────────────────────
+
+/// Parse a seed directive of the form `ADDRESS=VAL1,VAL2,...` into its
+/// starting address and the parsed vector. Returns an error string suitable
+/// for `modbus_fail`.
+fn parse_seed_directive<T, F>(spec: &str, parse_value: F) -> Result<(u16, Vec<T>), String>
+where
+    F: Fn(&str) -> Result<T, String>,
+{
+    let (addr_str, values_str) = spec
+        .split_once('=')
+        .ok_or_else(|| format!("seed must be ADDR=VALUES, got {:?}", spec))?;
+    let address: u16 = parse_u16_literal(addr_str)?;
+    let values: Result<Vec<T>, String> = values_str
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| parse_value(s.trim()))
+        .collect();
+    let values = values?;
+    if values.is_empty() {
+        return Err(format!("seed {:?}: at least one value required", spec));
+    }
+    Ok((address, values))
+}
+
+fn apply_seeds(
+    table: &DataTable,
+    args: &ModbusServeArgs,
+) -> Result<(), String> {
+    for spec in &args.seed_holding {
+        let (addr, vals) = parse_seed_directive(spec, parse_u16_literal)?;
+        if !table.write_holding(addr, &vals) {
+            return Err(format!("--seed-holding {}: out of range", spec));
+        }
+    }
+    for spec in &args.seed_input {
+        let (addr, vals) = parse_seed_directive(spec, parse_u16_literal)?;
+        if !table.seed_input(addr, &vals) {
+            return Err(format!("--seed-input {}: out of range", spec));
+        }
+    }
+    for spec in &args.seed_coils {
+        let (addr, vals) = parse_seed_directive(spec, parse_bool_literal)?;
+        if !table.write_coils(addr, &vals) {
+            return Err(format!("--seed-coils {}: out of range", spec));
+        }
+    }
+    for spec in &args.seed_discrete {
+        let (addr, vals) = parse_seed_directive(spec, parse_bool_literal)?;
+        if !table.seed_discrete(addr, &vals) {
+            return Err(format!("--seed-discrete {}: out of range", spec));
+        }
+    }
+    Ok(())
+}
+
+fn bytes_to_hex_upper(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2 + bytes.len().saturating_sub(1));
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        s.push_str(&format!("{:02X}", b));
+    }
+    s
+}
+
+fn run_modbus_serve(args: &ModbusServeArgs) {
+    let json_output = args.json;
+
+    let table = DataTable::new();
+    if let Err(e) = apply_seeds(&table, args) {
+        modbus_fail(json_output, e);
+    }
+
+    // Install the request observer before starting so every frame is seen.
+    let observer: Option<app_lib::modbus::server::RequestObserver> = if args.log_requests {
+        let json_output_cb = json_output;
+        Some(Box::new(move |frame: &[u8]| {
+            let hex = bytes_to_hex_upper(frame);
+            if json_output_cb {
+                let line = json!({
+                    "event": "request",
+                    "frame_hex": hex,
+                    "len": frame.len(),
+                });
+                println!("{}", line);
+            } else {
+                eprintln!("[req {:>3} bytes] {}", frame.len(), hex);
+            }
+            let _ = io::stdout().flush();
+        }))
+    } else {
+        None
+    };
+
+    let server = match ModbusTcpServer::start(&args.bind, table, observer) {
+        Ok(s) => s,
+        Err(e) => modbus_fail(json_output, format!("bind {}: {}", args.bind, e)),
+    };
+
+    let addr = server.local_addr();
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "event": "started",
+                "address": addr.to_string(),
+            })
+        );
+    } else {
+        eprintln!("Modbus TCP server listening on {}", addr);
+        eprintln!("Press Ctrl+C to stop.");
+    }
+    let _ = io::stdout().flush();
+
+    // Hold until Ctrl+C. `ctrlc` flips the flag; we poll on a short sleep
+    // so ticket counters keep getting reported between sleeps.
+    let running = Arc::new(AtomicBool::new(true));
+    let r = running.clone();
+    ctrlc::set_handler(move || {
+        r.store(false, Ordering::SeqCst);
+    })
+    .expect("Error setting Ctrl-C handler");
+
+    while running.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let conns = server.connection_count();
+    let reqs = server.request_count();
+    server.stop();
+
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "event": "stopped",
+                "connections": conns,
+                "requests_handled": reqs,
+            })
+        );
+    } else {
+        eprintln!(
+            "\nServer stopped. Connections: {}, requests handled: {}",
+            conns, reqs
+        );
     }
 }
 
@@ -5789,6 +5982,133 @@ mod tests {
             },
             _ => panic!("Expected Modbus"),
         }
+    }
+
+    // ── Modbus serve CLI parsing ───────────────────────────────────────────
+
+    #[test]
+    fn test_modbus_serve_defaults() {
+        let cli = Cli::parse_from(["macterm", "modbus", "serve"]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::Serve(args) => {
+                    assert_eq!(args.bind, "127.0.0.1:1502");
+                    assert!(!args.log_requests);
+                    assert!(!args.json);
+                    assert!(args.seed_holding.is_empty());
+                    assert!(args.seed_input.is_empty());
+                    assert!(args.seed_coils.is_empty());
+                    assert!(args.seed_discrete.is_empty());
+                }
+                _ => panic!("Expected Serve"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_serve_with_seeds_and_flags() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "serve",
+            "--bind",
+            "0.0.0.0:15020",
+            "--log-requests",
+            "--seed-holding",
+            "0=100,200,300",
+            "--seed-holding",
+            "10=0x1234",
+            "--seed-input",
+            "0=11,22",
+            "--seed-coils",
+            "5=on,off,on",
+            "--seed-discrete",
+            "2=1,0,1,0",
+            "--json",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::Serve(args) => {
+                    assert_eq!(args.bind, "0.0.0.0:15020");
+                    assert!(args.log_requests);
+                    assert!(args.json);
+                    assert_eq!(args.seed_holding.len(), 2);
+                    assert_eq!(args.seed_input, vec!["0=11,22".to_string()]);
+                    assert_eq!(args.seed_coils, vec!["5=on,off,on".to_string()]);
+                    assert_eq!(args.seed_discrete, vec!["2=1,0,1,0".to_string()]);
+                }
+                _ => panic!("Expected Serve"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_parse_seed_directive_registers() {
+        let (addr, vals) =
+            parse_seed_directive("100=1,2,0x3", parse_u16_literal).unwrap();
+        assert_eq!(addr, 100);
+        assert_eq!(vals, vec![1u16, 2, 3]);
+    }
+
+    #[test]
+    fn test_parse_seed_directive_coils() {
+        let (addr, vals) =
+            parse_seed_directive("5=on,off,true,0", parse_bool_literal).unwrap();
+        assert_eq!(addr, 5);
+        assert_eq!(vals, vec![true, false, true, false]);
+    }
+
+    #[test]
+    fn test_parse_seed_directive_without_equals_errors() {
+        let err = parse_seed_directive("no-equals-here", parse_u16_literal)
+            .expect_err("missing `=` must error");
+        assert!(err.contains("ADDR=VALUES"), "bad message: {}", err);
+    }
+
+    #[test]
+    fn test_parse_seed_directive_empty_values_errors() {
+        let err = parse_seed_directive("0=", parse_u16_literal)
+            .expect_err("empty values must error");
+        assert!(
+            err.contains("at least one value required"),
+            "bad message: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_apply_seeds_populates_table() {
+        let table = DataTable::new();
+        let args = ModbusServeArgs {
+            bind: "127.0.0.1:0".into(),
+            log_requests: false,
+            seed_holding: vec!["0=100,200,300".into(), "10=0xBEEF".into()],
+            seed_input: vec!["0=11,22,33".into()],
+            seed_coils: vec!["5=on,off,on".into()],
+            seed_discrete: vec!["2=1,0,1".into()],
+            json: false,
+        };
+        apply_seeds(&table, &args).expect("seeds should apply");
+        assert_eq!(table.read_holding(0, 3).unwrap(), vec![100, 200, 300]);
+        assert_eq!(table.read_holding(10, 1).unwrap(), vec![0xBEEF]);
+        assert_eq!(table.read_input(0, 3).unwrap(), vec![11, 22, 33]);
+        assert_eq!(
+            table.read_coils(5, 3).unwrap(),
+            vec![true, false, true]
+        );
+        assert_eq!(
+            table.read_discrete(2, 3).unwrap(),
+            vec![true, false, true]
+        );
+    }
+
+    #[test]
+    fn test_bytes_to_hex_upper_formats_as_space_separated_upper() {
+        assert_eq!(bytes_to_hex_upper(&[0xDE, 0xAD, 0xBE, 0xEF]), "DE AD BE EF");
+        assert_eq!(bytes_to_hex_upper(&[0x01]), "01");
+        assert_eq!(bytes_to_hex_upper(&[]), "");
     }
 
     // ── Modbus helper parsers ──────────────────────────────────────────────
