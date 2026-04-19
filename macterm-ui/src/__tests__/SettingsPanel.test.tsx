@@ -28,6 +28,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           default_flow_control: "none",
         });
       case "json_plugins_list":
+      case "protocol_dictionaries_list":
         return Promise.resolve([]);
       default:
         return Promise.resolve(null);
@@ -63,6 +64,7 @@ describe("SettingsPanel", () => {
     expect(screen.getByText("Terminal")).toBeInTheDocument();
     expect(screen.getByText("Default Serial Config")).toBeInTheDocument();
     expect(screen.getByText("Decoder Plugins")).toBeInTheDocument();
+    expect(screen.getByText("Protocol Dictionaries")).toBeInTheDocument();
   });
 
   it("shows empty state when no decoder plugins are loaded", async () => {
@@ -71,6 +73,14 @@ describe("SettingsPanel", () => {
     );
     expect(await screen.findByText("No plugins loaded.")).toBeInTheDocument();
     expect(screen.getByTestId("plugin-import")).toBeInTheDocument();
+  });
+
+  it("shows empty state when no protocol dictionaries are loaded", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    expect(await screen.findByText("No protocol dictionaries loaded.")).toBeInTheDocument();
+    expect(screen.getByTestId("dictionary-import")).toBeInTheDocument();
   });
 
   it("renders font family dropdown", async () => {

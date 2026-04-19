@@ -261,10 +261,13 @@ fn field_from_legacy(f: LegacyFieldDef) -> FieldDef {
 }
 
 /// Scan `dir` for `*.json` files that declare `"type": "protocol-dictionary"`
-/// or the legacy `"at-dictionary"`. Returns successfully-parsed definitions
-/// only; files with other types are silently skipped so this can coexist in
-/// the same directory as plain JSON plugins.
-pub fn scan_protocol_dictionaries(dir: &Path) -> Vec<ProtocolDictionaryDefinition> {
+/// or the legacy `"at-dictionary"`. Returns (path, definition) pairs so
+/// callers (e.g. a delete command) can locate the source file. Files with
+/// other types are silently skipped so this can coexist in the same
+/// directory as plain JSON plugins.
+pub fn scan_protocol_dictionary_files(
+    dir: &Path,
+) -> Vec<(std::path::PathBuf, ProtocolDictionaryDefinition)> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return out;
@@ -283,7 +286,7 @@ pub fn scan_protocol_dictionaries(dir: &Path) -> Vec<ProtocolDictionaryDefinitio
         let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if kind == "protocol-dictionary" || kind == "at-dictionary" {
             match ProtocolDictionaryDefinition::load_from_path(&path) {
-                Ok(def) => out.push(def),
+                Ok(def) => out.push((path, def)),
                 Err(e) => log::warn!(
                     "Skipping protocol dictionary {}: {}",
                     path.display(),
@@ -293,6 +296,16 @@ pub fn scan_protocol_dictionaries(dir: &Path) -> Vec<ProtocolDictionaryDefinitio
         }
     }
     out
+}
+
+/// Convenience wrapper around `scan_protocol_dictionary_files` that returns
+/// just the definitions. Preserves the original single-return-type API
+/// used at app startup.
+pub fn scan_protocol_dictionaries(dir: &Path) -> Vec<ProtocolDictionaryDefinition> {
+    scan_protocol_dictionary_files(dir)
+        .into_iter()
+        .map(|(_, d)| d)
+        .collect()
 }
 
 impl ProtocolDictionaryDefinition {
@@ -3241,5 +3254,41 @@ mod tests {
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         let msgs = decoder.process(b"one\r\ntwo\r\n", Direction::Rx);
         assert_eq!(msgs.len(), 2);
+    }
+
+    #[test]
+    fn test_scan_protocol_dictionary_files_returns_paths() {
+        let dir = std::env::temp_dir().join(format!("macterm-pd-scan-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        // Legacy AT dictionary — scanner should migrate it.
+        let p1 = dir.join("a.json");
+        fs::write(
+            &p1,
+            r#"{"type":"at-dictionary","name":"Legacy","commands":{"+CSQ":{"description":"x"}}}"#,
+        )
+        .unwrap();
+        // Non-dictionary JSON — should be skipped.
+        let p2 = dir.join("b.json");
+        fs::write(&p2, r#"{"type":"something-else","name":"Skip"}"#).unwrap();
+
+        let pairs = scan_protocol_dictionary_files(&dir);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0, p1);
+        assert_eq!(pairs[0].1.name, "Legacy");
+
+        // Wrapper returns just definitions.
+        let defs = scan_protocol_dictionaries(&dir);
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].name, "Legacy");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_scan_protocol_dictionary_files_missing_dir() {
+        let dir = std::env::temp_dir().join(format!("macterm-pd-missing-{}", Uuid::new_v4()));
+        // Don't create it.
+        assert!(scan_protocol_dictionary_files(&dir).is_empty());
+        assert!(scan_protocol_dictionaries(&dir).is_empty());
     }
 }

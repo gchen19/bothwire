@@ -10,6 +10,14 @@ interface JSONPluginInfo {
   rule_count: number;
 }
 
+interface ProtocolDictInfo {
+  id: string;
+  name: string;
+  description?: string;
+  vendor?: string;
+  message_type_count: number;
+}
+
 export interface AppSettings {
   font_size: number;
   font_family: string;
@@ -47,6 +55,8 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [plugins, setPlugins] = useState<JSONPluginInfo[]>([]);
   const [pluginError, setPluginError] = useState<string | null>(null);
+  const [dictionaries, setDictionaries] = useState<ProtocolDictInfo[]>([]);
+  const [dictError, setDictError] = useState<string | null>(null);
 
   const refreshPlugins = useCallback(() => {
     invoke<JSONPluginInfo[]>("json_plugins_list")
@@ -57,14 +67,24 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
       .catch(() => {});
   }, []);
 
+  const refreshDictionaries = useCallback(() => {
+    invoke<ProtocolDictInfo[]>("protocol_dictionaries_list")
+      .then((list) => {
+        setDictionaries(list);
+        setDictError(null);
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (open) {
       invoke<AppSettings>("get_settings")
         .then(setSettings)
         .catch(() => {});
       refreshPlugins();
+      refreshDictionaries();
     }
-  }, [open, refreshPlugins]);
+  }, [open, refreshPlugins, refreshDictionaries]);
 
   const handleImportPlugin = async () => {
     try {
@@ -86,6 +106,29 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
       refreshPlugins();
     } catch (e: unknown) {
       setPluginError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleImportDictionary = async () => {
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        filters: [{ name: "Protocol dictionary", extensions: ["json"] }],
+      });
+      if (typeof selected !== "string") return;
+      await invoke<ProtocolDictInfo>("protocol_dictionary_import", { sourcePath: selected });
+      refreshDictionaries();
+    } catch (e: unknown) {
+      setDictError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDeleteDictionary = async (id: string) => {
+    try {
+      await invoke("protocol_dictionary_delete", { id });
+      refreshDictionaries();
+    } catch (e: unknown) {
+      setDictError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -333,6 +376,58 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                       onClick={() => handleDeletePlugin(p.id)}
                       data-testid={`plugin-delete-${p.id}`}
                       title="Remove plugin"
+                    >
+                      <Trash size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* -- Protocol Dictionaries -- */}
+          <div className="settings-section">
+            <div className="settings-section-header">
+              <h3 className="settings-section-title">Protocol Dictionaries</h3>
+              <button
+                className="btn btn-small"
+                onClick={handleImportDictionary}
+                data-testid="dictionary-import"
+                title="Import a Protocol Dictionary"
+              >
+                <Plus size={14} />
+                Import…
+              </button>
+            </div>
+            <p className="settings-hint">
+              Schema-driven decoders for structured protocols (AT, NMEA, HL7, custom). New imports apply to sessions opened after import.
+            </p>
+            {dictError && (
+              <p className="settings-error" data-testid="dictionary-error">{dictError}</p>
+            )}
+            {dictionaries.length === 0 ? (
+              <p className="settings-empty">No protocol dictionaries loaded.</p>
+            ) : (
+              <ul className="settings-plugin-list" data-testid="dictionary-list">
+                {dictionaries.map((d) => (
+                  <li key={d.id} className="settings-plugin-item">
+                    <div className="settings-plugin-info">
+                      <div className="settings-plugin-name">
+                        {d.name}
+                        {d.vendor && <span className="settings-plugin-vendor"> · {d.vendor}</span>}
+                      </div>
+                      {d.description && (
+                        <div className="settings-plugin-desc">{d.description}</div>
+                      )}
+                      <div className="settings-plugin-meta">
+                        {d.message_type_count} message type{d.message_type_count === 1 ? "" : "s"}
+                      </div>
+                    </div>
+                    <button
+                      className="icon-button"
+                      onClick={() => handleDeleteDictionary(d.id)}
+                      data-testid={`dictionary-delete-${d.id}`}
+                      title="Remove dictionary"
                     >
                       <Trash size={14} />
                     </button>
