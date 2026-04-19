@@ -26,6 +26,7 @@ import {
   Pause,
   Warning,
   ArrowDown,
+  Gear,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -41,6 +42,7 @@ import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
 import RouterView from "./components/RouterView";
 import ResizableSplitter from "./components/ResizableSplitter";
+import SettingsPanel from "./components/SettingsPanel";
 import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 
@@ -84,6 +86,7 @@ function App() {
   const [routerShowHex, setRouterShowHex] = useState(false);
   const [routerShowDecoder, setRouterShowDecoder] = useState(false);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
   const selectedSessionRef = useRef<string | null>(null);
 
@@ -447,6 +450,16 @@ function App() {
             title="Toggle Sidebar"
           >
             <List size={14} />
+          </button>
+
+          {/* Settings — always available */}
+          <button
+            className="toolbar-btn"
+            onClick={() => setShowSettings(true)}
+            title="Settings"
+            data-testid="settings-open"
+          >
+            <Gear size={14} />
           </button>
 
           {/* Serial-only: modem signals, break, echo, send file */}
@@ -833,6 +846,12 @@ function App() {
         open={showMacroEditor}
         onClose={() => setShowMacroEditor(false)}
         onMacrosChanged={() => {}}
+      />
+
+      <SettingsPanel
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        onSettingsChanged={() => {}}
       />
     </div>
   );
