@@ -143,6 +143,128 @@ fn translate_line_ending(data: &[u8], mode: LineEnding) -> Vec<u8> {
     }
 }
 
+/// Create a new serial session from plain `Arc` handles (no `State<AppState>`
+/// requirement). Shared by the `connect` Tauri command and the
+/// `AppControlServer` `create_session` handler so agent-driven creation
+/// produces the same side effects (reader thread, ScriptServer, status
+/// poller, `serial-rx` / `session-status` events) the GUI creation does.
+fn create_serial_session_impl(
+    params: app_control_server::CreateSerialParams,
+    sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
+    active_session_id: &Arc<Mutex<Option<String>>>,
+    line_ending: &Arc<Mutex<LineEnding>>,
+    json_plugin_defs: &Arc<Mutex<Vec<JSONDecoderDefinition>>>,
+    protocol_dict_defs: &Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
+    app: &AppHandle,
+) -> Result<String, String> {
+    let config = SerialConfig {
+        baud_rate: params.baud,
+        data_bits: params.data_bits,
+        stop_bits: params.stop_bits,
+        parity: params.parity,
+        flow_control: params.flow_control,
+    };
+
+    let serial = SerialSession::open(&params.port, &config)?;
+    let session_id = uuid::Uuid::new_v4().to_string();
+
+    let mut entry =
+        SessionEntry::new(session_id.clone(), params.port.clone(), params.baud, serial);
+    entry.apply_json_plugins(&json_plugin_defs.lock().unwrap());
+    entry.apply_protocol_dictionaries(&protocol_dict_defs.lock().unwrap());
+
+    let receive_buffer = Arc::new(ReceiveBuffer::new());
+    entry.receive_buffer = Some(receive_buffer.clone());
+
+    setup_session_reader(
+        &entry,
+        sessions.clone(),
+        &session_id,
+        line_ending.clone(),
+        app,
+        receive_buffer.clone(),
+    );
+
+    {
+        let mut script_server = ScriptServer::new(&session_id);
+        let session_proxy: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
+        let hex_proxy: Arc<Mutex<hex_store::HexStore>> =
+            Arc::new(Mutex::new(hex_store::HexStore::new()));
+        let decoder_proxy: Arc<Mutex<decoders::DecoderEngine>> =
+            Arc::new(Mutex::new(decoders::DecoderEngine::new()));
+        let logger_proxy: Arc<Mutex<logger::SessionLogger>> =
+            Arc::new(Mutex::new(logger::SessionLogger::new()));
+        let deps = Arc::new(ScriptDeps {
+            session: session_proxy,
+            hex_store: hex_proxy,
+            decoder_engine: decoder_proxy,
+            receive_buffer,
+            logger: logger_proxy,
+            rx_observers: Arc::new(RxObservers::new()),
+        });
+        script_server.start(deps);
+        log::info!("ScriptServer started at {}", script_server.socket_path());
+        entry.script_server = Some(script_server);
+    }
+
+    sessions.lock().unwrap().insert(session_id.clone(), entry);
+    *active_session_id.lock().unwrap() = Some(session_id.clone());
+
+    log::info!(
+        "Connected to {} at {} baud (session {})",
+        params.port,
+        params.baud,
+        session_id
+    );
+
+    start_status_poller(app.clone(), sessions.clone(), session_id.clone());
+
+    Ok(session_id)
+}
+
+/// Create a new shell (local PTY) session from plain `Arc` handles. Same
+/// sharing rationale as `create_serial_session_impl`.
+fn create_shell_session_impl(
+    sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
+    active_session_id: &Arc<Mutex<Option<String>>>,
+    line_ending: &Arc<Mutex<LineEnding>>,
+    json_plugin_defs: &Arc<Mutex<Vec<JSONDecoderDefinition>>>,
+    protocol_dict_defs: &Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
+    app: &AppHandle,
+) -> Result<String, String> {
+    let pty = PtySession::open_shell()?;
+    let session_id = uuid::Uuid::new_v4().to_string();
+
+    let mut entry = SessionEntry::new_pty(
+        session_id.clone(),
+        "shell".to_string(),
+        "Local Shell".to_string(),
+        pty,
+    );
+    entry.apply_json_plugins(&json_plugin_defs.lock().unwrap());
+    entry.apply_protocol_dictionaries(&protocol_dict_defs.lock().unwrap());
+
+    let receive_buffer = Arc::new(ReceiveBuffer::new());
+    entry.receive_buffer = Some(receive_buffer.clone());
+
+    setup_session_reader(
+        &entry,
+        sessions.clone(),
+        &session_id,
+        line_ending.clone(),
+        app,
+        receive_buffer,
+    );
+
+    sessions.lock().unwrap().insert(session_id.clone(), entry);
+    *active_session_id.lock().unwrap() = Some(session_id.clone());
+
+    log::info!("Opened local shell (session {})", session_id);
+    start_status_poller(app.clone(), sessions.clone(), session_id.clone());
+
+    Ok(session_id)
+}
+
 /// Start background reader for a session. Works for both serial and PTY backends.
 /// Also starts a status polling thread.
 fn setup_session_reader(
@@ -232,130 +354,35 @@ fn connect(
     state: State<AppState>,
     app: AppHandle,
 ) -> Result<String, String> {
-    let config = SerialConfig {
-        baud_rate: baud,
+    let params = app_control_server::CreateSerialParams {
+        port,
+        baud,
         data_bits: data_bits.unwrap_or(8),
         stop_bits: stop_bits.unwrap_or(1),
         parity: parity.unwrap_or_else(|| "none".into()),
         flow_control: flow_control.unwrap_or_else(|| "none".into()),
     };
-
-    // Open new session
-    let serial = SerialSession::open(&port, &config)?;
-
-    // Generate session ID
-    let session_id = uuid::Uuid::new_v4().to_string();
-
-    // Create session entry
-    let mut entry = SessionEntry::new(session_id.clone(), port.clone(), baud, serial);
-    entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
-    entry.apply_protocol_dictionaries(&state.protocol_dict_defs.lock().unwrap());
-
-    // Create receive buffer for scripting bridge
-    let receive_buffer = Arc::new(ReceiveBuffer::new());
-    entry.receive_buffer = Some(receive_buffer.clone());
-
-    // Start the background reader
-    setup_session_reader(
-        &entry,
-        state.sessions.clone(),
-        &session_id,
-        state.line_ending.clone(),
+    create_serial_session_impl(
+        params,
+        &state.sessions,
+        &state.active_session_id,
+        &state.line_ending,
+        &state.json_plugin_defs,
+        &state.protocol_dict_defs,
         &app,
-        receive_buffer.clone(),
-    );
-
-    // Start the script server.
-    {
-        let mut script_server = ScriptServer::new(&session_id);
-
-        let session_proxy: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
-        let hex_proxy: Arc<Mutex<hex_store::HexStore>> = Arc::new(Mutex::new(hex_store::HexStore::new()));
-        let decoder_proxy: Arc<Mutex<decoders::DecoderEngine>> = Arc::new(Mutex::new(decoders::DecoderEngine::new()));
-        let logger_proxy: Arc<Mutex<logger::SessionLogger>> =
-            Arc::new(Mutex::new(logger::SessionLogger::new()));
-
-        let deps = Arc::new(ScriptDeps {
-            session: session_proxy,
-            hex_store: hex_proxy,
-            decoder_engine: decoder_proxy,
-            receive_buffer,
-            logger: logger_proxy,
-            rx_observers: Arc::new(RxObservers::new()),
-        });
-        script_server.start(deps);
-        log::info!("ScriptServer started at {}", script_server.socket_path());
-        entry.script_server = Some(script_server);
-    }
-
-    // Store the session
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        sessions.insert(session_id.clone(), entry);
-    }
-
-    // Set as active session
-    {
-        let mut active = state.active_session_id.lock().unwrap();
-        *active = Some(session_id.clone());
-    }
-
-    log::info!("Connected to {} at {} baud (session {})", port, baud, session_id);
-
-    // Start status polling thread
-    start_status_poller(app, state.sessions.clone(), session_id.clone());
-
-    Ok(session_id)
+    )
 }
 
 #[tauri::command]
-fn connect_shell(
-    state: State<AppState>,
-    app: AppHandle,
-) -> Result<String, String> {
-    let pty = PtySession::open_shell()?;
-    let session_id = uuid::Uuid::new_v4().to_string();
-
-    let mut entry = SessionEntry::new_pty(
-        session_id.clone(),
-        "shell".to_string(),
-        "Local Shell".to_string(),
-        pty,
-    );
-    entry.apply_json_plugins(&state.json_plugin_defs.lock().unwrap());
-    entry.apply_protocol_dictionaries(&state.protocol_dict_defs.lock().unwrap());
-
-    let receive_buffer = Arc::new(ReceiveBuffer::new());
-    entry.receive_buffer = Some(receive_buffer.clone());
-
-    // Start the background reader
-    setup_session_reader(
-        &entry,
-        state.sessions.clone(),
-        &session_id,
-        state.line_ending.clone(),
+fn connect_shell(state: State<AppState>, app: AppHandle) -> Result<String, String> {
+    create_shell_session_impl(
+        &state.sessions,
+        &state.active_session_id,
+        &state.line_ending,
+        &state.json_plugin_defs,
+        &state.protocol_dict_defs,
         &app,
-        receive_buffer,
-    );
-
-    // Store the session
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        sessions.insert(session_id.clone(), entry);
-    }
-
-    // Set as active session
-    {
-        let mut active = state.active_session_id.lock().unwrap();
-        *active = Some(session_id.clone());
-    }
-
-    log::info!("Opened local shell (session {})", session_id);
-
-    // Start status polling thread
-    start_status_poller(app, state.sessions.clone(), session_id.clone());
-
-    Ok(session_id)
+    )
 }
 
 #[tauri::command]
@@ -1927,18 +1954,67 @@ pub fn run() {
             }
 
             // Start the app-level control server (/tmp/macterm-app.sock).
-            // Share Arc-clones of the pieces of AppState it reads from so it
-            // can run in a background thread without needing AppHandle.
+            // Share Arc-clones of the pieces of AppState the server reads
+            // from, plus inject session-creation callbacks so the server
+            // can drive the same code paths the GUI uses (including the
+            // AppHandle-requiring reader setup and status poller) without
+            // duplicating logic.
             let state: State<AppState> = app.state();
+            let sessions = state.sessions.clone();
+            let active = state.active_session_id.clone();
+            let line_ending = state.line_ending.clone();
+            let json_plugin_defs = state.json_plugin_defs.clone();
+            let protocol_dict_defs = state.protocol_dict_defs.clone();
+
+            let create_serial_app = app.handle().clone();
+            let create_serial_sessions = sessions.clone();
+            let create_serial_active = active.clone();
+            let create_serial_le = line_ending.clone();
+            let create_serial_json = json_plugin_defs.clone();
+            let create_serial_dicts = protocol_dict_defs.clone();
+            let create_serial: app_control_server::CreateSerialFn = Arc::new(
+                move |params: app_control_server::CreateSerialParams| {
+                    create_serial_session_impl(
+                        params,
+                        &create_serial_sessions,
+                        &create_serial_active,
+                        &create_serial_le,
+                        &create_serial_json,
+                        &create_serial_dicts,
+                        &create_serial_app,
+                    )
+                },
+            );
+
+            let create_shell_app = app.handle().clone();
+            let create_shell_sessions = sessions.clone();
+            let create_shell_active = active.clone();
+            let create_shell_le = line_ending.clone();
+            let create_shell_json = json_plugin_defs.clone();
+            let create_shell_dicts = protocol_dict_defs.clone();
+            let create_shell: app_control_server::CreateShellFn =
+                Arc::new(move || {
+                    create_shell_session_impl(
+                        &create_shell_sessions,
+                        &create_shell_active,
+                        &create_shell_le,
+                        &create_shell_json,
+                        &create_shell_dicts,
+                        &create_shell_app,
+                    )
+                });
+
             let deps = Arc::new(AppControlDeps {
-                sessions: state.sessions.clone(),
-                active_session_id: state.active_session_id.clone(),
+                sessions,
+                active_session_id: active,
                 profile_store: state.profile_store.clone(),
+                create_serial: Some(create_serial),
+                create_shell: Some(create_shell),
+                json_plugin_defs,
+                protocol_dict_defs,
             });
             let mut server = AppControlServer::new();
             server.start(deps);
-            // Park the server on the app handle so it lives for the app's
-            // lifetime and is dropped (which stops it) on shutdown.
             app.manage(Mutex::new(server));
 
             Ok(())

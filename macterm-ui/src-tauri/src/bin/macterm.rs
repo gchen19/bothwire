@@ -3371,19 +3371,46 @@ struct SessionsArgs {
 enum SessionsAction {
     /// List active sessions (default)
     List,
-    /// Create a new session (not yet supported in Rust backend)
+    /// Create a new session (serial or shell). Requires the GUI app running
+    /// at `/tmp/macterm-app.sock`. The new session becomes the active one
+    /// and appears in the sidebar immediately.
     Create(SessionsCreateArgs),
-    /// Close a session (not yet supported in Rust backend)
+    /// Close a session by id. Shuts down subsystems and clears the active
+    /// pointer if the closed session was active.
     Close(SessionsCloseArgs),
-    /// Select the active session (not yet supported in Rust backend)
+    /// Mark a session as the active one.
     Select(SessionsSelectArgs),
 }
 
 #[derive(clap::Args)]
 struct SessionsCreateArgs {
-    /// Session type (serial | shell | ssh)
+    /// Session type
     #[arg(long, default_value = "serial")]
     kind: String,
+
+    /// Serial port path (required when --kind=serial)
+    #[arg(long)]
+    port: Option<String>,
+
+    /// Baud rate (serial)
+    #[arg(long, default_value_t = 115200)]
+    baud: u32,
+
+    /// Data bits (serial)
+    #[arg(long, default_value_t = 8)]
+    data_bits: u8,
+
+    /// Stop bits (serial)
+    #[arg(long, value_enum, default_value_t = StopBitsOption::One)]
+    stop_bits: StopBitsOption,
+
+    /// Parity (serial)
+    #[arg(long, value_enum, default_value_t = ParityOption::None)]
+    parity: ParityOption,
+
+    /// Flow control (serial) — `none`, `xon_xoff`, `rts_cts`.
+    #[arg(long, default_value = "none")]
+    flow_control: String,
 }
 
 #[derive(clap::Args)]
@@ -3403,17 +3430,120 @@ fn run_sessions(args: &SessionsArgs) {
 
     match action {
         SessionsAction::List => run_sessions_list(args.json),
-        SessionsAction::Create(_) | SessionsAction::Close(_) | SessionsAction::Select(_) => {
-            let msg = "not yet supported in Rust backend";
-            if args.json {
-                let out = json!({ "ok": false, "error": msg });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        SessionsAction::Create(c) => run_sessions_create(c, args.json),
+        SessionsAction::Close(c) => run_sessions_close(c, args.json),
+        SessionsAction::Select(s) => run_sessions_select(s, args.json),
+    }
+}
+
+/// Send a command to the app socket and render its response in the
+/// CLI-standard (`ok`/`error` + pretty JSON when --json) format. Exits
+/// with code 1 on failure.
+fn app_socket_write_op(cmd: serde_json::Value, json: bool, success_msg: &str) {
+    if !app_socket_available() {
+        let msg = "MacTerm GUI app is not running (socket /tmp/macterm-app.sock missing)";
+        if json {
+            let out = json!({ "ok": false, "error": msg });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        } else {
+            eprintln!("{}", msg);
+        }
+        std::process::exit(1);
+    }
+    match send_app_command(&cmd) {
+        Ok(resp) => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            } else if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                println!("{}", success_msg);
+            } else {
+                let err = resp
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown error");
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+            if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_sessions_create(args: &SessionsCreateArgs, json: bool) {
+    let mut cmd = json!({
+        "cmd": "create_session",
+        "type": args.kind,
+    });
+    match args.kind.as_str() {
+        "serial" => {
+            let port = match &args.port {
+                Some(p) if !p.is_empty() => p,
+                _ => {
+                    let msg = "--port is required for --kind=serial";
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": false, "error": msg,
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        eprintln!("{}", msg);
+                    }
+                    std::process::exit(1);
+                }
+            };
+            cmd["port"] = json!(port);
+            cmd["baud"] = json!(args.baud);
+            cmd["data_bits"] = json!(args.data_bits);
+            cmd["stop_bits"] = json!(args.stop_bits.as_u8());
+            cmd["parity"] = json!(args.parity.to_string());
+            cmd["flow_control"] = json!(args.flow_control);
+        }
+        "shell" => { /* no extra fields */ }
+        _ => {
+            let msg = format!(
+                "--kind={:?}: only 'serial' and 'shell' are currently supported",
+                args.kind
+            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": false, "error": msg,
+                    }))
+                    .unwrap()
+                );
             } else {
                 eprintln!("{}", msg);
             }
             std::process::exit(1);
         }
     }
+    app_socket_write_op(cmd, json, "session created");
+}
+
+fn run_sessions_close(args: &SessionsCloseArgs, json: bool) {
+    let cmd = json!({
+        "cmd": "close_session",
+        "session_id": args.session_id,
+    });
+    app_socket_write_op(cmd, json, "session closed");
+}
+
+fn run_sessions_select(args: &SessionsSelectArgs, json: bool) {
+    let cmd = json!({
+        "cmd": "select_session",
+        "session_id": args.session_id,
+    });
+    app_socket_write_op(cmd, json, "session selected");
 }
 
 fn run_sessions_list(json: bool) {
@@ -3530,21 +3660,22 @@ struct ProfilesArgs {
 enum ProfilesAction {
     /// List saved profiles (default)
     List,
-    /// Connect using a saved profile (not yet supported in Rust backend)
+    /// Open a session from a saved profile. Accepts either a profile id or
+    /// a display name — names are resolved via the app's profile list.
     Connect(ProfilesConnectArgs),
-    /// Delete a saved profile (not yet supported in Rust backend)
+    /// Delete a saved profile. Accepts either a profile id or name.
     Delete(ProfilesDeleteArgs),
 }
 
 #[derive(clap::Args)]
 struct ProfilesConnectArgs {
-    /// Profile name
+    /// Profile id or name
     name: String,
 }
 
 #[derive(clap::Args)]
 struct ProfilesDeleteArgs {
-    /// Profile ID or name
+    /// Profile id or name
     id: String,
 }
 
@@ -3553,17 +3684,71 @@ fn run_profiles(args: &ProfilesArgs) {
 
     match action {
         ProfilesAction::List => run_profiles_list(args.json),
-        ProfilesAction::Connect(_) | ProfilesAction::Delete(_) => {
-            let msg = "not yet supported in Rust backend";
-            if args.json {
-                let out = json!({ "ok": false, "error": msg });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                eprintln!("{}", msg);
-            }
+        ProfilesAction::Connect(c) => run_profiles_connect(c, args.json),
+        ProfilesAction::Delete(d) => run_profiles_delete(d, args.json),
+    }
+}
+
+/// Query `list_profiles` and resolve an id-or-name string to a profile id.
+/// Exits with code 1 if the GUI isn't running or no match is found.
+fn resolve_profile_id(id_or_name: &str, json: bool) -> String {
+    if !app_socket_available() {
+        let msg = "MacTerm GUI app is not running (socket /tmp/macterm-app.sock missing)";
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"ok": false, "error": msg})).unwrap()
+            );
+        } else {
+            eprintln!("{}", msg);
+        }
+        std::process::exit(1);
+    }
+
+    let resp = match send_app_command(&json!({ "cmd": "list_profiles" })) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Error: {}", e);
             std::process::exit(1);
         }
+    };
+    let empty = Vec::new();
+    let profiles = resp.get("profiles").and_then(|v| v.as_array()).unwrap_or(&empty);
+    for p in profiles {
+        let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if id == id_or_name || name == id_or_name {
+            return id.to_string();
+        }
     }
+    let msg = format!("Profile not found: {:?}", id_or_name);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"ok": false, "error": msg})).unwrap()
+        );
+    } else {
+        eprintln!("{}", msg);
+    }
+    std::process::exit(1);
+}
+
+fn run_profiles_connect(args: &ProfilesConnectArgs, json: bool) {
+    let profile_id = resolve_profile_id(&args.name, json);
+    let cmd = json!({
+        "cmd": "connect_profile",
+        "profile_id": profile_id,
+    });
+    app_socket_write_op(cmd, json, "profile connected");
+}
+
+fn run_profiles_delete(args: &ProfilesDeleteArgs, json: bool) {
+    let profile_id = resolve_profile_id(&args.id, json);
+    let cmd = json!({
+        "cmd": "delete_profile",
+        "profile_id": profile_id,
+    });
+    app_socket_write_op(cmd, json, "profile deleted");
 }
 
 fn run_profiles_list(json: bool) {
@@ -5195,7 +5380,65 @@ mod tests {
         let cli = Cli::parse_from(["macterm", "sessions", "create", "--kind", "shell"]);
         match cli.command {
             Commands::Sessions(args) => match args.action {
-                Some(SessionsAction::Create(c)) => assert_eq!(c.kind, "shell"),
+                Some(SessionsAction::Create(c)) => {
+                    assert_eq!(c.kind, "shell");
+                    assert_eq!(c.port, None);
+                }
+                _ => panic!("Expected Create"),
+            },
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_sessions_create_serial_with_all_args() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "sessions",
+            "create",
+            "--kind",
+            "serial",
+            "--port",
+            "/dev/ttyUSB3",
+            "--baud",
+            "9600",
+            "--data-bits",
+            "7",
+            "--stop-bits",
+            "2",
+            "--parity",
+            "even",
+            "--flow-control",
+            "rts_cts",
+        ]);
+        match cli.command {
+            Commands::Sessions(args) => match args.action {
+                Some(SessionsAction::Create(c)) => {
+                    assert_eq!(c.kind, "serial");
+                    assert_eq!(c.port.as_deref(), Some("/dev/ttyUSB3"));
+                    assert_eq!(c.baud, 9600);
+                    assert_eq!(c.data_bits, 7);
+                    assert_eq!(c.stop_bits.as_u8(), 2);
+                    assert_eq!(c.parity.to_string(), "even");
+                    assert_eq!(c.flow_control, "rts_cts");
+                }
+                _ => panic!("Expected Create"),
+            },
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_sessions_create_defaults_serial_kind() {
+        // With no --kind, the command should still parse (default=serial).
+        let cli = Cli::parse_from(["macterm", "sessions", "create", "--port", "/dev/ttyS0"]);
+        match cli.command {
+            Commands::Sessions(args) => match args.action {
+                Some(SessionsAction::Create(c)) => {
+                    assert_eq!(c.kind, "serial");
+                    assert_eq!(c.port.as_deref(), Some("/dev/ttyS0"));
+                    assert_eq!(c.baud, 115200);
+                }
                 _ => panic!("Expected Create"),
             },
             _ => panic!("Expected Sessions command"),
