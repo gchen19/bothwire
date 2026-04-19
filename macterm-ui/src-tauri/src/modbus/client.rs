@@ -101,7 +101,7 @@ pub fn format_u32(
 // =========================================================================
 
 /// A register value read from a server device.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RegisterValue {
     pub address: u16,
     pub raw_value: u16,
@@ -673,94 +673,7 @@ fn parse_rtu_frame_to_log(bytes: &[u8], direction: FrameDirection) -> Option<Mod
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modbus::transport::ModbusTransport;
-
-    /// A scripted transport that returns pre-queued responses in order, and
-    /// records every request bytes for assertions. `sent` is an `Arc` so
-    /// tests can hold a handle for verifying request-encoding after the
-    /// transport has been moved into a `Box<dyn ModbusTransport>`.
-    type SentLog = Vec<(u8, u8, Vec<u8>)>;
-
-    struct MockTransport {
-        responses: Mutex<VecDeque<Result<ModbusResponse, ModbusTransportError>>>,
-        sent: Arc<Mutex<SentLog>>,
-        on_sent: Option<FrameObserver>,
-        on_received: Option<FrameObserver>,
-    }
-
-    impl MockTransport {
-        fn new(responses: Vec<Result<ModbusResponse, ModbusTransportError>>) -> Self {
-            Self {
-                responses: Mutex::new(responses.into_iter().collect()),
-                sent: Arc::new(Mutex::new(Vec::new())),
-                on_sent: None,
-                on_received: None,
-            }
-        }
-
-        fn sent_handle(&self) -> Arc<Mutex<SentLog>> {
-            self.sent.clone()
-        }
-    }
-
-    impl ModbusTransport for MockTransport {
-        fn send_request(
-            &mut self,
-            unit_id: u8,
-            function_code: u8,
-            data: &[u8],
-            _timeout: Duration,
-        ) -> Result<ModbusResponse, ModbusTransportError> {
-            self.sent
-                .lock()
-                .unwrap()
-                .push((unit_id, function_code, data.to_vec()));
-
-            // Build the same raw RTU frame the real transport would emit so
-            // the frame-log observer has realistic input.
-            let mut tx_frame = vec![unit_id, function_code];
-            tx_frame.extend_from_slice(data);
-            let tx_crc = crate::decoders::modbus_pdu::crc16(&tx_frame);
-            tx_frame.push((tx_crc & 0xFF) as u8);
-            tx_frame.push(((tx_crc >> 8) & 0xFF) as u8);
-            if let Some(cb) = &self.on_sent {
-                cb(&tx_frame);
-            }
-
-            let next = self
-                .responses
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Err(ModbusTransportError::Timeout));
-
-            if let Ok(resp) = &next {
-                // Reconstruct raw response frame for the rx observer.
-                let mut rx_frame = vec![resp.unit_id, resp.function_code];
-                rx_frame.extend_from_slice(&resp.data);
-                let rx_crc = crate::decoders::modbus_pdu::crc16(&rx_frame);
-                rx_frame.push((rx_crc & 0xFF) as u8);
-                rx_frame.push(((rx_crc >> 8) & 0xFF) as u8);
-                if let Some(cb) = &self.on_received {
-                    cb(&rx_frame);
-                }
-            }
-
-            next
-        }
-
-        fn is_connected(&self) -> bool {
-            true
-        }
-
-        fn set_on_frame_sent(&mut self, observer: Option<FrameObserver>) {
-            self.on_sent = observer;
-        }
-
-        fn set_on_frame_received(&mut self, observer: Option<FrameObserver>) {
-            self.on_received = observer;
-        }
-    }
+    use crate::modbus::test_support::{MockTransport, SentLog};
 
     fn mk_client(
         responses: Vec<Result<ModbusResponse, ModbusTransportError>>,
