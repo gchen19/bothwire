@@ -62,6 +62,7 @@ pub struct SessionStatus {
 pub struct SerialSession {
     port: Mutex<Option<Box<dyn SerialPort>>>,
     port_path: String,
+    config: Mutex<SerialConfig>,
     running: Arc<AtomicBool>,
     bytes_sent: Arc<AtomicU64>,
     bytes_received: Arc<AtomicU64>,
@@ -120,11 +121,66 @@ impl SerialSession {
         Ok(Self {
             port: Mutex::new(Some(port)),
             port_path: port_path.to_string(),
+            config: Mutex::new(config.clone()),
             running: Arc::new(AtomicBool::new(true)),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             bytes_received: Arc::new(AtomicU64::new(0)),
             read_thread: Mutex::new(None),
         })
+    }
+
+    /// Get a clone of the current serial configuration.
+    pub fn config(&self) -> SerialConfig {
+        self.config.lock().unwrap().clone()
+    }
+
+    /// Reconfigure the open serial port in-place with a new config.
+    /// Uses the serialport crate's `set_*` methods to update the underlying
+    /// port without closing it — preserves the read thread, buffers, and FDs.
+    pub fn reconfigure(&self, new_config: &SerialConfig) -> Result<(), String> {
+        let data_bits = match new_config.data_bits {
+            5 => DataBits::Five,
+            6 => DataBits::Six,
+            7 => DataBits::Seven,
+            8 => DataBits::Eight,
+            _ => return Err(format!("Invalid data bits: {}", new_config.data_bits)),
+        };
+
+        let stop_bits = match new_config.stop_bits {
+            1 => StopBits::One,
+            2 => StopBits::Two,
+            _ => return Err(format!("Invalid stop bits: {}", new_config.stop_bits)),
+        };
+
+        let parity = match new_config.parity.to_lowercase().as_str() {
+            "none" => Parity::None,
+            "odd" => Parity::Odd,
+            "even" => Parity::Even,
+            _ => return Err(format!("Invalid parity: {}", new_config.parity)),
+        };
+
+        let flow_control = match new_config.flow_control.to_lowercase().as_str() {
+            "none" => FlowControl::None,
+            "hardware" | "rtscts" => FlowControl::Hardware,
+            "software" | "xonxoff" => FlowControl::Software,
+            _ => return Err(format!("Invalid flow control: {}", new_config.flow_control)),
+        };
+
+        let mut guard = self.port.lock().unwrap();
+        let port = guard.as_mut().ok_or("Port not open")?;
+        port.set_baud_rate(new_config.baud_rate)
+            .map_err(|e| format!("set_baud_rate: {}", e))?;
+        port.set_data_bits(data_bits)
+            .map_err(|e| format!("set_data_bits: {}", e))?;
+        port.set_stop_bits(stop_bits)
+            .map_err(|e| format!("set_stop_bits: {}", e))?;
+        port.set_parity(parity)
+            .map_err(|e| format!("set_parity: {}", e))?;
+        port.set_flow_control(flow_control)
+            .map_err(|e| format!("set_flow_control: {}", e))?;
+
+        *self.config.lock().unwrap() = new_config.clone();
+        Ok(())
     }
 
     /// Start the background read thread that calls `on_data` with received bytes

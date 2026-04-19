@@ -171,6 +171,8 @@ enum Commands {
     Hex(HexArgs),
     /// Protocol decoder control
     Decoders(DecodersArgs),
+    /// Serial port configuration
+    Config(ConfigArgs),
     /// CLI settings management
     Settings(SettingsArgs),
     /// Session info
@@ -849,6 +851,234 @@ fn run_decoders(args: &DecodersArgs) {
     }
 }
 
+// ── Config ───────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct ConfigArgs {
+    #[command(subcommand)]
+    action: Option<ConfigAction>,
+
+    // When no subcommand is provided, fall back to `get` — these flags are
+    // available at the top level so `macterm config --json` works the same
+    // as `macterm config get --json`.
+    /// Output as JSON (used when no subcommand is given, equivalent to `get`)
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID (used when no subcommand is given, equivalent to `get`)
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Show current serial port configuration
+    Get(ConfigGetArgs),
+    /// Update serial port configuration
+    Update(ConfigUpdateArgs),
+}
+
+#[derive(clap::Args)]
+struct ConfigGetArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct ConfigUpdateArgs {
+    /// Baud rate
+    #[arg(long)]
+    baud: Option<u32>,
+
+    /// Data bits (5, 6, 7, 8)
+    #[arg(long)]
+    data_bits: Option<u8>,
+
+    /// Stop bits (1, 1.5, 2)
+    #[arg(long)]
+    stop_bits: Option<String>,
+
+    /// Parity (None, Odd, Even)
+    #[arg(long)]
+    parity: Option<String>,
+
+    /// Enable RTS/CTS hardware flow control
+    #[arg(long = "rts-cts")]
+    rts_cts: bool,
+
+    /// Enable XON/XOFF software flow control
+    #[arg(long = "xon-xoff")]
+    xon_xoff: bool,
+
+    /// Disable all flow control (overrides --rts-cts / --xon-xoff)
+    #[arg(long = "no-flow-control")]
+    no_flow_control: bool,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_config_get(args: &ConfigGetArgs) {
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let cmd = json!({ "cmd": "config_get" });
+    let resp = match send_socket_command(&socket_path, &cmd) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+    if let Some(err) = resp.get("error") {
+        eprintln!("Error: {}", err);
+        std::process::exit(1);
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+        return;
+    }
+
+    let config = match resp.get("config") {
+        Some(c) => c,
+        None => {
+            eprintln!("Error: No configuration data");
+            std::process::exit(1);
+        }
+    };
+
+    let baud = config.get("baud_rate").and_then(|v| v.as_u64()).unwrap_or(0);
+    let data_bits = config
+        .get("data_bits")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8);
+    let stop_bits = config
+        .get("stop_bits")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1");
+    let parity = config
+        .get("parity")
+        .and_then(|v| v.as_str())
+        .unwrap_or("None");
+    let cts = config
+        .get("flow_control_cts")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let xon = config
+        .get("flow_control_xon")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let parity_short = match parity {
+        "None" => "N",
+        "Odd" => "O",
+        "Even" => "E",
+        other => other,
+    };
+
+    println!("{} {}{}{}", baud, data_bits, parity_short, stop_bits);
+
+    let mut flow_parts: Vec<&str> = Vec::new();
+    if cts {
+        flow_parts.push("RTS/CTS");
+    }
+    if xon {
+        flow_parts.push("XON/XOFF");
+    }
+    if flow_parts.is_empty() {
+        flow_parts.push("None");
+    }
+    println!("Flow control: {}", flow_parts.join(" + "));
+}
+
+fn run_config_update(args: &ConfigUpdateArgs) {
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let mut cmd = serde_json::Map::new();
+    cmd.insert("cmd".into(), json!("config_update"));
+
+    if let Some(b) = args.baud {
+        cmd.insert("baud_rate".into(), json!(b));
+    }
+    if let Some(db) = args.data_bits {
+        cmd.insert("data_bits".into(), json!(db));
+    }
+    if let Some(ref sb) = args.stop_bits {
+        cmd.insert("stop_bits".into(), json!(sb));
+    }
+    if let Some(ref p) = args.parity {
+        cmd.insert("parity".into(), json!(p));
+    }
+
+    if args.no_flow_control {
+        cmd.insert("flow_control_cts".into(), json!(false));
+        cmd.insert("flow_control_xon".into(), json!(false));
+    } else {
+        if args.rts_cts {
+            cmd.insert("flow_control_cts".into(), json!(true));
+        }
+        if args.xon_xoff {
+            cmd.insert("flow_control_xon".into(), json!(true));
+        }
+    }
+
+    let cmd_val = serde_json::Value::Object(cmd);
+    let resp = match send_socket_command(&socket_path, &cmd_val) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+    if let Some(err) = resp.get("error") {
+        eprintln!("Error: {}", err);
+        std::process::exit(1);
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+    } else {
+        println!("Configuration updated.");
+    }
+}
+
+fn run_config(args: &ConfigArgs) {
+    match &args.action {
+        Some(ConfigAction::Get(get_args)) => run_config_get(get_args),
+        Some(ConfigAction::Update(update_args)) => run_config_update(update_args),
+        None => {
+            // Swift defaultSubcommand: Get — surface the top-level flags
+            let get_args = ConfigGetArgs {
+                json: args.json,
+                session: args.session.clone(),
+            };
+            run_config_get(&get_args);
+        }
+    }
+}
+
 // ── Settings ─────────────────────────────────────────────────────────────────
 
 #[derive(clap::Args)]
@@ -1371,6 +1601,7 @@ fn main() {
         Commands::Send(args) => run_send(args),
         Commands::Hex(args) => run_hex(args),
         Commands::Decoders(args) => run_decoders(args),
+        Commands::Config(args) => run_config(args),
         Commands::Settings(args) => run_settings(args),
         Commands::Info(args) => run_info(args),
         Commands::Status(args) => run_status(args),
@@ -1551,6 +1782,116 @@ mod tests {
                 _ => panic!("Expected Messages"),
             },
             _ => panic!("Expected Decoders command"),
+        }
+    }
+
+    // ── Config command parsing ──────────────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_config_default_is_get() {
+        // `macterm config` with no subcommand should behave as `get`
+        let cli = Cli::parse_from(["macterm", "config"]);
+        match cli.command {
+            Commands::Config(args) => {
+                assert!(args.action.is_none());
+                assert!(!args.json);
+                assert!(args.session.is_none());
+            }
+            _ => panic!("Expected Config command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_config_default_json_flag() {
+        let cli = Cli::parse_from(["macterm", "config", "--json", "--session", "abc"]);
+        match cli.command {
+            Commands::Config(args) => {
+                assert!(args.action.is_none());
+                assert!(args.json);
+                assert_eq!(args.session.as_deref(), Some("abc"));
+            }
+            _ => panic!("Expected Config command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_config_get() {
+        let cli = Cli::parse_from(["macterm", "config", "get", "--json"]);
+        match cli.command {
+            Commands::Config(args) => match args.action {
+                Some(ConfigAction::Get(g)) => {
+                    assert!(g.json);
+                    assert!(g.session.is_none());
+                }
+                _ => panic!("Expected Get"),
+            },
+            _ => panic!("Expected Config command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_config_get_with_session() {
+        let cli = Cli::parse_from(["macterm", "config", "get", "--session", "sid-42"]);
+        match cli.command {
+            Commands::Config(args) => match args.action {
+                Some(ConfigAction::Get(g)) => {
+                    assert_eq!(g.session.as_deref(), Some("sid-42"));
+                    assert!(!g.json);
+                }
+                _ => panic!("Expected Get"),
+            },
+            _ => panic!("Expected Config command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_config_update_all_flags() {
+        let cli = Cli::parse_from([
+            "macterm", "config", "update",
+            "--baud", "9600",
+            "--data-bits", "7",
+            "--stop-bits", "2",
+            "--parity", "Even",
+            "--rts-cts",
+            "--xon-xoff",
+            "--json",
+            "--session", "xyz",
+        ]);
+        match cli.command {
+            Commands::Config(args) => match args.action {
+                Some(ConfigAction::Update(u)) => {
+                    assert_eq!(u.baud, Some(9600));
+                    assert_eq!(u.data_bits, Some(7));
+                    assert_eq!(u.stop_bits.as_deref(), Some("2"));
+                    assert_eq!(u.parity.as_deref(), Some("Even"));
+                    assert!(u.rts_cts);
+                    assert!(u.xon_xoff);
+                    assert!(!u.no_flow_control);
+                    assert!(u.json);
+                    assert_eq!(u.session.as_deref(), Some("xyz"));
+                }
+                _ => panic!("Expected Update"),
+            },
+            _ => panic!("Expected Config command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_config_update_no_flow_control() {
+        let cli = Cli::parse_from([
+            "macterm", "config", "update", "--no-flow-control",
+        ]);
+        match cli.command {
+            Commands::Config(args) => match args.action {
+                Some(ConfigAction::Update(u)) => {
+                    assert!(u.no_flow_control);
+                    assert!(!u.rts_cts);
+                    assert!(!u.xon_xoff);
+                    assert!(u.baud.is_none());
+                }
+                _ => panic!("Expected Update"),
+            },
+            _ => panic!("Expected Config command"),
         }
     }
 

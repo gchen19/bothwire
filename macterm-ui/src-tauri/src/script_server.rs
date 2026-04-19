@@ -7,7 +7,7 @@
 
 use crate::decoders::{DecoderEngine, Direction};
 use crate::hex_store::HexStore;
-use crate::serial::SerialSession;
+use crate::serial::{SerialConfig, SerialSession};
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -294,6 +294,8 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         "decoder_enable" => handle_decoder_enable(&parsed, deps),
         "decoder_disable" => handle_decoder_disable(&parsed, deps),
         "decoder_messages" => handle_decoder_messages(&parsed, deps),
+        "config_get" => handle_config_get(deps),
+        "config_update" => handle_config_update(&parsed, deps),
         "sleep" => handle_sleep(&parsed),
         "log" => handle_log(&parsed),
         _ => error_response(&format!("Unknown command: {}", cmd)),
@@ -607,6 +609,133 @@ fn handle_decoder_messages(parsed: &serde_json::Value, deps: &ScriptDeps) -> Str
         .collect();
 
     serde_json::json!({"ok": true, "messages": messages, "total": total}).to_string()
+}
+
+// Map the Rust `flow_control` string to the pair of CTS/XON booleans the
+// Swift wire protocol uses. Rust can only represent one at a time.
+fn flow_control_to_bools(flow_control: &str) -> (bool, bool) {
+    match flow_control.to_lowercase().as_str() {
+        "hardware" | "rtscts" => (true, false),
+        "software" | "xonxoff" => (false, true),
+        _ => (false, false),
+    }
+}
+
+// Map a pair of CTS/XON booleans back to a Rust `flow_control` string.
+// If both are requested, hardware wins (matches Swift's `.rtsCts` preference).
+fn bools_to_flow_control(cts: bool, xon: bool) -> &'static str {
+    match (cts, xon) {
+        (true, _) => "hardware",
+        (false, true) => "software",
+        (false, false) => "none",
+    }
+}
+
+// Convert the Rust parity string ("none"/"odd"/"even") to Swift's capitalised
+// form ("None"/"Odd"/"Even"). Falls through unchanged if already capitalised.
+fn parity_to_wire(parity: &str) -> &'static str {
+    match parity.to_lowercase().as_str() {
+        "odd" => "Odd",
+        "even" => "Even",
+        _ => "None",
+    }
+}
+
+// Parse Swift-wire parity ("None"/"Odd"/"Even") back to Rust's lowercase form.
+fn parity_from_wire(parity: &str) -> Option<&'static str> {
+    match parity {
+        "None" | "none" => Some("none"),
+        "Odd" | "odd" => Some("odd"),
+        "Even" | "even" => Some("even"),
+        _ => None,
+    }
+}
+
+// Parse Swift-wire stop bits ("1" / "1.5" / "2") to the Rust u8.
+// 1.5 is not supported on Linux/POSIX and is coerced to 2 to match Swift
+// fallback behaviour on unsupported hardware.
+fn stop_bits_from_wire(s: &str) -> Option<u8> {
+    match s {
+        "1" => Some(1),
+        "1.5" | "2" => Some(2),
+        _ => None,
+    }
+}
+
+fn handle_config_get(deps: &ScriptDeps) -> String {
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+    let cfg = session.config();
+    let (cts, xon) = flow_control_to_bools(&cfg.flow_control);
+    serde_json::json!({
+        "ok": true,
+        "config": {
+            "baud_rate": cfg.baud_rate,
+            "data_bits": cfg.data_bits,
+            "stop_bits": cfg.stop_bits.to_string(),
+            "parity": parity_to_wire(&cfg.parity),
+            "flow_control_cts": cts,
+            "flow_control_xon": xon,
+        }
+    })
+    .to_string()
+}
+
+fn handle_config_update(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+
+    // Start from current config and apply overrides from the JSON payload.
+    let mut new_cfg: SerialConfig = session.config();
+
+    if let Some(b) = parsed.get("baud_rate").and_then(|v| v.as_u64()) {
+        new_cfg.baud_rate = b as u32;
+    }
+    if let Some(db) = parsed.get("data_bits").and_then(|v| v.as_u64()) {
+        new_cfg.data_bits = db as u8;
+    }
+    if let Some(sb) = parsed.get("stop_bits").and_then(|v| v.as_str()) {
+        match stop_bits_from_wire(sb) {
+            Some(n) => new_cfg.stop_bits = n,
+            None => return error_response(&format!("Invalid stop_bits: {}", sb)),
+        }
+    }
+    if let Some(p) = parsed.get("parity").and_then(|v| v.as_str()) {
+        match parity_from_wire(p) {
+            Some(rust_form) => new_cfg.parity = rust_form.into(),
+            None => return error_response(&format!("Invalid parity: {}", p)),
+        }
+    }
+
+    // Flow control: Swift sends two booleans. Treat an omitted field as "keep
+    // the current value". If either field is present the combined result is
+    // applied via `bools_to_flow_control` (hardware > software > none).
+    let cur_cts = parsed
+        .get("flow_control_cts")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            let (c, _) = flow_control_to_bools(&new_cfg.flow_control);
+            c
+        });
+    let cur_xon = parsed
+        .get("flow_control_xon")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            let (_, x) = flow_control_to_bools(&new_cfg.flow_control);
+            x
+        });
+    new_cfg.flow_control = bools_to_flow_control(cur_cts, cur_xon).to_string();
+
+    match session.reconfigure(&new_cfg) {
+        Ok(()) => ok_response(),
+        Err(e) => error_response(&e),
+    }
 }
 
 fn handle_sleep(parsed: &serde_json::Value) -> String {
@@ -1048,6 +1177,68 @@ mod tests {
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "timeout");
         assert_eq!(v["buffer"], "no match");
+    }
+
+    // ── Config Command Tests ──────────────────────────────────────────
+
+    #[test]
+    fn test_handle_config_get_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "config_get"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("No serial"));
+    }
+
+    #[test]
+    fn test_handle_config_update_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(
+            r#"{"cmd": "config_update", "baud_rate": 9600}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("No serial"));
+    }
+
+    #[test]
+    fn test_flow_control_to_bools() {
+        assert_eq!(flow_control_to_bools("none"), (false, false));
+        assert_eq!(flow_control_to_bools("hardware"), (true, false));
+        assert_eq!(flow_control_to_bools("RtsCts"), (true, false));
+        assert_eq!(flow_control_to_bools("software"), (false, true));
+        assert_eq!(flow_control_to_bools("XonXoff"), (false, true));
+        assert_eq!(flow_control_to_bools("unknown"), (false, false));
+    }
+
+    #[test]
+    fn test_bools_to_flow_control() {
+        assert_eq!(bools_to_flow_control(false, false), "none");
+        assert_eq!(bools_to_flow_control(true, false), "hardware");
+        assert_eq!(bools_to_flow_control(false, true), "software");
+        // Both true -> prefer hardware (matches Swift .rtsCts preference)
+        assert_eq!(bools_to_flow_control(true, true), "hardware");
+    }
+
+    #[test]
+    fn test_parity_wire_roundtrip() {
+        assert_eq!(parity_to_wire("none"), "None");
+        assert_eq!(parity_to_wire("odd"), "Odd");
+        assert_eq!(parity_to_wire("even"), "Even");
+        assert_eq!(parity_from_wire("None"), Some("none"));
+        assert_eq!(parity_from_wire("Odd"), Some("odd"));
+        assert_eq!(parity_from_wire("Even"), Some("even"));
+        assert_eq!(parity_from_wire("garbage"), None);
+    }
+
+    #[test]
+    fn test_stop_bits_from_wire() {
+        assert_eq!(stop_bits_from_wire("1"), Some(1));
+        assert_eq!(stop_bits_from_wire("2"), Some(2));
+        // 1.5 coerces to 2 (not natively supported on POSIX)
+        assert_eq!(stop_bits_from_wire("1.5"), Some(2));
+        assert_eq!(stop_bits_from_wire("3"), None);
     }
 
     #[test]
