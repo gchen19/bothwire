@@ -1,5 +1,7 @@
 use serde::Serialize;
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 /// A single hex dump line (up to 16 bytes)
 #[derive(Debug, Clone, Serialize)]
@@ -9,6 +11,11 @@ pub struct HexEntry {
     pub bytes: Vec<u8>,    // up to 16 bytes
     pub timestamp: f64,    // Unix timestamp (seconds)
 }
+
+/// Observer callback invoked whenever new HexEntry lines are emitted
+/// by append_rx/append_tx/flush_pending. The closure receives a slice
+/// of only the newly-added entries (not the whole history).
+pub type LinesFlushedObserver = Box<dyn Fn(&[HexEntry]) + Send + Sync>;
 
 impl HexEntry {
     /// Format as hex string, e.g. "41 54 0D 0A"
@@ -57,6 +64,9 @@ pub struct HexStore {
     rx_bytes: u64,
     tx_bytes: u64,
     max_entries: usize,
+    /// Observers called with newly-emitted HexEntry lines. Multi-subscriber
+    /// dictionary (keyed by UUID) mirrors Swift's `linesFlushedObservers`.
+    pub lines_flushed_observers: HashMap<Uuid, LinesFlushedObserver>,
 }
 
 impl HexStore {
@@ -70,6 +80,7 @@ impl HexStore {
             rx_bytes: 0,
             tx_bytes: 0,
             max_entries: 50_000,
+            lines_flushed_observers: HashMap::new(),
         }
     }
 
@@ -78,6 +89,16 @@ impl HexStore {
         Self {
             max_entries,
             ..Self::new()
+        }
+    }
+
+    /// Notify all registered observers with the given newly-added entries.
+    fn notify_lines_flushed(&self, new_entries: &[HexEntry]) {
+        if new_entries.is_empty() || self.lines_flushed_observers.is_empty() {
+            return;
+        }
+        for cb in self.lines_flushed_observers.values() {
+            cb(new_entries);
         }
     }
 
@@ -92,19 +113,22 @@ impl HexStore {
     pub fn append_rx(&mut self, data: &[u8]) {
         self.rx_bytes += data.len() as u64;
         self.rx_pending.extend_from_slice(data);
-        self.drain_pending_rx();
+        let new_entries = self.drain_pending_rx();
+        self.notify_lines_flushed(&new_entries);
     }
 
     /// Append transmitted (TX) data, splitting into 16-byte lines.
     pub fn append_tx(&mut self, data: &[u8]) {
         self.tx_bytes += data.len() as u64;
         self.tx_pending.extend_from_slice(data);
-        self.drain_pending_tx();
+        let new_entries = self.drain_pending_tx();
+        self.notify_lines_flushed(&new_entries);
     }
 
     /// Flush any partial pending data as short hex lines.
     pub fn flush_pending(&mut self) {
         let ts = Self::now_timestamp();
+        let mut new_entries: Vec<HexEntry> = Vec::new();
         if !self.rx_pending.is_empty() {
             let bytes: Vec<u8> = self.rx_pending.drain(..).collect();
             let entry = HexEntry {
@@ -114,7 +138,8 @@ impl HexStore {
                 timestamp: ts,
             };
             self.rx_offset += bytes.len();
-            self.entries.push(entry);
+            self.entries.push(entry.clone());
+            new_entries.push(entry);
         }
         if !self.tx_pending.is_empty() {
             let bytes: Vec<u8> = self.tx_pending.drain(..).collect();
@@ -125,39 +150,49 @@ impl HexStore {
                 timestamp: ts,
             };
             self.tx_offset += bytes.len();
-            self.entries.push(entry);
+            self.entries.push(entry.clone());
+            new_entries.push(entry);
         }
         self.evict_if_needed();
+        self.notify_lines_flushed(&new_entries);
     }
 
-    fn drain_pending_rx(&mut self) {
+    fn drain_pending_rx(&mut self) -> Vec<HexEntry> {
         let ts = Self::now_timestamp();
+        let mut new_entries: Vec<HexEntry> = Vec::new();
         while self.rx_pending.len() >= 16 {
             let bytes: Vec<u8> = self.rx_pending.drain(..16).collect();
-            self.entries.push(HexEntry {
+            let entry = HexEntry {
                 direction: "RX".to_string(),
                 offset: self.rx_offset,
                 bytes,
                 timestamp: ts,
-            });
+            };
+            self.entries.push(entry.clone());
+            new_entries.push(entry);
             self.rx_offset += 16;
         }
         self.evict_if_needed();
+        new_entries
     }
 
-    fn drain_pending_tx(&mut self) {
+    fn drain_pending_tx(&mut self) -> Vec<HexEntry> {
         let ts = Self::now_timestamp();
+        let mut new_entries: Vec<HexEntry> = Vec::new();
         while self.tx_pending.len() >= 16 {
             let bytes: Vec<u8> = self.tx_pending.drain(..16).collect();
-            self.entries.push(HexEntry {
+            let entry = HexEntry {
                 direction: "TX".to_string(),
                 offset: self.tx_offset,
                 bytes,
                 timestamp: ts,
-            });
+            };
+            self.entries.push(entry.clone());
+            new_entries.push(entry);
             self.tx_offset += 16;
         }
         self.evict_if_needed();
+        new_entries
     }
 
     fn evict_if_needed(&mut self) {

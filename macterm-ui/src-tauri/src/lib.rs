@@ -22,7 +22,7 @@ use profiles::{ConnectionProfile, ProfileStore};
 use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
 use settings::SettingsStore;
 use pty_session::PtySession;
-use script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
+use script_server::{ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
 use session::{SessionBackend, SessionEntry};
 use transfer::TransferProgress;
@@ -265,6 +265,7 @@ fn connect(
             decoder_engine: decoder_proxy,
             receive_buffer,
             logger: logger_proxy,
+            rx_observers: Arc::new(RxObservers::new()),
         });
         script_server.start(deps);
         log::info!("ScriptServer started at {}", script_server.socket_path());
