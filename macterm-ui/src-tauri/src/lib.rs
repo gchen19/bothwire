@@ -838,9 +838,15 @@ fn protocol_dictionaries_list(state: State<AppState>) -> Vec<ProtocolDictInfo> {
         .collect()
 }
 
-/// Validate `source_path` as a Protocol Dictionary definition, copy it into
-/// the decoders directory (named `<id>.json`), then rescan so new sessions
-/// pick it up. Existing sessions keep their previous dictionary set.
+/// Validate `source_path` as a Protocol Dictionary definition and persist
+/// it into the decoders directory (named `<id>.json`), then rescan so new
+/// sessions pick it up. Existing sessions keep their previous dictionary set.
+///
+/// The *parsed* definition — not the raw source file — is serialized to
+/// disk so the `id` gets baked in. If `id` is missing from the source JSON
+/// (as in docs/samples/), serde generates a fresh UUID on every parse;
+/// without persisting it, subsequent scans produce different ids and the
+/// delete command can never match.
 #[tauri::command]
 fn protocol_dictionary_import(
     source_path: String,
@@ -852,8 +858,10 @@ fn protocol_dictionary_import(
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Could not create decoders dir: {}", e))?;
     let dest = dir.join(format!("{}.json", def.id));
-    std::fs::copy(source, &dest)
-        .map_err(|e| format!("Could not copy dictionary file: {}", e))?;
+    let serialized = serde_json::to_string_pretty(&def)
+        .map_err(|e| format!("Could not serialize dictionary: {}", e))?;
+    std::fs::write(&dest, serialized)
+        .map_err(|e| format!("Could not write dictionary file: {}", e))?;
 
     let info = proto_dict_info_from(&def);
 
@@ -896,9 +904,13 @@ fn json_plugins_list(state: State<AppState>) -> Vec<JSONPluginInfo> {
         .collect()
 }
 
-/// Validate `source_path` as a JSON decoder plugin, copy it into the
+/// Validate `source_path` as a JSON decoder plugin and persist it into the
 /// plugins directory (named `<id>.json`), then rescan so new sessions
 /// pick it up. Existing sessions keep their previous plugin set.
+///
+/// The parsed definition — not the source file — is serialized to disk so
+/// the auto-generated `id` is baked in (same rationale as
+/// `protocol_dictionary_import`).
 #[tauri::command]
 fn json_plugin_import(source_path: String, state: State<AppState>) -> Result<JSONPluginInfo, String> {
     let source = std::path::Path::new(&source_path);
@@ -906,7 +918,9 @@ fn json_plugin_import(source_path: String, state: State<AppState>) -> Result<JSO
     let dir = decoder_plugins_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create plugins dir: {}", e))?;
     let dest = dir.join(format!("{}.json", def.id));
-    std::fs::copy(source, &dest).map_err(|e| format!("Could not copy plugin file: {}", e))?;
+    let serialized = serde_json::to_string_pretty(&def)
+        .map_err(|e| format!("Could not serialize plugin: {}", e))?;
+    std::fs::write(&dest, serialized).map_err(|e| format!("Could not write plugin file: {}", e))?;
 
     let info = plugin_info_from(&def);
 
