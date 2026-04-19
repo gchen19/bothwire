@@ -613,6 +613,10 @@ pub struct ProtocolDictionaryDecoder {
     compiled_patterns: Vec<(Regex, usize)>,
     /// Pre-compiled extraction prefix regexes keyed by `MessageTypeDef.id`.
     extraction_prefixes: HashMap<String, Regex>,
+    /// Pre-compiled extraction regex patterns keyed by `MessageTypeDef.id`,
+    /// for `extraction.method == "regex"`. Named capture groups correspond
+    /// to `FieldDef.name`.
+    extraction_regexes: HashMap<String, Regex>,
     framing: FramingMethod,
     delimiter: char,
     quote_char: char,
@@ -686,6 +690,7 @@ impl ProtocolDictionaryDecoder {
 
         let mut compiled_patterns = Vec::new();
         let mut extraction_prefixes = HashMap::new();
+        let mut extraction_regexes = HashMap::new();
         for (i, mt) in definition.message_types.iter().enumerate() {
             if let Some(re) = compile_regex(&mt.pattern, case_sensitive) {
                 compiled_patterns.push((re, i));
@@ -694,6 +699,13 @@ impl ProtocolDictionaryDecoder {
                 if let Some(prefix) = ex.prefix_pattern.as_ref() {
                     if let Some(re) = compile_regex(prefix, case_sensitive) {
                         extraction_prefixes.insert(mt.id.clone(), re);
+                    }
+                }
+                if ex.method.as_deref() == Some("regex") {
+                    if let Some(pattern) = ex.pattern.as_ref() {
+                        if let Some(re) = compile_regex(pattern, case_sensitive) {
+                            extraction_regexes.insert(mt.id.clone(), re);
+                        }
                     }
                 }
             }
@@ -705,6 +717,7 @@ impl ProtocolDictionaryDecoder {
             definition,
             compiled_patterns,
             extraction_prefixes,
+            extraction_regexes,
             framing,
             delimiter,
             quote_char,
@@ -1049,9 +1062,41 @@ impl ProtocolDictionaryDecoder {
         match method {
             "delimiter" => self.extract_delimiter(text, mt, fields),
             "sequential" => extract_sequential(text, fields),
-            // "regex" arrives later.
+            "regex" => self.extract_regex(text, mt, fields),
             _ => Vec::new(),
         }
+    }
+
+    /// Regex extraction: apply the compiled `extraction.pattern` to `text`,
+    /// then for each FieldDef look up its name as a named capture group.
+    /// Missing groups are silently skipped so the author can mix fixed
+    /// fields with optional ones. If the pattern doesn't match at all,
+    /// returns an empty Vec.
+    fn extract_regex(
+        &self,
+        text: &str,
+        mt: &MessageTypeDef,
+        fields: &[FieldDef],
+    ) -> Vec<ExtractedField> {
+        let re = match self.extraction_regexes.get(&mt.id) {
+            Some(r) => r,
+            None => return Vec::new(),
+        };
+        let caps = match re.captures(text) {
+            Some(c) => c,
+            None => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for fd in fields {
+            if let Some(m) = caps.name(&fd.name) {
+                out.push(ExtractedField {
+                    name: fd.name.clone(),
+                    label: fd.label.clone(),
+                    value: resolve_field_value(m.as_str(), fd),
+                });
+            }
+        }
+        out
     }
 
     fn extract_delimiter(
@@ -3343,5 +3388,163 @@ mod tests {
         assert_ne!(odd_def.1.id, stem);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── Regex extraction ────────────────────────────────────────────────
+
+    fn make_regex_def(
+        mt_id: &str,
+        mt_pattern: &str,
+        extraction_pattern: &str,
+        fields: Vec<FieldDef>,
+    ) -> ProtocolDictionaryDefinition {
+        ProtocolDictionaryDefinition {
+            id: new_uuid_string(),
+            kind: "protocol-dictionary".into(),
+            name: "RegexTest".into(),
+            description: None,
+            version: None,
+            vendor: None,
+            framing: Some(FramingDef {
+                method: Some("newline".into()),
+                start_pattern: None,
+                end_pattern: None,
+                flag_byte: None,
+                byte_stuffing: None,
+                length_field: None,
+            }),
+            protocol_settings: Some(ProtocolSettings {
+                delimiter: Some(",".into()),
+                quote_char: None,
+                case_sensitive: Some(true),
+            }),
+            categories: None,
+            message_types: vec![MessageTypeDef {
+                id: mt_id.into(),
+                label: "Msg".into(),
+                pattern: mt_pattern.into(),
+                direction: None,
+                category: None,
+                color: None,
+                summary_template: None,
+                extraction: Some(ExtractionDef {
+                    method: Some("regex".into()),
+                    prefix_pattern: None,
+                    delimiter: None,
+                    quote_char: None,
+                    pattern: Some(extraction_pattern.into()),
+                }),
+                fields: Some(fields),
+            }],
+            errors: None,
+        }
+    }
+
+    fn plain_field(name: &str, label: Option<&str>) -> FieldDef {
+        FieldDef {
+            name: name.into(),
+            label: label.map(String::from),
+            index: None,
+            description: None,
+            values: None,
+            color: None,
+            byte_count: None,
+            bits: None,
+            format: None,
+            encoding: None,
+        }
+    }
+
+    #[test]
+    fn test_regex_extraction_named_groups() {
+        // Pattern like "TEMP=23.5 HUM=60" → capture name + value.
+        let def = make_regex_def(
+            "env",
+            r"^TEMP=",
+            r"TEMP=(?P<temp>[0-9.]+)\s+HUM=(?P<hum>[0-9]+)",
+            vec![plain_field("temp", None), plain_field("hum", None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"TEMP=23.5 HUM=60\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        let temp = msgs[0].fields.iter().find(|f| f.name == "temp").unwrap();
+        assert_eq!(temp.value, "23.5");
+        let hum = msgs[0].fields.iter().find(|f| f.name == "hum").unwrap();
+        assert_eq!(hum.value, "60");
+    }
+
+    #[test]
+    fn test_regex_extraction_missing_group_is_skipped() {
+        // Field whose name doesn't exist as a capture group is silently
+        // dropped — lets authors mix captured fields with "maybe present"
+        // ones without errors.
+        let def = make_regex_def(
+            "one",
+            r"^VAL=",
+            r"VAL=(?P<v>\d+)",
+            vec![
+                plain_field("v", None),
+                plain_field("nope", None), // no capture group for this
+            ],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"VAL=42\r\n", Direction::Rx);
+        assert_eq!(msgs[0].fields.len(), 1);
+        assert_eq!(msgs[0].fields[0].name, "v");
+        assert_eq!(msgs[0].fields[0].value, "42");
+    }
+
+    #[test]
+    fn test_regex_extraction_no_match_returns_empty() {
+        // The message-type pattern classified the line, but the extraction
+        // pattern doesn't match the text — no fields extracted.
+        let def = make_regex_def(
+            "x",
+            r"^DATA",
+            r"DATA=(?P<v>\d+)",
+            vec![plain_field("v", None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"DATA (no equals sign)\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].fields.is_empty());
+    }
+
+    #[test]
+    fn test_regex_extraction_values_lookup() {
+        // FieldDef.values map still applies — regex extracts the raw value
+        // and resolve_field_value replaces it with the human label.
+        let mut fd = plain_field("code", None);
+        let mut map = BTreeMap::new();
+        map.insert("0".into(), "OK".into());
+        map.insert("1".into(), "FAIL".into());
+        fd.values = Some(map);
+        let def = make_regex_def(
+            "s",
+            r"^STATUS",
+            r"STATUS=(?P<code>\d+)",
+            vec![fd],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"STATUS=1\r\n", Direction::Rx);
+        let code = msgs[0].fields.iter().find(|f| f.name == "code").unwrap();
+        assert_eq!(code.value, "1 (FAIL)");
+    }
+
+    #[test]
+    fn test_regex_extraction_multiple_messages() {
+        // Verify one decoder processes two successive lines correctly —
+        // regex state should not leak across messages.
+        let def = make_regex_def(
+            "n",
+            r"^N=",
+            r"N=(?P<val>\d+)",
+            vec![plain_field("val", None)],
+        );
+        let mut decoder = ProtocolDictionaryDecoder::new(def);
+        let msgs = decoder.process(b"N=1\r\nN=2\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].fields[0].value, "1");
+        assert_eq!(msgs[1].fields[0].value, "2");
     }
 }
