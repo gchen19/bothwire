@@ -394,6 +394,22 @@ enum ModbusAction {
     WriteCoils(ModbusWriteCoilsArgs),
     /// FC07 — Read exception status
     ReadException(ModbusExceptionArgs),
+    /// Poll a read function at a fixed interval, streaming results as
+    /// newline-delimited JSON (one event per tick).
+    Poll(ModbusPollArgs),
+}
+
+/// Which read function to issue on each poll tick.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum PollKind {
+    /// FC03 — holding registers
+    Holding,
+    /// FC04 — input registers
+    Input,
+    /// FC01 — coils
+    Coils,
+    /// FC02 — discrete inputs
+    Discrete,
 }
 
 /// Shared transport + timing flags. Either --rtu OR --tcp must be set.
@@ -503,6 +519,31 @@ struct ModbusWriteCoilsArgs {
 
 #[derive(clap::Args)]
 struct ModbusExceptionArgs {
+    #[command(flatten)]
+    transport: ModbusTransportArgs,
+}
+
+#[derive(clap::Args)]
+struct ModbusPollArgs {
+    /// Read function to issue each tick
+    #[arg(value_enum)]
+    kind: PollKind,
+
+    /// Starting address (0-based)
+    address: u16,
+
+    /// Number of items to read per tick
+    #[arg(long, short, default_value_t = 1)]
+    count: u16,
+
+    /// Poll interval in milliseconds
+    #[arg(long, default_value_t = 1000)]
+    interval_ms: u64,
+
+    /// Stop after this many ticks (default: unlimited, until Ctrl+C)
+    #[arg(long)]
+    max_ticks: Option<u64>,
+
     #[command(flatten)]
     transport: ModbusTransportArgs,
 }
@@ -695,6 +736,7 @@ fn run_modbus(args: &ModbusArgs) {
         ModbusAction::WriteRegisters(a) => run_modbus_write_registers(a),
         ModbusAction::WriteCoils(a) => run_modbus_write_coils(a),
         ModbusAction::ReadException(a) => run_modbus_read_exception(a),
+        ModbusAction::Poll(a) => run_modbus_poll(a),
     }
 }
 
@@ -824,6 +866,214 @@ fn run_modbus_read_exception(args: &ModbusExceptionArgs) {
             }
         }
         Err(e) => modbus_fail(json_output, e.to_string()),
+    }
+}
+
+// ── Modbus poll ──────────────────────────────────────────────────────────────
+
+fn poll_kind_label(kind: PollKind) -> &'static str {
+    match kind {
+        PollKind::Holding => "FC03 Read Holding Registers",
+        PollKind::Input => "FC04 Read Input Registers",
+        PollKind::Coils => "FC01 Read Coils",
+        PollKind::Discrete => "FC02 Read Discrete Inputs",
+    }
+}
+
+fn modbus_emit_poll_event(
+    json_output: bool,
+    kind: PollKind,
+    label: &str,
+    unit: u8,
+    address: u16,
+    count: u16,
+    tick: u64,
+    duration_ms: u64,
+    result: Result<Vec<serde_json::Value>, String>,
+) {
+    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    if json_output {
+        let line = match &result {
+            Ok(items) => {
+                let key = match kind {
+                    PollKind::Holding | PollKind::Input => "registers",
+                    PollKind::Coils | PollKind::Discrete => "coils",
+                };
+                json!({
+                    "event": "modbus",
+                    "data": {
+                        "timestamp": timestamp,
+                        "function": label,
+                        "unit": unit,
+                        "address": address,
+                        "count": count,
+                        "tick": tick,
+                        "duration_ms": duration_ms,
+                        key: items,
+                    }
+                })
+            }
+            Err(e) => json!({
+                "event": "modbus_error",
+                "data": {
+                    "timestamp": timestamp,
+                    "function": label,
+                    "unit": unit,
+                    "address": address,
+                    "count": count,
+                    "tick": tick,
+                    "error": e,
+                }
+            }),
+        };
+        println!("{}", line);
+    } else {
+        match &result {
+            Ok(items) => {
+                println!(
+                    "[{}] tick {} {} ({} ms) unit={} addr={} count={}",
+                    timestamp, tick, label, duration_ms, unit, address, count
+                );
+                for (i, item) in items.iter().enumerate() {
+                    let addr = address as usize + i;
+                    match kind {
+                        PollKind::Holding | PollKind::Input => {
+                            let raw = item.get("value").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                            println!("  {:>5}  0x{:04X}  {}", addr, raw, raw);
+                        }
+                        PollKind::Coils | PollKind::Discrete => {
+                            let on = item.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                            println!("  {:>5}  {}", addr, if on { "ON" } else { "OFF" });
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("[{}] tick {} ERROR: {}", timestamp, tick, e);
+            }
+        }
+        let _ = io::stdout().flush();
+    }
+}
+
+fn run_modbus_poll(args: &ModbusPollArgs) {
+    let json_output = args.transport.json;
+    if args.interval_ms == 0 {
+        modbus_fail(json_output, "--interval-ms must be > 0");
+    }
+    if args.count == 0 {
+        modbus_fail(json_output, "--count must be > 0");
+    }
+    let client = match build_modbus_client(&args.transport) {
+        Ok(c) => c,
+        Err(e) => modbus_fail(json_output, e),
+    };
+
+    let label = poll_kind_label(args.kind);
+    let unit = args.transport.unit;
+    let address = args.address;
+    let count = args.count;
+    let interval = Duration::from_millis(args.interval_ms);
+    let max_ticks = args.max_ticks;
+
+    let running = Arc::new(AtomicBool::new(true));
+    let r = running.clone();
+    ctrlc::set_handler(move || {
+        r.store(false, Ordering::SeqCst);
+    })
+    .expect("Error setting Ctrl-C handler");
+
+    let mut tick: u64 = 0;
+    while running.load(Ordering::Relaxed) {
+        tick += 1;
+        let start = std::time::Instant::now();
+        let result: Result<Vec<serde_json::Value>, String> = match args.kind {
+            PollKind::Holding => client
+                .read_holding_registers(unit, address, count)
+                .map(|regs| {
+                    regs.iter()
+                        .enumerate()
+                        .map(|(i, r)| {
+                            json!({
+                                "address": address as u32 + i as u32,
+                                "value": r.raw_value,
+                                "hex": format!("0x{:04X}", r.raw_value),
+                            })
+                        })
+                        .collect()
+                })
+                .map_err(|e| e.to_string()),
+            PollKind::Input => client
+                .read_input_registers(unit, address, count)
+                .map(|regs| {
+                    regs.iter()
+                        .enumerate()
+                        .map(|(i, r)| {
+                            json!({
+                                "address": address as u32 + i as u32,
+                                "value": r.raw_value,
+                                "hex": format!("0x{:04X}", r.raw_value),
+                            })
+                        })
+                        .collect()
+                })
+                .map_err(|e| e.to_string()),
+            PollKind::Coils => client
+                .read_coils(unit, address, count)
+                .map(|coils| {
+                    coils
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            json!({
+                                "address": address as u32 + i as u32,
+                                "value": *v,
+                            })
+                        })
+                        .collect()
+                })
+                .map_err(|e| e.to_string()),
+            PollKind::Discrete => client
+                .read_discrete_inputs(unit, address, count)
+                .map(|coils| {
+                    coils
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            json!({
+                                "address": address as u32 + i as u32,
+                                "value": *v,
+                            })
+                        })
+                        .collect()
+                })
+                .map_err(|e| e.to_string()),
+        };
+        let duration_ms = start.elapsed().as_millis() as u64;
+        modbus_emit_poll_event(
+            json_output,
+            args.kind,
+            label,
+            unit,
+            address,
+            count,
+            tick,
+            duration_ms,
+            result,
+        );
+
+        if let Some(mx) = max_ticks {
+            if tick >= mx {
+                break;
+            }
+        }
+
+        // Sleep in small slices so Ctrl+C is responsive even at long intervals.
+        let deadline = std::time::Instant::now() + interval;
+        while running.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            let slice = Duration::from_millis(50).min(interval);
+            std::thread::sleep(slice);
+        }
     }
 }
 
@@ -5245,6 +5495,146 @@ mod tests {
             }
             _ => panic!("Expected Modbus"),
         }
+    }
+
+    // ── Modbus poll CLI parsing ────────────────────────────────────────────
+
+    #[test]
+    fn test_modbus_poll_holding_rtu_parses() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "poll",
+            "holding",
+            "100",
+            "--count",
+            "4",
+            "--interval-ms",
+            "500",
+            "--max-ticks",
+            "10",
+            "--rtu",
+            "/dev/ttyUSB0",
+            "--unit",
+            "3",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::Poll(args) => {
+                    assert_eq!(args.kind, PollKind::Holding);
+                    assert_eq!(args.address, 100);
+                    assert_eq!(args.count, 4);
+                    assert_eq!(args.interval_ms, 500);
+                    assert_eq!(args.max_ticks, Some(10));
+                    assert_eq!(args.transport.rtu.as_deref(), Some("/dev/ttyUSB0"));
+                    assert_eq!(args.transport.unit, 3);
+                }
+                _ => panic!("Expected Poll"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_poll_input_tcp_defaults() {
+        let cli = Cli::parse_from([
+            "macterm", "modbus", "poll", "input", "40001", "--tcp", "localhost",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::Poll(args) => {
+                    assert_eq!(args.kind, PollKind::Input);
+                    assert_eq!(args.address, 40001);
+                    assert_eq!(args.count, 1);
+                    assert_eq!(args.interval_ms, 1000);
+                    assert_eq!(args.max_ticks, None);
+                    assert_eq!(args.transport.tcp.as_deref(), Some("localhost"));
+                }
+                _ => panic!("Expected Poll"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_poll_coils_accepts_all_kinds() {
+        for (name, expected) in [
+            ("holding", PollKind::Holding),
+            ("input", PollKind::Input),
+            ("coils", PollKind::Coils),
+            ("discrete", PollKind::Discrete),
+        ] {
+            let cli = Cli::parse_from([
+                "macterm",
+                "modbus",
+                "poll",
+                name,
+                "0",
+                "--tcp",
+                "127.0.0.1",
+            ]);
+            match cli.command {
+                Commands::Modbus(ma) => match ma.action {
+                    ModbusAction::Poll(args) => {
+                        assert_eq!(args.kind, expected, "kind name {:?}", name);
+                    }
+                    _ => panic!("Expected Poll for {:?}", name),
+                },
+                _ => panic!("Expected Modbus for {:?}", name),
+            }
+        }
+    }
+
+    #[test]
+    fn test_modbus_poll_rejects_unknown_kind() {
+        let result = Cli::try_parse_from([
+            "macterm", "modbus", "poll", "registers", "0", "--tcp", "localhost",
+        ]);
+        assert!(result.is_err(), "unknown kind 'registers' must be rejected");
+    }
+
+    #[test]
+    fn test_modbus_poll_requires_transport_flag() {
+        let result =
+            Cli::try_parse_from(["macterm", "modbus", "poll", "holding", "100"]);
+        assert!(result.is_err(), "poll without --rtu/--tcp must be rejected");
+    }
+
+    #[test]
+    fn test_modbus_poll_json_flag_flows_through() {
+        let cli = Cli::parse_from([
+            "macterm",
+            "modbus",
+            "poll",
+            "coils",
+            "0",
+            "--count",
+            "8",
+            "--tcp",
+            "localhost",
+            "--json",
+        ]);
+        match cli.command {
+            Commands::Modbus(ma) => match ma.action {
+                ModbusAction::Poll(args) => {
+                    assert!(args.transport.json);
+                    assert_eq!(args.kind, PollKind::Coils);
+                    assert_eq!(args.count, 8);
+                }
+                _ => panic!("Expected Poll"),
+            },
+            _ => panic!("Expected Modbus"),
+        }
+    }
+
+    #[test]
+    fn test_modbus_poll_kind_label_matches_read_labels() {
+        // The JSON "function" field should be identical to the labels used by
+        // the one-shot read subcommands so downstream consumers can match.
+        assert_eq!(poll_kind_label(PollKind::Holding), "FC03 Read Holding Registers");
+        assert_eq!(poll_kind_label(PollKind::Input), "FC04 Read Input Registers");
+        assert_eq!(poll_kind_label(PollKind::Coils), "FC01 Read Coils");
+        assert_eq!(poll_kind_label(PollKind::Discrete), "FC02 Read Discrete Inputs");
     }
 
     #[test]
