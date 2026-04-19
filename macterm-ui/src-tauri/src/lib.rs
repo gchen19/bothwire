@@ -1,3 +1,4 @@
+pub mod app_control_server;
 pub mod decoders;
 pub mod hex_store;
 pub mod logger;
@@ -11,6 +12,7 @@ pub mod session;
 pub mod settings;
 pub mod transfer;
 
+use app_control_server::{AppControlDeps, AppControlServer};
 use decoders::{
     json_plugin::JSONDecoderDefinition,
     protocol_dictionary::ProtocolDictionaryDefinition, DecodedMessage, DecoderInfo, Direction,
@@ -1313,6 +1315,22 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            // Start the app-level control server (/tmp/macterm-app.sock).
+            // Share Arc-clones of the pieces of AppState it reads from so it
+            // can run in a background thread without needing AppHandle.
+            let state: State<AppState> = app.state();
+            let deps = Arc::new(AppControlDeps {
+                sessions: state.sessions.clone(),
+                active_session_id: state.active_session_id.clone(),
+                profile_store: state.profile_store.clone(),
+            });
+            let mut server = AppControlServer::new();
+            server.start(deps);
+            // Park the server on the app handle so it lives for the app's
+            // lifetime and is dropped (which stops it) on shutdown.
+            app.manage(Mutex::new(server));
+
             Ok(())
         })
         .run(tauri::generate_context!())

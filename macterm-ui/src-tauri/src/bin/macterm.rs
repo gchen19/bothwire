@@ -128,6 +128,26 @@ fn send_socket_command(
     serde_json::from_str(line).map_err(|e| format!("JSON parse error: {}", e))
 }
 
+/// Path of the app-level control socket (`/tmp/macterm-app.sock`).
+const APP_SOCKET_PATH: &str = "/tmp/macterm-app.sock";
+
+/// Send a JSON command to the app-level control socket.
+fn send_app_command(cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
+    if !std::path::Path::new(APP_SOCKET_PATH).exists() {
+        return Err(format!(
+            "MacTerm app is not running ({} not found)",
+            APP_SOCKET_PATH
+        ));
+    }
+    send_socket_command(APP_SOCKET_PATH, cmd)
+}
+
+/// True if the app control socket exists — callers can choose to fall
+/// back to headless discovery when this returns false.
+fn app_socket_available() -> bool {
+    std::path::Path::new(APP_SOCKET_PATH).exists()
+}
+
 // ─── Streaming socket client ─────────────────────────────────────────────────
 //
 // Persistent Unix-domain socket client that stays connected and multiplexes
@@ -331,6 +351,10 @@ enum Commands {
     Script(ScriptArgs),
     /// Stream live data from a serial session (like tail -f)
     Follow(FollowArgs),
+    /// Manage sessions via the app control socket
+    Sessions(SessionsArgs),
+    /// Manage saved connection profiles
+    Profiles(ProfilesArgs),
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────────
@@ -2237,6 +2261,259 @@ fn run_log(args: &LogArgs) {
     }
 }
 
+// ── Sessions ─────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct SessionsArgs {
+    #[command(subcommand)]
+    action: Option<SessionsAction>,
+
+    /// Output as JSON (used when no subcommand is given — same as `list`)
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum SessionsAction {
+    /// List active sessions (default)
+    List,
+    /// Create a new session (not yet supported in Rust backend)
+    Create(SessionsCreateArgs),
+    /// Close a session (not yet supported in Rust backend)
+    Close(SessionsCloseArgs),
+    /// Select the active session (not yet supported in Rust backend)
+    Select(SessionsSelectArgs),
+}
+
+#[derive(clap::Args)]
+struct SessionsCreateArgs {
+    /// Session type (serial | shell | ssh)
+    #[arg(long, default_value = "serial")]
+    kind: String,
+}
+
+#[derive(clap::Args)]
+struct SessionsCloseArgs {
+    /// Session ID to close
+    session_id: String,
+}
+
+#[derive(clap::Args)]
+struct SessionsSelectArgs {
+    /// Session ID to select
+    session_id: String,
+}
+
+fn run_sessions(args: &SessionsArgs) {
+    let action = args.action.as_ref().unwrap_or(&SessionsAction::List);
+
+    match action {
+        SessionsAction::List => run_sessions_list(args.json),
+        SessionsAction::Create(_) | SessionsAction::Close(_) | SessionsAction::Select(_) => {
+            eprintln!("not yet supported in Rust backend");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_sessions_list(json: bool) {
+    // Prefer the app socket (richer data). Fall back to socket discovery
+    // when the GUI app isn't running.
+    if app_socket_available() {
+        let cmd = json!({ "cmd": "list_sessions" });
+        match send_app_command(&cmd) {
+            Ok(resp) => {
+                if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                    let err = resp
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Unknown error");
+                    eprintln!("Error: {}", err);
+                    std::process::exit(1);
+                }
+
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    return;
+                }
+
+                let empty = Vec::new();
+                let sessions = resp
+                    .get("sessions")
+                    .and_then(|v| v.as_array())
+                    .unwrap_or(&empty);
+                if sessions.is_empty() {
+                    println!("No active sessions.");
+                    return;
+                }
+
+                println!(
+                    "{:<3} {:<8} {:<10} {}",
+                    " ", "ID", "TYPE", "NAME"
+                );
+                for s in sessions {
+                    let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let kind = s.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    let selected = s.get("selected").and_then(|v| v.as_bool()) == Some(true);
+                    let marker = if selected { "->" } else { "  " };
+                    let short = if id.len() > 8 { &id[..8] } else { id };
+                    println!("{:<3} {:<8} {:<10} {}", marker, short, kind, name);
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("Warning: app socket query failed ({}); falling back to socket discovery.", e);
+            }
+        }
+    }
+
+    // Headless discovery fallback — enumerate /tmp/macterm-*.sock files.
+    let mut sessions: Vec<String> = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir("/tmp") {
+        for entry in read_dir.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("macterm-")
+                && name.ends_with(".sock")
+                && name != "macterm-app.sock"
+            {
+                let id = name
+                    .strip_prefix("macterm-")
+                    .and_then(|s| s.strip_suffix(".sock"))
+                    .unwrap_or("?")
+                    .to_string();
+                sessions.push(id);
+            }
+        }
+    }
+
+    if json {
+        let arr: Vec<serde_json::Value> = sessions
+            .iter()
+            .map(|id| {
+                json!({
+                    "id": id,
+                    "type": "headless",
+                    "socket_path": format!("/tmp/macterm-{}.sock", id),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&json!({"ok": true, "sessions": arr})).unwrap());
+        return;
+    }
+
+    if sessions.is_empty() {
+        println!("No active sessions.");
+        return;
+    }
+
+    println!("{:<3} {:<8} {:<10} {}", " ", "ID", "TYPE", "NAME");
+    for id in &sessions {
+        let short = if id.len() > 8 { &id[..8] } else { id.as_str() };
+        println!("{:<3} {:<8} {:<10} {}", "  ", short, "headless", "direct");
+    }
+}
+
+// ── Profiles ─────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct ProfilesArgs {
+    #[command(subcommand)]
+    action: Option<ProfilesAction>,
+
+    /// Output as JSON (used when no subcommand is given — same as `list`)
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum ProfilesAction {
+    /// List saved profiles (default)
+    List,
+    /// Connect using a saved profile (not yet supported in Rust backend)
+    Connect(ProfilesConnectArgs),
+    /// Delete a saved profile (not yet supported in Rust backend)
+    Delete(ProfilesDeleteArgs),
+}
+
+#[derive(clap::Args)]
+struct ProfilesConnectArgs {
+    /// Profile name
+    name: String,
+}
+
+#[derive(clap::Args)]
+struct ProfilesDeleteArgs {
+    /// Profile ID or name
+    id: String,
+}
+
+fn run_profiles(args: &ProfilesArgs) {
+    let action = args.action.as_ref().unwrap_or(&ProfilesAction::List);
+
+    match action {
+        ProfilesAction::List => run_profiles_list(args.json),
+        ProfilesAction::Connect(_) | ProfilesAction::Delete(_) => {
+            eprintln!("not yet supported in Rust backend");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_profiles_list(json: bool) {
+    let cmd = json!({ "cmd": "list_profiles" });
+    match send_app_command(&cmd) {
+        Ok(resp) => {
+            if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                let err = resp
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown error");
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                return;
+            }
+
+            let empty = Vec::new();
+            let profiles = resp
+                .get("profiles")
+                .and_then(|v| v.as_array())
+                .unwrap_or(&empty);
+            if profiles.is_empty() {
+                println!("No saved profiles.");
+                return;
+            }
+
+            println!(
+                "{:<8} {:<10} {:<24} {}",
+                "ID", "TYPE", "NAME", "LAST USED"
+            );
+            for p in profiles {
+                let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let kind = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let last_used = p
+                    .get("last_used")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("never");
+                let short = if id.len() > 8 { &id[..8] } else { id };
+                println!(
+                    "{:<8} {:<10} {:<24} {}",
+                    short, kind, name, last_used
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
 // ── Script ───────────────────────────────────────────────────────────────────
 
 #[derive(clap::Args)]
@@ -2796,6 +3073,8 @@ fn main() {
         Commands::Log(args) => run_log(args),
         Commands::Script(args) => run_script(args),
         Commands::Follow(args) => run_follow(args),
+        Commands::Sessions(args) => run_sessions(args),
+        Commands::Profiles(args) => run_profiles(args),
     }
 }
 
@@ -3766,5 +4045,133 @@ mod tests {
         drop(captured);
         client.disconnect();
         server.stop();
+    }
+
+    // ── Sessions command parsing ───────────────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_sessions_default_list() {
+        // Bare `macterm sessions` should parse — action defaults to List.
+        let cli = Cli::parse_from(["macterm", "sessions"]);
+        match cli.command {
+            Commands::Sessions(args) => {
+                assert!(args.action.is_none());
+                assert!(!args.json);
+            }
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_sessions_list_explicit() {
+        let cli = Cli::parse_from(["macterm", "sessions", "list"]);
+        match cli.command {
+            Commands::Sessions(args) => {
+                assert!(matches!(args.action, Some(SessionsAction::List)));
+            }
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_sessions_list_json() {
+        let cli = Cli::parse_from(["macterm", "sessions", "--json"]);
+        match cli.command {
+            Commands::Sessions(args) => assert!(args.json),
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_sessions_create() {
+        let cli = Cli::parse_from(["macterm", "sessions", "create", "--kind", "shell"]);
+        match cli.command {
+            Commands::Sessions(args) => match args.action {
+                Some(SessionsAction::Create(c)) => assert_eq!(c.kind, "shell"),
+                _ => panic!("Expected Create"),
+            },
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_sessions_close() {
+        let cli = Cli::parse_from(["macterm", "sessions", "close", "sid-1"]);
+        match cli.command {
+            Commands::Sessions(args) => match args.action {
+                Some(SessionsAction::Close(c)) => assert_eq!(c.session_id, "sid-1"),
+                _ => panic!("Expected Close"),
+            },
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_sessions_select() {
+        let cli = Cli::parse_from(["macterm", "sessions", "select", "sid-2"]);
+        match cli.command {
+            Commands::Sessions(args) => match args.action {
+                Some(SessionsAction::Select(s)) => assert_eq!(s.session_id, "sid-2"),
+                _ => panic!("Expected Select"),
+            },
+            _ => panic!("Expected Sessions command"),
+        }
+    }
+
+    // ── Profiles command parsing ───────────────────────────────────────────
+
+    #[test]
+    fn test_cli_parsing_profiles_default_list() {
+        let cli = Cli::parse_from(["macterm", "profiles"]);
+        match cli.command {
+            Commands::Profiles(args) => {
+                assert!(args.action.is_none());
+                assert!(!args.json);
+            }
+            _ => panic!("Expected Profiles command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_profiles_list_json() {
+        let cli = Cli::parse_from(["macterm", "profiles", "list", "--json"]);
+        match cli.command {
+            Commands::Profiles(args) => {
+                assert!(matches!(args.action, Some(ProfilesAction::List)));
+                assert!(args.json);
+            }
+            _ => panic!("Expected Profiles command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_profiles_connect() {
+        let cli = Cli::parse_from(["macterm", "profiles", "connect", "Arduino"]);
+        match cli.command {
+            Commands::Profiles(args) => match args.action {
+                Some(ProfilesAction::Connect(c)) => assert_eq!(c.name, "Arduino"),
+                _ => panic!("Expected Connect"),
+            },
+            _ => panic!("Expected Profiles command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_profiles_delete() {
+        let cli = Cli::parse_from(["macterm", "profiles", "delete", "abc"]);
+        match cli.command {
+            Commands::Profiles(args) => match args.action {
+                Some(ProfilesAction::Delete(d)) => assert_eq!(d.id, "abc"),
+                _ => panic!("Expected Delete"),
+            },
+            _ => panic!("Expected Profiles command"),
+        }
+    }
+
+    // ── App socket helper ──────────────────────────────────────────────────
+
+    #[test]
+    fn test_app_socket_path_constant() {
+        assert_eq!(APP_SOCKET_PATH, "/tmp/macterm-app.sock");
     }
 }
