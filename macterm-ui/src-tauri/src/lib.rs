@@ -851,6 +851,7 @@ fn protocol_dictionaries_list(state: State<AppState>) -> Vec<ProtocolDictInfo> {
 fn protocol_dictionary_import(
     source_path: String,
     state: State<AppState>,
+    app: AppHandle,
 ) -> Result<ProtocolDictInfo, String> {
     let source = std::path::Path::new(&source_path);
     let def = ProtocolDictionaryDefinition::load_from_path(source)?;
@@ -877,13 +878,19 @@ fn protocol_dictionary_import(
         entry.decoder_engine.add_protocol_dictionaries(&single);
     }
 
+    let _ = app.emit("decoders-changed", ());
+
     Ok(info)
 }
 
 /// Remove the Protocol Dictionary whose decoder-id matches `id` from disk
 /// and the in-memory list. `id` is the UI-facing `proto-dict-<uuid>` form.
 #[tauri::command]
-fn protocol_dictionary_delete(id: String, state: State<AppState>) -> Result<(), String> {
+fn protocol_dictionary_delete(
+    id: String,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
     let uuid = id
         .strip_prefix("proto-dict-")
         .ok_or_else(|| format!("Not a protocol dictionary id: {}", id))?;
@@ -904,6 +911,8 @@ fn protocol_dictionary_delete(id: String, state: State<AppState>) -> Result<(), 
     for entry in state.sessions.lock().unwrap().values_mut() {
         entry.decoder_engine.remove(&id);
     }
+
+    let _ = app.emit("decoders-changed", ());
 
     Ok(())
 }
@@ -927,7 +936,11 @@ fn json_plugins_list(state: State<AppState>) -> Vec<JSONPluginInfo> {
 /// the auto-generated `id` is baked in (same rationale as
 /// `protocol_dictionary_import`).
 #[tauri::command]
-fn json_plugin_import(source_path: String, state: State<AppState>) -> Result<JSONPluginInfo, String> {
+fn json_plugin_import(
+    source_path: String,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<JSONPluginInfo, String> {
     let source = std::path::Path::new(&source_path);
     let def = JSONDecoderDefinition::load_from_path(source)?;
     let dir = decoder_plugins_dir();
@@ -950,13 +963,19 @@ fn json_plugin_import(source_path: String, state: State<AppState>) -> Result<JSO
         entry.decoder_engine.add_json_plugins(&single);
     }
 
+    let _ = app.emit("decoders-changed", ());
+
     Ok(info)
 }
 
 /// Remove the plugin whose decoder-id matches `id` from disk and the
 /// in-memory list. `id` is the UI-facing `json-<uuid>` form.
 #[tauri::command]
-fn json_plugin_delete(id: String, state: State<AppState>) -> Result<(), String> {
+fn json_plugin_delete(
+    id: String,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
     let uuid = id
         .strip_prefix("json-")
         .ok_or_else(|| format!("Not a JSON plugin id: {}", id))?;
@@ -977,6 +996,8 @@ fn json_plugin_delete(id: String, state: State<AppState>) -> Result<(), String> 
     for entry in state.sessions.lock().unwrap().values_mut() {
         entry.decoder_engine.remove(&id);
     }
+
+    let _ = app.emit("decoders-changed", ());
 
     Ok(())
 }

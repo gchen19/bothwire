@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   ArrowDown,
   Trash,
@@ -43,7 +44,8 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const fetchTimestampRef = useRef<number>(0);
 
-  // Fetch decoder list on mount
+  // Fetch decoder list on mount, refresh on decoders-changed event from
+  // the backend (fired on import/delete), and keep a 5s safety poll.
   useEffect(() => {
     const fetchDecoders = async () => {
       try {
@@ -56,7 +58,18 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     };
     fetchDecoders();
     const interval = setInterval(fetchDecoders, 5000);
-    return () => clearInterval(interval);
+
+    let unlisten: UnlistenFn | undefined;
+    listen("decoders-changed", () => {
+      fetchDecoders();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      clearInterval(interval);
+      if (unlisten) unlisten();
+    };
   }, []);
 
   // Poll for decoded messages
