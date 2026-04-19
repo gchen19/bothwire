@@ -817,6 +817,16 @@ struct ProtocolDictInfo {
     message_type_count: usize,
 }
 
+fn proto_dict_info_from(def: &ProtocolDictionaryDefinition) -> ProtocolDictInfo {
+    ProtocolDictInfo {
+        id: format!("proto-dict-{}", def.id),
+        name: def.name.clone(),
+        description: def.description.clone(),
+        vendor: def.vendor.clone(),
+        message_type_count: def.message_types.len(),
+    }
+}
+
 #[tauri::command]
 fn protocol_dictionaries_list(state: State<AppState>) -> Vec<ProtocolDictInfo> {
     state
@@ -824,14 +834,55 @@ fn protocol_dictionaries_list(state: State<AppState>) -> Vec<ProtocolDictInfo> {
         .lock()
         .unwrap()
         .iter()
-        .map(|d| ProtocolDictInfo {
-            id: format!("proto-dict-{}", d.id),
-            name: d.name.clone(),
-            description: d.description.clone(),
-            vendor: d.vendor.clone(),
-            message_type_count: d.message_types.len(),
-        })
+        .map(proto_dict_info_from)
         .collect()
+}
+
+/// Validate `source_path` as a Protocol Dictionary definition, copy it into
+/// the decoders directory (named `<id>.json`), then rescan so new sessions
+/// pick it up. Existing sessions keep their previous dictionary set.
+#[tauri::command]
+fn protocol_dictionary_import(
+    source_path: String,
+    state: State<AppState>,
+) -> Result<ProtocolDictInfo, String> {
+    let source = std::path::Path::new(&source_path);
+    let def = ProtocolDictionaryDefinition::load_from_path(source)?;
+    let dir = decoder_plugins_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create decoders dir: {}", e))?;
+    let dest = dir.join(format!("{}.json", def.id));
+    std::fs::copy(source, &dest)
+        .map_err(|e| format!("Could not copy dictionary file: {}", e))?;
+
+    let info = proto_dict_info_from(&def);
+
+    // Rescan from disk so future sessions see the import.
+    let defs = decoders::protocol_dictionary::scan_protocol_dictionaries(&dir);
+    *state.protocol_dict_defs.lock().unwrap() = defs;
+
+    Ok(info)
+}
+
+/// Remove the Protocol Dictionary whose decoder-id matches `id` from disk
+/// and the in-memory list. `id` is the UI-facing `proto-dict-<uuid>` form.
+#[tauri::command]
+fn protocol_dictionary_delete(id: String, state: State<AppState>) -> Result<(), String> {
+    let uuid = id
+        .strip_prefix("proto-dict-")
+        .ok_or_else(|| format!("Not a protocol dictionary id: {}", id))?;
+    let dir = decoder_plugins_dir();
+    let target = decoders::protocol_dictionary::scan_protocol_dictionary_files(&dir)
+        .into_iter()
+        .find(|(_, d)| d.id == uuid)
+        .map(|(p, _)| p)
+        .ok_or_else(|| format!("Protocol dictionary not found: {}", id))?;
+    std::fs::remove_file(&target)
+        .map_err(|e| format!("Could not delete {}: {}", target.display(), e))?;
+
+    let defs = decoders::protocol_dictionary::scan_protocol_dictionaries(&dir);
+    *state.protocol_dict_defs.lock().unwrap() = defs;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1281,6 +1332,8 @@ pub fn run() {
             json_plugin_import,
             json_plugin_delete,
             protocol_dictionaries_list,
+            protocol_dictionary_import,
+            protocol_dictionary_delete,
             macro_list,
             macro_save,
             macro_delete,
