@@ -1996,6 +1996,97 @@ select.form-select {
   color: #fff;
 }
 
+/* ── Settings dialog layout ── */
+.settings-dialog {
+  width: 600px;
+  max-width: 92vw;
+  max-height: 85vh;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  flex-shrink: 0;
+}
+
+.settings-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding-right: 8px;
+  margin-right: -8px;
+}
+
+.settings-body::-webkit-scrollbar {
+  width: 10px;
+}
+.settings-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.settings-body::-webkit-scrollbar-thumb {
+  background: #4a4a4a;
+  border-radius: 5px;
+}
+.settings-body::-webkit-scrollbar-thumb:hover {
+  background: #5a5a5a;
+}
+
+.settings-footer {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #444;
+  flex-shrink: 0;
+}
+
+.settings-section {
+  margin-bottom: 24px;
+}
+
+.settings-section:last-child {
+  margin-bottom: 4px;
+}
+
+.settings-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f0f0f0;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 0 10px 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #3a3a3a;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+}
+
+.settings-row > label {
+  color: #d0d0d0;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.settings-row > .form-select,
+.settings-row > .form-input,
+.settings-row > input[type="number"],
+.settings-row > input[type="text"] {
+  flex: 0 0 240px;
+  max-width: 240px;
+}
+
+.settings-range-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 240px;
+}
+
 /* ── Settings: Decoder Plugins section ── */
 .settings-section-header {
   display: flex;
