@@ -1,0 +1,555 @@
+//! Modbus transport layer — abstract trait plus Serial RTU implementation.
+//!
+//! Ported from `MacTerm/Models/ModbusTransport.swift`. The Swift version uses
+//! async/await with `CheckedContinuation`; the Rust version is synchronous and
+//! polls the receive buffer with a framing-silence gap, matching Modbus RTU's
+//! timer-based framing rules (≥3.5 character silence = frame boundary).
+
+use crate::decoders::modbus_pdu;
+use crate::serial::SerialSession;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Response from a Modbus transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModbusResponse {
+    pub unit_id: u8,
+    pub function_code: u8,
+    pub data: Vec<u8>,
+}
+
+/// Errors that can occur during Modbus transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModbusTransportError {
+    Timeout,
+    CrcError { expected: u16, received: u16 },
+    LrcError { expected: u8, received: u8 },
+    FrameTooShort(usize),
+    NotConnected,
+    SendFailed(String),
+    InvalidResponse,
+    ConnectionLost,
+}
+
+impl fmt::Display for ModbusTransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Timeout => write!(f, "Response timeout"),
+            Self::CrcError { expected, received } => {
+                write!(
+                    f,
+                    "CRC error: expected 0x{:04X}, received 0x{:04X}",
+                    expected, received
+                )
+            }
+            Self::LrcError { expected, received } => {
+                write!(
+                    f,
+                    "LRC error: expected 0x{:02X}, received 0x{:02X}",
+                    expected, received
+                )
+            }
+            Self::FrameTooShort(n) => write!(f, "Frame too short: {} bytes", n),
+            Self::NotConnected => write!(f, "Transport not connected"),
+            Self::SendFailed(msg) => write!(f, "Send failed: {}", msg),
+            Self::InvalidResponse => write!(f, "Invalid response frame"),
+            Self::ConnectionLost => write!(f, "Connection lost"),
+        }
+    }
+}
+
+impl std::error::Error for ModbusTransportError {}
+
+/// A Modbus exception returned by a server device (function-code bit 7 set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModbusException {
+    pub function_code: u8,
+    pub exception_code: u8,
+}
+
+impl fmt::Display for ModbusException {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fc_name = modbus_pdu::function_code_name(self.function_code & 0x7F);
+        let ex_name = modbus_pdu::exception_code_name(self.exception_code);
+        write!(
+            f,
+            "{}: {} (0x{:02X})",
+            fc_name, ex_name, self.exception_code
+        )
+    }
+}
+
+impl std::error::Error for ModbusException {}
+
+/// Observer for raw wire frames (for the Raw Frame Log UI).
+pub type FrameObserver = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// Abstract transport for Modbus requests.
+pub trait ModbusTransport: Send {
+    fn send_request(
+        &mut self,
+        unit_id: u8,
+        function_code: u8,
+        data: &[u8],
+        timeout: Duration,
+    ) -> Result<ModbusResponse, ModbusTransportError>;
+
+    fn is_connected(&self) -> bool;
+
+    fn set_on_frame_sent(&mut self, observer: Option<FrameObserver>);
+    fn set_on_frame_received(&mut self, observer: Option<FrameObserver>);
+}
+
+/// Modbus RTU transport over a `SerialSession`.
+///
+/// Frame: `[unit_id(1)] [fc(1)] [data(N)] [crc_lo(1)] [crc_hi(1)]`
+///
+/// The transport owns its `SerialSession` (installs the reader callback at
+/// first use — `SerialSession::start_reader` can only be called once). Assume
+/// a dedicated serial port for the Modbus client.
+pub struct SerialRTUTransport {
+    session: Arc<SerialSession>,
+    framing_delay: Duration,
+    rx_buffer: Arc<Mutex<Vec<u8>>>,
+    reader_started: bool,
+    on_sent: Option<FrameObserver>,
+    on_received: Option<FrameObserver>,
+}
+
+impl SerialRTUTransport {
+    /// Create a new RTU transport wrapping an existing `SerialSession`.
+    /// `framing_delay` is the silence window (default 5 ms) used to detect the
+    /// end of a response frame.
+    pub fn new(session: Arc<SerialSession>, framing_delay: Duration) -> Self {
+        Self {
+            session,
+            framing_delay,
+            rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            reader_started: false,
+            on_sent: None,
+            on_received: None,
+        }
+    }
+
+    /// Default framing delay of 5 ms — roughly 3.5 character times at
+    /// 9600 baud (≈3.65 ms) and generous at higher rates.
+    pub fn with_default_framing(session: Arc<SerialSession>) -> Self {
+        Self::new(session, Duration::from_millis(5))
+    }
+
+    fn ensure_reader(&mut self) {
+        if self.reader_started {
+            return;
+        }
+        let buf = self.rx_buffer.clone();
+        self.session.start_reader(move |data| {
+            buf.lock().unwrap().extend_from_slice(data);
+        });
+        self.reader_started = true;
+    }
+}
+
+impl ModbusTransport for SerialRTUTransport {
+    fn send_request(
+        &mut self,
+        unit_id: u8,
+        function_code: u8,
+        data: &[u8],
+        timeout: Duration,
+    ) -> Result<ModbusResponse, ModbusTransportError> {
+        if !self.session.is_connected() {
+            return Err(ModbusTransportError::NotConnected);
+        }
+
+        self.ensure_reader();
+
+        // Drop any stale bytes before sending.
+        self.rx_buffer.lock().unwrap().clear();
+
+        // Build RTU frame: unit_id + fc + data + crc(lo, hi).
+        let mut frame = Vec::with_capacity(4 + data.len());
+        frame.push(unit_id);
+        frame.push(function_code);
+        frame.extend_from_slice(data);
+        let crc = modbus_pdu::crc16(&frame);
+        frame.push((crc & 0xFF) as u8);
+        frame.push(((crc >> 8) & 0xFF) as u8);
+
+        self.session
+            .write(&frame)
+            .map_err(ModbusTransportError::SendFailed)?;
+        if let Some(cb) = &self.on_sent {
+            cb(&frame);
+        }
+
+        // Wait for a complete frame: keep sampling until the buffer has been
+        // stable for `framing_delay`, or the overall timeout elapses.
+        let deadline = Instant::now() + timeout;
+        let mut prev_len: usize = 0;
+        let mut last_change = Instant::now();
+
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                // Collect whatever came in for the error observer, then bail.
+                let stale: Vec<u8> = std::mem::take(&mut *self.rx_buffer.lock().unwrap());
+                if !stale.is_empty() {
+                    if let Some(cb) = &self.on_received {
+                        cb(&stale);
+                    }
+                }
+                return Err(ModbusTransportError::Timeout);
+            }
+
+            let curr_len = self.rx_buffer.lock().unwrap().len();
+            if curr_len != prev_len {
+                prev_len = curr_len;
+                last_change = now;
+            }
+
+            if curr_len > 0 && now.duration_since(last_change) >= self.framing_delay {
+                break;
+            }
+
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let bytes: Vec<u8> = std::mem::take(&mut *self.rx_buffer.lock().unwrap());
+
+        if let Some(cb) = &self.on_received {
+            cb(&bytes);
+        }
+
+        if bytes.len() < 4 {
+            return Err(ModbusTransportError::FrameTooShort(bytes.len()));
+        }
+
+        let payload = &bytes[..bytes.len() - 2];
+        let received_crc =
+            (bytes[bytes.len() - 2] as u16) | ((bytes[bytes.len() - 1] as u16) << 8);
+        let computed_crc = modbus_pdu::crc16(payload);
+
+        if received_crc != computed_crc {
+            return Err(ModbusTransportError::CrcError {
+                expected: computed_crc,
+                received: received_crc,
+            });
+        }
+
+        Ok(ModbusResponse {
+            unit_id: bytes[0],
+            function_code: bytes[1],
+            data: bytes[2..bytes.len() - 2].to_vec(),
+        })
+    }
+
+    fn is_connected(&self) -> bool {
+        self.session.is_connected()
+    }
+
+    fn set_on_frame_sent(&mut self, observer: Option<FrameObserver>) {
+        self.on_sent = observer;
+    }
+
+    fn set_on_frame_received(&mut self, observer: Option<FrameObserver>) {
+        self.on_received = observer;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_error_display() {
+        assert_eq!(
+            ModbusTransportError::Timeout.to_string(),
+            "Response timeout"
+        );
+        assert_eq!(
+            ModbusTransportError::CrcError {
+                expected: 0x1234,
+                received: 0xABCD
+            }
+            .to_string(),
+            "CRC error: expected 0x1234, received 0xABCD"
+        );
+        assert_eq!(
+            ModbusTransportError::LrcError {
+                expected: 0xAB,
+                received: 0xCD
+            }
+            .to_string(),
+            "LRC error: expected 0xAB, received 0xCD"
+        );
+        assert_eq!(
+            ModbusTransportError::FrameTooShort(3).to_string(),
+            "Frame too short: 3 bytes"
+        );
+        assert_eq!(
+            ModbusTransportError::NotConnected.to_string(),
+            "Transport not connected"
+        );
+        assert_eq!(
+            ModbusTransportError::SendFailed("port closed".into()).to_string(),
+            "Send failed: port closed"
+        );
+        assert_eq!(
+            ModbusTransportError::InvalidResponse.to_string(),
+            "Invalid response frame"
+        );
+        assert_eq!(
+            ModbusTransportError::ConnectionLost.to_string(),
+            "Connection lost"
+        );
+    }
+
+    #[test]
+    fn test_exception_display() {
+        let ex = ModbusException {
+            function_code: 0x83,
+            exception_code: 0x02,
+        };
+        // FC 0x83 => 0x03 after masking => "Read Holding Registers"
+        let s = ex.to_string();
+        assert!(s.starts_with("Read Holding Registers"));
+        assert!(s.contains("(0x02)"));
+    }
+
+    // PTY-backed loopback tests — mirror the pattern in `serial::tests`.
+    #[cfg(target_os = "linux")]
+    mod pty_tests {
+        use super::*;
+        use crate::serial::{SerialConfig, SerialSession};
+        use std::io::{Read, Write};
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::sync::{Arc, Mutex};
+
+        fn create_pty_pair() -> (std::fs::File, String) {
+            use std::ffi::CStr;
+            unsafe {
+                let mut master: libc::c_int = 0;
+                let mut slave: libc::c_int = 0;
+                let mut name_buf = [0u8; 256];
+                let ret = libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    name_buf.as_mut_ptr() as *mut libc::c_char,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                assert_eq!(ret, 0, "openpty failed");
+                let slave_name = CStr::from_ptr(name_buf.as_ptr() as *const libc::c_char)
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                libc::close(slave);
+                let master_file = std::fs::File::from_raw_fd(master);
+
+                // Put the master fd in non-blocking mode so tests that poll
+                // the master for the client's request don't hang.
+                let flags = libc::fcntl(master_file.as_raw_fd(), libc::F_GETFL);
+                libc::fcntl(
+                    master_file.as_raw_fd(),
+                    libc::F_SETFL,
+                    flags | libc::O_NONBLOCK,
+                );
+
+                (master_file, slave_name)
+            }
+        }
+
+        fn open_session(slave_path: &str) -> Arc<SerialSession> {
+            let cfg = SerialConfig::default();
+            Arc::new(SerialSession::open(slave_path, &cfg).unwrap())
+        }
+
+        /// Drain the master side until at least `want` bytes have arrived
+        /// or `timeout` elapses. Returns the collected bytes.
+        fn drain_master(master: &mut std::fs::File, want: usize, timeout: Duration) -> Vec<u8> {
+            let deadline = Instant::now() + timeout;
+            let mut got = Vec::new();
+            let mut buf = [0u8; 256];
+            while Instant::now() < deadline && got.len() < want {
+                match master.read(&mut buf) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            got
+        }
+
+        /// Build a valid RTU response frame with the given payload.
+        fn build_rtu_frame(unit_id: u8, fc: u8, data: &[u8]) -> Vec<u8> {
+            let mut frame = vec![unit_id, fc];
+            frame.extend_from_slice(data);
+            let crc = modbus_pdu::crc16(&frame);
+            frame.push((crc & 0xFF) as u8);
+            frame.push(((crc >> 8) & 0xFF) as u8);
+            frame
+        }
+
+        #[test]
+        fn test_rtu_request_response_roundtrip() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport =
+                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            // Run the request in a thread; simulate server replies on the master.
+            let t = std::thread::spawn(move || {
+                transport.send_request(0x11, 0x03, &[0x00, 0x6B, 0x00, 0x03], Duration::from_secs(2))
+            });
+
+            // Expected request: unit=0x11, fc=0x03, data=[0x00,0x6B,0x00,0x03], CRC.
+            let expected_req = build_rtu_frame(0x11, 0x03, &[0x00, 0x6B, 0x00, 0x03]);
+            let got = drain_master(&mut master, expected_req.len(), Duration::from_secs(2));
+            assert_eq!(got, expected_req, "request frame mismatch");
+
+            // Server replies: byte_count=6, then 3x u16 values.
+            let resp_payload = vec![0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64];
+            let resp = build_rtu_frame(0x11, 0x03, &resp_payload);
+            master.write_all(&resp).unwrap();
+            master.flush().unwrap();
+
+            let result = t.join().unwrap().expect("request should succeed");
+            assert_eq!(result.unit_id, 0x11);
+            assert_eq!(result.function_code, 0x03);
+            assert_eq!(result.data, resp_payload);
+
+            session.close();
+        }
+
+        #[test]
+        fn test_rtu_crc_error() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport =
+                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            let t = std::thread::spawn(move || {
+                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(2))
+            });
+
+            // Drain the request (content doesn't matter for this test).
+            drain_master(&mut master, 8, Duration::from_secs(2));
+
+            // Send a frame with a corrupted CRC.
+            let mut bad = build_rtu_frame(0x01, 0x03, &[0x02, 0x00, 0x2A]);
+            let last = bad.len() - 1;
+            bad[last] ^= 0xFF;
+            master.write_all(&bad).unwrap();
+            master.flush().unwrap();
+
+            let err = t.join().unwrap().expect_err("should be CRC error");
+            match err {
+                ModbusTransportError::CrcError { .. } => {}
+                other => panic!("unexpected error: {:?}", other),
+            }
+
+            session.close();
+        }
+
+        #[test]
+        fn test_rtu_timeout() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport =
+                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            let t = std::thread::spawn(move || {
+                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_millis(200))
+            });
+
+            // Drain the request but never reply.
+            drain_master(&mut master, 8, Duration::from_secs(1));
+
+            let err = t.join().unwrap().expect_err("should time out");
+            assert_eq!(err, ModbusTransportError::Timeout);
+
+            session.close();
+        }
+
+        #[test]
+        fn test_rtu_frame_too_short() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport =
+                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            let t = std::thread::spawn(move || {
+                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(1))
+            });
+
+            drain_master(&mut master, 8, Duration::from_secs(1));
+
+            // Send only 2 bytes then stop — silence will trigger frame completion.
+            master.write_all(&[0xAA, 0xBB]).unwrap();
+            master.flush().unwrap();
+
+            let err = t.join().unwrap().expect_err("should be FrameTooShort");
+            match err {
+                ModbusTransportError::FrameTooShort(n) => assert_eq!(n, 2),
+                other => panic!("unexpected error: {:?}", other),
+            }
+
+            session.close();
+        }
+
+        #[test]
+        fn test_rtu_not_connected() {
+            let (_master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            session.close();
+
+            let mut transport =
+                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+            let err = transport
+                .send_request(0x01, 0x03, &[], Duration::from_secs(1))
+                .expect_err("should be NotConnected");
+            assert_eq!(err, ModbusTransportError::NotConnected);
+        }
+
+        #[test]
+        fn test_rtu_frame_observers_fire() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport =
+                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            let sent_frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+            let recv_frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+            {
+                let sf = sent_frames.clone();
+                transport.set_on_frame_sent(Some(Box::new(move |b| {
+                    sf.lock().unwrap().push(b.to_vec());
+                })));
+                let rf = recv_frames.clone();
+                transport.set_on_frame_received(Some(Box::new(move |b| {
+                    rf.lock().unwrap().push(b.to_vec());
+                })));
+            }
+
+            let t = std::thread::spawn(move || {
+                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(2))
+            });
+
+            let expected_req = build_rtu_frame(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01]);
+            drain_master(&mut master, expected_req.len(), Duration::from_secs(2));
+
+            let resp = build_rtu_frame(0x01, 0x03, &[0x02, 0x00, 0x2A]);
+            master.write_all(&resp).unwrap();
+            master.flush().unwrap();
+
+            t.join().unwrap().unwrap();
+
+            assert_eq!(sent_frames.lock().unwrap().len(), 1);
+            assert_eq!(sent_frames.lock().unwrap()[0], expected_req);
+            assert_eq!(recv_frames.lock().unwrap().len(), 1);
+            assert_eq!(recv_frames.lock().unwrap()[0], resp);
+
+            session.close();
+        }
+    }
+}

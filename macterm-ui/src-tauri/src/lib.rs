@@ -3,6 +3,7 @@ pub mod decoders;
 pub mod hex_store;
 pub mod logger;
 pub mod macros;
+pub mod modbus;
 pub mod profiles;
 pub mod pty_session;
 pub mod router;
