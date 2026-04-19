@@ -25,6 +25,7 @@ use modbus::{
     client::{ModbusClient, ModbusClientError, ModbusFrameLogEntry, RegisterValue, TransportKind},
     config::{ModbusClientConfig, ModbusDeviceProfile, ModbusProfileStore, ModbusTransportType},
     ipc::{ModbusSessionEntry, ModbusSessionInfo, PollTarget},
+    tcp_transport::ModbusTCPTransport,
     transport::SerialRTUTransport,
 };
 use profiles::{ConnectionProfile, ProfileStore};
@@ -1309,7 +1310,22 @@ fn modbus_connect(
             client.set_retries(config.retries);
             client
         }
-        ModbusTransportType::SerialAscii | ModbusTransportType::Tcp => {
+        ModbusTransportType::Tcp => {
+            if config.tcp_host.is_empty() {
+                return Err("tcp_host is required for Modbus TCP".into());
+            }
+            let transport = ModbusTCPTransport::new(&config.tcp_host, config.tcp_port);
+            // Use the same value for connect timeout as request timeout — it's
+            // the only deadline the user supplied.
+            transport
+                .connect(Duration::from_millis(config.timeout_ms))
+                .map_err(|e| format!("Failed to connect Modbus TCP: {}", e))?;
+            let client = ModbusClient::new(Box::new(transport), TransportKind::Tcp);
+            client.set_timeout(Duration::from_millis(config.timeout_ms));
+            client.set_retries(config.retries);
+            client
+        }
+        ModbusTransportType::SerialAscii => {
             return Err(format!(
                 "{:?} transport not yet implemented",
                 config.transport_type

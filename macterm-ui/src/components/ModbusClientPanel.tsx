@@ -560,11 +560,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 }
               >
                 <option value="serialRtu">Serial RTU</option>
+                <option value="tcp">Modbus TCP</option>
                 <option value="serialAscii" disabled>
                   Serial ASCII (coming soon)
-                </option>
-                <option value="tcp" disabled>
-                  Modbus TCP (coming soon)
                 </option>
               </select>
             </label>
@@ -631,6 +629,37 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               </>
             )}
 
+            {config.transportType === "tcp" && (
+              <>
+                <label>
+                  Host
+                  <input
+                    type="text"
+                    placeholder="192.168.1.10"
+                    value={config.tcpHost}
+                    onChange={(e) =>
+                      setConfig({ ...config, tcpHost: e.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  Port
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={config.tcpPort}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        tcpPort: parseInt(e.target.value, 10) || 502,
+                      })
+                    }
+                  />
+                </label>
+              </>
+            )}
+
             <label>
               Unit ID
               <input
@@ -676,7 +705,8 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               onClick={handleConnect}
               disabled={
                 connecting ||
-                (config.transportType === "serialRtu" && !config.serialPort)
+                (config.transportType === "serialRtu" && !config.serialPort) ||
+                (config.transportType === "tcp" && !config.tcpHost)
               }
             >
               <PlugsConnected size={14} /> Connect
