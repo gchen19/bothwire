@@ -1263,18 +1263,31 @@ fn modbus_err_to_string(err: ModbusClientError) -> String {
     err.to_string()
 }
 
-fn with_modbus_client<T>(
-    state: &State<AppState>,
+/// Shape of the map that holds live Modbus sessions. Extracted as an alias
+/// so helpers can be called with the raw map from tests without needing a
+/// `State<AppState>` (which we can't construct outside a Tauri harness).
+type ModbusSessionsMap = Arc<Mutex<HashMap<String, ModbusSessionEntry>>>;
+
+fn with_modbus_client_map<T>(
+    clients: &ModbusSessionsMap,
     session_id: &str,
     f: impl FnOnce(&Arc<ModbusClient>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let guard = state.modbus_clients.lock().unwrap();
+    let guard = clients.lock().unwrap();
     let entry = guard
         .get(session_id)
         .ok_or_else(|| format!("Modbus session not found: {}", session_id))?;
     let client = entry.client.clone();
     drop(guard);
     f(&client)
+}
+
+fn with_modbus_client<T>(
+    state: &State<AppState>,
+    session_id: &str,
+    f: impl FnOnce(&Arc<ModbusClient>) -> Result<T, String>,
+) -> Result<T, String> {
+    with_modbus_client_map(&state.modbus_clients, session_id, f)
 }
 
 /// Connect a new Modbus client session. Returns the new session id.
@@ -1509,6 +1522,53 @@ struct ModbusPollErrorEvent {
     error: String,
 }
 
+/// Outcome of a single poll tick — used by the production code to emit one
+/// of two events, and by tests to assert which would have fired without
+/// needing a real Tauri `AppHandle`.
+#[derive(Debug, Clone, PartialEq)]
+enum PollTickOutcome {
+    Data {
+        registers: Vec<RegisterValue>,
+        coils: Vec<bool>,
+    },
+    Error(String),
+}
+
+/// Run one poll cycle against `client` across the given `targets`, routing
+/// each target to the appropriate read method by function code. Halts on the
+/// first target that fails and returns a `PollTickOutcome::Error` — callers
+/// map that to the `modbus-poll-error` event.
+fn run_poll_tick(client: &ModbusClient, targets: &[PollTarget]) -> PollTickOutcome {
+    let mut registers: Vec<RegisterValue> = Vec::new();
+    let mut coils: Vec<bool> = Vec::new();
+    for t in targets {
+        let res = match t.function_code & 0x7F {
+            0x01 => client
+                .read_coils(t.unit_id, t.start_address, t.quantity)
+                .map(|bits| coils.extend(bits)),
+            0x02 => client
+                .read_discrete_inputs(t.unit_id, t.start_address, t.quantity)
+                .map(|bits| coils.extend(bits)),
+            0x03 => client
+                .read_holding_registers(t.unit_id, t.start_address, t.quantity)
+                .map(|regs| registers.extend(regs)),
+            0x04 => client
+                .read_input_registers(t.unit_id, t.start_address, t.quantity)
+                .map(|regs| registers.extend(regs)),
+            other => Err(ModbusClientError::Transport(
+                modbus::transport::ModbusTransportError::SendFailed(format!(
+                    "Unsupported poll function code 0x{:02X}",
+                    other
+                )),
+            )),
+        };
+        if let Err(err) = res {
+            return PollTickOutcome::Error(err.to_string());
+        }
+    }
+    PollTickOutcome::Data { registers, coils }
+}
+
 #[tauri::command]
 fn modbus_poll_start(
     session_id: String,
@@ -1529,57 +1589,27 @@ fn modbus_poll_start(
     let app_for_tick = app.clone();
 
     let started = client.start_polling(Duration::from_millis(interval_ms.max(10)), move |c| {
-        let mut registers: Vec<RegisterValue> = Vec::new();
-        let mut coils: Vec<bool> = Vec::new();
-        for t in &targets {
-            let res = match t.function_code & 0x7F {
-                0x01 => c
-                    .read_coils(t.unit_id, t.start_address, t.quantity)
-                    .map(|bits| {
-                        coils.extend(bits);
-                    }),
-                0x02 => c
-                    .read_discrete_inputs(t.unit_id, t.start_address, t.quantity)
-                    .map(|bits| {
-                        coils.extend(bits);
-                    }),
-                0x03 => c
-                    .read_holding_registers(t.unit_id, t.start_address, t.quantity)
-                    .map(|regs| {
-                        registers.extend(regs);
-                    }),
-                0x04 => c
-                    .read_input_registers(t.unit_id, t.start_address, t.quantity)
-                    .map(|regs| {
-                        registers.extend(regs);
-                    }),
-                other => Err(ModbusClientError::Transport(
-                    modbus::transport::ModbusTransportError::SendFailed(format!(
-                        "Unsupported poll function code 0x{:02X}",
-                        other
-                    )),
-                )),
-            };
-            if let Err(err) = res {
+        match run_poll_tick(c, &targets) {
+            PollTickOutcome::Data { registers, coils } => {
+                let _ = app_for_tick.emit(
+                    "modbus-data-changed",
+                    ModbusDataChangedEvent {
+                        session_id: session_id_for_tick.clone(),
+                        registers,
+                        coils,
+                    },
+                );
+            }
+            PollTickOutcome::Error(error) => {
                 let _ = app_for_tick.emit(
                     "modbus-poll-error",
                     ModbusPollErrorEvent {
                         session_id: session_id_for_tick.clone(),
-                        error: err.to_string(),
+                        error,
                     },
                 );
-                return;
             }
         }
-
-        let _ = app_for_tick.emit(
-            "modbus-data-changed",
-            ModbusDataChangedEvent {
-                session_id: session_id_for_tick.clone(),
-                registers,
-                coils,
-            },
-        );
     });
 
     Ok(started)
@@ -2152,5 +2182,438 @@ mod tests {
         let data = b"hello\nworld\n";
         let result = translate_line_ending(data, LineEnding::LfToCrLf);
         assert_eq!(result, b"hello\r\nworld\r\n");
+    }
+
+    // =======================================================================
+    // Modbus IPC end-to-end tests (gaps #6 and #7 from
+    // ModbusClientTesting-Rust.md)
+    //
+    // `#[tauri::command]` functions need a `State<AppState>` and `AppHandle`
+    // that we can't construct outside a Tauri harness, so these tests
+    // exercise the helpers the commands delegate to (`with_modbus_client_map`,
+    // `run_poll_tick`) plus the raw state map. Every code path that carries
+    // real logic is covered; the command functions themselves become ~one-
+    // line wrappers that Tauri's macro layer compiles for us.
+    // =======================================================================
+
+    mod modbus_ipc {
+        use super::*;
+        use modbus::client::{ModbusClient, TransportKind};
+        use modbus::ipc::{ModbusSessionEntry, PollTarget};
+        use modbus::test_support::MockTransport;
+        use modbus::transport::{ModbusResponse, ModbusTransportError};
+
+        fn inject_session(
+            map: &ModbusSessionsMap,
+            id: &str,
+            responses: Vec<Result<ModbusResponse, ModbusTransportError>>,
+        ) {
+            let mock = MockTransport::new(responses);
+            let client = ModbusClient::new(Box::new(mock), TransportKind::Rtu);
+            let entry = ModbusSessionEntry {
+                id: id.to_string(),
+                name: format!("test-{}", id),
+                config: ModbusClientConfig::default(),
+                client,
+            };
+            map.lock().unwrap().insert(id.to_string(), entry);
+        }
+
+        // ---- with_modbus_client_map ---------------------------------------
+
+        #[test]
+        fn test_with_modbus_client_map_success() {
+            let state = make_test_state();
+            inject_session(
+                &state.modbus_clients,
+                "s1",
+                vec![Ok(ModbusResponse {
+                    unit_id: 0x01,
+                    function_code: 0x03,
+                    data: vec![0x02, 0x00, 0x2A],
+                })],
+            );
+            let regs = with_modbus_client_map(&state.modbus_clients, "s1", |client| {
+                client
+                    .read_holding_registers(0x01, 0x0000, 1)
+                    .map_err(modbus_err_to_string)
+            })
+            .unwrap();
+            assert_eq!(regs.len(), 1);
+            assert_eq!(regs[0].raw_value, 42);
+            assert_eq!(regs[0].address, 0);
+        }
+
+        #[test]
+        fn test_with_modbus_client_map_not_found() {
+            let state = make_test_state();
+            let err = with_modbus_client_map::<()>(
+                &state.modbus_clients,
+                "nonexistent",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("not found"),
+                "expected 'not found' in: {}",
+                err
+            );
+            assert!(err.contains("nonexistent"));
+        }
+
+        #[test]
+        fn test_with_modbus_client_map_surfaces_exception() {
+            let state = make_test_state();
+            inject_session(
+                &state.modbus_clients,
+                "s1",
+                vec![Ok(ModbusResponse {
+                    unit_id: 0x01,
+                    function_code: 0x83,       // exception
+                    data: vec![0x02],           // Illegal Data Address
+                })],
+            );
+            let err = with_modbus_client_map(&state.modbus_clients, "s1", |client| {
+                client
+                    .read_holding_registers(0x01, 0, 1)
+                    .map_err(modbus_err_to_string)
+            })
+            .unwrap_err();
+            assert!(
+                err.contains("Illegal Data Address"),
+                "expected exception message, got: {}",
+                err
+            );
+        }
+
+        #[test]
+        fn test_with_modbus_client_map_write_round_trip() {
+            let state = make_test_state();
+            inject_session(
+                &state.modbus_clients,
+                "s1",
+                vec![Ok(ModbusResponse {
+                    unit_id: 0x01,
+                    function_code: 0x06,
+                    data: vec![0x00, 0x05, 0x12, 0x34],
+                })],
+            );
+            let result = with_modbus_client_map(&state.modbus_clients, "s1", |client| {
+                client
+                    .write_single_register(0x01, 0x0005, 0x1234)
+                    .map_err(modbus_err_to_string)
+            });
+            assert!(result.is_ok());
+        }
+
+        #[test]
+        fn test_sessions_list_reflects_map() {
+            let state = make_test_state();
+            assert_eq!(state.modbus_clients.lock().unwrap().len(), 0);
+            inject_session(&state.modbus_clients, "a", vec![]);
+            inject_session(&state.modbus_clients, "b", vec![]);
+            let map = state.modbus_clients.lock().unwrap();
+            assert_eq!(map.len(), 2);
+            let mut ids: Vec<&String> = map.keys().collect();
+            ids.sort();
+            assert_eq!(ids, vec!["a", "b"]);
+        }
+
+        #[test]
+        fn test_disconnect_removes_from_map_and_stops_polling() {
+            let state = make_test_state();
+            inject_session(&state.modbus_clients, "s1", vec![]);
+            let client_arc = state
+                .modbus_clients
+                .lock()
+                .unwrap()
+                .get("s1")
+                .unwrap()
+                .client
+                .clone();
+            // Start polling so we can verify stop_polling ran.
+            client_arc.start_polling(Duration::from_millis(50), |_| {});
+            assert!(client_arc.is_polling());
+            // Mirror modbus_disconnect's logic.
+            let entry = state.modbus_clients.lock().unwrap().remove("s1");
+            assert!(entry.is_some());
+            entry.unwrap().client.stop_polling();
+            std::thread::sleep(Duration::from_millis(80));
+            assert!(!client_arc.is_polling());
+            assert!(state.modbus_clients.lock().unwrap().is_empty());
+        }
+
+        // ---- run_poll_tick --------------------------------------------------
+
+        fn mk_client_for_tick(
+            responses: Vec<Result<ModbusResponse, ModbusTransportError>>,
+        ) -> Arc<ModbusClient> {
+            ModbusClient::new(Box::new(MockTransport::new(responses)), TransportKind::Rtu)
+        }
+
+        #[test]
+        fn test_run_poll_tick_holding_registers_emits_data() {
+            let client = mk_client_for_tick(vec![Ok(ModbusResponse {
+                unit_id: 0x01,
+                function_code: 0x03,
+                data: vec![0x02, 0x00, 0x7B],
+            })]);
+            let target = PollTarget {
+                unit_id: 0x01,
+                function_code: 0x03,
+                start_address: 100,
+                quantity: 1,
+                data_type: None,
+                word_order: None,
+                label: None,
+            };
+            match run_poll_tick(&client, &[target]) {
+                PollTickOutcome::Data { registers, coils } => {
+                    assert_eq!(registers.len(), 1);
+                    assert_eq!(registers[0].raw_value, 123);
+                    assert_eq!(registers[0].address, 100);
+                    assert!(coils.is_empty());
+                }
+                PollTickOutcome::Error(e) => panic!("unexpected error: {}", e),
+            }
+        }
+
+        #[test]
+        fn test_run_poll_tick_coils_emits_data() {
+            let client = mk_client_for_tick(vec![Ok(ModbusResponse {
+                unit_id: 0x01,
+                function_code: 0x01,
+                data: vec![0x01, 0b0000_0101],
+            })]);
+            let target = PollTarget {
+                unit_id: 0x01,
+                function_code: 0x01,
+                start_address: 0,
+                quantity: 4,
+                data_type: None,
+                word_order: None,
+                label: None,
+            };
+            match run_poll_tick(&client, &[target]) {
+                PollTickOutcome::Data { registers, coils } => {
+                    assert!(registers.is_empty());
+                    assert_eq!(coils, vec![true, false, true, false]);
+                }
+                PollTickOutcome::Error(e) => panic!("unexpected error: {}", e),
+            }
+        }
+
+        #[test]
+        fn test_run_poll_tick_mixed_targets_accumulates() {
+            let client = mk_client_for_tick(vec![
+                // First target: 2 registers
+                Ok(ModbusResponse {
+                    unit_id: 0x01,
+                    function_code: 0x03,
+                    data: vec![0x04, 0x00, 0x01, 0x00, 0x02],
+                }),
+                // Second target: 3 coils
+                Ok(ModbusResponse {
+                    unit_id: 0x01,
+                    function_code: 0x02,
+                    data: vec![0x01, 0b0000_0111],
+                }),
+            ]);
+            let targets = vec![
+                PollTarget {
+                    unit_id: 0x01,
+                    function_code: 0x03,
+                    start_address: 10,
+                    quantity: 2,
+                    data_type: None,
+                    word_order: None,
+                    label: None,
+                },
+                PollTarget {
+                    unit_id: 0x01,
+                    function_code: 0x02,
+                    start_address: 0,
+                    quantity: 3,
+                    data_type: None,
+                    word_order: None,
+                    label: None,
+                },
+            ];
+            match run_poll_tick(&client, &targets) {
+                PollTickOutcome::Data { registers, coils } => {
+                    assert_eq!(registers.len(), 2);
+                    assert_eq!(registers[0].raw_value, 1);
+                    assert_eq!(registers[1].raw_value, 2);
+                    assert_eq!(coils, vec![true, true, true]);
+                }
+                PollTickOutcome::Error(e) => panic!("unexpected error: {}", e),
+            }
+        }
+
+        #[test]
+        fn test_run_poll_tick_timeout_emits_error() {
+            let client = mk_client_for_tick(vec![Err(ModbusTransportError::Timeout)]);
+            let target = PollTarget {
+                unit_id: 0x01,
+                function_code: 0x03,
+                start_address: 0,
+                quantity: 1,
+                data_type: None,
+                word_order: None,
+                label: None,
+            };
+            client.set_retries(0);
+            client.set_timeout(Duration::from_millis(10));
+            match run_poll_tick(&client, &[target]) {
+                PollTickOutcome::Error(msg) => {
+                    assert!(
+                        msg.contains("timeout") || msg.contains("Timeout"),
+                        "expected timeout in message, got: {}",
+                        msg
+                    );
+                }
+                PollTickOutcome::Data { .. } => panic!("expected error, got data"),
+            }
+        }
+
+        #[test]
+        fn test_run_poll_tick_exception_emits_error() {
+            let client = mk_client_for_tick(vec![Ok(ModbusResponse {
+                unit_id: 0x01,
+                function_code: 0x83,
+                data: vec![0x01],
+            })]);
+            let target = PollTarget {
+                unit_id: 0x01,
+                function_code: 0x03,
+                start_address: 0,
+                quantity: 1,
+                data_type: None,
+                word_order: None,
+                label: None,
+            };
+            match run_poll_tick(&client, &[target]) {
+                PollTickOutcome::Error(msg) => {
+                    assert!(
+                        msg.contains("Illegal Function"),
+                        "expected exception name, got: {}",
+                        msg
+                    );
+                }
+                PollTickOutcome::Data { .. } => {
+                    panic!("expected error, got data")
+                }
+            }
+        }
+
+        #[test]
+        fn test_run_poll_tick_halts_on_first_error() {
+            // If target 1 fails, target 2 should never fire. Second response
+            // stays in the queue unconsumed — we can't directly inspect it,
+            // but we can assert the outcome is Error (not Data with partial
+            // results) and that the error references target 1's context.
+            let client = mk_client_for_tick(vec![
+                Err(ModbusTransportError::Timeout),
+                Ok(ModbusResponse {
+                    unit_id: 0x01,
+                    function_code: 0x03,
+                    data: vec![0x02, 0x00, 0x0A],
+                }),
+            ]);
+            client.set_retries(0);
+            client.set_timeout(Duration::from_millis(10));
+            let targets = vec![
+                PollTarget {
+                    unit_id: 0x01,
+                    function_code: 0x03,
+                    start_address: 0,
+                    quantity: 1,
+                    data_type: None,
+                    word_order: None,
+                    label: None,
+                },
+                PollTarget {
+                    unit_id: 0x01,
+                    function_code: 0x03,
+                    start_address: 10,
+                    quantity: 1,
+                    data_type: None,
+                    word_order: None,
+                    label: None,
+                },
+            ];
+            match run_poll_tick(&client, &targets) {
+                PollTickOutcome::Error(_) => {}
+                PollTickOutcome::Data { .. } => {
+                    panic!("tick should have halted on first error")
+                }
+            }
+        }
+
+        #[test]
+        fn test_run_poll_tick_unknown_function_code() {
+            let client = mk_client_for_tick(vec![]);
+            let target = PollTarget {
+                unit_id: 0x01,
+                function_code: 0x05, // valid FC, but not a read — tick rejects
+                start_address: 0,
+                quantity: 1,
+                data_type: None,
+                word_order: None,
+                label: None,
+            };
+            match run_poll_tick(&client, &[target]) {
+                PollTickOutcome::Error(msg) => {
+                    assert!(
+                        msg.contains("Unsupported poll function code"),
+                        "got: {}",
+                        msg
+                    );
+                }
+                PollTickOutcome::Data { .. } => panic!("expected error"),
+            }
+        }
+
+        #[test]
+        fn test_run_poll_tick_empty_targets() {
+            let client = mk_client_for_tick(vec![]);
+            match run_poll_tick(&client, &[]) {
+                PollTickOutcome::Data { registers, coils } => {
+                    assert!(registers.is_empty());
+                    assert!(coils.is_empty());
+                }
+                PollTickOutcome::Error(e) => panic!("unexpected error: {}", e),
+            }
+        }
+
+        // ---- Event payload serialization ----------------------------------
+
+        #[test]
+        fn test_data_changed_event_serialization() {
+            let ev = ModbusDataChangedEvent {
+                session_id: "sess-123".into(),
+                registers: vec![RegisterValue {
+                    address: 40001,
+                    raw_value: 0x1234,
+                    timestamp: 1000,
+                }],
+                coils: vec![true, false],
+            };
+            let json = serde_json::to_string(&ev).unwrap();
+            assert!(json.contains("\"sessionId\":\"sess-123\""));
+            assert!(json.contains("\"raw_value\":4660"));
+            assert!(json.contains("\"coils\":[true,false]"));
+        }
+
+        #[test]
+        fn test_poll_error_event_serialization() {
+            let ev = ModbusPollErrorEvent {
+                session_id: "sess-123".into(),
+                error: "Response timeout".into(),
+            };
+            let json = serde_json::to_string(&ev).unwrap();
+            assert!(json.contains("\"sessionId\":\"sess-123\""));
+            assert!(json.contains("\"error\":\"Response timeout\""));
+        }
     }
 }

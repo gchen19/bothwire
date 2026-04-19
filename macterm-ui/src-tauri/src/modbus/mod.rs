@@ -2,3 +2,6 @@ pub mod client;
 pub mod config;
 pub mod ipc;
 pub mod transport;
+
+#[cfg(test)]
+pub mod test_support;
