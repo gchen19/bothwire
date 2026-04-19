@@ -179,6 +179,14 @@ enum Commands {
     Status(StatusArgs),
     /// Router/sniffer — bridge two serial ports and sniff traffic
     Router(RouterArgs),
+    /// Dump or clear the receive buffer
+    Buffer(BufferArgs),
+    /// Send a break signal
+    Break(BreakArgs),
+    /// Modem signal control (status, DTR, RTS)
+    Modem(ModemArgs),
+    /// Wait for data from the active serial session
+    Receive(ReceiveArgs),
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────────
@@ -1360,6 +1368,339 @@ fn run_router(args: &RouterArgs) {
     }
 }
 
+// ── Buffer ───────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct BufferArgs {
+    /// Clear the buffer after dumping
+    #[arg(long)]
+    clear: bool,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_buffer(args: &BufferArgs) {
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let cmd = json!({ "cmd": "get_buffer", "clear": args.clear });
+    match send_socket_command(&socket_path, &cmd) {
+        Ok(resp) => {
+            if let Some(err) = resp.get("error") {
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            } else if let Some(buffer) = resp.get("buffer").and_then(|v| v.as_str()) {
+                if !buffer.is_empty() {
+                    print!("{}", buffer);
+                    let _ = io::stdout().flush();
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+// ── Break ────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct BreakArgs {
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_break(args: &BreakArgs) {
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let cmd = json!({ "cmd": "send_break" });
+    match send_socket_command(&socket_path, &cmd) {
+        Ok(resp) => {
+            if let Some(err) = resp.get("error") {
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            } else {
+                println!("Break sent.");
+            }
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+// ── Modem ────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct ModemArgs {
+    #[command(subcommand)]
+    action: Option<ModemAction>,
+
+    /// Output as JSON (applies to default `status` subcommand)
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long, global = true)]
+    session: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum ModemAction {
+    /// Show modem signal status (default)
+    Status,
+    /// Set DTR signal (on|off)
+    Dtr(ModemSetArgs),
+    /// Set RTS signal (on|off)
+    Rts(ModemSetArgs),
+}
+
+#[derive(clap::Args)]
+struct ModemSetArgs {
+    /// on or off
+    state: String,
+}
+
+fn parse_modem_state(state: &str) -> Result<bool, String> {
+    match state.to_ascii_lowercase().as_str() {
+        "on" | "1" | "true" | "high" => Ok(true),
+        "off" | "0" | "false" | "low" => Ok(false),
+        _ => Err(format!("Invalid state '{}'. Use 'on' or 'off'.", state)),
+    }
+}
+
+fn run_modem(args: &ModemArgs) {
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    // Default subcommand is Status
+    let action = args.action.as_ref().unwrap_or(&ModemAction::Status);
+
+    match action {
+        ModemAction::Status => {
+            let cmd = json!({ "cmd": "modem_status" });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        let fmt = |k: &str| -> &'static str {
+                            if resp.get(k).and_then(|v| v.as_bool()).unwrap_or(false) {
+                                "ON "
+                            } else {
+                                "OFF"
+                            }
+                        };
+                        println!(
+                            "CTS: {}  DSR: {}  DCD: {}  RI: {}",
+                            fmt("cts"),
+                            fmt("dsr"),
+                            fmt("dcd"),
+                            fmt("ri")
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        ModemAction::Dtr(set_args) => {
+            let enabled = match parse_modem_state(&set_args.state) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let cmd = json!({ "cmd": "set_dtr", "enabled": enabled });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("DTR {}", if enabled { "ON" } else { "OFF" });
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        ModemAction::Rts(set_args) => {
+            let enabled = match parse_modem_state(&set_args.state) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let cmd = json!({ "cmd": "set_rts", "enabled": enabled });
+            match send_socket_command(&socket_path, &cmd) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                    } else {
+                        println!("RTS {}", if enabled { "ON" } else { "OFF" });
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+// ── Receive ──────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args)]
+struct ReceiveArgs {
+    /// Wait for this literal pattern in received data
+    #[arg(long)]
+    wait_for: Option<String>,
+
+    /// Wait for this regex pattern in received data
+    #[arg(long)]
+    wait_for_regex: Option<String>,
+
+    /// Timeout in seconds (default: 10)
+    #[arg(long, default_value_t = 10.0)]
+    timeout: f64,
+
+    /// Stream raw received data continuously (not yet supported)
+    #[arg(long)]
+    follow: bool,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Target session ID
+    #[arg(long)]
+    session: Option<String>,
+}
+
+fn run_receive(args: &ReceiveArgs) {
+    if args.follow {
+        eprintln!("Error: --follow not yet supported in Rust CLI");
+        std::process::exit(1);
+    }
+
+    let socket_path = match find_session_socket(args.session.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let cmd = if let Some(pattern) = &args.wait_for {
+        json!({ "cmd": "wait_for", "pattern": pattern, "timeout": args.timeout })
+    } else if let Some(pattern) = &args.wait_for_regex {
+        json!({ "cmd": "wait_for_regex", "pattern": pattern, "timeout": args.timeout })
+    } else {
+        // Default: dump current buffer
+        json!({ "cmd": "get_buffer", "clear": false })
+    };
+
+    let resp = match send_socket_command(&socket_path, &cmd) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+        if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        if let Some(m) = resp.get("match").and_then(|v| v.as_str()) {
+            println!("{}", m);
+        } else if let Some(buffer) = resp.get("buffer").and_then(|v| v.as_str()) {
+            if !buffer.is_empty() {
+                println!("{}", buffer);
+            }
+        }
+    } else {
+        let error = resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown error");
+        if error == "timeout" {
+            if let Some(buffer) = resp.get("buffer").and_then(|v| v.as_str()) {
+                if !buffer.is_empty() {
+                    eprintln!("Timeout. Buffer so far:");
+                    println!("{}", buffer);
+                } else {
+                    eprintln!("Timeout. No data received.");
+                }
+            } else {
+                eprintln!("Timeout. No data received.");
+            }
+        } else {
+            eprintln!("Error: {}", error);
+        }
+        std::process::exit(1);
+    }
+}
+
 // ─── main ────────────────────────────────────────────────────────────────────
 
 fn main() {
@@ -1375,6 +1716,10 @@ fn main() {
         Commands::Info(args) => run_info(args),
         Commands::Status(args) => run_status(args),
         Commands::Router(args) => run_router(args),
+        Commands::Buffer(args) => run_buffer(args),
+        Commands::Break(args) => run_break(args),
+        Commands::Modem(args) => run_modem(args),
+        Commands::Receive(args) => run_receive(args),
     }
 }
 
