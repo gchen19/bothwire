@@ -77,6 +77,44 @@ describe("ScriptPanel", () => {
     expect(runBtn).not.toBeDisabled();
   });
 
+  it("renders highlighted spans for keywords, builtins, strings", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/demo.py");
+    setInvokeMock((cmd) => {
+      if (cmd === "script_read_file") {
+        return "def run():\n    print('hi')  # note\n";
+      }
+      return null;
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+
+    const editor = await screen.findByTestId("script-editor");
+    expect(editor.querySelector("span.py-keyword")?.textContent).toBe("def");
+    expect(editor.querySelector("span.py-builtin")?.textContent).toBe("print");
+    expect(editor.querySelector("span.py-string")?.textContent).toBe("'hi'");
+    expect(editor.querySelector("span.py-comment")?.textContent).toBe("# note");
+  });
+
+  it("renders a line-number gutter matching the source line count", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/demo.py");
+    setInvokeMock((cmd) => {
+      if (cmd === "script_read_file") return "a = 1\nb = 2\nc = 3\n";
+      return null;
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+
+    const wrap = await screen.findByTestId("script-editor-wrap");
+    const gutter = wrap.querySelector(".script-panel-editor-gutter");
+    expect(gutter).not.toBeNull();
+    const lines = gutter!.querySelectorAll(".gutter-line");
+    expect(lines.length).toBe(3);
+    expect(lines[0].textContent).toBe("1");
+    expect(lines[2].textContent).toBe("3");
+  });
+
   it("Run invokes script_run with the chosen path and flips state to running", async () => {
     vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];

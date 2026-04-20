@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -11,6 +18,7 @@ import {
   FloppyDisk,
   Copy,
 } from "@phosphor-icons/react";
+import { highlightPython, PyToken } from "../utils/pythonHighlight";
 
 type LogLevel =
   | "info"
@@ -74,6 +82,62 @@ function toRunState(s: string): RunState {
 function basename(path: string): string {
   const m = path.match(/([^/\\]+)$/);
   return m ? m[1] : path;
+}
+
+/**
+ * Renders Python source with syntax highlighting and a line-number gutter.
+ * The highlighter runs once per source change (memoized). Line count is
+ * derived from the source so the gutter always matches the wrapped content.
+ */
+function PythonSourceView({ source }: { source: string }) {
+  const tokens = useMemo<PyToken[]>(() => highlightPython(source), [source]);
+  const lineCount = useMemo(() => {
+    if (source.length === 0) return 1;
+    let n = 1;
+    for (let i = 0; i < source.length; i++) {
+      if (source.charCodeAt(i) === 10) n++;
+    }
+    if (source.charCodeAt(source.length - 1) === 10) n--;
+    return Math.max(1, n);
+  }, [source]);
+
+  const pieces: ReactNode[] = [];
+  let cursor = 0;
+  tokens.forEach((t, idx) => {
+    if (t.start > cursor) {
+      pieces.push(source.slice(cursor, t.start));
+    }
+    pieces.push(
+      <span key={idx} className={`py-${t.type}`}>
+        {source.slice(t.start, t.end)}
+      </span>,
+    );
+    cursor = t.end;
+  });
+  if (cursor < source.length) {
+    pieces.push(source.slice(cursor));
+  }
+
+  const gutterLines: number[] = [];
+  for (let i = 1; i <= lineCount; i++) gutterLines.push(i);
+
+  return (
+    <div className="script-panel-editor-wrap" data-testid="script-editor-wrap">
+      <div className="script-panel-editor-gutter" aria-hidden="true">
+        {gutterLines.map((n) => (
+          <div key={n} className="gutter-line">
+            {n}
+          </div>
+        ))}
+      </div>
+      <pre
+        className="script-panel-editor script-panel-editor-highlighted"
+        data-testid="script-editor"
+      >
+        {pieces}
+      </pre>
+    </div>
+  );
 }
 
 export default function ScriptPanel() {
@@ -319,12 +383,8 @@ export default function ScriptPanel() {
           </div>
         ) : (
           <>
-            <pre
-              className="script-panel-editor"
-              data-testid="script-editor"
-            >
-              {source}
-            </pre>
+            <PythonSourceView source={source} />
+
             <div
               className="script-panel-log"
               data-testid="script-log"
