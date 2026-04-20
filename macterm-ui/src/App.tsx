@@ -838,7 +838,69 @@ function App() {
               </div>
             )}
           </div>
-          {showScript && <ScriptPanel />}
+          {showScript && (
+            <>
+              <div
+                className="script-panel-splitter"
+                data-testid="script-panel-splitter"
+                title="Drag to resize script panel"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  const handle = e.currentTarget as HTMLElement;
+                  const wrap = handle.nextElementSibling as HTMLElement | null;
+                  const contentArea = handle.parentElement as HTMLElement | null;
+                  if (!wrap || !contentArea) return;
+                  const startY = e.clientY;
+                  const startH = wrap.getBoundingClientRect().height;
+                  const onMove = (ev: MouseEvent) => {
+                    const dy = startY - ev.clientY;
+                    const contentH = contentArea.getBoundingClientRect().height;
+                    // Leave at least 120px for the session content above and
+                    // 100px for the script panel itself.
+                    const maxH = Math.max(120, contentH - 120);
+                    const clamped = Math.max(100, Math.min(startH + dy, maxH));
+                    wrap.style.height = clamped + "px";
+                    try {
+                      localStorage.setItem(
+                        "macterm.scriptPanel.height.v1",
+                        String(clamped),
+                      );
+                    } catch {
+                      // localStorage may fail under sandboxing — fine to skip.
+                    }
+                  };
+                  const onUp = () => {
+                    document.removeEventListener("mousemove", onMove);
+                    document.removeEventListener("mouseup", onUp);
+                    handle.classList.remove("dragging");
+                  };
+                  handle.classList.add("dragging");
+                  document.addEventListener("mousemove", onMove);
+                  document.addEventListener("mouseup", onUp);
+                }}
+              />
+              <div
+                className="script-panel-wrap"
+                data-testid="script-panel-wrap"
+                style={(() => {
+                  try {
+                    const raw = localStorage.getItem(
+                      "macterm.scriptPanel.height.v1",
+                    );
+                    const parsed = raw ? parseInt(raw, 10) : NaN;
+                    if (!Number.isNaN(parsed) && parsed > 0) {
+                      return { height: `${parsed}px` };
+                    }
+                  } catch {
+                    // ignore
+                  }
+                  return undefined;
+                })()}
+              >
+                <ScriptPanel />
+              </div>
+            </>
+          )}
         </div>
 
         <StatusBar

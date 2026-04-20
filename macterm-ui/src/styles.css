@@ -654,9 +654,29 @@ html, body, #root {
 }
 
 /* ── Script Panel ── */
-.script-panel {
+.script-panel-wrap {
   height: 260px;
-  min-height: 120px;
+  min-height: 100px;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+}
+
+.script-panel-splitter {
+  height: 4px;
+  cursor: row-resize;
+  background: #404040;
+  flex: 0 0 4px;
+  transition: background 0.15s;
+}
+.script-panel-splitter:hover,
+.script-panel-splitter.dragging {
+  background: #007acc;
+}
+
+.script-panel {
+  flex: 1 1 auto;
+  min-height: 0;
   border-top: 1px solid #404040;
   display: flex;
   flex-direction: column;
