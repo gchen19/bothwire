@@ -48,7 +48,13 @@ type LogMessage = {
   tsMs: number;
 };
 
-type RunState = "idle" | "running" | "finished" | "failed" | "stopped";
+type RunState =
+  | "idle"
+  | "running"
+  | "paused"
+  | "finished"
+  | "failed"
+  | "stopped";
 
 type ScriptLogPayload = {
   runId: string;
@@ -62,6 +68,7 @@ type ScriptStatePayload = {
   state: string;
   exitCode?: number;
   durationMs?: number;
+  breakpointMessage?: string;
 };
 
 function toLogLevel(s: string): LogLevel {
@@ -82,6 +89,7 @@ function toLogLevel(s: string): LogLevel {
 function toRunState(s: string): RunState {
   switch (s) {
     case "running":
+    case "paused":
     case "finished":
     case "failed":
     case "stopped":
@@ -222,6 +230,9 @@ export default function ScriptPanel() {
   const [runState, setRunState] = useState<RunState>("idle");
   const [autoScroll, setAutoScroll] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [breakpointMessage, setBreakpointMessage] = useState<string | null>(
+    null,
+  );
   const initialPrefs = useMemo(() => loadLayoutPrefs(), []);
   const [showSidebar, setShowSidebar] = useState(initialPrefs.showSidebar);
   const [logPosition, setLogPosition] = useState<LogPosition>(
@@ -262,6 +273,11 @@ export default function ScriptPanel() {
         if (runIdRef.current && p.runId !== runIdRef.current) return;
         const next = toRunState(p.state);
         setRunState(next);
+        if (next === "paused") {
+          setBreakpointMessage(p.breakpointMessage ?? "Breakpoint");
+        } else {
+          setBreakpointMessage(null);
+        }
         if (next === "finished" || next === "failed" || next === "stopped") {
           setRunId(null);
         }
@@ -349,6 +365,14 @@ export default function ScriptPanel() {
     }
   }, [runId]);
 
+  const handleContinue = useCallback(async () => {
+    try {
+      await invoke("script_continue");
+    } catch (e) {
+      setErrorBanner(`Continue failed: ${String(e)}`);
+    }
+  }, []);
+
   const handleRunBatch = useCallback(
     async (selected: BatchScriptEntry[], options: BatchOptions) => {
       if (selected.length === 0) return;
@@ -418,8 +442,10 @@ export default function ScriptPanel() {
   }, [messages]);
 
   const running = runState === "running";
-  const canRun = !!scriptPath && !running;
-  const canStop = running && !!runId;
+  const paused = runState === "paused";
+  const active = running || paused;
+  const canRun = !!scriptPath && !active;
+  const canStop = active && !!runId;
 
   // Keyboard shortcuts — only fire when the panel is the topmost context.
   // ⌘O open, ⌘R run, ⌘. stop, ⌘S save log, ⌘L clear log.
@@ -603,6 +629,31 @@ export default function ScriptPanel() {
           data-testid="script-panel-error"
         >
           {errorBanner}
+        </div>
+      )}
+
+      {paused && (
+        <div className="script-breakpoint-banner" data-testid="script-breakpoint-banner">
+          <div className="script-breakpoint-banner-text">
+            <strong>Paused at breakpoint.</strong>{" "}
+            {breakpointMessage ?? ""}
+          </div>
+          <div className="script-breakpoint-banner-actions">
+            <button
+              className="btn btn-connect"
+              onClick={handleContinue}
+              data-testid="script-continue-btn"
+            >
+              Continue
+            </button>
+            <button
+              className="btn"
+              onClick={handleStop}
+              data-testid="script-abort-btn"
+            >
+              Abort
+            </button>
+          </div>
         </div>
       )}
 

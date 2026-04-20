@@ -747,9 +747,47 @@ html, body, #root {
   margin-left: 2px;
 }
 .script-state-indicator.state-running { background: #3ea0ff; box-shadow: 0 0 6px #3ea0ff80; }
+.script-state-indicator.state-paused {
+  background: #e0c050;
+  box-shadow: 0 0 6px #e0c05080;
+  animation: scriptPausePulse 1.2s ease-in-out infinite;
+}
 .script-state-indicator.state-finished { background: #3ecf5a; }
 .script-state-indicator.state-failed { background: #ff5a5a; }
 .script-state-indicator.state-stopped { background: #e0a040; }
+@keyframes scriptPausePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+.script-breakpoint-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: #3a2e0e;
+  border-bottom: 1px solid #6a5214;
+  color: #ffe08a;
+  font-size: 12px;
+}
+.script-breakpoint-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.script-breakpoint-banner-text strong {
+  color: #ffd450;
+}
+.script-breakpoint-banner-actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.script-breakpoint-banner-actions .btn {
+  padding: 4px 14px;
+  font-size: 12px;
+}
 
 .script-panel-autoscroll {
   display: inline-flex;

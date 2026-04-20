@@ -8,7 +8,7 @@ use crate::decoders::{
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
 use crate::pty_session::PtySession;
-use crate::script_server::{ReceiveBuffer, ScriptServer};
+use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use crate::serial::SerialSession;
 use std::sync::Arc;
 
@@ -47,6 +47,10 @@ pub struct SessionEntry {
     pub logger: SessionLogger,
     /// Per-session script server (optional, started after connect).
     pub script_server: Option<ScriptServer>,
+    /// Shared deps owned jointly with the running ScriptServer. Tauri
+    /// commands (script_run, script_continue) need access to the breakpoint
+    /// gate and run_id slot so they can release breakpoints and tag events.
+    pub script_deps: Option<Arc<ScriptDeps>>,
     /// Per-session receive buffer for scripting pattern matching.
     pub receive_buffer: Option<Arc<ReceiveBuffer>>,
 }
@@ -72,6 +76,7 @@ impl SessionEntry {
             decoder_engine: DecoderEngine::with_defaults(),
             logger: SessionLogger::new(),
             script_server: None,
+            script_deps: None,
             receive_buffer: None,
         }
     }
@@ -88,6 +93,7 @@ impl SessionEntry {
             decoder_engine: DecoderEngine::with_defaults(),
             logger: SessionLogger::new(),
             script_server: None,
+            script_deps: None,
             receive_buffer: None,
         }
     }

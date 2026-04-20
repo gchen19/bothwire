@@ -1518,7 +1518,9 @@ fn run_direct(args: &DirectArgs) {
         }
     }
 
-    // Start script server for socket access
+    // Start script server for socket access. Headless mode doesn't surface
+    // log/breakpoint events anywhere, so use a null sink and a disposable
+    // breakpoint gate.
     let deps = Arc::new(app_lib::script_server::ScriptDeps {
         session: session_holder.clone(),
         hex_store: hex_store.clone(),
@@ -1526,6 +1528,9 @@ fn run_direct(args: &DirectArgs) {
         receive_buffer: receive_buffer.clone(),
         logger: logger.clone(),
         rx_observers: rx_observers.clone(),
+        event_sink: app_lib::script_server::null_sink(),
+        breakpoint_gate: Arc::new(app_lib::script_server::BreakpointGate::new()),
+        current_run_id: Arc::new(Mutex::new(None)),
     });
     let mut script_server = ScriptServer::new(&session_id);
     script_server.start(deps);
@@ -5113,7 +5118,9 @@ mod tests {
         // Stand up a minimal script server, subscribe, send one raw command,
         // then verify that the client sees an event line routed to on_event
         // and a subscribe-response line routed to on_response.
-        use app_lib::script_server::{ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer};
+        use app_lib::script_server::{
+            null_sink, BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer,
+        };
         use app_lib::hex_store::HexStore;
         use app_lib::decoders::DecoderEngine;
         use app_lib::logger::SessionLogger;
@@ -5128,6 +5135,9 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         });
         let mut server = ScriptServer::new(&session_id);
         server.start(deps);

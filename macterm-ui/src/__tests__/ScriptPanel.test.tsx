@@ -472,6 +472,81 @@ describe("ScriptPanel", () => {
     );
   });
 
+  it("script-state paused shows a breakpoint banner with Continue button", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    const calls: string[] = [];
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-bp");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("script-state", {
+      runId: "run-bp",
+      state: "paused",
+      breakpointMessage: "Check device state",
+    });
+
+    const banner = await screen.findByTestId("script-breakpoint-banner");
+    expect(banner.textContent).toContain("Check device state");
+    expect(banner.textContent).toContain("Paused at breakpoint");
+    expect(
+      screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+    ).toBe("paused");
+
+    fireEvent.click(screen.getByTestId("script-continue-btn"));
+    await vi.waitFor(() =>
+      expect(calls).toContain("script_continue"),
+    );
+
+    emitEvent("script-state", { runId: "run-bp", state: "running" });
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("script-breakpoint-banner")).toBeNull(),
+    );
+  });
+
+  it("Run and Stop both stay disabled/enabled correctly while paused", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-P");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("script-state", {
+      runId: "run-P",
+      state: "paused",
+      breakpointMessage: "x",
+    });
+
+    await screen.findByTestId("script-breakpoint-banner");
+    expect(
+      (screen.getByTestId("script-run-btn") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByTestId("script-stop-btn") as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
   it("batch-finished event populates the progress summary strip", async () => {
     vi.mocked(openDialog).mockResolvedValueOnce("/tmp/scripts");
     vi.mocked(invoke).mockImplementation((cmd) => {

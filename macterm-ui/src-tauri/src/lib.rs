@@ -35,7 +35,7 @@ use profiles::{ConnectionProfile, ProfileStore};
 use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
 use settings::SettingsStore;
 use pty_session::PtySession;
-use script_server::{ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer};
+use script_server::{BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
 use session::{SessionBackend, SessionEntry};
 use transfer::TransferProgress;
@@ -208,6 +208,13 @@ fn create_serial_session_impl(
             Arc::new(Mutex::new(decoders::DecoderEngine::new()));
         let logger_proxy: Arc<Mutex<logger::SessionLogger>> =
             Arc::new(Mutex::new(logger::SessionLogger::new()));
+        let breakpoint_gate = Arc::new(BreakpointGate::new());
+        let current_run_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let app_for_sink = app.clone();
+        let event_sink: Arc<script_server::EventSink> =
+            Arc::new(move |name, payload| {
+                let _ = app_for_sink.emit(name, payload);
+            });
         let deps = Arc::new(ScriptDeps {
             session: session_proxy,
             hex_store: hex_proxy,
@@ -215,7 +222,11 @@ fn create_serial_session_impl(
             receive_buffer,
             logger: logger_proxy,
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink,
+            breakpoint_gate: breakpoint_gate.clone(),
+            current_run_id: current_run_id.clone(),
         });
+        entry.script_deps = Some(deps.clone());
         script_server.start(deps);
         log::info!("ScriptServer started at {}", script_server.socket_path());
         entry.script_server = Some(script_server);
@@ -1259,6 +1270,25 @@ fn session_socket_path(state: &AppState, session_id: Option<String>) -> Result<S
         .ok_or_else(|| "Session has no script server".to_string())
 }
 
+/// Fetch the shared ScriptDeps for a session so Tauri commands can reach the
+/// run_id slot + breakpoint gate.
+fn session_script_deps(
+    state: &AppState,
+    session_id: Option<String>,
+) -> Result<(String, Arc<script_server::ScriptDeps>), String> {
+    let sid = resolve_session_id(state, session_id)?;
+    let sessions = state.sessions.lock().unwrap();
+    let entry = sessions
+        .get(&sid)
+        .ok_or_else(|| format!("Session not found: {}", sid))?;
+    let deps = entry
+        .script_deps
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| "Session has no script server".to_string())?;
+    Ok((sid, deps))
+}
+
 fn now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -1314,6 +1344,7 @@ fn script_run(
     state: State<AppState>,
     app: AppHandle,
 ) -> Result<String, String> {
+    let (_sid, deps) = session_script_deps(&state, session_id.clone())?;
     let socket_path = session_socket_path(&state, session_id)?;
     let run_id = uuid::Uuid::new_v4().to_string();
 
@@ -1327,9 +1358,16 @@ fn script_run(
         },
     );
 
+    // Tag the script_server's handlers with this run_id so log/breakpoint
+    // events coming back over the Unix socket carry it. Reset the breakpoint
+    // gate so a prior run's Aborted state doesn't leak into this one.
+    *deps.current_run_id.lock().unwrap() = Some(run_id.clone());
+    deps.breakpoint_gate.reset();
+
     let active_scripts = state.active_scripts.clone();
     let run_id_thread = run_id.clone();
     let app_thread = app.clone();
+    let deps_for_thread = deps.clone();
 
     std::thread::spawn(move || {
         emit_script_state(&app_thread, &run_id_thread, "running", None, None);
@@ -1398,6 +1436,10 @@ fn script_run(
             Some(duration_ms),
         );
         active_scripts.lock().unwrap().remove(&run_id_thread);
+        // Clear the script_server's run_id + ensure any lingering blocked
+        // breakpoint is unblocked so the ScriptServer thread can finish.
+        *deps_for_thread.current_run_id.lock().unwrap() = None;
+        deps_for_thread.breakpoint_gate.release();
     });
 
     Ok(run_id)
@@ -1564,6 +1606,32 @@ fn script_stop(run_id: String, state: State<AppState>) -> Result<(), String> {
             libc::kill(pid, libc::SIGTERM);
         }
     }
+    // If the run is blocked on a breakpoint, abort so the gate returns false
+    // and the Python client exits instead of waiting forever.
+    drop(scripts);
+    // Walk all sessions and abort any breakpoint gate that might be holding
+    // this run — cheaper than threading the session_id through.
+    let sessions = state.sessions.lock().unwrap();
+    for entry in sessions.values() {
+        if let Some(deps) = &entry.script_deps {
+            let current = deps.current_run_id.lock().unwrap().clone();
+            if current.as_deref() == Some(run_id.as_str()) {
+                deps.breakpoint_gate.abort();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Release a currently-paused breakpoint on the given (or active) session's
+/// running script. Script returns from `ser.breakpoint()` and keeps going.
+#[tauri::command]
+fn script_continue(
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let (_sid, deps) = session_script_deps(&state, session_id)?;
+    deps.breakpoint_gate.release();
     Ok(())
 }
 
@@ -2422,6 +2490,7 @@ pub fn run() {
             script_run,
             script_batch_run,
             script_stop,
+            script_continue,
             script_active_runs,
             script_read_file,
             script_write_file,

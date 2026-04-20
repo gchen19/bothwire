@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -160,6 +160,109 @@ pub struct ScriptDeps {
     /// raw RX bytes. Defaults to an empty dispatcher; subscribe handlers
     /// register into it.
     pub rx_observers: Arc<RxObservers>,
+    /// Called whenever the script sends a `log` or `breakpoint` command so
+    /// the owner's UI can surface it. Default is a no-op (see `null_sink`)
+    /// for CLI/test contexts that don't need events.
+    pub event_sink: Arc<EventSink>,
+    /// Gate the script blocks on when it hits a breakpoint. The owner's UI
+    /// releases it via `BreakpointGate::release`.
+    pub breakpoint_gate: Arc<BreakpointGate>,
+    /// The run_id of the currently-active script on this session, if any.
+    /// Set by the GUI's `script_run` command before spawn; cleared on exit.
+    /// Included in emitted events so the frontend can filter by run.
+    pub current_run_id: Arc<Mutex<Option<String>>>,
+}
+
+/// Callback invoked for script-initiated events (log messages, breakpoints).
+/// The owner wires this to `AppHandle::emit` in the GUI or a stdout printer
+/// in the CLI.
+pub type EventSink = dyn Fn(&str, serde_json::Value) + Send + Sync;
+
+/// A no-op EventSink for contexts that don't forward events.
+pub fn null_sink() -> Arc<EventSink> {
+    Arc::new(|_, _| {})
+}
+
+/// Condvar-backed gate that a script thread blocks on when hit via
+/// `BreakpointGate::block`. Released by the owner's UI via
+/// `BreakpointGate::release`.
+pub struct BreakpointGate {
+    state: Mutex<BreakpointState>,
+    cv: Condvar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BreakpointState {
+    /// Script is running normally.
+    Running,
+    /// Script has hit a breakpoint and is waiting to be released.
+    Blocked,
+    /// Script has been aborted — release immediately, let the script exit.
+    Aborted,
+}
+
+impl BreakpointGate {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(BreakpointState::Running),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Block the current thread until `release` or `abort` is called.
+    /// Returns `true` if the caller should continue, `false` if the run
+    /// should abort. If the gate is already in the Aborted state, returns
+    /// false immediately without blocking — this means once `abort()` has
+    /// been called, every subsequent breakpoint on this run exits fast.
+    pub fn block(&self) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if *s == BreakpointState::Aborted {
+            return false;
+        }
+        *s = BreakpointState::Blocked;
+        while *s == BreakpointState::Blocked {
+            s = self.cv.wait(s).unwrap();
+        }
+        let aborted = *s == BreakpointState::Aborted;
+        if !aborted {
+            *s = BreakpointState::Running;
+        }
+        !aborted
+    }
+
+    /// Release a currently-blocked breakpoint. No-op if not blocked.
+    pub fn release(&self) {
+        let mut s = self.state.lock().unwrap();
+        if *s == BreakpointState::Blocked {
+            *s = BreakpointState::Running;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Signal that the run is aborting — any current block returns false,
+    /// and subsequent blocks return false immediately.
+    pub fn abort(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = BreakpointState::Aborted;
+        self.cv.notify_all();
+    }
+
+    /// Reset the gate to the Running state, typically called between runs so
+    /// a prior Aborted state doesn't linger.
+    pub fn reset(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = BreakpointState::Running;
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        *self.state.lock().unwrap() == BreakpointState::Blocked
+    }
+}
+
+impl Default for BreakpointGate {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Per-session Unix domain socket server for the Python scripting bridge.
@@ -411,7 +514,8 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         "config_get" => handle_config_get(deps),
         "config_update" => handle_config_update(&parsed, deps),
         "sleep" => handle_sleep(&parsed),
-        "log" => handle_log(&parsed),
+        "log" => handle_log(&parsed, deps),
+        "breakpoint" => handle_breakpoint(&parsed, deps),
         "log_start" => handle_log_start(&parsed, deps),
         "log_stop" => handle_log_stop(&parsed, deps),
         _ => error_response(&format!("Unknown command: {}", cmd)),
@@ -1044,7 +1148,7 @@ fn handle_sleep(parsed: &serde_json::Value) -> String {
     ok_response()
 }
 
-fn handle_log(parsed: &serde_json::Value) -> String {
+fn handle_log(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
     let message = parsed
         .get("message")
         .and_then(|v| v.as_str())
@@ -1054,6 +1158,89 @@ fn handle_log(parsed: &serde_json::Value) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or("info");
     log::info!("[script:{}] {}", level, message);
+    let run_id = deps
+        .current_run_id
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    (deps.event_sink)(
+        "script-log",
+        serde_json::json!({
+            "runId": run_id,
+            "level": level,
+            "text": message,
+            "tsMs": now_ms(),
+        }),
+    );
+    ok_response()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Pause the script until the owner's UI releases the breakpoint. The script
+/// blocks here until `BreakpointGate::release` (Continue) or `::abort`
+/// (Stop) is called.
+fn handle_breakpoint(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let message = parsed
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Breakpoint");
+
+    let run_id = deps
+        .current_run_id
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+
+    // Surface the breakpoint in the log pane.
+    (deps.event_sink)(
+        "script-log",
+        serde_json::json!({
+            "runId": run_id,
+            "level": "warning",
+            "text": format!("⏸ Breakpoint: {}", message),
+            "tsMs": now_ms(),
+        }),
+    );
+    // Flip the run state so the UI shows a Continue button.
+    (deps.event_sink)(
+        "script-state",
+        serde_json::json!({
+            "runId": run_id,
+            "state": "paused",
+            "breakpointMessage": message,
+        }),
+    );
+
+    let continued = deps.breakpoint_gate.block();
+
+    // Returning state lets the UI flip back to "running" immediately so the
+    // Continue button disappears.
+    (deps.event_sink)(
+        "script-state",
+        serde_json::json!({
+            "runId": run_id,
+            "state": if continued { "running" } else { "stopped" },
+        }),
+    );
+
+    if !continued {
+        // Signal the client that the breakpoint was aborted so the Python
+        // client can raise an exception and exit cleanly.
+        return serde_json::json!({
+            "ok": false,
+            "error": "Breakpoint aborted",
+            "aborted": true,
+        })
+        .to_string();
+    }
     ok_response()
 }
 
@@ -1204,6 +1391,9 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         });
 
         server.start(deps);
@@ -1229,7 +1419,134 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Replace the event_sink on a ScriptDeps with a recording closure and
+    /// return an Arc to the captured events for assertions.
+    fn capture_events(
+        deps: &mut ScriptDeps,
+    ) -> Arc<Mutex<Vec<(String, serde_json::Value)>>> {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = captured.clone();
+        deps.event_sink = Arc::new(move |name, payload| {
+            captured_cb.lock().unwrap().push((name.to_string(), payload));
+        });
+        captured
+    }
+
+    #[test]
+    fn test_log_command_emits_script_log_event() {
+        let mut deps = make_deps();
+        *deps.current_run_id.lock().unwrap() = Some("run-123".into());
+        let captured = capture_events(&mut deps);
+
+        let resp = dispatch_command(
+            r#"{"cmd": "log", "message": "hello", "level": "pass"}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+
+        let events = captured.lock().unwrap().clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "script-log");
+        assert_eq!(events[0].1["runId"], "run-123");
+        assert_eq!(events[0].1["level"], "pass");
+        assert_eq!(events[0].1["text"], "hello");
+    }
+
+    #[test]
+    fn test_breakpoint_blocks_until_release() {
+        let mut deps = make_deps();
+        *deps.current_run_id.lock().unwrap() = Some("run-bp".into());
+        let captured = capture_events(&mut deps);
+        let gate = deps.breakpoint_gate.clone();
+
+        let deps_arc = Arc::new(deps);
+        let deps_for_thread = deps_arc.clone();
+        let handle = std::thread::spawn(move || {
+            dispatch_command(
+                r#"{"cmd": "breakpoint", "message": "check state"}"#,
+                &deps_for_thread,
+            )
+        });
+
+        // Wait until the gate is actually blocked.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !gate.is_blocked() {
+            if std::time::Instant::now() > deadline {
+                panic!("breakpoint never blocked");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Release → dispatch_command returns ok.
+        gate.release();
+        let resp = handle.join().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true, "resp was: {}", resp);
+
+        // Events: script-log (warning), script-state paused, script-state running.
+        let events = captured.lock().unwrap().clone();
+        let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"script-log"), "events: {:?}", names);
+        let states: Vec<&str> = events
+            .iter()
+            .filter(|(n, _)| n == "script-state")
+            .map(|(_, p)| p["state"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(states, vec!["paused", "running"]);
+    }
+
+    #[test]
+    fn test_breakpoint_abort_returns_error() {
+        let mut deps = make_deps();
+        *deps.current_run_id.lock().unwrap() = Some("run-bp-abort".into());
+        let _captured = capture_events(&mut deps);
+        let gate = deps.breakpoint_gate.clone();
+
+        let deps_arc = Arc::new(deps);
+        let deps_for_thread = deps_arc.clone();
+        let handle = std::thread::spawn(move || {
+            dispatch_command(
+                r#"{"cmd": "breakpoint", "message": "x"}"#,
+                &deps_for_thread,
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !gate.is_blocked() {
+            if std::time::Instant::now() > deadline {
+                panic!("breakpoint never blocked");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        gate.abort();
+        let resp = handle.join().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["aborted"], true);
+    }
+
+    #[test]
+    fn test_breakpoint_gate_reset_clears_aborted_state() {
+        let gate = BreakpointGate::new();
+        gate.abort();
+        // While aborted, block returns false immediately.
+        assert!(!gate.block());
+        // After reset, the gate is Running again — subsequent block would
+        // wait, so test that in a thread.
+        gate.reset();
+        let gate_arc = Arc::new(gate);
+        let gate_for_thread = gate_arc.clone();
+        let h = std::thread::spawn(move || gate_for_thread.block());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate_arc.release();
+        assert!(h.join().unwrap());
     }
 
     #[test]
@@ -1363,6 +1680,9 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         };
         let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -1380,6 +1700,9 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         };
 
         // Enable
@@ -1419,6 +1742,9 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         };
 
         // Enable AT decoder and process data
@@ -1715,6 +2041,9 @@ mod tests {
             receive_buffer,
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         });
 
         server.start(deps);
@@ -1783,6 +2112,9 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
         })
     }
 
