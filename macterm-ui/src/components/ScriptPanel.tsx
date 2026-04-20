@@ -18,6 +18,10 @@ import {
   FloppyDisk,
   Copy,
   ListBullets,
+  Rows,
+  Columns,
+  Eye,
+  EyeSlash,
 } from "@phosphor-icons/react";
 import { highlightPython, PyToken } from "../utils/pythonHighlight";
 import BatchScriptList, {
@@ -26,6 +30,7 @@ import BatchScriptList, {
   BatchScriptEntry,
   BatchOptions,
 } from "./BatchScriptList";
+import ResizableSplitter from "./ResizableSplitter";
 
 type LogLevel =
   | "info"
@@ -176,6 +181,39 @@ function toBatchStatus(s: string): BatchRowStatus {
   }
 }
 
+type LogPosition = "bottom" | "right";
+
+const LS_KEY_LAYOUT = "macterm.scriptPanel.layout.v1";
+
+interface LayoutPrefs {
+  logPosition: LogPosition;
+  logCollapsed: boolean;
+  showSidebar: boolean;
+}
+
+function loadLayoutPrefs(): LayoutPrefs {
+  try {
+    const raw = localStorage.getItem(LS_KEY_LAYOUT);
+    if (!raw) return { logPosition: "bottom", logCollapsed: false, showSidebar: true };
+    const parsed = JSON.parse(raw) as Partial<LayoutPrefs>;
+    return {
+      logPosition: parsed.logPosition === "right" ? "right" : "bottom",
+      logCollapsed: !!parsed.logCollapsed,
+      showSidebar: parsed.showSidebar !== false,
+    };
+  } catch {
+    return { logPosition: "bottom", logCollapsed: false, showSidebar: true };
+  }
+}
+
+function saveLayoutPrefs(prefs: LayoutPrefs) {
+  try {
+    localStorage.setItem(LS_KEY_LAYOUT, JSON.stringify(prefs));
+  } catch {
+    // localStorage can fail under strict sandboxes — that's fine.
+  }
+}
+
 export default function ScriptPanel() {
   const [scriptPath, setScriptPath] = useState<string | null>(null);
   const [source, setSource] = useState<string>("");
@@ -184,7 +222,12 @@ export default function ScriptPanel() {
   const [runState, setRunState] = useState<RunState>("idle");
   const [autoScroll, setAutoScroll] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [showSidebar, setShowSidebar] = useState(true);
+  const initialPrefs = useMemo(() => loadLayoutPrefs(), []);
+  const [showSidebar, setShowSidebar] = useState(initialPrefs.showSidebar);
+  const [logPosition, setLogPosition] = useState<LogPosition>(
+    initialPrefs.logPosition,
+  );
+  const [logCollapsed, setLogCollapsed] = useState(initialPrefs.logCollapsed);
   const batch = useBatchState();
   const [batchSummary, setBatchSummary] = useState<{
     passed: number;
@@ -263,6 +306,10 @@ export default function ScriptPanel() {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [messages, autoScroll]);
+
+  useEffect(() => {
+    saveLayoutPrefs({ logPosition, logCollapsed, showSidebar });
+  }, [logPosition, logCollapsed, showSidebar]);
 
   const handleOpen = useCallback(async () => {
     setErrorBanner(null);
@@ -505,6 +552,36 @@ export default function ScriptPanel() {
           >
             <Trash size={14} />
           </button>
+          <span className="script-panel-toolbar-sep" />
+          <button
+            className="toolbar-btn"
+            onClick={() =>
+              setLogPosition((p) => (p === "bottom" ? "right" : "bottom"))
+            }
+            disabled={logCollapsed}
+            title={
+              logPosition === "bottom"
+                ? "Log at bottom — click for log on right"
+                : "Log on right — click for log at bottom"
+            }
+            data-testid="script-layout-toggle"
+            data-layout={logPosition}
+          >
+            {logPosition === "bottom" ? (
+              <Rows size={14} />
+            ) : (
+              <Columns size={14} />
+            )}
+          </button>
+          <button
+            className="toolbar-btn"
+            onClick={() => setLogCollapsed((v) => !v)}
+            title={logCollapsed ? "Show log" : "Hide log"}
+            data-testid="script-log-toggle"
+            data-collapsed={logCollapsed ? "true" : "false"}
+          >
+            {logCollapsed ? <EyeSlash size={14} /> : <Eye size={14} />}
+          </button>
           <label
             className="script-panel-autoscroll"
             title="Auto-scroll log to bottom"
@@ -529,64 +606,46 @@ export default function ScriptPanel() {
         </div>
       )}
 
-      <div className="script-panel-body script-panel-body-row">
-        {showSidebar && (
-          <BatchScriptList
-            folderPath={batch.folderPath}
-            scripts={batch.scripts}
-            options={batch.options}
-            isBatchRunning={running}
-            onFolderChange={batch.applyFolder}
-            onScriptsChange={batch.setScripts}
-            onOptionsChange={batch.setOptions}
-            onRunBatch={handleRunBatch}
-            onScriptDoubleClick={openEntryInEditor}
+      <div className="script-panel-body">
+        {showSidebar ? (
+          <ResizableSplitter
+            direction="horizontal"
+            minFirstPane={160}
+            minSecondPane={200}
+            defaultFirstPaneSize={220}
+          >
+            <BatchScriptList
+              folderPath={batch.folderPath}
+              scripts={batch.scripts}
+              options={batch.options}
+              isBatchRunning={running}
+              onFolderChange={batch.applyFolder}
+              onScriptsChange={batch.setScripts}
+              onOptionsChange={batch.setOptions}
+              onRunBatch={handleRunBatch}
+              onScriptDoubleClick={openEntryInEditor}
+            />
+            <EditorAndLog
+              scriptPath={scriptPath}
+              source={source}
+              messages={messages}
+              logRef={logRef}
+              logPosition={logPosition}
+              logCollapsed={logCollapsed}
+              onOpen={handleOpen}
+            />
+          </ResizableSplitter>
+        ) : (
+          <EditorAndLog
+            scriptPath={scriptPath}
+            source={source}
+            messages={messages}
+            logRef={logRef}
+            logPosition={logPosition}
+            logCollapsed={logCollapsed}
+            onOpen={handleOpen}
           />
         )}
-        <div className="script-panel-main">
-          {!scriptPath ? (
-            <div className="script-panel-content">
-              <div className="script-panel-placeholder">
-                <FileCode size={48} className="script-panel-placeholder-icon" />
-                <p className="script-panel-placeholder-text">
-                  Open a script to edit
-                </p>
-                <button
-                  className="btn btn-connect script-panel-open-btn"
-                  onClick={handleOpen}
-                  data-testid="script-open-placeholder-btn"
-                >
-                  Open...
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <PythonSourceView source={source} />
-
-              <div
-                className="script-panel-log"
-                data-testid="script-log"
-                ref={logRef}
-              >
-                {messages.length === 0 ? (
-                  <div className="script-panel-log-empty">No output yet.</div>
-                ) : (
-                  messages.map((m, idx) => (
-                    <div
-                      key={idx}
-                      className={`script-log-line level-${m.level}`}
-                      data-testid={`script-log-line-${idx}`}
-                    >
-                      <span className="script-log-level">[{m.level}]</span>{" "}
-                      <span className="script-log-text">{m.text}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </>
-          )}
-        </div>
       </div>
 
       {(running && batch.scripts.length > 0) || batchSummary ? (
@@ -596,6 +655,103 @@ export default function ScriptPanel() {
           running={running}
         />
       ) : null}
+    </div>
+  );
+}
+
+interface EditorAndLogProps {
+  scriptPath: string | null;
+  source: string;
+  messages: LogMessage[];
+  logRef: React.RefObject<HTMLDivElement | null>;
+  logPosition: LogPosition;
+  logCollapsed: boolean;
+  onOpen: () => void | Promise<void>;
+}
+
+function EditorAndLog({
+  scriptPath,
+  source,
+  messages,
+  logRef,
+  logPosition,
+  logCollapsed,
+  onOpen,
+}: EditorAndLogProps) {
+  if (!scriptPath) {
+    return (
+      <div className="script-panel-main">
+        <div className="script-panel-content">
+          <div className="script-panel-placeholder">
+            <FileCode size={48} className="script-panel-placeholder-icon" />
+            <p className="script-panel-placeholder-text">
+              Open a script to edit
+            </p>
+            <button
+              className="btn btn-connect script-panel-open-btn"
+              onClick={onOpen}
+              data-testid="script-open-placeholder-btn"
+            >
+              Open...
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const editor = <PythonSourceView source={source} />;
+  const log = (
+    <div
+      className="script-panel-log"
+      data-testid="script-log"
+      ref={logRef}
+    >
+      {messages.length === 0 ? (
+        <div className="script-panel-log-empty">No output yet.</div>
+      ) : (
+        messages.map((m, idx) => (
+          <div
+            key={idx}
+            className={`script-log-line level-${m.level}`}
+            data-testid={`script-log-line-${idx}`}
+          >
+            <span className="script-log-level">[{m.level}]</span>{" "}
+            <span className="script-log-text">{m.text}</span>
+          </div>
+        ))
+      )}
+    </div>
+  );
+
+  if (logCollapsed) {
+    return (
+      <div
+        className="script-panel-main"
+        data-testid="script-main"
+        data-log-position={logPosition}
+        data-log-collapsed="true"
+      >
+        {editor}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="script-panel-main"
+      data-testid="script-main"
+      data-log-position={logPosition}
+      data-log-collapsed="false"
+    >
+      <ResizableSplitter
+        direction={logPosition === "right" ? "horizontal" : "vertical"}
+        minFirstPane={120}
+        minSecondPane={80}
+      >
+        {editor}
+        {log}
+      </ResizableSplitter>
     </div>
   );
 }

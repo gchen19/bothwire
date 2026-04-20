@@ -33,6 +33,9 @@ describe("ScriptPanel", () => {
   beforeEach(() => {
     eventCallbacks.clear();
     vi.clearAllMocks();
+    // Layout prefs persist to localStorage; reset between tests so one test's
+    // UI toggle doesn't leak into the next.
+    localStorage.clear();
     vi.mocked(listen).mockImplementation(async (name, cb) => {
       eventCallbacks.set(name, cb as EventCallback);
       return () => {
@@ -339,6 +342,78 @@ describe("ScriptPanel", () => {
     expect(cb.checked).toBe(true);
     fireEvent.click(cb);
     expect(cb.checked).toBe(false);
+  });
+
+  it("layout toggle cycles log position between bottom and right", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/demo.py");
+    setInvokeMock((cmd) => {
+      if (cmd === "script_read_file") return "x = 1\n";
+      return null;
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+
+    const main = screen.getByTestId("script-main");
+    expect(main.getAttribute("data-log-position")).toBe("bottom");
+
+    fireEvent.click(screen.getByTestId("script-layout-toggle"));
+    expect(
+      screen.getByTestId("script-main").getAttribute("data-log-position"),
+    ).toBe("right");
+
+    fireEvent.click(screen.getByTestId("script-layout-toggle"));
+    expect(
+      screen.getByTestId("script-main").getAttribute("data-log-position"),
+    ).toBe("bottom");
+  });
+
+  it("log toggle hides and restores the log pane, disabling layout toggle", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/demo.py");
+    setInvokeMock((cmd) => {
+      if (cmd === "script_read_file") return "";
+      return null;
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    expect(screen.getByTestId("script-log")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("script-log-toggle"));
+    expect(screen.queryByTestId("script-log")).toBeNull();
+    expect(
+      (screen.getByTestId("script-layout-toggle") as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    fireEvent.click(screen.getByTestId("script-log-toggle"));
+    expect(screen.getByTestId("script-log")).toBeInTheDocument();
+    expect(
+      (screen.getByTestId("script-layout-toggle") as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it("layout prefs persist across mount via localStorage", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/demo.py");
+    setInvokeMock((cmd) => {
+      if (cmd === "script_read_file") return "";
+      return null;
+    });
+    const { unmount } = render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+
+    fireEvent.click(screen.getByTestId("script-layout-toggle"));
+    fireEvent.click(screen.getByTestId("script-log-toggle"));
+    unmount();
+
+    vi.mocked(open).mockResolvedValueOnce("/tmp/demo2.py");
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+
+    const main = screen.getByTestId("script-main");
+    expect(main.getAttribute("data-log-position")).toBe("right");
+    expect(main.getAttribute("data-log-collapsed")).toBe("true");
   });
 
   it("renders the batch sidebar by default and can toggle it off", () => {

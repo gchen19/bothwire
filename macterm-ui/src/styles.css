@@ -816,10 +816,12 @@ html, body, #root {
 
 .script-panel-editor-wrap {
   display: flex;
-  flex: 1 1 50%;
+  flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
+  height: 100%;
+  width: 100%;
   overflow: hidden;
-  border-bottom: 1px solid #2a2a2a;
 }
 
 .script-panel-editor-gutter {
@@ -858,7 +860,8 @@ html, body, #root {
 .py-builtin { color: #4ec9b0; }
 
 /* ── Batch Script Sidebar ── */
-.script-panel-body-row {
+.script-panel-body {
+  /* Let ResizableSplitter fill horizontally; inner splitters handle the rest. */
   flex-direction: row;
 }
 
@@ -868,15 +871,24 @@ html, body, #root {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.script-panel-main .resizable-splitter {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
 }
 
 .batch-script-list {
-  flex: 0 0 220px;
   display: flex;
   flex-direction: column;
   background: #181818;
-  border-right: 1px solid #2a2a2a;
   min-height: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
 }
 
 .batch-toolbar {
@@ -1114,8 +1126,11 @@ html, body, #root {
 .tally-fail { color: #ff8a8a; }
 
 .script-panel-log {
-  flex: 1 1 50%;
+  flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
+  height: 100%;
+  width: 100%;
   overflow: auto;
   padding: 4px 10px;
   background: #161616;
