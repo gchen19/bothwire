@@ -349,6 +349,54 @@ describe("ScriptPanel", () => {
     expect(screen.queryByTestId("batch-list")).toBeNull();
   });
 
+  it("⌘L keyboard shortcut clears the log", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-K");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("script-log", {
+      runId: "run-K",
+      level: "info",
+      text: "line",
+      tsMs: 1,
+    });
+    await screen.findByTestId("script-log-line-0");
+
+    fireEvent.keyDown(window, { key: "l", metaKey: true });
+    expect(screen.queryByTestId("script-log-line-0")).toBeNull();
+  });
+
+  it("⌘R keyboard shortcut runs the open script", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    const calls: string[] = [];
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-X");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+
+    fireEvent.keyDown(window, { key: "r", metaKey: true });
+    await vi.waitFor(() =>
+      expect(calls).toContain("script_run"),
+    );
+  });
+
   it("batch-finished event populates the progress summary strip", async () => {
     vi.mocked(openDialog).mockResolvedValueOnce("/tmp/scripts");
     vi.mocked(invoke).mockImplementation((cmd) => {

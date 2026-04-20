@@ -374,6 +374,53 @@ export default function ScriptPanel() {
   const canRun = !!scriptPath && !running;
   const canStop = running && !!runId;
 
+  // Keyboard shortcuts — only fire when the panel is the topmost context.
+  // ⌘O open, ⌘R run, ⌘. stop, ⌘S save log, ⌘L clear log.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      // Don't hijack browser reload unless we're visibly the focused panel:
+      // if the event target is inside an editable input other than ours,
+      // let it through.
+      const target = e.target as HTMLElement | null;
+      const inEditableElsewhere =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable) &&
+        !target.closest('[data-testid="script-panel"]');
+      if (inEditableElsewhere) return;
+      const key = e.key.toLowerCase();
+      if (key === "o") {
+        e.preventDefault();
+        void handleOpen();
+      } else if (key === "r" && canRun) {
+        e.preventDefault();
+        void handleRun();
+      } else if (key === "." && canStop) {
+        e.preventDefault();
+        void handleStop();
+      } else if (key === "s" && messages.length > 0) {
+        e.preventDefault();
+        void handleSave();
+      } else if (key === "l") {
+        e.preventDefault();
+        handleClear();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    canRun,
+    canStop,
+    messages.length,
+    handleOpen,
+    handleRun,
+    handleStop,
+    handleSave,
+    handleClear,
+  ]);
+
   return (
     <div className="script-panel" data-testid="script-panel">
       <div
@@ -407,7 +454,7 @@ export default function ScriptPanel() {
           <button
             className="toolbar-btn"
             onClick={handleOpen}
-            title="Open script..."
+            title="Open script...  (⌘O)"
             data-testid="script-open-btn"
           >
             <FolderOpen size={14} />
@@ -416,7 +463,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleRun}
             disabled={!canRun}
-            title="Run script"
+            title="Run script  (⌘R)"
             data-testid="script-run-btn"
           >
             <Play size={14} />
@@ -425,7 +472,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleStop}
             disabled={!canStop}
-            title="Stop script"
+            title="Stop script  (⌘.)"
             data-testid="script-stop-btn"
           >
             <Stop size={14} />
@@ -435,7 +482,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleSave}
             disabled={messages.length === 0}
-            title="Save log..."
+            title="Save log...  (⌘S)"
             data-testid="script-save-log-btn"
           >
             <FloppyDisk size={14} />
@@ -453,7 +500,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleClear}
             disabled={messages.length === 0}
-            title="Clear log"
+            title="Clear log  (⌘L)"
             data-testid="script-clear-log-btn"
           >
             <Trash size={14} />

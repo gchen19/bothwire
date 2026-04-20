@@ -745,6 +745,17 @@ html, body, #root {
   margin: 0;
 }
 
+/* Use the app's accent blue for all ScriptPanel checkboxes so WebKitGTK's
+   default red-orange native render stops fighting the dark theme. */
+.script-panel input[type="checkbox"],
+.batch-script-list input[type="checkbox"],
+.batch-options-popover input[type="checkbox"] {
+  accent-color: #3ea0ff;
+  width: 12px;
+  height: 12px;
+  cursor: pointer;
+}
+
 .script-panel-error {
   padding: 4px 10px;
   background: #4a1e1e;
