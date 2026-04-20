@@ -8,6 +8,7 @@ pub mod profiles;
 pub mod pty_session;
 pub mod router;
 pub mod script_server;
+pub mod scripts;
 pub mod serial;
 pub mod session;
 pub mod settings;
@@ -92,6 +93,19 @@ struct AppState {
     modbus_clients: Arc<Mutex<HashMap<String, ModbusSessionEntry>>>,
     /// Persisted Modbus device profiles.
     modbus_profile_store: Arc<Mutex<ModbusProfileStore>>,
+    /// In-flight Python script runs, keyed by run_id. Entries are removed when
+    /// the run finishes. `script_stop` signals the cancel flag and (for single
+    /// runs) sends SIGTERM/SIGKILL to the python process via `pid`.
+    active_scripts: Arc<Mutex<HashMap<String, ActiveScriptRun>>>,
+}
+
+/// Tracks one active Python script or batch so `script_stop` can reach it.
+/// `pid` is 0 when no python child is currently live (between scripts in a
+/// batch, or after the run finished). `cancel` is set by `script_stop` to
+/// prevent a batch from advancing to the next script.
+struct ActiveScriptRun {
+    pid: Arc<std::sync::atomic::AtomicI32>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Resolve a session ID: if provided use it, otherwise use active session.
@@ -1197,6 +1211,467 @@ fn reset_settings(state: State<AppState>) -> Result<settings::AppSettings, Strin
     Ok(store.get().clone())
 }
 
+// ── Script commands ──────────────────────────────────────────────────────────
+
+/// Extension sniff so `script_list_folder` can surface only real Python files.
+fn is_python_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("py"))
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct ScriptFileInfo {
+    #[serde(rename = "relativePath")]
+    relative_path: String,
+    #[serde(rename = "absolutePath")]
+    absolute_path: String,
+    #[serde(rename = "sizeBytes")]
+    size_bytes: u64,
+    #[serde(rename = "modifiedMs")]
+    modified_ms: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct ScriptLogMessage {
+    level: String,
+    text: String,
+    /// Frontend-supplied timestamp; serialized into the saved log for
+    /// traceability, but we don't inspect it here.
+    #[serde(default, rename = "tsMs")]
+    #[allow(dead_code)]
+    ts_ms: u64,
+}
+
+/// Look up the per-session Unix-socket path that the script must connect to
+/// (Python's `macterm` client reads `MACTERM_SESSION_SOCKET`).
+fn session_socket_path(state: &AppState, session_id: Option<String>) -> Result<String, String> {
+    let sid = resolve_session_id(state, session_id)?;
+    let sessions = state.sessions.lock().unwrap();
+    let entry = sessions
+        .get(&sid)
+        .ok_or_else(|| format!("Session not found: {}", sid))?;
+    entry
+        .script_server
+        .as_ref()
+        .map(|s| s.socket_path().to_string())
+        .ok_or_else(|| "Session has no script server".to_string())
+}
+
+fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn emit_script_log<R: Runtime>(
+    app: &AppHandle<R>,
+    run_id: &str,
+    level: &str,
+    text: &str,
+) {
+    let _ = app.emit(
+        "script-log",
+        serde_json::json!({
+            "runId": run_id,
+            "level": level,
+            "text": text,
+            "tsMs": now_ms(),
+        }),
+    );
+}
+
+fn emit_script_state<R: Runtime>(
+    app: &AppHandle<R>,
+    run_id: &str,
+    state_name: &str,
+    exit_code: Option<i32>,
+    duration_ms: Option<u128>,
+) {
+    let mut payload = serde_json::json!({
+        "runId": run_id,
+        "state": state_name,
+    });
+    if let Some(c) = exit_code {
+        payload["exitCode"] = serde_json::json!(c);
+    }
+    if let Some(d) = duration_ms {
+        payload["durationMs"] = serde_json::json!(d as u64);
+    }
+    let _ = app.emit("script-state", payload);
+}
+
+/// Run a single Python script against the named (or active) session.
+/// Returns an opaque `run_id` the UI uses to correlate subsequent events and
+/// call `script_stop`.
+#[tauri::command]
+fn script_run(
+    path: String,
+    session_id: Option<String>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let socket_path = session_socket_path(&state, session_id)?;
+    let run_id = uuid::Uuid::new_v4().to_string();
+
+    let pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.active_scripts.lock().unwrap().insert(
+        run_id.clone(),
+        ActiveScriptRun {
+            pid: pid.clone(),
+            cancel: cancel.clone(),
+        },
+    );
+
+    let active_scripts = state.active_scripts.clone();
+    let run_id_thread = run_id.clone();
+    let app_thread = app.clone();
+
+    std::thread::spawn(move || {
+        emit_script_state(&app_thread, &run_id_thread, "running", None, None);
+        emit_script_log(
+            &app_thread,
+            &run_id_thread,
+            "info",
+            &format!("Started: {}", path),
+        );
+
+        let app_for_log = app_thread.clone();
+        let run_id_for_log = run_id_thread.clone();
+        let start = std::time::Instant::now();
+
+        let spawn_result = scripts::spawn_script(
+            std::path::Path::new(&path),
+            &socket_path,
+            move |ev| match ev {
+                scripts::ScriptEvent::Stdout(line) => {
+                    emit_script_log(&app_for_log, &run_id_for_log, "stdout", &line);
+                }
+                scripts::ScriptEvent::Stderr(line) => {
+                    emit_script_log(&app_for_log, &run_id_for_log, "stderr", &line);
+                }
+            },
+        );
+
+        let exit_code = match spawn_result {
+            Ok(handle) => {
+                pid.store(handle.pid() as i32, std::sync::atomic::Ordering::SeqCst);
+                handle.wait()
+            }
+            Err(e) => {
+                emit_script_log(&app_thread, &run_id_thread, "error", &e);
+                1
+            }
+        };
+
+        pid.store(0, std::sync::atomic::Ordering::SeqCst);
+        let duration_ms = start.elapsed().as_millis();
+        let passed = exit_code == 0;
+        let stopped = cancel.load(std::sync::atomic::Ordering::SeqCst);
+
+        if passed {
+            emit_script_log(
+                &app_thread,
+                &run_id_thread,
+                "pass",
+                &format!("Passed ({} ms)", duration_ms),
+            );
+        } else {
+            emit_script_log(
+                &app_thread,
+                &run_id_thread,
+                "fail",
+                &format!("Failed (exit {}, {} ms)", exit_code, duration_ms),
+            );
+        }
+
+        let final_state = if stopped { "stopped" } else if passed { "finished" } else { "failed" };
+        emit_script_state(
+            &app_thread,
+            &run_id_thread,
+            final_state,
+            Some(exit_code),
+            Some(duration_ms),
+        );
+        active_scripts.lock().unwrap().remove(&run_id_thread);
+    });
+
+    Ok(run_id)
+}
+
+/// Run a list of Python scripts sequentially, emitting per-script events.
+#[tauri::command]
+fn script_batch_run(
+    files: Vec<String>,
+    stop_on_failure: bool,
+    delay_sec: f64,
+    session_id: Option<String>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    if files.is_empty() {
+        return Err("No scripts specified".to_string());
+    }
+    let socket_path = session_socket_path(&state, session_id)?;
+    let run_id = uuid::Uuid::new_v4().to_string();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    state.active_scripts.lock().unwrap().insert(
+        run_id.clone(),
+        ActiveScriptRun {
+            pid: pid.clone(),
+            cancel: cancel.clone(),
+        },
+    );
+
+    let active_scripts = state.active_scripts.clone();
+    let app_thread = app.clone();
+    let run_id_thread = run_id.clone();
+    let paths: Vec<std::path::PathBuf> =
+        files.iter().map(std::path::PathBuf::from).collect();
+
+    std::thread::spawn(move || {
+        emit_script_state(&app_thread, &run_id_thread, "running", None, None);
+        let start = std::time::Instant::now();
+
+        let options = scripts::BatchOptions {
+            stop_on_failure,
+            delay_sec,
+        };
+
+        let app_cb = app_thread.clone();
+        let run_id_cb = run_id_thread.clone();
+        let results = scripts::run_batch(
+            &paths,
+            &socket_path,
+            &options,
+            &cancel,
+            move |ev| match ev {
+                scripts::BatchEvent::ScriptStarted { index, total, file } => {
+                    let _ = app_cb.emit(
+                        "batch-progress",
+                        serde_json::json!({
+                            "runId": run_id_cb,
+                            "index": index,
+                            "total": total,
+                            "file": file,
+                            "status": "running",
+                        }),
+                    );
+                    emit_script_log(
+                        &app_cb,
+                        &run_id_cb,
+                        "info",
+                        &format!("[{}/{}] {}", index + 1, total, file),
+                    );
+                }
+                scripts::BatchEvent::ScriptStdout { line, .. } => {
+                    emit_script_log(&app_cb, &run_id_cb, "stdout", &line);
+                }
+                scripts::BatchEvent::ScriptStderr { line, .. } => {
+                    emit_script_log(&app_cb, &run_id_cb, "stderr", &line);
+                }
+                scripts::BatchEvent::ScriptSkipped { index, file, error } => {
+                    emit_script_log(
+                        &app_cb,
+                        &run_id_cb,
+                        "error",
+                        &format!("[{}] {}: {}", index + 1, file, error),
+                    );
+                }
+                scripts::BatchEvent::ScriptFinished { index, result } => {
+                    let status = if result.passed { "passed" } else { "failed" };
+                    let _ = app_cb.emit(
+                        "batch-progress",
+                        serde_json::json!({
+                            "runId": run_id_cb,
+                            "index": index,
+                            "file": result.file,
+                            "status": status,
+                            "exitCode": result.exit_code,
+                            "durationMs": result.duration_ms as u64,
+                        }),
+                    );
+                    let level = if result.passed { "pass" } else { "fail" };
+                    let msg = if result.passed {
+                        format!(
+                            "PASS: {} ({} ms)",
+                            result.file, result.duration_ms
+                        )
+                    } else {
+                        format!(
+                            "FAIL: {} (exit {}, {} ms)",
+                            result.file, result.exit_code, result.duration_ms
+                        )
+                    };
+                    emit_script_log(&app_cb, &run_id_cb, level, &msg);
+                }
+                scripts::BatchEvent::BatchFinished {
+                    passed,
+                    failed,
+                    total_ran,
+                } => {
+                    let _ = app_cb.emit(
+                        "batch-finished",
+                        serde_json::json!({
+                            "runId": run_id_cb,
+                            "passed": passed,
+                            "failed": failed,
+                            "totalRan": total_ran,
+                        }),
+                    );
+                }
+            },
+        );
+
+        pid.store(0, std::sync::atomic::Ordering::SeqCst);
+        let duration_ms = start.elapsed().as_millis();
+        let stopped = cancel.load(std::sync::atomic::Ordering::SeqCst);
+        let all_passed = results.iter().all(|r| r.passed) && results.len() == paths.len();
+        let final_state = if stopped {
+            "stopped"
+        } else if all_passed {
+            "finished"
+        } else {
+            "failed"
+        };
+        emit_script_state(&app_thread, &run_id_thread, final_state, None, Some(duration_ms));
+        active_scripts.lock().unwrap().remove(&run_id_thread);
+    });
+
+    Ok(run_id)
+}
+
+/// Request cancellation of a running script or batch. Sets the cancel flag;
+/// for batches this prevents the next script from spawning. Per-script kill
+/// for single runs is deferred — users can always close/kill via system means.
+#[tauri::command]
+fn script_stop(run_id: String, state: State<AppState>) -> Result<(), String> {
+    let scripts = state.active_scripts.lock().unwrap();
+    let run = scripts
+        .get(&run_id)
+        .ok_or_else(|| format!("Run not found: {}", run_id))?;
+    run.cancel.store(true, Ordering::SeqCst);
+    let pid = run.pid.load(Ordering::SeqCst);
+    if pid > 0 {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    Ok(())
+}
+
+/// Returns the run_ids of currently-running scripts/batches. Called by the
+/// GUI on mount to re-subscribe after a panel close/reopen.
+#[tauri::command]
+fn script_active_runs(state: State<AppState>) -> Vec<String> {
+    state.active_scripts.lock().unwrap().keys().cloned().collect()
+}
+
+#[tauri::command]
+fn script_read_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("Read {}: {}", path, e))
+}
+
+#[tauri::command]
+fn script_write_file(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| format!("Write {}: {}", path, e))
+}
+
+#[tauri::command]
+fn script_list_folder(path: String) -> Result<Vec<ScriptFileInfo>, String> {
+    let base = std::path::PathBuf::from(&path);
+    if !base.is_dir() {
+        return Err(format!("Not a directory: {}", path));
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![base.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("Read dir {}: {}", dir.display(), e))?;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if is_python_file(&p) {
+                let meta = entry.metadata().ok();
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let modified_ms = meta
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let rel = p
+                    .strip_prefix(&base)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .to_string();
+                out.push(ScriptFileInfo {
+                    relative_path: rel,
+                    absolute_path: p.to_string_lossy().to_string(),
+                    size_bytes: size,
+                    modified_ms,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(out)
+}
+
+/// Write a log of script messages to disk. If `include_html` is true, a
+/// sibling `.html` file is written with the same base name.
+#[tauri::command]
+fn script_save_log(
+    path: String,
+    messages: Vec<ScriptLogMessage>,
+    include_html: bool,
+) -> Result<(), String> {
+    let mut plain = String::new();
+    for m in &messages {
+        plain.push_str(&format!("[{}] {}\n", m.level, m.text));
+    }
+    std::fs::write(&path, plain).map_err(|e| format!("Write {}: {}", path, e))?;
+
+    if include_html {
+        let html_path = std::path::PathBuf::from(&path).with_extension("html");
+        let mut html = String::new();
+        html.push_str("<!doctype html><meta charset=\"utf-8\"><title>MacTerm script log</title>");
+        html.push_str("<style>body{background:#1a1a1a;color:#e0e0e0;font-family:ui-monospace,Menlo,monospace;padding:16px;}");
+        html.push_str(".info{color:#7abaff;}.warning{color:#e0c050;}.error{color:#ff6b6b;}");
+        html.push_str(".pass{color:#8aff8a;}.fail{color:#ff7676;}.stdout{color:#cccccc;}.stderr{color:#ff9a6b;}");
+        html.push_str("@media print{body{background:#fff;color:#000;}.info{color:#0050a0;}.stdout{color:#333;}}");
+        html.push_str("</style><pre>\n");
+        for m in &messages {
+            let level_class = match m.level.as_str() {
+                "info" | "warning" | "error" | "pass" | "fail" | "stdout" | "stderr" => {
+                    m.level.as_str()
+                }
+                _ => "info",
+            };
+            let escaped = m
+                .text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            html.push_str(&format!(
+                "<span class=\"{}\">[{}] {}</span>\n",
+                level_class, m.level, escaped
+            ));
+        }
+        html.push_str("</pre>");
+        std::fs::write(&html_path, html)
+            .map_err(|e| format!("Write {}: {}", html_path.display(), e))?;
+    }
+    Ok(())
+}
+
 // ── Router commands ──────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -1855,6 +2330,7 @@ pub fn run() {
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
             modbus_clients: Arc::new(Mutex::new(HashMap::new())),
             modbus_profile_store: Arc::new(Mutex::new(modbus_profile_store)),
+            active_scripts: Arc::new(Mutex::new(HashMap::new())),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -1943,6 +2419,14 @@ pub fn run() {
             modbus_profile_save,
             modbus_profile_delete,
             modbus_profile_mark_used,
+            script_run,
+            script_batch_run,
+            script_stop,
+            script_active_runs,
+            script_read_file,
+            script_write_file,
+            script_list_folder,
+            script_save_log,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -2053,6 +2537,7 @@ mod tests {
                     uuid::Uuid::new_v4()
                 )),
             ))),
+            active_scripts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

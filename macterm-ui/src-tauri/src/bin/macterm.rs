@@ -3858,115 +3858,22 @@ struct ScriptBatchArgs {
     session: Option<String>,
 }
 
-/// Outcome of a single script execution.
-#[derive(Debug, Clone)]
-struct ScriptResult {
-    file: String,
-    passed: bool,
-    exit_code: i32,
-    duration_ms: u128,
-}
+use app_lib::scripts::{self, BatchOptions, ScriptEvent};
 
-/// Pure function: given the currently-running result and the stop-on-failure
-/// flag, decide whether the batch loop should stop before the next script.
-fn should_stop_after(result: &ScriptResult, stop_on_failure: bool) -> bool {
-    stop_on_failure && !result.passed
-}
-
-/// Resolve a user-supplied script path to an absolute path. Relative paths are
-/// resolved against the current working directory (so Python sees the file
-/// regardless of any cwd changes it might do internally).
-fn resolve_script_path(path: &std::path::Path) -> Result<PathBuf, String> {
-    if path.is_absolute() {
-        Ok(path.to_path_buf())
-    } else {
-        let cwd = std::env::current_dir()
-            .map_err(|e| format!("Could not get current directory: {}", e))?;
-        Ok(cwd.join(path))
-    }
-}
-
-/// Execute a single Python script. Streams stdout/stderr live to the parent's
-/// stdout/stderr using line-buffered reader threads. Returns the script's exit
-/// code (0 = pass, non-zero = fail). If the interpreter fails to launch, logs
-/// an error and returns 1.
+/// CLI wrapper: run a single script, mirroring lines to stdout/stderr.
 fn execute_script(script_path: &std::path::Path, socket_path: &str) -> i32 {
-    use std::io::BufRead;
-    use std::process::{Command, Stdio};
-
-    let absolute = match resolve_script_path(script_path) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            return 1;
+    scripts::execute_script(script_path, socket_path, |ev| match ev {
+        ScriptEvent::Stdout(line) => {
+            let mut out = io::stdout().lock();
+            let _ = writeln!(out, "{}", line);
+            let _ = out.flush();
         }
-    };
-
-    if !absolute.exists() {
-        eprintln!("Error: Script not found: {}", absolute.display());
-        return 1;
-    }
-
-    let mut child = match Command::new("python3")
-        .arg(&absolute)
-        .env("MACTERM_SESSION_SOCKET", socket_path)
-        .env("MACTERM_SOCKET", socket_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("Error: Failed to launch python3: {}", e);
-            return 1;
+        ScriptEvent::Stderr(line) => {
+            let mut err = io::stderr().lock();
+            let _ = writeln!(err, "{}", line);
+            let _ = err.flush();
         }
-    };
-
-    // Spawn a reader thread per pipe so a large stream on one pipe can't
-    // deadlock the other (OS pipe buffers are small).
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let stdout_handle = stdout.map(|out| {
-        std::thread::spawn(move || {
-            let reader = std::io::BufReader::new(out);
-            for line in reader.lines().map_while(Result::ok) {
-                let mut stdout = io::stdout().lock();
-                let _ = writeln!(stdout, "{}", line);
-                let _ = stdout.flush();
-            }
-        })
-    });
-
-    let stderr_handle = stderr.map(|err| {
-        std::thread::spawn(move || {
-            let reader = std::io::BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
-                let mut stderr = io::stderr().lock();
-                let _ = writeln!(stderr, "{}", line);
-                let _ = stderr.flush();
-            }
-        })
-    });
-
-    let status = match child.wait() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Error: Failed to wait for python3: {}", e);
-            return 1;
-        }
-    };
-
-    // Drain pending output.
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
-    }
-    if let Some(h) = stderr_handle {
-        let _ = h.join();
-    }
-
-    status.code().unwrap_or(1)
+    })
 }
 
 fn run_script_run(args: &ScriptRunArgs) {
@@ -3978,7 +3885,7 @@ fn run_script_run(args: &ScriptRunArgs) {
         }
     };
 
-    let absolute = match resolve_script_path(&args.file) {
+    let absolute = match scripts::resolve_script_path(&args.file) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -4046,87 +3953,55 @@ fn run_script_batch(args: &ScriptBatchArgs) {
 
     let stop_on_failure = !args.no_stop_on_failure;
     let total = args.files.len();
-    let mut results: Vec<ScriptResult> = Vec::with_capacity(total);
+    let json_mode = args.json;
 
-    for (index, file) in args.files.iter().enumerate() {
-        let absolute = match resolve_script_path(file) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("Error: {}", e);
-                let result = ScriptResult {
-                    file: file.display().to_string(),
-                    passed: false,
-                    exit_code: 1,
-                    duration_ms: 0,
-                };
-                let stop = should_stop_after(&result, stop_on_failure);
-                results.push(result);
-                if stop {
-                    break;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let options = BatchOptions {
+        stop_on_failure,
+        delay_sec: args.delay,
+    };
+
+    let results = scripts::run_batch(&args.files, &socket_path, &options, &cancel, move |ev| {
+        use app_lib::scripts::BatchEvent;
+        match ev {
+            BatchEvent::ScriptStarted { index, total, file } => {
+                if !json_mode {
+                    println!("\n--- [{}/{}] {} ---", index + 1, total, file);
                 }
-                continue;
             }
-        };
-        let display = absolute.display().to_string();
-
-        if !args.json {
-            println!("\n--- [{}/{}] {} ---", index + 1, total, display);
-        }
-
-        if !absolute.exists() {
-            if !args.json {
-                eprintln!("Error: Script not found: {}", display);
+            BatchEvent::ScriptStdout { line, .. } => {
+                let mut out = io::stdout().lock();
+                let _ = writeln!(out, "{}", line);
+                let _ = out.flush();
             }
-            let result = ScriptResult {
-                file: display,
-                passed: false,
-                exit_code: 1,
-                duration_ms: 0,
-            };
-            let stop = should_stop_after(&result, stop_on_failure);
-            if !args.json {
-                println!("FAIL: {} (script not found)", result.file);
+            BatchEvent::ScriptStderr { line, .. } => {
+                let mut err = io::stderr().lock();
+                let _ = writeln!(err, "{}", line);
+                let _ = err.flush();
             }
-            results.push(result);
-            if stop {
-                break;
+            BatchEvent::ScriptSkipped { file, error, .. } => {
+                if !json_mode {
+                    eprintln!("Error: {}", error);
+                    println!("FAIL: {} (script not found)", file);
+                }
             }
-            continue;
-        }
-
-        let start = std::time::Instant::now();
-        let exit_code = execute_script(&absolute, &socket_path);
-        let duration_ms = start.elapsed().as_millis();
-        let passed = exit_code == 0;
-        let result = ScriptResult {
-            file: display.clone(),
-            passed,
-            exit_code,
-            duration_ms,
-        };
-
-        if !args.json {
-            let secs = duration_ms as f64 / 1000.0;
-            if passed {
-                println!("PASS: {} ({:.1}s)", display, secs);
-            } else {
-                println!("FAIL: {} (exit code {}, {:.1}s)", display, exit_code, secs);
+            BatchEvent::ScriptFinished { result, .. } => {
+                if json_mode || result.duration_ms == 0 {
+                    return;
+                }
+                let secs = result.duration_ms as f64 / 1000.0;
+                if result.passed {
+                    println!("PASS: {} ({:.1}s)", result.file, secs);
+                } else {
+                    println!(
+                        "FAIL: {} (exit code {}, {:.1}s)",
+                        result.file, result.exit_code, secs
+                    );
+                }
             }
+            BatchEvent::BatchFinished { .. } => {}
         }
-
-        let stop = should_stop_after(&result, stop_on_failure);
-        let is_last = index + 1 == total;
-        results.push(result);
-
-        if stop {
-            break;
-        }
-
-        // Inter-script delay (skip after last script).
-        if !is_last && args.delay > 0.0 {
-            std::thread::sleep(Duration::from_secs_f64(args.delay));
-        }
-    }
+    });
 
     let passed_count = results.iter().filter(|r| r.passed).count();
     let failed_count = results.iter().filter(|r| !r.passed).count();
@@ -5113,44 +4988,8 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn test_should_stop_after_pass_with_stop_on_failure() {
-        let r = ScriptResult {
-            file: "a.py".into(),
-            passed: true,
-            exit_code: 0,
-            duration_ms: 10,
-        };
-        assert!(!should_stop_after(&r, true));
-        assert!(!should_stop_after(&r, false));
-    }
-
-    #[test]
-    fn test_should_stop_after_fail_with_stop_on_failure() {
-        let r = ScriptResult {
-            file: "a.py".into(),
-            passed: false,
-            exit_code: 1,
-            duration_ms: 10,
-        };
-        assert!(should_stop_after(&r, true));
-        assert!(!should_stop_after(&r, false));
-    }
-
-    #[test]
-    fn test_resolve_script_path_absolute() {
-        let abs = PathBuf::from("/tmp/foo.py");
-        let resolved = resolve_script_path(&abs).unwrap();
-        assert_eq!(resolved, abs);
-    }
-
-    #[test]
-    fn test_resolve_script_path_relative() {
-        let rel = PathBuf::from("foo.py");
-        let resolved = resolve_script_path(&rel).unwrap();
-        assert!(resolved.is_absolute());
-        assert!(resolved.ends_with("foo.py"));
-    }
+    // should_stop_after and resolve_script_path are unit-tested in the
+    // scripts module (src-tauri/src/scripts.rs) — no need to duplicate.
 
     // ── Follow command parsing ────────────────────────────────────────────
 

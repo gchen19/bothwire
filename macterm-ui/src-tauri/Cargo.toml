@@ -31,6 +31,7 @@ clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 crossterm = "0.28"
 ctrlc = "3"
+libc = "0.2"
 
 [[bin]]
 name = "macterm"
