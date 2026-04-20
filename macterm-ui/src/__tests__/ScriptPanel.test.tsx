@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import ScriptPanel from "../components/ScriptPanel";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, open as openDialog } from "@tauri-apps/plugin-dialog";
 
 type EventCallback = (event: { payload: unknown }) => void;
 const eventCallbacks = new Map<string, EventCallback>();
@@ -339,5 +339,61 @@ describe("ScriptPanel", () => {
     expect(cb.checked).toBe(true);
     fireEvent.click(cb);
     expect(cb.checked).toBe(false);
+  });
+
+  it("renders the batch sidebar by default and can toggle it off", () => {
+    setInvokeMock(() => null);
+    render(<ScriptPanel />);
+    expect(screen.getByTestId("batch-list")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("script-sidebar-toggle"));
+    expect(screen.queryByTestId("batch-list")).toBeNull();
+  });
+
+  it("batch-finished event populates the progress summary strip", async () => {
+    vi.mocked(openDialog).mockResolvedValueOnce("/tmp/scripts");
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "script_list_folder") {
+        return Promise.resolve([
+          {
+            relativePath: "a.py",
+            absolutePath: "/tmp/scripts/a.py",
+            sizeBytes: 1,
+            modifiedMs: 1,
+          },
+        ]);
+      }
+      if (cmd === "script_batch_run") return Promise.resolve("batch-1");
+      return Promise.resolve(null);
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("batch-folder-btn"));
+    await screen.findByTestId("batch-row-0");
+    fireEvent.click(screen.getByTestId("batch-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("batch-progress", {
+      runId: "batch-1",
+      index: 0,
+      total: 1,
+      file: "/tmp/scripts/a.py",
+      status: "passed",
+      exitCode: 0,
+      durationMs: 5,
+    });
+    emitEvent("batch-finished", {
+      runId: "batch-1",
+      passed: 1,
+      failed: 0,
+      totalRan: 1,
+    });
+
+    const summary = await screen.findByTestId("batch-progress-summary");
+    expect(summary.textContent).toContain("Batch finished");
+    expect(summary.textContent).toContain("1 passed");
   });
 });

@@ -17,8 +17,15 @@ import {
   Trash,
   FloppyDisk,
   Copy,
+  ListBullets,
 } from "@phosphor-icons/react";
 import { highlightPython, PyToken } from "../utils/pythonHighlight";
+import BatchScriptList, {
+  useBatchState,
+  BatchRowStatus,
+  BatchScriptEntry,
+  BatchOptions,
+} from "./BatchScriptList";
 
 type LogLevel =
   | "info"
@@ -140,6 +147,35 @@ function PythonSourceView({ source }: { source: string }) {
   );
 }
 
+type BatchProgressPayload = {
+  runId: string;
+  index: number;
+  total?: number;
+  file: string;
+  status: string;
+  exitCode?: number;
+  durationMs?: number;
+};
+
+type BatchFinishedPayload = {
+  runId: string;
+  passed: number;
+  failed: number;
+  totalRan: number;
+};
+
+function toBatchStatus(s: string): BatchRowStatus {
+  switch (s) {
+    case "running":
+    case "passed":
+    case "failed":
+    case "skipped":
+      return s;
+    default:
+      return "pending";
+  }
+}
+
 export default function ScriptPanel() {
   const [scriptPath, setScriptPath] = useState<string | null>(null);
   const [source, setSource] = useState<string>("");
@@ -148,10 +184,19 @@ export default function ScriptPanel() {
   const [runState, setRunState] = useState<RunState>("idle");
   const [autoScroll, setAutoScroll] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const batch = useBatchState();
+  const [batchSummary, setBatchSummary] = useState<{
+    passed: number;
+    failed: number;
+    total: number;
+  } | null>(null);
 
   const logRef = useRef<HTMLDivElement | null>(null);
   const runIdRef = useRef<string | null>(null);
   runIdRef.current = runId;
+  const applyProgressRef = useRef(batch.applyProgress);
+  applyProgressRef.current = batch.applyProgress;
 
   useEffect(() => {
     const unlistenLog = listen<ScriptLogPayload>("script-log", (event) => {
@@ -179,9 +224,36 @@ export default function ScriptPanel() {
         }
       },
     );
+    const unlistenBatchProgress = listen<BatchProgressPayload>(
+      "batch-progress",
+      (event) => {
+        const p = event.payload;
+        if (runIdRef.current && p.runId !== runIdRef.current) return;
+        applyProgressRef.current({
+          file: p.file,
+          status: toBatchStatus(p.status),
+          exitCode: p.exitCode,
+          durationMs: p.durationMs,
+        });
+      },
+    );
+    const unlistenBatchFinished = listen<BatchFinishedPayload>(
+      "batch-finished",
+      (event) => {
+        const p = event.payload;
+        if (runIdRef.current && p.runId !== runIdRef.current) return;
+        setBatchSummary({
+          passed: p.passed,
+          failed: p.failed,
+          total: p.totalRan,
+        });
+      },
+    );
     return () => {
       unlistenLog.then((f) => f());
       unlistenState.then((f) => f());
+      unlistenBatchProgress.then((f) => f());
+      unlistenBatchFinished.then((f) => f());
     };
   }, []);
 
@@ -230,6 +302,44 @@ export default function ScriptPanel() {
     }
   }, [runId]);
 
+  const handleRunBatch = useCallback(
+    async (selected: BatchScriptEntry[], options: BatchOptions) => {
+      if (selected.length === 0) return;
+      setErrorBanner(null);
+      setMessages([]);
+      setBatchSummary(null);
+      batch.resetStatuses();
+      try {
+        const id = await invoke<string>("script_batch_run", {
+          files: selected.map((s) => s.absolutePath),
+          stopOnFailure: options.stopOnFailure,
+          delaySec: options.delaySec,
+        });
+        setRunId(id);
+        setRunState("running");
+      } catch (e) {
+        setErrorBanner(`Batch run failed: ${String(e)}`);
+      }
+    },
+    [batch],
+  );
+
+  const openEntryInEditor = useCallback(
+    async (entry: BatchScriptEntry) => {
+      setErrorBanner(null);
+      try {
+        const text = await invoke<string>("script_read_file", {
+          path: entry.absolutePath,
+        });
+        setScriptPath(entry.absolutePath);
+        setSource(text);
+      } catch (e) {
+        setErrorBanner(`Open failed: ${String(e)}`);
+      }
+    },
+    [],
+  );
+
   const handleClear = useCallback(() => setMessages([]), []);
 
   const handleCopy = useCallback(() => {
@@ -271,6 +381,14 @@ export default function ScriptPanel() {
         data-testid="script-toolbar"
       >
         <div className="script-panel-toolbar-left">
+          <button
+            className={`toolbar-btn ${showSidebar ? "active" : ""}`}
+            onClick={() => setShowSidebar((v) => !v)}
+            title="Toggle script list sidebar"
+            data-testid="script-sidebar-toggle"
+          >
+            <ListBullets size={14} />
+          </button>
           <FileCode size={14} className="script-panel-icon" />
           <span className="script-panel-title">Script</span>
           <span
@@ -364,48 +482,124 @@ export default function ScriptPanel() {
         </div>
       )}
 
-      <div className="script-panel-body">
-        {!scriptPath ? (
-          <div className="script-panel-content">
-            <div className="script-panel-placeholder">
-              <FileCode size={48} className="script-panel-placeholder-icon" />
-              <p className="script-panel-placeholder-text">
-                Open a script to edit
-              </p>
-              <button
-                className="btn btn-connect script-panel-open-btn"
-                onClick={handleOpen}
-                data-testid="script-open-placeholder-btn"
-              >
-                Open...
-              </button>
+      <div className="script-panel-body script-panel-body-row">
+        {showSidebar && (
+          <BatchScriptList
+            folderPath={batch.folderPath}
+            scripts={batch.scripts}
+            options={batch.options}
+            isBatchRunning={running}
+            onFolderChange={batch.applyFolder}
+            onScriptsChange={batch.setScripts}
+            onOptionsChange={batch.setOptions}
+            onRunBatch={handleRunBatch}
+            onScriptDoubleClick={openEntryInEditor}
+          />
+        )}
+        <div className="script-panel-main">
+          {!scriptPath ? (
+            <div className="script-panel-content">
+              <div className="script-panel-placeholder">
+                <FileCode size={48} className="script-panel-placeholder-icon" />
+                <p className="script-panel-placeholder-text">
+                  Open a script to edit
+                </p>
+                <button
+                  className="btn btn-connect script-panel-open-btn"
+                  onClick={handleOpen}
+                  data-testid="script-open-placeholder-btn"
+                >
+                  Open...
+                </button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <>
-            <PythonSourceView source={source} />
+          ) : (
+            <>
+              <PythonSourceView source={source} />
 
-            <div
-              className="script-panel-log"
-              data-testid="script-log"
-              ref={logRef}
-            >
-              {messages.length === 0 ? (
-                <div className="script-panel-log-empty">No output yet.</div>
-              ) : (
-                messages.map((m, idx) => (
-                  <div
-                    key={idx}
-                    className={`script-log-line level-${m.level}`}
-                    data-testid={`script-log-line-${idx}`}
-                  >
-                    <span className="script-log-level">[{m.level}]</span>{" "}
-                    <span className="script-log-text">{m.text}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </>
+              <div
+                className="script-panel-log"
+                data-testid="script-log"
+                ref={logRef}
+              >
+                {messages.length === 0 ? (
+                  <div className="script-panel-log-empty">No output yet.</div>
+                ) : (
+                  messages.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className={`script-log-line level-${m.level}`}
+                      data-testid={`script-log-line-${idx}`}
+                    >
+                      <span className="script-log-level">[{m.level}]</span>{" "}
+                      <span className="script-log-text">{m.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {(running && batch.scripts.length > 0) || batchSummary ? (
+        <BatchProgressBar
+          scripts={batch.scripts}
+          summary={batchSummary}
+          running={running}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function BatchProgressBar({
+  scripts,
+  summary,
+  running,
+}: {
+  scripts: BatchScriptEntry[];
+  summary: { passed: number; failed: number; total: number } | null;
+  running: boolean;
+}) {
+  const total = scripts.length;
+  const passed = scripts.filter((s) => s.status === "passed").length;
+  const failed = scripts.filter((s) => s.status === "failed").length;
+  const done = passed + failed + scripts.filter((s) => s.status === "skipped").length;
+  const currentIdx = scripts.findIndex((s) => s.status === "running");
+  const currentFile =
+    currentIdx >= 0 ? scripts[currentIdx].relativePath : null;
+  const percent = total === 0 ? 0 : Math.round((done / total) * 100);
+
+  const label = summary
+    ? `Batch finished — ${summary.passed} passed, ${summary.failed} failed`
+    : running
+      ? currentFile
+        ? `Running ${currentIdx + 1}/${total}: ${currentFile}`
+        : `Starting batch…`
+      : `${done}/${total} done`;
+
+  return (
+    <div
+      className="batch-progress-bar"
+      data-testid="batch-progress"
+    >
+      <div className="batch-progress-track">
+        <div
+          className="batch-progress-fill"
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+      <div
+        className="batch-progress-summary"
+        data-testid="batch-progress-summary"
+      >
+        {label}{" "}
+        {!summary && total > 0 && (
+          <span className="batch-progress-tally">
+            (<span className="tally-pass">{passed}✓</span>{" "}
+            <span className="tally-fail">{failed}✗</span>)
+          </span>
         )}
       </div>
     </div>

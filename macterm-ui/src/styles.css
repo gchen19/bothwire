@@ -846,6 +846,262 @@ html, body, #root {
 .py-decorator { color: #e0c050; }
 .py-builtin { color: #4ec9b0; }
 
+/* ── Batch Script Sidebar ── */
+.script-panel-body-row {
+  flex-direction: row;
+}
+
+.script-panel-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.batch-script-list {
+  flex: 0 0 220px;
+  display: flex;
+  flex-direction: column;
+  background: #181818;
+  border-right: 1px solid #2a2a2a;
+  min-height: 0;
+}
+
+.batch-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  background: #222;
+  border-bottom: 1px solid #2a2a2a;
+  min-height: 24px;
+}
+
+.batch-options-wrapper {
+  position: relative;
+  display: inline-block;
+}
+
+.batch-options-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  border-radius: 6px;
+  padding: 10px 12px;
+  min-width: 220px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  font-size: 11px;
+  color: #e0e0e0;
+}
+
+.batch-options-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.batch-options-header button {
+  background: transparent;
+  border: 0;
+  color: #999;
+  cursor: pointer;
+  padding: 2px;
+}
+
+.batch-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0;
+}
+.batch-options-row input[type="number"] {
+  width: 60px;
+  background: #333;
+  color: #e0e0e0;
+  border: 1px solid #444;
+  padding: 2px 4px;
+  border-radius: 3px;
+}
+
+.batch-folder-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  color: #aaa;
+  font-size: 11px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  border-bottom: 1px solid #2a2a2a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-error {
+  padding: 4px 8px;
+  background: #4a1e1e;
+  color: #ffb0b0;
+  font-size: 11px;
+  border-bottom: 1px solid #6a2828;
+}
+
+.batch-list-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.batch-placeholder {
+  color: #666;
+  font-size: 11px;
+  font-style: italic;
+  text-align: center;
+  padding: 24px 8px;
+}
+
+.batch-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.batch-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #e0e0e0;
+  cursor: grab;
+  border-bottom: 1px solid #1e1e1e;
+  user-select: none;
+}
+
+.batch-row:hover {
+  background: #222;
+}
+
+.batch-row.dragging {
+  opacity: 0.5;
+}
+
+.batch-row.status-running {
+  background: #20344a;
+}
+.batch-row.status-passed {
+  background: #1e3a24;
+}
+.batch-row.status-failed {
+  background: #3a1e1e;
+}
+
+.batch-row-icon {
+  color: #888;
+  flex: 0 0 auto;
+}
+
+.batch-row-name {
+  flex: 1 1 auto;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-row-remove {
+  background: transparent;
+  border: 0;
+  color: #666;
+  cursor: pointer;
+  padding: 2px;
+  display: none;
+}
+.batch-row:hover .batch-row-remove {
+  display: inline-flex;
+}
+.batch-row-remove:hover {
+  color: #ff6b6b;
+}
+
+.batch-status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #555;
+  flex: 0 0 auto;
+}
+.batch-status-dot.status-running { background: #3ea0ff; box-shadow: 0 0 4px #3ea0ff80; }
+.batch-status-dot.status-passed { background: #3ecf5a; }
+.batch-status-dot.status-failed { background: #ff5a5a; }
+.batch-status-dot.status-skipped { background: #888; }
+
+.batch-select-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-top: 1px solid #2a2a2a;
+  font-size: 10px;
+  background: #1d1d1d;
+}
+.batch-select-bar button {
+  background: transparent;
+  border: 0;
+  color: #7abaff;
+  cursor: pointer;
+  padding: 2px 0;
+  font-size: 10px;
+}
+.batch-select-bar button:hover {
+  text-decoration: underline;
+}
+.batch-count {
+  margin-left: auto;
+  color: #888;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* ── Batch Progress Bar (bottom strip) ── */
+.batch-progress-bar {
+  border-top: 1px solid #2a2a2a;
+  background: #181818;
+  padding: 3px 10px 4px;
+  font-size: 11px;
+  color: #bbb;
+}
+
+.batch-progress-track {
+  height: 3px;
+  background: #2a2a2a;
+  border-radius: 2px;
+  overflow: hidden;
+  margin-bottom: 3px;
+}
+.batch-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #3ea0ff, #3ecf5a);
+  transition: width 120ms ease-out;
+}
+
+.batch-progress-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tally-pass { color: #8aff8a; }
+.tally-fail { color: #ff8a8a; }
+
 .script-panel-log {
   flex: 1 1 50%;
   min-height: 0;
