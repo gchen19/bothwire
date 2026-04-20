@@ -1,26 +1,305 @@
-import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
 import ScriptPanel from "../components/ScriptPanel";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+
+type EventCallback = (event: { payload: unknown }) => void;
+const eventCallbacks = new Map<string, EventCallback>();
+
+vi.mocked(listen).mockImplementation(async (name, cb) => {
+  eventCallbacks.set(name, cb as EventCallback);
+  return () => {
+    eventCallbacks.delete(name);
+  };
+});
+
+function emitEvent(name: string, payload: unknown) {
+  const cb = eventCallbacks.get(name);
+  if (cb) cb({ payload });
+}
+
+function setInvokeMock(
+  handler: (cmd: string, args?: Record<string, unknown>) => unknown,
+) {
+  vi.mocked(invoke).mockImplementation((cmd, args) => {
+    const out = handler(cmd, args as Record<string, unknown> | undefined);
+    return Promise.resolve(out ?? null);
+  });
+}
 
 describe("ScriptPanel", () => {
-  it("renders the script panel container", () => {
-    render(<ScriptPanel />);
-    expect(screen.getByTestId("script-panel")).toBeInTheDocument();
+  beforeEach(() => {
+    eventCallbacks.clear();
+    vi.clearAllMocks();
+    vi.mocked(listen).mockImplementation(async (name, cb) => {
+      eventCallbacks.set(name, cb as EventCallback);
+      return () => {
+        eventCallbacks.delete(name);
+      };
+    });
   });
 
-  it("shows 'Open a script to edit' placeholder text", () => {
+  it("renders the panel container, toolbar, and placeholder", () => {
+    setInvokeMock(() => null);
     render(<ScriptPanel />);
+    expect(screen.getByTestId("script-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("script-toolbar")).toBeInTheDocument();
     expect(screen.getByText("Open a script to edit")).toBeInTheDocument();
   });
 
-  it("has an Open button", () => {
+  it("starts with Run + Stop disabled, state indicator idle", () => {
+    setInvokeMock(() => null);
     render(<ScriptPanel />);
-    expect(screen.getByTestId("script-open-btn")).toBeInTheDocument();
-    expect(screen.getByText("Open...")).toBeInTheDocument();
+    const runBtn = screen.getByTestId("script-run-btn") as HTMLButtonElement;
+    const stopBtn = screen.getByTestId("script-stop-btn") as HTMLButtonElement;
+    expect(runBtn).toBeDisabled();
+    expect(stopBtn).toBeDisabled();
+    expect(
+      screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+    ).toBe("idle");
   });
 
-  it("shows the Script title in toolbar", () => {
+  it("after opening a script: source renders, Run becomes enabled", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    setInvokeMock((cmd) => {
+      if (cmd === "script_read_file") return "print('hello')\n";
+      return null;
+    });
+
     render(<ScriptPanel />);
-    expect(screen.getByText("Script")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+
+    const editor = await screen.findByTestId("script-editor");
+    expect(editor.textContent).toContain("print('hello')");
+    const runBtn = screen.getByTestId("script-run-btn") as HTMLButtonElement;
+    expect(runBtn).not.toBeDisabled();
+  });
+
+  it("Run invokes script_run with the chosen path and flips state to running", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "script_read_file") return Promise.resolve("print('x')");
+      if (cmd === "script_run") return Promise.resolve("run-42");
+      return Promise.resolve(null);
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+
+    await vi.waitFor(() => {
+      const runCall = calls.find((c) => c.cmd === "script_run");
+      expect(runCall).toBeDefined();
+      expect((runCall!.args as { path: string }).path).toBe("/tmp/hello.py");
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running");
+    });
+
+    expect(
+      (screen.getByTestId("script-run-btn") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByTestId("script-stop-btn") as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it("streams script-log events into the log pane, one line per event", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "script_read_file") return Promise.resolve("print('x')");
+      if (cmd === "script_run") return Promise.resolve("run-99");
+      return Promise.resolve(null);
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("script-log", {
+      runId: "run-99",
+      level: "stdout",
+      text: "hello world",
+      tsMs: 1,
+    });
+    emitEvent("script-log", {
+      runId: "run-99",
+      level: "stderr",
+      text: "oh no",
+      tsMs: 2,
+    });
+    emitEvent("script-log", {
+      runId: "run-99",
+      level: "pass",
+      text: "Passed (5 ms)",
+      tsMs: 3,
+    });
+
+    const line0 = await screen.findByTestId("script-log-line-0");
+    expect(line0.textContent).toContain("hello world");
+    expect(line0.className).toContain("level-stdout");
+
+    const line1 = screen.getByTestId("script-log-line-1");
+    expect(line1.className).toContain("level-stderr");
+    expect(line1.textContent).toContain("oh no");
+
+    const line2 = screen.getByTestId("script-log-line-2");
+    expect(line2.className).toContain("level-pass");
+  });
+
+  it("ignores script-log events from a different run_id", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-A");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("script-log", {
+      runId: "run-DIFFERENT",
+      level: "stdout",
+      text: "should not appear",
+      tsMs: 1,
+    });
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByTestId("script-log-line-0")).toBeNull();
+  });
+
+  it("script-state finished event clears runId and re-enables Run", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-Z");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("script-state", {
+      runId: "run-Z",
+      state: "finished",
+      exitCode: 0,
+      durationMs: 42,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("finished");
+    });
+    expect(
+      (screen.getByTestId("script-run-btn") as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(
+      (screen.getByTestId("script-stop-btn") as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("Stop invokes script_stop with the active runId", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-STOP");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    fireEvent.click(screen.getByTestId("script-stop-btn"));
+
+    await vi.waitFor(() => {
+      const stopCall = calls.find((c) => c.cmd === "script_stop");
+      expect(stopCall).toBeDefined();
+      expect((stopCall!.args as { runId: string }).runId).toBe("run-STOP");
+    });
+  });
+
+  it("Clear empties the log and disables log-action buttons", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-C");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("script-log", {
+      runId: "run-C",
+      level: "info",
+      text: "hello",
+      tsMs: 1,
+    });
+    await screen.findByTestId("script-log-line-0");
+
+    fireEvent.click(screen.getByTestId("script-clear-log-btn"));
+
+    expect(screen.queryByTestId("script-log-line-0")).toBeNull();
+    expect(
+      (screen.getByTestId("script-clear-log-btn") as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByTestId("script-copy-log-btn") as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("autoscroll toggle is controlled by checkbox", () => {
+    setInvokeMock(() => null);
+    render(<ScriptPanel />);
+    const cb = screen.getByTestId(
+      "script-autoscroll-toggle",
+    ) as HTMLInputElement;
+    expect(cb.checked).toBe(true);
+    fireEvent.click(cb);
+    expect(cb.checked).toBe(false);
   });
 });

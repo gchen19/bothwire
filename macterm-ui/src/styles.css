@@ -655,8 +655,8 @@ html, body, #root {
 
 /* ── Script Panel ── */
 .script-panel {
-  height: 200px;
-  min-height: 80px;
+  height: 260px;
+  min-height: 120px;
   border-top: 1px solid #404040;
   display: flex;
   flex-direction: column;
@@ -671,12 +671,27 @@ html, body, #root {
   background: #252526;
   border-bottom: 1px solid #333;
   min-height: 24px;
+  gap: 8px;
 }
 
 .script-panel-toolbar-left {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.script-panel-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.script-panel-toolbar-sep {
+  display: inline-block;
+  width: 1px;
+  height: 16px;
+  background: #3a3a3a;
+  margin: 0 4px;
 }
 
 .script-panel-icon {
@@ -690,6 +705,59 @@ html, body, #root {
   text-transform: uppercase;
   letter-spacing: 0.5px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.script-panel-filename {
+  font-size: 11px;
+  color: #aaa;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  margin-left: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+
+.script-state-indicator {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #555;
+  margin-left: 2px;
+}
+.script-state-indicator.state-running { background: #3ea0ff; box-shadow: 0 0 6px #3ea0ff80; }
+.script-state-indicator.state-finished { background: #3ecf5a; }
+.script-state-indicator.state-failed { background: #ff5a5a; }
+.script-state-indicator.state-stopped { background: #e0a040; }
+
+.script-panel-autoscroll {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #aaa;
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+  margin-left: 6px;
+}
+.script-panel-autoscroll input {
+  margin: 0;
+}
+
+.script-panel-error {
+  padding: 4px 10px;
+  background: #4a1e1e;
+  color: #ffb0b0;
+  border-bottom: 1px solid #6a2828;
+  font-size: 11px;
+}
+
+.script-panel-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .script-panel-content {
@@ -719,6 +787,61 @@ html, body, #root {
   padding: 4px 16px;
   font-size: 12px;
 }
+
+.script-panel-editor {
+  flex: 1 1 50%;
+  min-height: 0;
+  margin: 0;
+  padding: 6px 10px;
+  overflow: auto;
+  background: #1a1a1a;
+  color: #f0f0f0;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre;
+  border-bottom: 1px solid #2a2a2a;
+}
+
+.script-panel-log {
+  flex: 1 1 50%;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 10px;
+  background: #161616;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.script-panel-log-empty {
+  color: #666;
+  font-style: italic;
+  padding: 4px 0;
+}
+
+.script-log-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #e0e0e0;
+}
+.script-log-line .script-log-level {
+  color: #888;
+  font-weight: 600;
+  margin-right: 2px;
+}
+.script-log-line.level-info .script-log-level { color: #7abaff; }
+.script-log-line.level-warning .script-log-level { color: #e0c050; }
+.script-log-line.level-error .script-log-level { color: #ff6b6b; }
+.script-log-line.level-error { color: #ffb0b0; }
+.script-log-line.level-pass .script-log-level { color: #8aff8a; }
+.script-log-line.level-pass { color: #bfffbf; }
+.script-log-line.level-fail .script-log-level { color: #ff7676; }
+.script-log-line.level-fail { color: #ffc0c0; }
+.script-log-line.level-stdout .script-log-level { color: #888; }
+.script-log-line.level-stdout { color: #d8d8d8; }
+.script-log-line.level-stderr .script-log-level { color: #ff9a6b; }
+.script-log-line.level-stderr { color: #ffbfa3; }
 
 /* ── Status Bar ── */
 .status-bar {
