@@ -39,6 +39,25 @@ pub fn resolve_script_path(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Walk upward from `script_path`'s directory looking for a directory that
+/// contains `macterm/__init__.py` — that directory is what PYTHONPATH should
+/// point at so `from macterm import MacTerm` works without pip-installing
+/// the package. Returns None if no such ancestor is found within 6 levels.
+pub fn find_macterm_python_parent(script_path: &Path) -> Option<PathBuf> {
+    let mut cur = script_path.parent()?.to_path_buf();
+    for _ in 0..6 {
+        let candidate = cur.join("macterm").join("__init__.py");
+        if candidate.is_file() {
+            return Some(cur);
+        }
+        cur = match cur.parent() {
+            Some(p) => p.to_path_buf(),
+            None => return None,
+        };
+    }
+    None
+}
+
 /// Lifecycle event emitted while a single script runs.
 #[derive(Debug, Clone)]
 pub enum ScriptEvent {
@@ -123,13 +142,33 @@ where
         return Err(format!("Script not found: {}", absolute.display()));
     }
 
-    let mut child = Command::new("python3")
-        .arg(&absolute)
+    let mut cmd = Command::new("python3");
+    cmd.arg(&absolute)
         .env("MACTERM_SESSION_SOCKET", socket_path)
         .env("MACTERM_SOCKET", socket_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    // Auto-discover a sibling `macterm/__init__.py` so users running scripts
+    // straight out of the repo don't have to `pip install -e` first. Walks
+    // up from the script's directory looking for a `macterm/__init__.py`
+    // that would satisfy `from macterm import MacTerm`.
+    if let Some(pkg_parent) = find_macterm_python_parent(&absolute) {
+        let mut path_parts: Vec<PathBuf> = vec![pkg_parent];
+        if let Ok(existing) = std::env::var("PYTHONPATH") {
+            if !existing.is_empty() {
+                for p in std::env::split_paths(&existing) {
+                    path_parts.push(p);
+                }
+            }
+        }
+        if let Ok(joined) = std::env::join_paths(&path_parts) {
+            cmd.env("PYTHONPATH", joined);
+        }
+    }
+
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch python3: {}", e))?;
 
@@ -374,6 +413,46 @@ mod tests {
     fn resolve_script_path_absolute_passthrough() {
         let abs = PathBuf::from("/tmp/x.py");
         assert_eq!(resolve_script_path(&abs).unwrap(), abs);
+    }
+
+    #[test]
+    fn find_macterm_python_parent_picks_ancestor_with_package() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mt-pyparent-{}",
+            std::process::id()
+        ));
+        let pkg = tmp.join("python").join("macterm");
+        let examples = tmp.join("python").join("examples");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::create_dir_all(&examples).unwrap();
+        std::fs::write(pkg.join("__init__.py"), "").unwrap();
+        let script = examples.join("t.py");
+        std::fs::write(&script, "").unwrap();
+
+        let found = find_macterm_python_parent(&script).unwrap();
+        let expected = tmp.join("python");
+        assert_eq!(
+            found.canonicalize().unwrap(),
+            expected.canonicalize().unwrap(),
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn find_macterm_python_parent_none_when_no_sibling() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mt-pyparent-none-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let script = tmp.join("alone.py");
+        std::fs::write(&script, "").unwrap();
+
+        // Walking up from /tmp/mt-... isn't going to find a macterm sibling.
+        // (Assuming /tmp itself doesn't happen to have one.)
+        assert!(find_macterm_python_parent(&script).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
