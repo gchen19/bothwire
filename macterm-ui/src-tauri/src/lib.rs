@@ -35,7 +35,7 @@ use profiles::{ConnectionProfile, ProfileStore};
 use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
 use settings::SettingsStore;
 use pty_session::PtySession;
-use script_server::{BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer};
+use script_server::{BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer, StepGate};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
 use session::{SessionBackend, SessionEntry};
 use transfer::TransferProgress;
@@ -209,6 +209,7 @@ fn create_serial_session_impl(
         let logger_proxy: Arc<Mutex<logger::SessionLogger>> =
             Arc::new(Mutex::new(logger::SessionLogger::new()));
         let breakpoint_gate = Arc::new(BreakpointGate::new());
+        let step_gate = Arc::new(StepGate::new());
         let current_run_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let app_for_sink = app.clone();
         let event_sink: Arc<script_server::EventSink> =
@@ -224,6 +225,7 @@ fn create_serial_session_impl(
             rx_observers: Arc::new(RxObservers::new()),
             event_sink,
             breakpoint_gate: breakpoint_gate.clone(),
+            step_gate: step_gate.clone(),
             current_run_id: current_run_id.clone(),
         });
         entry.script_deps = Some(deps.clone());
@@ -1363,6 +1365,7 @@ fn script_run(
     // gate so a prior run's Aborted state doesn't leak into this one.
     *deps.current_run_id.lock().unwrap() = Some(run_id.clone());
     deps.breakpoint_gate.reset();
+    deps.step_gate.reset();
 
     let active_scripts = state.active_scripts.clone();
     let run_id_thread = run_id.clone();
@@ -1478,6 +1481,7 @@ fn script_batch_run(
     // to "some other run."
     *deps.current_run_id.lock().unwrap() = Some(run_id.clone());
     deps.breakpoint_gate.reset();
+    deps.step_gate.reset();
 
     let active_scripts = state.active_scripts.clone();
     let app_thread = app.clone();
@@ -1628,6 +1632,7 @@ fn script_stop(run_id: String, state: State<AppState>) -> Result<(), String> {
             let current = deps.current_run_id.lock().unwrap().clone();
             if current.as_deref() == Some(run_id.as_str()) {
                 deps.breakpoint_gate.abort();
+                deps.step_gate.abort();
             }
         }
     }
@@ -1643,6 +1648,48 @@ fn script_continue(
 ) -> Result<(), String> {
     let (_sid, deps) = session_script_deps(&state, session_id)?;
     deps.breakpoint_gate.release();
+    Ok(())
+}
+
+/// Pause the running script at the next command boundary. Emits
+/// `script-state` with `state: "paused"` so the UI can swap Pause → Resume.
+#[tauri::command]
+fn script_pause(
+    session_id: Option<String>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let (_sid, deps) = session_script_deps(&state, session_id)?;
+    deps.step_gate.pause();
+    let run_id = deps.current_run_id.lock().unwrap().clone().unwrap_or_default();
+    emit_script_state(&app, &run_id, "paused", None, None);
+    Ok(())
+}
+
+/// Resume a paused run. Emits `script-state` with `state: "running"`.
+#[tauri::command]
+fn script_resume(
+    session_id: Option<String>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let (_sid, deps) = session_script_deps(&state, session_id)?;
+    deps.step_gate.resume();
+    let run_id = deps.current_run_id.lock().unwrap().clone().unwrap_or_default();
+    emit_script_state(&app, &run_id, "running", None, None);
+    Ok(())
+}
+
+/// Advance a paused run by exactly one command, then re-pause. Emits no
+/// state event — the final state is still `paused`, and the UI keeps the
+/// paused banner while the stepped command executes.
+#[tauri::command]
+fn script_step(
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let (_sid, deps) = session_script_deps(&state, session_id)?;
+    deps.step_gate.step();
     Ok(())
 }
 
@@ -2502,6 +2549,9 @@ pub fn run() {
             script_batch_run,
             script_stop,
             script_continue,
+            script_pause,
+            script_resume,
+            script_step,
             script_active_runs,
             script_read_file,
             script_write_file,

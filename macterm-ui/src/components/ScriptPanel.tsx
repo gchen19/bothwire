@@ -13,6 +13,8 @@ import {
   FileCode,
   FolderOpen,
   Play,
+  Pause,
+  SkipForward,
   Stop,
   Trash,
   FloppyDisk,
@@ -274,7 +276,9 @@ export default function ScriptPanel() {
         const next = toRunState(p.state);
         setRunState(next);
         if (next === "paused") {
-          setBreakpointMessage(p.breakpointMessage ?? "Breakpoint");
+          // Manual pause leaves breakpointMessage null so the banner and
+          // Continue action can distinguish it from a scripted breakpoint.
+          setBreakpointMessage(p.breakpointMessage ?? null);
         } else {
           setBreakpointMessage(null);
         }
@@ -370,6 +374,30 @@ export default function ScriptPanel() {
       await invoke("script_continue");
     } catch (e) {
       setErrorBanner(`Continue failed: ${String(e)}`);
+    }
+  }, []);
+
+  const handlePause = useCallback(async () => {
+    try {
+      await invoke("script_pause");
+    } catch (e) {
+      setErrorBanner(`Pause failed: ${String(e)}`);
+    }
+  }, []);
+
+  const handleResume = useCallback(async () => {
+    try {
+      await invoke("script_resume");
+    } catch (e) {
+      setErrorBanner(`Resume failed: ${String(e)}`);
+    }
+  }, []);
+
+  const handleStep = useCallback(async () => {
+    try {
+      await invoke("script_step");
+    } catch (e) {
+      setErrorBanner(`Step failed: ${String(e)}`);
     }
   }, []);
 
@@ -543,6 +571,24 @@ export default function ScriptPanel() {
           </button>
           <button
             className="toolbar-btn"
+            onClick={paused ? handleResume : handlePause}
+            disabled={!active}
+            title={paused ? "Resume script" : "Pause script"}
+            data-testid={paused ? "script-resume-btn" : "script-pause-btn"}
+          >
+            {paused ? <Play size={14} /> : <Pause size={14} />}
+          </button>
+          <button
+            className="toolbar-btn"
+            onClick={handleStep}
+            disabled={!paused}
+            title="Step (execute one command)"
+            data-testid="script-step-btn"
+          >
+            <SkipForward size={14} />
+          </button>
+          <button
+            className="toolbar-btn"
             onClick={handleStop}
             disabled={!canStop}
             title="Stop script  (⌘.)"
@@ -635,16 +681,29 @@ export default function ScriptPanel() {
       {paused && (
         <div className="script-breakpoint-banner" data-testid="script-breakpoint-banner">
           <div className="script-breakpoint-banner-text">
-            <strong>Paused at breakpoint.</strong>{" "}
-            {breakpointMessage ?? ""}
+            {breakpointMessage ? (
+              <>
+                <strong>Paused at breakpoint.</strong> {breakpointMessage}
+              </>
+            ) : (
+              <strong>Paused.</strong>
+            )}
           </div>
           <div className="script-breakpoint-banner-actions">
             <button
               className="btn btn-connect"
-              onClick={handleContinue}
+              onClick={breakpointMessage ? handleContinue : handleResume}
               data-testid="script-continue-btn"
             >
               Continue
+            </button>
+            <button
+              className="btn"
+              onClick={handleStep}
+              disabled={!paused}
+              data-testid="script-banner-step-btn"
+            >
+              Step
             </button>
             <button
               className="btn"

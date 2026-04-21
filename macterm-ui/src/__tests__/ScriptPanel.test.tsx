@@ -594,4 +594,102 @@ describe("ScriptPanel", () => {
     expect(summary.textContent).toContain("Batch finished");
     expect(summary.textContent).toContain("1 passed");
   });
+
+  it("Pause button invokes script_pause while running", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    const calls: string[] = [];
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-pa");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    const pauseBtn = screen.getByTestId("script-pause-btn") as HTMLButtonElement;
+    expect(pauseBtn.disabled).toBe(false);
+    fireEvent.click(pauseBtn);
+    await vi.waitFor(() => expect(calls).toContain("script_pause"));
+  });
+
+  it("Pause button is disabled while idle and Step is disabled while running", () => {
+    setInvokeMock(() => null);
+    render(<ScriptPanel />);
+    const pauseBtn = screen.getByTestId("script-pause-btn") as HTMLButtonElement;
+    const stepBtn = screen.getByTestId("script-step-btn") as HTMLButtonElement;
+    expect(pauseBtn.disabled).toBe(true);
+    expect(stepBtn.disabled).toBe(true);
+  });
+
+  it("Manual pause shows a paused banner whose Continue invokes script_resume", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    const calls: string[] = [];
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-mp");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    // Manual pause — no breakpointMessage in the event payload.
+    emitEvent("script-state", { runId: "run-mp", state: "paused" });
+
+    const banner = await screen.findByTestId("script-breakpoint-banner");
+    expect(banner.textContent).toContain("Paused.");
+    expect(banner.textContent).not.toContain("breakpoint");
+
+    // The toolbar Pause button should have flipped to Resume.
+    expect(screen.queryByTestId("script-pause-btn")).toBeNull();
+    expect(screen.getByTestId("script-resume-btn")).toBeInTheDocument();
+
+    // Clicking Continue in the banner should call script_resume (manual pause
+    // releases the step gate, not the breakpoint gate).
+    fireEvent.click(screen.getByTestId("script-continue-btn"));
+    await vi.waitFor(() => expect(calls).toContain("script_resume"));
+    expect(calls).not.toContain("script_continue");
+  });
+
+  it("Step button invokes script_step while paused", async () => {
+    vi.mocked(open).mockResolvedValueOnce("/tmp/hello.py");
+    const calls: string[] = [];
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === "script_read_file") return Promise.resolve("");
+      if (cmd === "script_run") return Promise.resolve("run-st");
+      return Promise.resolve(null);
+    });
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
+    await screen.findByTestId("script-editor");
+    fireEvent.click(screen.getByTestId("script-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+    emitEvent("script-state", { runId: "run-st", state: "paused" });
+    await screen.findByTestId("script-breakpoint-banner");
+
+    const stepBtn = screen.getByTestId("script-step-btn") as HTMLButtonElement;
+    expect(stepBtn.disabled).toBe(false);
+    fireEvent.click(stepBtn);
+    await vi.waitFor(() => expect(calls).toContain("script_step"));
+  });
 });

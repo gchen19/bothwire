@@ -1530,6 +1530,7 @@ fn run_direct(args: &DirectArgs) {
         rx_observers: rx_observers.clone(),
         event_sink: app_lib::script_server::null_sink(),
         breakpoint_gate: Arc::new(app_lib::script_server::BreakpointGate::new()),
+        step_gate: Arc::new(app_lib::script_server::StepGate::new()),
         current_run_id: Arc::new(Mutex::new(None)),
     });
     let mut script_server = ScriptServer::new(&session_id);
@@ -5120,6 +5121,7 @@ mod tests {
         // and a subscribe-response line routed to on_response.
         use app_lib::script_server::{
             null_sink, BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer,
+            StepGate,
         };
         use app_lib::hex_store::HexStore;
         use app_lib::decoders::DecoderEngine;
@@ -5137,6 +5139,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         });
         let mut server = ScriptServer::new(&session_id);

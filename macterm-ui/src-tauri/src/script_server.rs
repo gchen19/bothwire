@@ -167,6 +167,9 @@ pub struct ScriptDeps {
     /// Gate the script blocks on when it hits a breakpoint. The owner's UI
     /// releases it via `BreakpointGate::release`.
     pub breakpoint_gate: Arc<BreakpointGate>,
+    /// Gate consulted at every command-dispatch entry. The owner's UI flips
+    /// it via `StepGate::pause`/`resume`/`step` to pause script execution.
+    pub step_gate: Arc<StepGate>,
     /// The run_id of the currently-active script on this session, if any.
     /// Set by the GUI's `script_run` command before spawn; cleared on exit.
     /// Included in emitted events so the frontend can filter by run.
@@ -260,6 +263,119 @@ impl BreakpointGate {
 }
 
 impl Default for BreakpointGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Gate that lets the UI pause/resume/step script execution at command
+/// boundaries. Unlike `BreakpointGate` (which is called from inside a
+/// single `breakpoint` command), `StepGate::wait_if_paused` is called at
+/// the top of every command dispatch, so any `pause()` causes the next
+/// command to block until `resume()` or `step()`.
+pub struct StepGate {
+    state: Mutex<StepState>,
+    cv: Condvar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum StepState {
+    /// Script is running normally — `wait_if_paused` passes through.
+    Running,
+    /// Script is paused — `wait_if_paused` blocks until released.
+    Paused,
+    /// One command will be released, then the gate re-enters Paused.
+    Stepping,
+    /// Run is aborting — `wait_if_paused` returns WaitResult::Aborted.
+    Aborted,
+}
+
+/// Result of `StepGate::wait_if_paused`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WaitResult {
+    /// Continue dispatching the command.
+    Continue,
+    /// Abort the run — caller should return an aborted response.
+    Aborted,
+}
+
+impl StepGate {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(StepState::Running),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Called at the start of every gated command. Blocks while paused,
+    /// returns `Continue` once released, or `Aborted` if the run is
+    /// shutting down.
+    pub fn wait_if_paused(&self) -> WaitResult {
+        let mut s = self.state.lock().unwrap();
+        if *s == StepState::Aborted {
+            return WaitResult::Aborted;
+        }
+        while *s == StepState::Paused {
+            s = self.cv.wait(s).unwrap();
+        }
+        if *s == StepState::Aborted {
+            return WaitResult::Aborted;
+        }
+        if *s == StepState::Stepping {
+            // Step released exactly one command; re-enter Paused so the
+            // next command blocks again.
+            *s = StepState::Paused;
+        }
+        WaitResult::Continue
+    }
+
+    /// Request a pause. No effect if already paused or aborted.
+    pub fn pause(&self) {
+        let mut s = self.state.lock().unwrap();
+        if *s == StepState::Running {
+            *s = StepState::Paused;
+        }
+    }
+
+    /// Resume normal execution. No-op unless currently paused.
+    pub fn resume(&self) {
+        let mut s = self.state.lock().unwrap();
+        if matches!(*s, StepState::Paused | StepState::Stepping) {
+            *s = StepState::Running;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Release one queued command, then re-pause. No-op unless paused.
+    pub fn step(&self) {
+        let mut s = self.state.lock().unwrap();
+        if *s == StepState::Paused {
+            *s = StepState::Stepping;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Signal that the run is aborting — any current wait returns Aborted,
+    /// and subsequent waits return Aborted immediately.
+    pub fn abort(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = StepState::Aborted;
+        self.cv.notify_all();
+    }
+
+    /// Reset to Running between runs so a prior Paused/Aborted state
+    /// doesn't linger.
+    pub fn reset(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = StepState::Running;
+    }
+
+    pub fn is_paused(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), StepState::Paused | StepState::Stepping)
+    }
+}
+
+impl Default for StepGate {
     fn default() -> Self {
         Self::new()
     }
@@ -493,6 +609,20 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         Some(c) => c,
         None => return error_response("Missing 'cmd' field"),
     };
+
+    // Pause gate: every command except `log` blocks here if the UI has
+    // paused the run. `log` bypasses so progress/info lines still reach
+    // the panel while paused.
+    if cmd != "log" {
+        if deps.step_gate.wait_if_paused() == WaitResult::Aborted {
+            return serde_json::json!({
+                "ok": false,
+                "error": "Script aborted",
+                "aborted": true,
+            })
+            .to_string();
+        }
+    }
 
     match cmd {
         "send" => handle_send(&parsed, deps),
@@ -1393,6 +1523,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         });
 
@@ -1421,6 +1552,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         }
     }
@@ -1547,6 +1679,76 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         gate_arc.release();
         assert!(h.join().unwrap());
+    }
+
+    #[test]
+    fn test_step_gate_running_passes_through() {
+        let gate = StepGate::new();
+        assert_eq!(gate.wait_if_paused(), WaitResult::Continue);
+        assert!(!gate.is_paused());
+    }
+
+    #[test]
+    fn test_step_gate_pause_blocks_then_resume_releases() {
+        let gate = Arc::new(StepGate::new());
+        gate.pause();
+        assert!(gate.is_paused());
+        let g2 = gate.clone();
+        let h = std::thread::spawn(move || g2.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate.resume();
+        assert_eq!(h.join().unwrap(), WaitResult::Continue);
+        assert!(!gate.is_paused());
+    }
+
+    #[test]
+    fn test_step_gate_step_releases_one_then_re_pauses() {
+        let gate = Arc::new(StepGate::new());
+        gate.pause();
+        let g2 = gate.clone();
+        let h = std::thread::spawn(move || g2.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate.step();
+        assert_eq!(h.join().unwrap(), WaitResult::Continue);
+        // After step, gate is paused again so the next wait blocks.
+        assert!(gate.is_paused());
+        let g3 = gate.clone();
+        let h2 = std::thread::spawn(move || g3.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(!h2.is_finished(), "second wait should still be blocked");
+        gate.resume();
+        assert_eq!(h2.join().unwrap(), WaitResult::Continue);
+    }
+
+    #[test]
+    fn test_step_gate_abort_unblocks_and_returns_aborted() {
+        let gate = Arc::new(StepGate::new());
+        gate.pause();
+        let g2 = gate.clone();
+        let h = std::thread::spawn(move || g2.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate.abort();
+        assert_eq!(h.join().unwrap(), WaitResult::Aborted);
+        // Subsequent waits also return Aborted immediately.
+        assert_eq!(gate.wait_if_paused(), WaitResult::Aborted);
+    }
+
+    #[test]
+    fn test_step_gate_reset_clears_aborted_state() {
+        let gate = StepGate::new();
+        gate.abort();
+        assert_eq!(gate.wait_if_paused(), WaitResult::Aborted);
+        gate.reset();
+        assert_eq!(gate.wait_if_paused(), WaitResult::Continue);
+    }
+
+    #[test]
+    fn test_step_gate_pause_ignored_when_aborted() {
+        let gate = StepGate::new();
+        gate.abort();
+        gate.pause();
+        // Still aborted — pause should not override abort.
+        assert_eq!(gate.wait_if_paused(), WaitResult::Aborted);
     }
 
     #[test]
@@ -1682,6 +1884,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         };
         let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
@@ -1702,6 +1905,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         };
 
@@ -1744,6 +1948,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         };
 
@@ -2043,6 +2248,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         });
 
@@ -2114,6 +2320,7 @@ mod tests {
             rx_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
         })
     }
