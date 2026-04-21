@@ -1201,8 +1201,8 @@ fn get_settings(state: State<AppState>) -> settings::AppSettings {
 #[tauri::command]
 fn update_settings(new_settings: settings::AppSettings, state: State<AppState>) -> Result<(), String> {
     let mut store = state.settings_store.lock().unwrap();
-    store.update(new_settings.clone());
-    store.save().map_err(|e| format!("{}", e))?;
+    // SettingsStore::update already persists to disk; no extra save() needed.
+    store.update(new_settings.clone()).map_err(|e| format!("{}", e))?;
     // Apply to live state
     *state.line_ending.lock().unwrap() = match new_settings.line_ending.as_str() {
         "raw" => LineEnding::Raw,
@@ -1219,8 +1219,8 @@ fn update_settings(new_settings: settings::AppSettings, state: State<AppState>) 
 #[tauri::command]
 fn reset_settings(state: State<AppState>) -> Result<settings::AppSettings, String> {
     let mut store = state.settings_store.lock().unwrap();
-    store.reset();
-    store.save().map_err(|e| format!("{}", e))?;
+    // SettingsStore::reset already persists to disk; no extra save() needed.
+    store.reset().map_err(|e| format!("{}", e))?;
     Ok(store.get().clone())
 }
 
