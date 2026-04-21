@@ -1817,6 +1817,186 @@ fn script_save_log(
     Ok(())
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+struct BatchReportRow {
+    file: String,
+    /// "pending" | "running" | "passed" | "failed" | "skipped"
+    status: String,
+    #[serde(default, rename = "exitCode")]
+    exit_code: Option<i32>,
+    #[serde(default, rename = "durationMs")]
+    duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct BatchReportSummary {
+    passed: u32,
+    failed: u32,
+    #[serde(rename = "totalRan")]
+    total_ran: u32,
+    #[serde(default, rename = "durationMs")]
+    duration_ms: Option<u64>,
+    /// ISO-8601 timestamp the batch finished at, frontend-generated.
+    #[serde(default, rename = "finishedAt")]
+    finished_at: Option<String>,
+    #[serde(default, rename = "folderPath")]
+    folder_path: Option<String>,
+}
+
+fn batch_status_glyph(status: &str) -> &'static str {
+    match status {
+        "passed" => "PASS",
+        "failed" => "FAIL",
+        "skipped" => "SKIP",
+        "running" => "RUN ",
+        _ => "    ",
+    }
+}
+
+fn batch_status_class(status: &str) -> &'static str {
+    match status {
+        "passed" => "pass",
+        "failed" => "fail",
+        "skipped" => "warning",
+        "running" => "info",
+        _ => "stdout",
+    }
+}
+
+fn format_ms(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{}ms", ms)
+    } else {
+        format!("{:.1}s", (ms as f64) / 1000.0)
+    }
+}
+
+/// Render a script batch report (summary + per-file rows + full log) to a
+/// plain-text file, and optionally a sibling `.html` with colored rows
+/// matching the ScriptPanel palette.
+#[tauri::command]
+fn save_batch_report(
+    path: String,
+    summary: BatchReportSummary,
+    rows: Vec<BatchReportRow>,
+    messages: Vec<ScriptLogMessage>,
+    include_html: bool,
+) -> Result<(), String> {
+    let mut plain = String::new();
+    plain.push_str("MacTerm Batch Report\n");
+    plain.push_str("====================\n");
+    if let Some(folder) = &summary.folder_path {
+        plain.push_str(&format!("Folder:   {}\n", folder));
+    }
+    if let Some(ts) = &summary.finished_at {
+        plain.push_str(&format!("Finished: {}\n", ts));
+    }
+    if let Some(ms) = summary.duration_ms {
+        plain.push_str(&format!("Duration: {}\n", format_ms(ms)));
+    }
+    plain.push_str(&format!(
+        "Summary:  {} passed, {} failed, {} total\n\n",
+        summary.passed, summary.failed, summary.total_ran
+    ));
+    plain.push_str("Per-script results\n");
+    plain.push_str("------------------\n");
+    for r in &rows {
+        let dur = r.duration_ms.map(format_ms).unwrap_or_else(|| "-".into());
+        let exit = r
+            .exit_code
+            .map(|c| format!("exit {}", c))
+            .unwrap_or_else(|| "-".into());
+        plain.push_str(&format!(
+            "  [{}] {:<50} {:>8}  {}\n",
+            batch_status_glyph(&r.status),
+            r.file,
+            exit,
+            dur,
+        ));
+    }
+    plain.push_str("\nFull log\n");
+    plain.push_str("--------\n");
+    for m in &messages {
+        plain.push_str(&format!("[{}] {}\n", m.level, m.text));
+    }
+    std::fs::write(&path, &plain).map_err(|e| format!("Write {}: {}", path, e))?;
+
+    if include_html {
+        let html_path = std::path::PathBuf::from(&path).with_extension("html");
+        let mut html = String::new();
+        html.push_str("<!doctype html><meta charset=\"utf-8\"><title>MacTerm batch report</title>");
+        html.push_str("<style>body{background:#1a1a1a;color:#e0e0e0;font-family:ui-monospace,Menlo,monospace;padding:16px;}");
+        html.push_str("h1,h2{color:#e0e0e0;border-bottom:1px solid #444;padding-bottom:4px;}");
+        html.push_str("table{border-collapse:collapse;margin:8px 0;}");
+        html.push_str("th,td{padding:2px 12px 2px 0;text-align:left;}");
+        html.push_str(".info{color:#7abaff;}.warning{color:#e0c050;}.error{color:#ff6b6b;}");
+        html.push_str(".pass{color:#8aff8a;}.fail{color:#ff7676;}.stdout{color:#cccccc;}.stderr{color:#ff9a6b;}");
+        html.push_str("@media print{body{background:#fff;color:#000;}h1,h2{color:#000;border-color:#999;}.info{color:#0050a0;}.stdout{color:#333;}}");
+        html.push_str("</style>");
+        html.push_str("<h1>MacTerm Batch Report</h1>");
+        html.push_str("<div>");
+        if let Some(folder) = &summary.folder_path {
+            html.push_str(&format!("<div>Folder: <code>{}</code></div>", html_escape(folder)));
+        }
+        if let Some(ts) = &summary.finished_at {
+            html.push_str(&format!("<div>Finished: {}</div>", html_escape(ts)));
+        }
+        if let Some(ms) = summary.duration_ms {
+            html.push_str(&format!("<div>Duration: {}</div>", format_ms(ms)));
+        }
+        html.push_str(&format!(
+            "<div><span class=\"pass\">{} passed</span>, <span class=\"fail\">{} failed</span>, {} total</div>",
+            summary.passed, summary.failed, summary.total_ran
+        ));
+        html.push_str("</div>");
+
+        html.push_str("<h2>Per-script results</h2>");
+        html.push_str("<table><thead><tr><th>Status</th><th>Script</th><th>Exit</th><th>Duration</th></tr></thead><tbody>");
+        for r in &rows {
+            let dur = r.duration_ms.map(format_ms).unwrap_or_else(|| "-".into());
+            let exit = r
+                .exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "-".into());
+            html.push_str(&format!(
+                "<tr><td class=\"{}\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                batch_status_class(&r.status),
+                r.status.to_uppercase(),
+                html_escape(&r.file),
+                html_escape(&exit),
+                html_escape(&dur),
+            ));
+        }
+        html.push_str("</tbody></table>");
+
+        html.push_str("<h2>Full log</h2><pre>\n");
+        for m in &messages {
+            let level_class = match m.level.as_str() {
+                "info" | "warning" | "error" | "pass" | "fail" | "stdout" | "stderr" => {
+                    m.level.as_str()
+                }
+                _ => "info",
+            };
+            html.push_str(&format!(
+                "<span class=\"{}\">[{}] {}</span>\n",
+                level_class,
+                m.level,
+                html_escape(&m.text),
+            ));
+        }
+        html.push_str("</pre>");
+        std::fs::write(&html_path, html)
+            .map_err(|e| format!("Write {}: {}", html_path.display(), e))?;
+    }
+    Ok(())
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 // ── Router commands ──────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -2577,6 +2757,7 @@ pub fn run() {
             script_write_file,
             script_list_folder,
             script_save_log,
+            save_batch_report,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -2931,6 +3112,157 @@ mod tests {
         let data = b"hello\nworld\n";
         let result = translate_line_ending(data, LineEnding::LfToCrLf);
         assert_eq!(result, b"hello\r\nworld\r\n");
+    }
+
+    // ── save_batch_report ───────────────────────────────────────────────
+    fn batch_tmp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("macterm-batch-report-{}-{}.txt", name, uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn test_save_batch_report_plain_only_contains_summary_and_rows() {
+        let path = batch_tmp("plain");
+        let summary = BatchReportSummary {
+            passed: 2,
+            failed: 1,
+            total_ran: 3,
+            duration_ms: Some(8700),
+            finished_at: Some("2026-04-21T09:00:00Z".into()),
+            folder_path: Some("/tmp/scripts".into()),
+        };
+        let rows = vec![
+            BatchReportRow {
+                file: "01_init.py".into(),
+                status: "passed".into(),
+                exit_code: Some(0),
+                duration_ms: Some(1200),
+            },
+            BatchReportRow {
+                file: "02_stress.py".into(),
+                status: "failed".into(),
+                exit_code: Some(1),
+                duration_ms: Some(8500),
+            },
+        ];
+        let messages = vec![ScriptLogMessage {
+            level: "info".into(),
+            text: "starting".into(),
+            ts_ms: 0,
+        }];
+
+        save_batch_report(
+            path.to_string_lossy().to_string(),
+            summary,
+            rows,
+            messages,
+            false,
+        )
+        .unwrap();
+
+        let got = std::fs::read_to_string(&path).unwrap();
+        assert!(got.contains("MacTerm Batch Report"));
+        assert!(got.contains("2 passed, 1 failed, 3 total"));
+        assert!(got.contains("01_init.py"));
+        assert!(got.contains("[PASS]"));
+        assert!(got.contains("02_stress.py"));
+        assert!(got.contains("[FAIL]"));
+        assert!(got.contains("Folder:   /tmp/scripts"));
+        assert!(got.contains("Duration: 8.7s"));
+        assert!(got.contains("[info] starting"));
+        // No html sibling when include_html is false.
+        assert!(!path.with_extension("html").exists());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_batch_report_html_includes_table_and_escapes() {
+        let path = batch_tmp("html");
+        let summary = BatchReportSummary {
+            passed: 1,
+            failed: 0,
+            total_ran: 1,
+            duration_ms: None,
+            finished_at: None,
+            folder_path: Some("/tmp/<scripts>".into()),
+        };
+        let rows = vec![BatchReportRow {
+            file: "<bad>&go.py".into(),
+            status: "passed".into(),
+            exit_code: Some(0),
+            duration_ms: Some(500),
+        }];
+        let messages = vec![ScriptLogMessage {
+            level: "fail".into(),
+            text: "boom <xml>".into(),
+            ts_ms: 0,
+        }];
+
+        save_batch_report(
+            path.to_string_lossy().to_string(),
+            summary,
+            rows,
+            messages,
+            true,
+        )
+        .unwrap();
+
+        let html_path = path.with_extension("html");
+        assert!(html_path.exists(), "html sibling should have been written");
+        let html = std::fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("<h1>MacTerm Batch Report</h1>"));
+        // Path escaped.
+        assert!(html.contains("/tmp/&lt;scripts&gt;"));
+        // Row file escaped.
+        assert!(html.contains("&lt;bad&gt;&amp;go.py"));
+        // Log entry escaped.
+        assert!(html.contains("boom &lt;xml&gt;"));
+        assert!(html.contains("<table>"));
+        assert!(html.contains("class=\"pass\""));
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&html_path);
+    }
+
+    #[test]
+    fn test_save_batch_report_skipped_and_missing_fields() {
+        let path = batch_tmp("skip");
+        let summary = BatchReportSummary {
+            passed: 1,
+            failed: 0,
+            total_ran: 2,
+            duration_ms: None,
+            finished_at: None,
+            folder_path: None,
+        };
+        let rows = vec![
+            BatchReportRow {
+                file: "a.py".into(),
+                status: "passed".into(),
+                exit_code: Some(0),
+                duration_ms: Some(200),
+            },
+            BatchReportRow {
+                file: "b.py".into(),
+                status: "skipped".into(),
+                exit_code: None,
+                duration_ms: None,
+            },
+        ];
+        save_batch_report(
+            path.to_string_lossy().to_string(),
+            summary,
+            rows,
+            vec![],
+            false,
+        )
+        .unwrap();
+        let got = std::fs::read_to_string(&path).unwrap();
+        assert!(got.contains("[SKIP]"));
+        assert!(got.contains("b.py"));
+        assert!(!got.contains("Folder:"));
+        assert!(!got.contains("Duration:"));
+        let _ = std::fs::remove_file(&path);
     }
 
     // =======================================================================

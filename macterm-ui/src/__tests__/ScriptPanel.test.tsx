@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import ScriptPanel from "../components/ScriptPanel";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open, open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 type EventCallback = (event: { payload: unknown }) => void;
 const eventCallbacks = new Map<string, EventCallback>();
@@ -691,6 +691,99 @@ describe("ScriptPanel", () => {
     expect(stepBtn.disabled).toBe(false);
     fireEvent.click(stepBtn);
     await vi.waitFor(() => expect(calls).toContain("script_step"));
+  });
+
+  it("Save Report button appears after batch-finished and invokes save_batch_report with the right payload", async () => {
+    vi.mocked(openDialog).mockResolvedValueOnce("/tmp/scripts");
+    vi.mocked(saveDialog).mockResolvedValueOnce("/tmp/batch-report.txt");
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "script_list_folder") {
+        return Promise.resolve([
+          {
+            relativePath: "a.py",
+            absolutePath: "/tmp/scripts/a.py",
+            sizeBytes: 1,
+            modifiedMs: 1,
+          },
+          {
+            relativePath: "b.py",
+            absolutePath: "/tmp/scripts/b.py",
+            sizeBytes: 1,
+            modifiedMs: 1,
+          },
+        ]);
+      }
+      if (cmd === "script_batch_run") return Promise.resolve("batch-R");
+      return Promise.resolve(null);
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("batch-folder-btn"));
+    await screen.findByTestId("batch-row-0");
+    fireEvent.click(screen.getByTestId("batch-run-btn"));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId("script-state-indicator").getAttribute("data-state"),
+      ).toBe("running"),
+    );
+
+    emitEvent("batch-progress", {
+      runId: "batch-R",
+      index: 0,
+      total: 2,
+      file: "/tmp/scripts/a.py",
+      status: "passed",
+      exitCode: 0,
+      durationMs: 1200,
+    });
+    emitEvent("batch-progress", {
+      runId: "batch-R",
+      index: 1,
+      total: 2,
+      file: "/tmp/scripts/b.py",
+      status: "failed",
+      exitCode: 1,
+      durationMs: 500,
+    });
+    emitEvent("batch-finished", {
+      runId: "batch-R",
+      passed: 1,
+      failed: 1,
+      totalRan: 2,
+    });
+
+    const saveBtn = await screen.findByTestId("batch-save-report-btn");
+    fireEvent.click(saveBtn);
+
+    await vi.waitFor(() => {
+      const call = calls.find((c) => c.cmd === "save_batch_report");
+      expect(call).toBeDefined();
+      expect(call!.args?.path).toBe("/tmp/batch-report.txt");
+      expect(call!.args?.includeHtml).toBe(true);
+      const summary = call!.args?.summary as Record<string, unknown>;
+      expect(summary.passed).toBe(1);
+      expect(summary.failed).toBe(1);
+      expect(summary.totalRan).toBe(2);
+      expect(summary.folderPath).toBe("/tmp/scripts");
+      expect(summary.durationMs).toBe(1700);
+      expect(typeof summary.finishedAt).toBe("string");
+      const rows = call!.args?.rows as Array<Record<string, unknown>>;
+      expect(rows.length).toBe(2);
+      expect(rows[0].file).toBe("a.py");
+      expect(rows[0].status).toBe("passed");
+      expect(rows[0].exitCode).toBe(0);
+      expect(rows[1].status).toBe("failed");
+      expect(rows[1].exitCode).toBe(1);
+    });
+  });
+
+  it("Save Report button is not rendered until a batch finishes", async () => {
+    setInvokeMock(() => null);
+    render(<ScriptPanel />);
+    // With no batch run, the button should not appear.
+    expect(screen.queryByTestId("batch-save-report-btn")).toBeNull();
   });
 
   it("seeds batch folder + options from persisted settings on mount", async () => {

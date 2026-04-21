@@ -533,6 +533,48 @@ export default function ScriptPanel() {
     }
   }, [messages]);
 
+  const handleSaveBatchReport = useCallback(async () => {
+    if (!batchSummary) return;
+    setErrorBanner(null);
+    try {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const chosen = await save({
+        defaultPath: "batch-report.txt",
+        filters: [{ name: "Report", extensions: ["txt"] }],
+      });
+      if (!chosen || typeof chosen !== "string") return;
+      const totalDurationMs = batch.scripts.reduce(
+        (acc, s) => acc + (s.durationMs ?? 0),
+        0,
+      );
+      await invoke("save_batch_report", {
+        path: chosen,
+        summary: {
+          passed: batchSummary.passed,
+          failed: batchSummary.failed,
+          totalRan: batchSummary.total,
+          durationMs: totalDurationMs > 0 ? totalDurationMs : null,
+          finishedAt: new Date().toISOString(),
+          folderPath: batch.folderPath,
+        },
+        rows: batch.scripts.map((s) => ({
+          file: s.relativePath,
+          status: s.status,
+          exitCode: s.exitCode ?? null,
+          durationMs: s.durationMs ?? null,
+        })),
+        messages: messages.map((m) => ({
+          level: m.level,
+          text: m.text,
+          tsMs: m.tsMs,
+        })),
+        includeHtml: true,
+      });
+    } catch (e) {
+      setErrorBanner(`Save batch report failed: ${String(e)}`);
+    }
+  }, [batchSummary, batch.scripts, batch.folderPath, messages]);
+
   const running = runState === "running";
   const paused = runState === "paused";
   const active = running || paused;
@@ -823,11 +865,23 @@ export default function ScriptPanel() {
       </div>
 
       {(running && batch.scripts.length > 0) || batchSummary ? (
-        <BatchProgressBar
-          scripts={batch.scripts}
-          summary={batchSummary}
-          running={running}
-        />
+        <div className="batch-progress-row">
+          <BatchProgressBar
+            scripts={batch.scripts}
+            summary={batchSummary}
+            running={running}
+          />
+          {batchSummary && (
+            <button
+              className="btn"
+              onClick={handleSaveBatchReport}
+              title="Save batch report (text + HTML)"
+              data-testid="batch-save-report-btn"
+            >
+              <FloppyDisk size={14} /> Save report
+            </button>
+          )}
+        </div>
       ) : null}
     </div>
   );
