@@ -1458,6 +1458,7 @@ fn script_batch_run(
     if files.is_empty() {
         return Err("No scripts specified".to_string());
     }
+    let (_sid, deps) = session_script_deps(&state, session_id.clone())?;
     let socket_path = session_socket_path(&state, session_id)?;
     let run_id = uuid::Uuid::new_v4().to_string();
 
@@ -1471,9 +1472,17 @@ fn script_batch_run(
         },
     );
 
+    // Tag the ScriptServer so log/breakpoint events coming back over the
+    // socket carry this batch's run_id. Without this every event comes
+    // through with an empty runId and the frontend drops them as belonging
+    // to "some other run."
+    *deps.current_run_id.lock().unwrap() = Some(run_id.clone());
+    deps.breakpoint_gate.reset();
+
     let active_scripts = state.active_scripts.clone();
     let app_thread = app.clone();
     let run_id_thread = run_id.clone();
+    let deps_for_thread = deps.clone();
     let paths: Vec<std::path::PathBuf> =
         files.iter().map(std::path::PathBuf::from).collect();
 
@@ -1584,6 +1593,8 @@ fn script_batch_run(
         };
         emit_script_state(&app_thread, &run_id_thread, final_state, None, Some(duration_ms));
         active_scripts.lock().unwrap().remove(&run_id_thread);
+        *deps_for_thread.current_run_id.lock().unwrap() = None;
+        deps_for_thread.breakpoint_gate.release();
     });
 
     Ok(run_id)
