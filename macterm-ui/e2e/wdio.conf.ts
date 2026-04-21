@@ -1,11 +1,12 @@
 import { spawn, spawnSync, ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Options } from "@wdio/types";
 
 const uiRoot = resolve(__dirname, "..");
+const tauriRoot = resolve(uiRoot, "src-tauri");
 const tauriBinary = resolve(
   uiRoot,
   "src-tauri/target/debug/macterm-ui",
@@ -14,6 +15,42 @@ const screenshotsDir = resolve(__dirname, "screenshots");
 
 if (!existsSync(screenshotsDir)) {
   mkdirSync(screenshotsDir, { recursive: true });
+}
+
+function newestMtime(paths: string[]): number {
+  let newest = 0;
+  const walk = (p: string) => {
+    let s;
+    try { s = statSync(p); } catch { return; }
+    if (s.isDirectory()) {
+      for (const entry of readdirSync(p, { withFileTypes: true })) {
+        if (entry.name === "target" || entry.name.startsWith(".")) continue;
+        walk(join(p, entry.name));
+      }
+    } else if (s.isFile()) {
+      if (s.mtimeMs > newest) newest = s.mtimeMs;
+    }
+  };
+  for (const p of paths) walk(p);
+  return newest;
+}
+
+function needsRebuild(): { rebuild: boolean; reason: string } {
+  if (!existsSync(tauriBinary)) {
+    return { rebuild: true, reason: "binary missing" };
+  }
+  const binaryMtime = statSync(tauriBinary).mtimeMs;
+  const sourceMtime = newestMtime([
+    resolve(tauriRoot, "src"),
+    resolve(tauriRoot, "Cargo.toml"),
+    resolve(tauriRoot, "Cargo.lock"),
+    resolve(tauriRoot, "build.rs"),
+    resolve(tauriRoot, "tauri.conf.json"),
+  ]);
+  if (sourceMtime > binaryMtime) {
+    return { rebuild: true, reason: "sources newer than binary" };
+  }
+  return { rebuild: false, reason: "binary up-to-date" };
 }
 
 // The debug binary loads its frontend from devUrl (http://localhost:1421).
@@ -75,11 +112,18 @@ export const config: Options.Testrunner = {
   },
 
   onPrepare: async () => {
-    if (!existsSync(tauriBinary)) {
-      spawnSync("cargo", ["build", "--manifest-path", "src-tauri/Cargo.toml"], {
+    const check = needsRebuild();
+    if (check.rebuild) {
+      console.log(`[wdio] cargo build (${check.reason})`);
+      const result = spawnSync("cargo", ["build", "--manifest-path", "src-tauri/Cargo.toml"], {
         cwd: uiRoot,
         stdio: "inherit",
       });
+      if (result.status !== 0) {
+        throw new Error(`cargo build failed with status ${result.status}`);
+      }
+    } else {
+      console.log(`[wdio] skipping cargo build (${check.reason})`);
     }
     if (!(await portOpen(VITE_PORT))) {
       viteDev = spawn("npm", ["run", "dev", "--", "--port", String(VITE_PORT), "--strictPort"], {
