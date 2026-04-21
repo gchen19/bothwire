@@ -32,12 +32,20 @@ clap_complete = "4"
 crossterm = "0.28"
 ctrlc = "3"
 libc = "0.2"
+rmcp = { version = "1.5", features = ["server", "macros", "transport-io"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util"] }
+schemars = "1"
 
 [[bin]]
 name = "macterm"
 path = "src/bin/macterm.rs"
 
+[[bin]]
+name = "macterm-mcp"
+path = "src/bin/macterm_mcp.rs"
+
 [dev-dependencies]
 insta = "1"
 mockall = "0.13"
 libc = "0.2"
+tempfile = "3"
