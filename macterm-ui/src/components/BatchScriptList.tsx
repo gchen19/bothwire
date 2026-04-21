@@ -62,7 +62,7 @@ function abbreviate(path: string): string {
   return "…/" + parts.slice(-2).join("/");
 }
 
-async function scanFolder(path: string): Promise<BatchScriptEntry[]> {
+export async function scanFolder(path: string): Promise<BatchScriptEntry[]> {
   const files = await invoke<ScriptFileInfo[]>("script_list_folder", { path });
   return files.map((f) => ({
     relativePath: f.relativePath,

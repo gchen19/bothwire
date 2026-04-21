@@ -692,4 +692,95 @@ describe("ScriptPanel", () => {
     fireEvent.click(stepBtn);
     await vi.waitFor(() => expect(calls).toContain("script_step"));
   });
+
+  it("seeds batch folder + options from persisted settings on mount", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "get_settings") {
+        return Promise.resolve({
+          batch_folder_path: "/home/dev/scripts",
+          batch_stop_on_failure: false,
+          batch_delay_sec: 3,
+        });
+      }
+      if (cmd === "script_list_folder") {
+        return Promise.resolve([
+          {
+            relativePath: "a.py",
+            absolutePath: "/home/dev/scripts/a.py",
+            sizeBytes: 1,
+            modifiedMs: 1,
+          },
+        ]);
+      }
+      return Promise.resolve(null);
+    });
+
+    render(<ScriptPanel />);
+    // Folder scan happens after get_settings resolves; the row appears
+    // when the scanFolder invoke returns.
+    await screen.findByTestId("batch-row-0");
+    // Open the options popover so the inputs are in the DOM.
+    fireEvent.click(screen.getByTestId("batch-options-btn"));
+    const stopOnFailure = await screen.findByTestId(
+      "batch-option-stop-on-failure",
+    );
+    const delay = screen.getByTestId("batch-option-delay") as HTMLInputElement;
+    expect((stopOnFailure as HTMLInputElement).checked).toBe(false);
+    expect(delay.value).toBe("3");
+  });
+
+  it("persists batch folder change via update_batch_config", async () => {
+    vi.mocked(openDialog).mockResolvedValueOnce("/tmp/scripts");
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "script_list_folder") {
+        return Promise.resolve([
+          {
+            relativePath: "a.py",
+            absolutePath: "/tmp/scripts/a.py",
+            sizeBytes: 1,
+            modifiedMs: 1,
+          },
+        ]);
+      }
+      return Promise.resolve(null);
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("batch-folder-btn"));
+    await screen.findByTestId("batch-row-0");
+
+    await vi.waitFor(() => {
+      const call = calls.find((c) => c.cmd === "update_batch_config");
+      expect(call).toBeDefined();
+      expect(call!.args?.folderPath).toBe("/tmp/scripts");
+      expect(call!.args?.stopOnFailure).toBe(true);
+      expect(call!.args?.delaySec).toBe(0);
+    });
+  });
+
+  it("persists batch option changes via update_batch_config", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      return Promise.resolve(null);
+    });
+
+    render(<ScriptPanel />);
+    fireEvent.click(screen.getByTestId("batch-options-btn"));
+    const delay = (await screen.findByTestId(
+      "batch-option-delay",
+    )) as HTMLInputElement;
+    fireEvent.change(delay, { target: { value: "7" } });
+
+    await vi.waitFor(() => {
+      const call = calls.find(
+        (c) => c.cmd === "update_batch_config" && c.args?.delaySec === 7,
+      );
+      expect(call).toBeDefined();
+      expect(call!.args?.folderPath).toBeNull();
+      expect(call!.args?.stopOnFailure).toBe(true);
+    });
+  });
 });

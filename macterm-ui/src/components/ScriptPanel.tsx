@@ -31,6 +31,7 @@ import BatchScriptList, {
   BatchRowStatus,
   BatchScriptEntry,
   BatchOptions,
+  scanFolder,
 } from "./BatchScriptList";
 import ResizableSplitter from "./ResizableSplitter";
 
@@ -247,6 +248,69 @@ export default function ScriptPanel() {
     failed: number;
     total: number;
   } | null>(null);
+
+  // Seed batch state from persisted settings once on mount. Direct setter
+  // calls here bypass the persistence wrappers below, avoiding a round-trip.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const s = await invoke<{
+          batch_folder_path: string | null;
+          batch_stop_on_failure: boolean;
+          batch_delay_sec: number;
+        }>("get_settings");
+        if (cancelled) return;
+        batch.setOptions({
+          stopOnFailure: s.batch_stop_on_failure,
+          delaySec: s.batch_delay_sec,
+        });
+        if (s.batch_folder_path) {
+          const entries = await scanFolder(s.batch_folder_path).catch(
+            () => [] as BatchScriptEntry[],
+          );
+          if (cancelled) return;
+          batch.applyFolder(s.batch_folder_path, entries);
+        }
+      } catch {
+        // get_settings failed — run with defaults, no persistence.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Intentionally empty dep list — restore is once per mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const persistBatchConfig = useCallback(
+    (folderPath: string | null, options: BatchOptions) => {
+      invoke("update_batch_config", {
+        folderPath,
+        stopOnFailure: options.stopOnFailure,
+        delaySec: options.delaySec,
+      }).catch(() => {
+        // Non-fatal; user's in-memory state still reflects the change.
+      });
+    },
+    [],
+  );
+
+  const handleBatchFolderChange = useCallback(
+    (path: string | null, entries: BatchScriptEntry[]) => {
+      batch.applyFolder(path, entries);
+      persistBatchConfig(path, batch.options);
+    },
+    [batch, persistBatchConfig],
+  );
+
+  const handleBatchOptionsChange = useCallback(
+    (options: BatchOptions) => {
+      batch.setOptions(options);
+      persistBatchConfig(batch.folderPath, options);
+    },
+    [batch, persistBatchConfig],
+  );
 
   const logRef = useRef<HTMLDivElement | null>(null);
   const runIdRef = useRef<string | null>(null);
@@ -729,9 +793,9 @@ export default function ScriptPanel() {
               scripts={batch.scripts}
               options={batch.options}
               isBatchRunning={running}
-              onFolderChange={batch.applyFolder}
+              onFolderChange={handleBatchFolderChange}
               onScriptsChange={batch.setScripts}
-              onOptionsChange={batch.setOptions}
+              onOptionsChange={handleBatchOptionsChange}
               onRunBatch={handleRunBatch}
               onScriptDoubleClick={openEntryInEditor}
             />

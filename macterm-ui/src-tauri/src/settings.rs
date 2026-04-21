@@ -34,6 +34,15 @@ pub struct AppSettings {
     pub default_parity: String,
     #[serde(default = "default_flow_control")]
     pub default_flow_control: String,
+    /// Last-opened folder for the script batch runner (None = not yet set).
+    #[serde(default)]
+    pub batch_folder_path: Option<String>,
+    /// Batch default: stop running remaining scripts after a failure.
+    #[serde(default = "default_true")]
+    pub batch_stop_on_failure: bool,
+    /// Batch default: inter-script delay in whole seconds.
+    #[serde(default)]
+    pub batch_delay_sec: u32,
 }
 
 fn default_font_size() -> u32 { 14 }
@@ -66,6 +75,9 @@ impl Default for AppSettings {
             default_stop_bits: default_stop_bits(),
             default_parity: default_parity(),
             default_flow_control: default_flow_control(),
+            batch_folder_path: None,
+            batch_stop_on_failure: true,
+            batch_delay_sec: 0,
         }
     }
 }
@@ -160,6 +172,44 @@ mod tests {
         assert_eq!(s.default_stop_bits, 1);
         assert_eq!(s.default_parity, "none");
         assert_eq!(s.default_flow_control, "none");
+        assert_eq!(s.batch_folder_path, None);
+        assert!(s.batch_stop_on_failure);
+        assert_eq!(s.batch_delay_sec, 0);
+    }
+
+    #[test]
+    fn test_batch_config_roundtrip() {
+        let path = temp_path("batch-roundtrip");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        store.settings.batch_folder_path = Some("/home/dev/scripts".into());
+        store.settings.batch_stop_on_failure = false;
+        store.settings.batch_delay_sec = 5;
+        store.save().unwrap();
+
+        let store2 = SettingsStore::load(path.clone());
+        assert_eq!(store2.get().batch_folder_path.as_deref(), Some("/home/dev/scripts"));
+        assert!(!store2.get().batch_stop_on_failure);
+        assert_eq!(store2.get().batch_delay_sec, 5);
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_batch_config_defaults_when_missing_from_json() {
+        let path = temp_path("batch-partial");
+        cleanup(&path);
+        // Legacy settings file written before batch fields existed.
+        std::fs::write(&path, r#"{"font_size": 14}"#).unwrap();
+
+        let store = SettingsStore::load(path.clone());
+        let s = store.get();
+        assert_eq!(s.batch_folder_path, None);
+        assert!(s.batch_stop_on_failure);
+        assert_eq!(s.batch_delay_sec, 0);
+
+        cleanup(&path);
     }
 
     #[test]

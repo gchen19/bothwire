@@ -1224,6 +1224,25 @@ fn reset_settings(state: State<AppState>) -> Result<settings::AppSettings, Strin
     Ok(store.get().clone())
 }
 
+/// Narrow updater for the ScriptPanel batch config. Merges just the three
+/// batch fields into the stored settings so concurrent UI surfaces (e.g. the
+/// SettingsPanel) don't overwrite each other via full-struct updates.
+#[tauri::command]
+fn update_batch_config(
+    folder_path: Option<String>,
+    stop_on_failure: bool,
+    delay_sec: u32,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let mut store = state.settings_store.lock().unwrap();
+    let mut s = store.get();
+    s.batch_folder_path = folder_path;
+    s.batch_stop_on_failure = stop_on_failure;
+    s.batch_delay_sec = delay_sec;
+    store.update(s).map_err(|e| format!("{}", e))?;
+    Ok(())
+}
+
 // ── Script commands ──────────────────────────────────────────────────────────
 
 /// Extension sniff so `script_list_folder` can surface only real Python files.
@@ -2512,6 +2531,7 @@ pub fn run() {
             get_settings,
             update_settings,
             reset_settings,
+            update_batch_config,
             router_start,
             router_stop,
             router_pause,
