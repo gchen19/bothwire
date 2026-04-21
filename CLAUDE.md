@@ -427,7 +427,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [x] App icon and about window
 - [x] Batch script runner — GUI: `BatchScriptRunner` model; CLI: `macterm script run` (single) and `macterm script batch` (sequential with pass/fail, stop-on-failure, inter-script delay, JSON output)
 - [x] Script test log export (Save Report button on batch-finished — writes plain text + HTML companion via `save_batch_report` Tauri command)
-- [ ] Import decoder view plugin (i.e. be able to provide a listing a commands to decode for in a viewer, and to be able to remove them from the selection list as desired)
+- [x] Import decoder view plugin — covered by the combination of `SettingsPanel` (import/delete for JSON plugins and Protocol Dictionaries) and `DecoderPane`'s "Toggle..." dropdown (per-session enable/disable listing every loaded decoder). No new work needed.
 
 ### Phase 5 — Modbus Client/Server System (TODO)
 - [ ] `ModbusTransport` protocol + Serial RTU / Modbus TCP / TCP Tunnel transports
