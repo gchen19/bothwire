@@ -24,6 +24,9 @@ export interface SerialControlsActions {
   handleSendFile: () => Promise<void>;
   handleLogToggle: () => Promise<void>;
   setSendFileProgress: (v: { sent: number; total: number } | null) => void;
+  setDtr: React.Dispatch<React.SetStateAction<boolean>>;
+  setRts: React.Dispatch<React.SetStateAction<boolean>>;
+  setLogTimestamped: React.Dispatch<React.SetStateAction<boolean>>;
   localEchoRef: React.MutableRefObject<boolean>;
 }
 
@@ -106,7 +109,7 @@ export default function useSerialControls(
       const selected = await open({ multiple: false, title: "Select file to send" });
       if (!selected) return;
 
-      const filePath = typeof selected === "string" ? selected : selected.path;
+      const filePath = typeof selected === "string" ? selected : (selected as { path: string }).path;
       if (!filePath) return;
 
       setSendingFile(true);
