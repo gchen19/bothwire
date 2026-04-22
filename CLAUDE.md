@@ -1,14 +1,14 @@
-# MacTerm
+# Binate
 
-A native macOS USB/Serial terminal application — the macOS equivalent of TeraTerm. A cross-platform Tauri UI (Rust + TypeScript) lives in `macterm-ui/`.
+A native macOS USB/Serial terminal application — the macOS equivalent of TeraTerm. A cross-platform Tauri UI (Rust + TypeScript) lives in `binate-ui/`.
 
-## Tauri UI Notes (`macterm-ui/`)
+## Tauri UI Notes (`binate-ui/`)
 
 - **Terminal foreground color:** Use `#f0f0f0` or brighter — `#d4d4d4` is too faint against the dark background
 - **Dark theme:** All form elements (selects, inputs) must use dark backgrounds (`#333`) — browser defaults render white
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols
 - **Line endings:** Configurable (Raw / CR→CRLF / CR→LF / LF→CRLF) — default CR→CRLF for most embedded devices
-- **Layout reference:** see `screenshots/Macterm_swift.png` — terminal on left, hex+decoder side-by-side on right, script panel spanning bottom
+- **Layout reference:** see `screenshots/Binate_swift.png` — terminal on left, hex+decoder side-by-side on right, script panel spanning bottom
 - See [docs/TauriMigration.md](docs/TauriMigration.md) for full migration plan
 
 ## Parallel Work — Git Worktree
@@ -26,14 +26,14 @@ git worktree add -b <branch-name> .claude/worktrees/<branch-name> HEAD
 cd .claude/worktrees/<branch-name>
 
 # When done, clean up
-cd /Users/user/MacTerm
+cd /Users/user/Binate
 git worktree remove .claude/worktrees/<branch-name>
 # or: git worktree remove --force .claude/worktrees/<branch-name>
 git branch -D <branch-name>   # if branch is no longer needed
 ```
 
 **Rules:**
-- Never modify files directly in `/Users/user/MacTerm` — always work in the worktree
+- Never modify files directly in `/Users/user/Binate` — always work in the worktree
 - Run `xcodegen generate`, `xcodebuild build`, and `xcodebuild test` from inside the worktree
 - Copy or merge results back only when the user asks
 
@@ -43,21 +43,21 @@ git branch -D <branch-name>   # if branch is no longer needed
 # Prerequisites: Xcode 16+, xcodegen (brew install xcodegen)
 
 # Generate the Xcode project (run after adding/removing source files)
-cd /Users/user/MacTerm
+cd /Users/user/Binate
 xcodegen generate
 
 # Build from command line
-xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build
+xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build
 
 # Or open in Xcode
-open MacTerm.xcodeproj
+open Binate.xcodeproj
 ```
 
-The built app is at: `~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTerm.app`
+The built app is at: `~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/Binate.app`
 
 **After every successful build on main**, copy the app to `/Applications/` and reinstall the CLI:
 ```bash
-cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTerm.app /Applications/
+cp -R ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/Binate.app /Applications/
 
 # Rebuild and reinstall the CLI binary + completions + man page
 ./scripts/install-cli.sh
@@ -67,21 +67,21 @@ cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTe
 
 ### Unit Tests
 
-All unit tests live in `MacTermTests/`. The test target auto-discovers every `.swift` file in that directory.
+All unit tests live in `BinateTests/`. The test target auto-discovers every `.swift` file in that directory.
 
 **Running tests:**
 ```bash
 xcodegen generate
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
+xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'
 ```
 
 **After implementing a feature, always:**
-1. Add unit tests in `MacTermTests/` — create a new `<Feature>Tests.swift` file or add to an existing one
+1. Add unit tests in `BinateTests/` — create a new `<Feature>Tests.swift` file or add to an existing one
 2. Run `xcodegen generate` (required if you added/removed any `.swift` files)
 3. Run the full test suite with the `xcodebuild test` command above and verify 0 failures
 
 **Writing tests — patterns used in this codebase:**
-- Import with `@testable import MacTerm` to access internal types
+- Import with `@testable import Binate` to access internal types
 - For stores that persist to disk (`ProfileStore`, `MacroStore`), use `init(fileURL:)` with a temp directory so tests don't touch real data
 - For `TerminalAppearance`, use `init(defaults:)` with a throwaway `UserDefaults(suiteName:)` to avoid polluting real preferences
 - For `HexDataStore`, call `flushPending()` directly instead of relying on timers
@@ -138,7 +138,7 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platfor
 brew install socat
 socat -d -d pty,raw,echo=0 pty,raw,echo=0
 # Note the two /dev/ttys.* paths printed
-# Connect MacTerm to one, use `screen` or `minicom` on the other
+# Connect Binate to one, use `screen` or `minicom` on the other
 ```
 
 ### SSH Testing
@@ -150,9 +150,9 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 ## Architecture
 
 ```
-MacTerm/
-├── MacTermApp.swift              # @main app entry point, macro + router command menus
-├── MacTerm.entitlements          # Sandbox disabled (needs /dev access)
+Binate/
+├── BinateApp.swift              # @main app entry point, macro + router command menus
+├── Binate.entitlements          # Sandbox disabled (needs /dev access)
 ├── Models/
 │   ├── Session.swift             # ConnectionType enum (.serial/.ssh/.shell/.router), SessionConfig struct
 │   ├── SessionStore.swift        # Observable session list management
@@ -184,7 +184,7 @@ MacTerm/
 │   ├── ScriptServer.swift        # Unix domain socket server, JSON command dispatch, pause gate, subscribe/unsubscribe streaming
 │   └── ScriptEngine.swift        # Python process lifecycle (launch, pause, resume, step, stop)
 └── Views/
-    ├── AboutView.swift            # About MacTerm window (version, copyright, website link)
+    ├── AboutView.swift            # About Binate window (version, copyright, website link)
     ├── ContentView.swift         # NavigationSplitView (sidebar + detail), routes .router to RouterContainerView
     ├── ConnectionSheet.swift     # New connection dialog (serial/SSH/shell/router)
     ├── SettingsView.swift        # Preferences: appearance, terminal, SSH tabs
@@ -202,18 +202,18 @@ MacTerm/
     ├── RouterContainerView.swift  # Router session container (toolbar, alert banner, dual status bars)
     ├── RouterTrafficLogView.swift # Traffic sniffer log (hex+ASCII, direction filter, search, export)
     └── RouterConnectionFields.swift # Side-by-side serial config for router tab in ConnectionSheet
-MacTermCLI/
+BinateCLI/
 ├── EntryPoint.swift              # @main CLI entry point
-├── MacTermCLI.swift              # ParsableCommand root, GlobalOptions, subcommand registry
-├── CLIConfig.swift               # Persistent CLI config (~/.config/macterm/cli.json) with load/save
+├── BinateCLI.swift              # ParsableCommand root, GlobalOptions, subcommand registry
+├── CLIConfig.swift               # Persistent CLI config (~/.config/binate/cli.json) with load/save
 ├── SocketClient.swift            # Unix domain socket client for JSON command/response (one-shot)
 ├── StreamingSocketClient.swift   # Persistent socket client for streaming events (DispatchSource read loop, line-buffered JSON)
 ├── OutputFormatter.swift         # JSON/text output formatting, validateResponse helper
 ├── HeadlessSession.swift         # Headless serial session wiring (no SwiftUI) — connects SerialConnection, HexDataStore, DecoderEngine, ScriptServer
 └── Commands/
-    ├── DirectCommand.swift       # `macterm direct <port>` — headless serial session (interactive/background)
-    ├── FollowCommand.swift       # `macterm follow` — stream live hex/decoder/rx data (like tail -f)
-    ├── CLISettingsCommand.swift  # `macterm settings` — show/set/reset/path for CLI config
+    ├── DirectCommand.swift       # `binate direct <port>` — headless serial session (interactive/background)
+    ├── FollowCommand.swift       # `binate follow` — stream live hex/decoder/rx data (like tail -f)
+    ├── CLISettingsCommand.swift  # `binate settings` — show/set/reset/path for CLI config
     ├── SessionsCommand.swift     # list/create/close/select sessions
     ├── PortsCommand.swift        # list available serial ports
     ├── ProfilesCommand.swift     # list/connect/delete profiles
@@ -241,38 +241,38 @@ MacTermCLI/
 - XMODEM and scripting are mutually exclusive (XMODEM uses `dataInterceptor` which bypasses observers)
 - Router uses `onDataReceived` on two `SerialConnection` instances for bidirectional forwarding (no terminal view)
 - Router is serial-to-serial only (V1); SSH/Shell lack receive data callbacks needed for forwarding
-- CLI shares `MacTerm/Models/` via `project.yml` source entries (not a framework); `FocusedValues.swift` and `TerminalAppearance.swift` are excluded (GUI-only)
-- `#if MACTERM_GUI` compilation condition guards SwiftUI `Color` usage in shared model files (`LogPalette`, `ProtocolDecoder`, `RouterTrafficStore`, `XmodemTransfer`); app/test targets define `MACTERM_GUI`, CLI does not
+- CLI shares `Binate/Models/` via `project.yml` source entries (not a framework); `FocusedValues.swift` and `TerminalAppearance.swift` are excluded (GUI-only)
+- `#if BINATE_GUI` compilation condition guards SwiftUI `Color` usage in shared model files (`LogPalette`, `ProtocolDecoder`, `RouterTrafficStore`, `XmodemTransfer`); app/test targets define `BINATE_GUI`, CLI does not
 - `HeadlessSession` mirrors `SessionContainerView.onAppear` wiring without SwiftUI — connects SerialConnection → HexDataStore + DecoderEngine + ScriptReceiveBuffer + ScriptServer
 - `DirectCommand` interactive mode uses `cfmakeraw` on stdin + `DispatchSource.makeReadSource` for non-blocking stdin; traps SIGINT for clean shutdown
 - Observer callbacks (`HexDataStore.linesFlushedObservers`, `DecoderEngine.messagesDecodedObservers`) use `[UUID: callback]` dictionaries to support multiple simultaneous observers (companion loggers + streaming)
 - ScriptServer subscribe/unsubscribe protocol pushes newline-delimited JSON events through the same socket alongside normal command responses; events have `"event"` key, responses have `"ok"` key
 - `StreamingSocketClient` keeps socket open with `DispatchSource.makeReadSource` for non-blocking reads; line-buffered JSON parsing handles partial reads; routes events vs responses via separate callbacks
-- `CLIConfig` provides persistent defaults (`~/.config/macterm/cli.json`); `GlobalOptions.effective*` computed properties merge CLI flags with config file fallbacks
+- `CLIConfig` provides persistent defaults (`~/.config/binate/cli.json`); `GlobalOptions.effective*` computed properties merge CLI flags with config file fallbacks
 - `DirectCommand` uses `ParityOption`/`StopBitsOption` enums (`CaseIterable, ExpressibleByArgument`) for automatic shell completion of valid values
 
-## CLI (`macterm`)
+## CLI (`binate`)
 
 **Keep this section updated whenever CLI commands or features are added.**
 
-The `macterm` CLI provides command-line control of serial ports — either by talking to the running MacTerm GUI app (via Unix domain sockets) or standalone in headless mode.
+The `binate` CLI provides command-line control of serial ports — either by talking to the running Binate GUI app (via Unix domain sockets) or standalone in headless mode.
 
 ### Building the CLI
 
 ```bash
 xcodegen generate
-xcodebuild -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS' build
+xcodebuild -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS' build
 ```
 
-The built binary is at: `~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/macterm`
+The built binary is at: `~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/binate`
 
 ### Running CLI Tests
 
 ```bash
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS'
+xcodebuild test -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS'
 ```
 
-**CLI test files** (in `MacTermCLITests/`):
+**CLI test files** (in `BinateCLITests/`):
 | File | Covers |
 |------|--------|
 | `CommandTests.swift` | Argument parsing for all commands (sessions, ports, send, hex, config, direct, follow, settings, script run/batch, --follow flags, parity/stopBits enums, escape sequences, ScriptRunner execution/batch/stop-on-failure) |
@@ -285,70 +285,70 @@ xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'plat
 
 Two modes of operation:
 
-**App-connected commands** — require the MacTerm GUI app to be running:
+**App-connected commands** — require the Binate GUI app to be running:
 
 | Command | Description |
 |---------|-------------|
-| `macterm sessions list\|create\|close\|select` | Manage GUI sessions |
-| `macterm ports` | List available serial ports |
-| `macterm profiles list\|connect\|delete` | Manage connection profiles |
-| `macterm send <text> [--hex]` | Send data to active session |
-| `macterm receive [--wait-for P] [--timeout N] [--follow]` | Wait for pattern match or stream raw RX data |
-| `macterm buffer get\|clear` | Receive buffer operations |
-| `macterm modem get\|set` | Read/write modem signals (DTR/RTS/CTS/DSR/DCD) |
-| `macterm break` | Send break signal |
-| `macterm status` | App status |
-| `macterm hex dump [--follow]\|clear` | Hex view data (snapshot or live stream) |
-| `macterm decoders list\|enable\|disable\|messages [--follow]` | Protocol decoder control |
-| `macterm follow [--hex] [--decoder] [--rx]` | Stream live data (all channels by default) |
-| `macterm log start\|stop` | Session logging |
-| `macterm config get\|update` | Serial port configuration |
-| `macterm info` | Session info |
-| `macterm script run <file.py>` | Run a Python test script against active session |
-| `macterm script batch <files...> [--no-stop-on-failure] [--delay N]` | Run multiple scripts sequentially with pass/fail tracking |
+| `binate sessions list\|create\|close\|select` | Manage GUI sessions |
+| `binate ports` | List available serial ports |
+| `binate profiles list\|connect\|delete` | Manage connection profiles |
+| `binate send <text> [--hex]` | Send data to active session |
+| `binate receive [--wait-for P] [--timeout N] [--follow]` | Wait for pattern match or stream raw RX data |
+| `binate buffer get\|clear` | Receive buffer operations |
+| `binate modem get\|set` | Read/write modem signals (DTR/RTS/CTS/DSR/DCD) |
+| `binate break` | Send break signal |
+| `binate status` | App status |
+| `binate hex dump [--follow]\|clear` | Hex view data (snapshot or live stream) |
+| `binate decoders list\|enable\|disable\|messages [--follow]` | Protocol decoder control |
+| `binate follow [--hex] [--decoder] [--rx]` | Stream live data (all channels by default) |
+| `binate log start\|stop` | Session logging |
+| `binate config get\|update` | Serial port configuration |
+| `binate info` | Session info |
+| `binate script run <file.py>` | Run a Python test script against active session |
+| `binate script batch <files...> [--no-stop-on-failure] [--delay N]` | Run multiple scripts sequentially with pass/fail tracking |
 
 **Headless mode** — standalone, no GUI required:
 
 | Command | Description |
 |---------|-------------|
-| `macterm direct <port> [--baud N] [--background] [--reconnect] [--reconnect-timeout N]` | Open a headless serial session (auto-reconnect on USB re-enumeration) |
+| `binate direct <port> [--baud N] [--background] [--reconnect] [--reconnect-timeout N]` | Open a headless serial session (auto-reconnect on USB re-enumeration) |
 
 **Local commands** — no app or serial port required:
 
 | Command | Description |
 |---------|-------------|
-| `macterm settings show\|set\|reset\|path` | Manage CLI configuration file |
+| `binate settings show\|set\|reset\|path` | Manage CLI configuration file |
 
-All app-connected commands support `--session <id>` (defaults to active session) and `--json` for machine-readable output. CLI defaults can be set via `macterm settings` (stored in `~/.config/macterm/cli.json`).
+All app-connected commands support `--session <id>` (defaults to active session) and `--json` for machine-readable output. CLI defaults can be set via `binate settings` (stored in `~/.config/binate/cli.json`).
 
 ### Source Sharing
 
-The CLI target shares `MacTerm/Models/` via `project.yml` source entries. Two files are excluded (`FocusedValues.swift`, `TerminalAppearance.swift`) because they depend on AppKit/SwiftUI singletons. SwiftUI-only code in shared files is guarded with `#if MACTERM_GUI`.
+The CLI target shares `Binate/Models/` via `project.yml` source entries. Two files are excluded (`FocusedValues.swift`, `TerminalAppearance.swift`) because they depend on AppKit/SwiftUI singletons. SwiftUI-only code in shared files is guarded with `#if BINATE_GUI`.
 
 ### Adding a New CLI Command
 
-1. Create `MacTermCLI/Commands/<Name>Command.swift`
-2. Register it in `MacTermCLI.swift` subcommands array
-3. Add argument parsing tests in `MacTermCLITests/CommandTests.swift`
+1. Create `BinateCLI/Commands/<Name>Command.swift`
+2. Register it in `BinateCLI.swift` subcommands array
+3. Add argument parsing tests in `BinateCLITests/CommandTests.swift`
 4. If the command needs a new socket protocol command, add it to `ScriptServer.swift` (per-session) or `AppControlServer.swift` (app-level)
 5. **Update this section of CLAUDE.md** with the new command in the table above
 
 ### CLI Configuration
 
-Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. The `GlobalOptions` extension provides `effective*` computed properties that merge command-line flags with config file values (CLI flags always win).
+Persistent defaults are stored in `~/.config/binate/cli.json` via `CLIConfig`. The `GlobalOptions` extension provides `effective*` computed properties that merge command-line flags with config file values (CLI flags always win).
 
 ### Shell Completions & Installation
 
-- Shell completions are auto-generated by ArgumentParser: `macterm --generate-completion-script bash|zsh|fish`
+- Shell completions are auto-generated by ArgumentParser: `binate --generate-completion-script bash|zsh|fish`
 - `scripts/install-cli.sh` — builds Release, installs binary + completions + man page
-- `scripts/uninstall-cli.sh` — removes binary + completions + man page (preserves `~/.config/macterm/`)
+- `scripts/uninstall-cli.sh` — removes binary + completions + man page (preserves `~/.config/binate/`)
 - `scripts/generate-manpage.sh` — generates roff man page from `--experimental-dump-help` or fallback
-- `HomebrewFormula/macterm-cli.rb` — Homebrew formula for source-based install
+- `HomebrewFormula/binate-cli.rb` — Homebrew formula for source-based install
 
 ## Dependencies
 
 - **SwiftTerm** (SPM, from GitHub): Terminal emulation + rendering
-- **ArgumentParser** (SPM, from Apple): CLI argument parsing (MacTermCLI target only)
+- **ArgumentParser** (SPM, from Apple): CLI argument parsing (BinateCLI target only)
 - **macOS 14.0+**: Minimum deployment target
 
 ## Roadmap — TeraTerm Feature Parity
@@ -392,40 +392,40 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 - [x] Protocol dictionary decoder (JSON schema-driven, supports AT/NMEA/HL7/MQTT/protobuf/HDLC, multi-framing, bitfields, sequential extraction, legacy AT migration)
 
 ### Phase 3.6 — Python Scripting Bridge (DONE)
-- [x] Per-session Unix domain socket server (`/tmp/macterm-{session-id}.sock`)
+- [x] Per-session Unix domain socket server (`/tmp/binate-{session-id}.sock`)
 - [x] Non-exclusive data observers on SerialConnection (scripts see data alongside terminal/hex/logging)
 - [x] ScriptReceiveBuffer with waitFor pattern matching (literal + regex) and timeout
 - [x] ScriptServer with JSON command protocol (send, send_hex, wait_for, breakpoint, modem control, etc.)
 - [x] Pause / resume / step execution control (gate at command dispatch level)
 - [x] ScriptEngine for Python process lifecycle (launch, stop, stdout/stderr capture)
 - [x] Script output panel UI (log messages with pass/fail/info levels, state indicator)
-- [x] Breakpoint support (pauses script, shows alert in MacTerm UI)
-- [x] Python `macterm` client package (pure stdlib, `pip install -e .`)
+- [x] Breakpoint support (pauses script, shows alert in Binate UI)
+- [x] Python `binate` client package (pure stdlib, `pip install -e .`)
 - [x] XMODEM / script mutual exclusion
 
 ### Phase 3.7 — CLI (DONE)
-- [x] App-level control socket (`/tmp/macterm-app.sock`) with `AppControlServer`
-- [x] Swift CLI binary (`macterm`) with ArgumentParser
+- [x] App-level control socket (`/tmp/binate-app.sock`) with `AppControlServer`
+- [x] Swift CLI binary (`binate`) with ArgumentParser
 - [x] 17 app-connected commands (sessions, ports, profiles, send, receive, buffer, modem, break, status, hex, decoders, log, config, info, follow, script run, script batch)
 - [x] Extended per-session socket protocol (13 commands: session_info, hex_dump, hex_clear, decoder_list, subscribe, unsubscribe, etc.)
-- [x] Headless mode (`macterm direct <port>`) — standalone serial session without GUI
+- [x] Headless mode (`binate direct <port>`) — standalone serial session without GUI
 - [x] Interactive terminal (raw stdin, SIGINT trap) and background mode (socket-only)
-- [x] Source sharing via `project.yml` with `#if MACTERM_GUI` guards
-- [x] Streaming follow mode (`macterm follow`, `--follow` on hex dump/decoders messages/receive) via subscribe/unsubscribe protocol and StreamingSocketClient
+- [x] Source sharing via `project.yml` with `#if BINATE_GUI` guards
+- [x] Streaming follow mode (`binate follow`, `--follow` on hex dump/decoders messages/receive) via subscribe/unsubscribe protocol and StreamingSocketClient
 
 ### Phase 4 — Polish (TODO)
 - [x] Modbus RTU decoder (passive binary frame decoding with CRC16)
 - [x] Modbus ASCII decoder (passive text frame decoding with LRC)
 - [x] Router/Sniffer (serial-to-serial bridge with bidirectional forwarding, traffic log, throttling, emergency stop)
 - [x] YMODEM/ZMODEM file transfer
-- [x] CLI streaming & follow mode (`macterm follow`, `--follow` on hex/decoders/receive; subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries)
+- [x] CLI streaming & follow mode (`binate follow`, `--follow` on hex/decoders/receive; subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries)
 - [x] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
 - [x] Terminal title from escape sequences
 - [x] Drag-and-drop file sending
 - [x] Export decoder/hex/traffic views (plain text + HTML with color; add export to DecoderView)
 - [x] Print-friendly HTML export (`@media print` CSS: light background, proper page breaks, print-safe colors)
 - [x] App icon and about window
-- [x] Batch script runner — GUI: `BatchScriptRunner` model; CLI: `macterm script run` (single) and `macterm script batch` (sequential with pass/fail, stop-on-failure, inter-script delay, JSON output)
+- [x] Batch script runner — GUI: `BatchScriptRunner` model; CLI: `binate script run` (single) and `binate script batch` (sequential with pass/fail, stop-on-failure, inter-script delay, JSON output)
 - [x] Script test log export (Save Report button on batch-finished — writes plain text + HTML companion via `save_batch_report` Tauri command)
 - [x] Import decoder view plugin — covered by the combination of `SettingsPanel` (import/delete for JSON plugins and Protocol Dictionaries) and `DecoderPane`'s "Toggle..." dropdown (per-session enable/disable listing every loaded decoder). No new work needed.
 
@@ -444,7 +444,7 @@ Persistent defaults are stored in `~/.config/macterm/cli.json` via `CLIConfig`. 
 
 Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server so AI agents (Claude Code, Claude Desktop, Cursor, etc.) can directly control serial devices and run protocol analysis via structured tool calls.
 
-**Architecture:** Standalone `macterm-mcp` binary at `macterm-ui/src-tauri/src/bin/macterm_mcp.rs` — speaks MCP over stdio (rmcp 1.5 + tokio) and translates tool calls to the existing `/tmp/macterm-*.sock` JSON protocol. No changes to the app or existing CLI. See `docs/MCP-Server.md` for the setup guide and integration test plan.
+**Architecture:** Standalone `binate-mcp` binary at `binate-ui/src-tauri/src/bin/binate_mcp.rs` — speaks MCP over stdio (rmcp 1.5 + tokio) and translates tool calls to the existing `/tmp/binate-*.sock` JSON protocol. No changes to the app or existing CLI. See `docs/MCP-Server.md` for the setup guide and integration test plan.
 
 - [x] MCP server binary with stdio transport (using `rmcp` crate)
 - [x] Core serial tools: `ports_list`, `serial_connect`, `serial_send`, `serial_receive`, `session_info`, `session_disconnect`
@@ -455,7 +455,7 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 - [x] Documentation: setup guide + manual test plan with 7 sections covering discovery, data I/O, modem signals, hex, decoders, error paths, workflow composability
 - [ ] **(v2)** Router tools — requires extending `app_control_server.rs` with a router command set first
 - [ ] **(v2)** Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` — MCP streaming notifications; needs a persistent subscribe-socket reader per tool call
-- [ ] **(v2)** Headless session tool: `direct_connect` — shell out to `macterm direct`; needs PID tracking
+- [ ] **(v2)** Headless session tool: `direct_connect` — shell out to `binate direct`; needs PID tracking
 
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)
@@ -474,4 +474,4 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 
 See [docs/PythonScriptingBridge.md](docs/PythonScriptingBridge.md) for the full scripting guide including architecture, API reference, JSON wire protocol, and examples.
 
-**Quick start:** `cd python && pip install -e .` then use `from macterm import MacTerm` in your scripts.
+**Quick start:** `cd python && pip install -e .` then use `from binate import Binate` in your scripts.

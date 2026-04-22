@@ -15,7 +15,7 @@ xcuserdata/
 .swiftpm/
 
 # Xcode generated
-MacTerm/Info.plist
+Binate/Info.plist
 *.xcodeproj/project.pbxproj
 
 # Claude
@@ -23,11 +23,11 @@ MacTerm/Info.plist
 __pycache__/
 
 # Python virtualenvs (local test fixtures only — see
-# macterm-ui/src-tauri/tests/modbus_integration.rs)
+# binate-ui/src-tauri/tests/modbus_integration.rs)
 .venv-pymodbus/
 
 # Local screenshots (reference-only, not pushed)
 # Note: use per-file glob so the negation below can re-include tracked files
 screenshots/*
 # Exception: the main layout reference is tracked so doc references resolve
-!screenshots/Macterm_swift.png
+!screenshots/Binate_swift.png

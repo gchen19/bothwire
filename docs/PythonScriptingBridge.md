@@ -1,6 +1,6 @@
 # Python Scripting Bridge
 
-MacTerm lets you automate serial interactions with Python scripts. Unlike raw PySerial, your script talks *through* MacTerm — so you see every byte on screen, in the hex view, and in session logs. You can pause, step through, and stop scripts at any time.
+Binate lets you automate serial interactions with Python scripts. Unlike raw PySerial, your script talks *through* Binate — so you see every byte on screen, in the hex view, and in session logs. You can pause, step through, and stop scripts at any time.
 
 ## Architecture
 
@@ -14,17 +14,17 @@ SerialConnection (existing POSIX termios)
 Hardware
 ```
 
-Each serial session gets a socket at `/tmp/macterm-{session-id}.sock`. The Python client connects and issues JSON commands. MacTerm executes them through the existing `SerialConnection`, so all data flows through the normal terminal view pipeline.
+Each serial session gets a socket at `/tmp/binate-{session-id}.sock`. The Python client connects and issues JSON commands. Binate executes them through the existing `SerialConnection`, so all data flows through the normal terminal view pipeline.
 
 ### Key implementation files
 
 | File | Role |
 |------|------|
-| `MacTerm/Models/ScriptReceiveBuffer.swift` | Accumulates serial RX data for `waitFor` pattern matching (literal + regex) with timeout |
-| `MacTerm/Models/ScriptServer.swift` | Unix domain socket server, JSON command dispatch, pause gate |
-| `MacTerm/Models/ScriptEngine.swift` | Python process lifecycle (launch, pause, resume, step, stop) |
-| `MacTerm/Views/ScriptOutputView.swift` | Script log panel UI (pass/fail/info levels, state indicator) |
-| `python/macterm/` | Python client package (pure stdlib, no dependencies) |
+| `Binate/Models/ScriptReceiveBuffer.swift` | Accumulates serial RX data for `waitFor` pattern matching (literal + regex) with timeout |
+| `Binate/Models/ScriptServer.swift` | Unix domain socket server, JSON command dispatch, pause gate |
+| `Binate/Models/ScriptEngine.swift` | Python process lifecycle (launch, pause, resume, step, stop) |
+| `Binate/Views/ScriptOutputView.swift` | Script log panel UI (pass/fail/info levels, state indicator) |
+| `python/binate/` | Python client package (pure stdlib, no dependencies) |
 
 ### Design decisions
 
@@ -35,18 +35,18 @@ Each serial session gets a socket at `/tmp/macterm-{session-id}.sock`. The Pytho
 ## Installation
 
 ```bash
-cd /path/to/MacTerm/python
+cd /path/to/Binate/python
 pip install -e .
 ```
 
-This installs the `macterm` package (pure Python, no dependencies). Requires Python 3.8+.
+This installs the `binate` package (pure Python, no dependencies). Requires Python 3.8+.
 
 ## Quick Start
 
 ```python
-from macterm import MacTerm
+from binate import Binate
 
-ser = MacTerm()  # connects to the active MacTerm session automatically
+ser = Binate()  # connects to the active Binate session automatically
 
 # Send a command and wait for the response
 ser.send("AT\r\n")
@@ -63,17 +63,17 @@ ser.assert_response("AT+CSQ\r\n", "+CSQ:", timeout=3)
 status = ser.modem_status()
 print(f"CTS={status['cts']}, DSR={status['dsr']}")
 
-# Log results to the MacTerm script output panel
+# Log results to the Binate script output panel
 ser.log("All tests passed!", "pass")
 ```
 
 ## Running a Script
 
-**From MacTerm:** Click the **Run Script** button in the serial session toolbar and select your `.py` file.
+**From Binate:** Click the **Run Script** button in the serial session toolbar and select your `.py` file.
 
 **From terminal:** Set the socket path manually:
 ```bash
-MACTERM_SOCKET=/tmp/macterm-<session-id>.sock python3 my_script.py
+BINATE_SOCKET=/tmp/binate-<session-id>.sock python3 my_script.py
 ```
 
 ## Execution Controls
@@ -129,23 +129,23 @@ Toggle the **Script Output** panel to see log messages, Python stdout/stderr, an
 
 | Method | Description |
 |--------|-------------|
-| `breakpoint("message")` | Pauses script; shows message in MacTerm UI. Blocks until user clicks Continue. |
-| `log("message", "info")` | Log to MacTerm script output panel. Levels: `info`, `warning`, `error`, `pass`, `fail`. |
+| `breakpoint("message")` | Pauses script; shows message in Binate UI. Blocks until user clicks Continue. |
+| `log("message", "info")` | Log to Binate script output panel. Levels: `info`, `warning`, `error`, `pass`, `fail`. |
 | `sleep(seconds)` | Server-side sleep that respects pause/stop. |
 
 ### Exceptions
 
 | Exception | When |
 |-----------|------|
-| `MacTermError` | Base class for all errors |
+| `BinateError` | Base class for all errors |
 | `TimeoutError` | `wait_for` / `wait_for_regex` timed out. Has `.buffer` attribute with data received so far. |
-| `DisconnectedError` | Serial port disconnected or MacTerm closed |
+| `DisconnectedError` | Serial port disconnected or Binate closed |
 
 ## JSON Wire Protocol
 
 For writing clients in other languages, the socket speaks newline-delimited JSON.
 
-### Commands (client -> MacTerm)
+### Commands (client -> Binate)
 
 ```json
 {"cmd": "send", "data": "AT\r\n"}
@@ -162,7 +162,7 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 {"cmd": "sleep", "seconds": 0.5}
 ```
 
-### Responses (MacTerm -> client)
+### Responses (Binate -> client)
 
 ```json
 {"ok": true}
@@ -178,9 +178,9 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 ```python
 #!/usr/bin/env python3
 """Test suite for an AT modem."""
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-ser = MacTerm()
+ser = Binate()
 ser.log("=== AT Modem Test Suite ===", "info")
 
 # Test 1: Basic connectivity
@@ -215,9 +215,9 @@ ser.log("=== All tests passed ===", "pass")
 ### Context Manager
 
 ```python
-from macterm import MacTerm
+from binate import Binate
 
-with MacTerm() as ser:
+with Binate() as ser:
     ser.send("AT\r\n")
     ser.wait_for("OK", timeout=5)
     # connection automatically closed on exit
@@ -226,9 +226,9 @@ with MacTerm() as ser:
 ### Binary Protocol Testing
 
 ```python
-from macterm import MacTerm
+from binate import Binate
 
-ser = MacTerm()
+ser = Binate()
 
 # Send a binary frame: header (0xAA 0x55), length, payload, checksum
 ser.send_hex("AA 55 03 01 02 03 06")
@@ -247,9 +247,9 @@ ser.log(f"Received {len(raw)} bytes", "info")
 ```python
 #!/usr/bin/env python3
 """Production line test — runs through calibration sequence."""
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-ser = MacTerm()
+ser = Binate()
 
 def test_step(name, cmd, expected, timeout=3):
     """Send command, check response, log result."""

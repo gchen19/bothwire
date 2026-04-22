@@ -1,14 +1,14 @@
-# Learning Swift Through MacTerm
+# Learning Swift Through Binate
 
 > **Last updated:** 2026-04-11
 >
-> A guided tour of the MacTerm Swift codebase for learning Swift and SwiftUI.
-> The Swift app lives in `MacTerm/` (GUI) and `MacTermCLI/` (command-line tool).
+> A guided tour of the Binate Swift codebase for learning Swift and SwiftUI.
+> The Swift app lives in `Binate/` (GUI) and `BinateCLI/` (command-line tool).
 
 ## How to Use This Guide
 
 1. Read each file in the order listed below — they go from simple to complex
-2. Read the matching test file alongside each source file (tests are in `MacTermTests/`)
+2. Read the matching test file alongside each source file (tests are in `BinateTests/`)
 3. Modify something, run the tests, see what happens
 4. Use the concept tables to know what to pay attention to in each file
 
@@ -19,19 +19,19 @@
 xcodegen generate
 
 # Run all GUI unit tests
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
+xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'
 
 # Run all CLI tests
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS'
+xcodebuild test -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS'
 
 # Build the app
-xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build
+xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build
 
 # Build the CLI
-xcodebuild -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS' build
+xcodebuild -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS' build
 
 # Open in Xcode (for breakpoints, code completion, jump-to-definition)
-open MacTerm.xcodeproj
+open Binate.xcodeproj
 ```
 
 > **Tip:** Xcode gives you autocomplete, inline errors, and Cmd+Click jump-to-definition. Use it alongside this guide — it's the best way to explore Swift types.
@@ -40,7 +40,7 @@ open MacTerm.xcodeproj
 
 ## Part 1: Models (Business Logic)
 
-All model source is in `MacTerm/Models/`. These files contain no UI code and are shared between the GUI app and the CLI.
+All model source is in `Binate/Models/`. These files contain no UI code and are shared between the GUI app and the CLI.
 
 ### Level 1: Data Types (start here)
 
@@ -55,7 +55,7 @@ All model source is in `MacTerm/Models/`. These files contain no UI code and are
 - `struct` with stored and computed properties (`DecodedMessage`)
 - `CaseIterable` — auto-generates an array of all enum cases
 - `Codable` — automatic JSON serialization
-- `#if MACTERM_GUI` — conditional compilation (include SwiftUI code only in the app target)
+- `#if BINATE_GUI` — conditional compilation (include SwiftUI code only in the app target)
 
 **Key pattern: defining an interface**
 ```swift
@@ -102,7 +102,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
 
 **Read:** `ConnectionType` enum, `SessionConfig` struct (note the default values), `processInfo` computed property.
 
-**Test file:** `MacTermTests/SessionConfigTests.swift`
+**Test file:** `BinateTests/SessionConfigTests.swift`
 
 ---
 
@@ -113,7 +113,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
 **Concepts you'll learn:**
 - Nested `struct` (`LogPalette.ColorDef`)
 - `static let` for constants attached to a type
-- `#if MACTERM_GUI` to conditionally include SwiftUI `Color` (excluded in CLI builds)
+- `#if BINATE_GUI` to conditionally include SwiftUI `Color` (excluded in CLI builds)
 - `String(format:)` for hex formatting (`"#%02x%02x%02x"`)
 
 **Key pattern: one definition, two outputs**
@@ -121,7 +121,7 @@ enum ConnectionType: String, CaseIterable, Identifiable {
 struct ColorDef {
     let r: UInt8, g: UInt8, b: UInt8
 
-    #if MACTERM_GUI
+    #if BINATE_GUI
     var color: Color { Color(red: Double(r)/255, ...) }  // SwiftUI
     #endif
 
@@ -159,7 +159,7 @@ class SessionStore: ObservableObject {
 
 **Read:** All of it (~40 lines). This is the simplest `ObservableObject` in the project.
 
-**Test file:** `MacTermTests/SessionStoreTests.swift`
+**Test file:** `BinateTests/SessionStoreTests.swift`
 
 ---
 
@@ -179,12 +179,12 @@ class SessionStore: ObservableObject {
 
 **Read:** The `ConnectionProfile` struct (note all the optionals), `ProfileStore.save()`, `ProfileStore.load()`.
 
-**Test file:** `MacTermTests/ConnectionProfileTests.swift`
+**Test file:** `BinateTests/ConnectionProfileTests.swift`
 
 ```bash
 # Run just these tests
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm \
-  -destination 'platform=macOS' -only-testing:MacTermTests/ConnectionProfileTests
+xcodebuild test -project Binate.xcodeproj -scheme Binate \
+  -destination 'platform=macOS' -only-testing:BinateTests/ConnectionProfileTests
 ```
 
 ---
@@ -211,7 +211,7 @@ init(from decoder: Decoder) throws {
 
 **Read:** `MacroAction` struct + its `Codable` extension, `MacroImportError` enum, the import/export functions.
 
-**Test file:** `MacTermTests/MacroTests.swift`
+**Test file:** `BinateTests/MacroTests.swift`
 
 ---
 
@@ -228,7 +228,7 @@ init(from decoder: Decoder) throws {
 
 **Read:** `SerialPortConfig` and its nested enums. Notice how each enum case maps to a POSIX `termios` flag.
 
-**Test file:** `MacTermTests/SerialPortConfigTests.swift`
+**Test file:** `BinateTests/SerialPortConfigTests.swift`
 
 ---
 
@@ -263,7 +263,7 @@ var hexString: String {
 
 **Read:** `HexLine` struct (all the computed properties), then `HexDataStore.append()` and the display timer.
 
-**Test file:** `MacTermTests/HexLineTests.swift`
+**Test file:** `BinateTests/HexLineTests.swift`
 
 ---
 
@@ -281,7 +281,7 @@ var hexString: String {
 
 **Read:** `start()` (file creation), `log()` (the raw vs timestamped branch), the 16KB safety flush logic.
 
-**Test file:** `MacTermTests/SessionLoggerTests.swift`
+**Test file:** `BinateTests/SessionLoggerTests.swift`
 
 ---
 
@@ -308,7 +308,7 @@ func decode(_ data: Data, direction: DataDirection) -> [DecodedMessage] {
 
 **Read:** `decode()` → `bufferAndSplitLines()` → `classifyLine()`. Then read `colorize()` to see how ANSI injection works.
 
-**Test file:** `MacTermTests/ATCommandDecoderTests.swift`
+**Test file:** `BinateTests/ATCommandDecoderTests.swift`
 
 ---
 
@@ -338,7 +338,7 @@ func process(_ data: Data, direction: DataDirection) -> Data? {
 
 **Read:** `init()` (timer setup), `process()` (routing), `publishStaged()` (throttled UI update).
 
-**Test file:** `MacTermTests/DecoderEngineTests.swift`
+**Test file:** `BinateTests/DecoderEngineTests.swift`
 
 ---
 
@@ -361,7 +361,7 @@ func process(_ data: Data, direction: DataDirection) -> Data? {
 
 **Read:** `connect()` (how termios is configured), `startReading()` (the background loop), `send()` (writing bytes). Take your time.
 
-**Test file:** `MacTermTests/SerialConnectionTests.swift` (uses PTY pairs for testing without hardware)
+**Test file:** `BinateTests/SerialConnectionTests.swift` (uses PTY pairs for testing without hardware)
 
 ---
 
@@ -394,7 +394,7 @@ func waitFor(pattern: String, timeout: TimeInterval) async -> WaitResult {
 
 **Read:** `feed()` (called from data observer), `waitFor()` (the async suspension point), how the continuation bridges them.
 
-**Test file:** `MacTermTests/ScriptBridgeTests.swift`
+**Test file:** `BinateTests/ScriptBridgeTests.swift`
 
 ---
 
@@ -411,19 +411,19 @@ func waitFor(pattern: String, timeout: TimeInterval) async -> WaitResult {
 
 **This is the most complex model file.** Read it after you're comfortable with async/await and sockets.
 
-**Test file:** `MacTermTests/ScriptBridgeTests.swift`
+**Test file:** `BinateTests/ScriptBridgeTests.swift`
 
 ---
 
 ## Part 2: Views (SwiftUI)
 
-All view source is in `MacTerm/Views/`. These files are GUI-only — they're not shared with the CLI.
+All view source is in `Binate/Views/`. These files are GUI-only — they're not shared with the CLI.
 
 ### Level 1: Simple Views
 
 #### `AboutView.swift` — Your first SwiftUI view
 
-**What it does:** Displays the About MacTerm window with app icon, version, copyright, and website link.
+**What it does:** Displays the About Binate window with app icon, version, copyright, and website link.
 
 **Concepts you'll learn:**
 - `struct` conforming to `View` protocol
@@ -439,7 +439,7 @@ All view source is in `MacTerm/Views/`. These files are GUI-only — they're not
 struct AboutView: View {
     var body: some View {
         VStack(spacing: 12) {
-            Text("MacTerm")
+            Text("Binate")
                 .font(.system(size: 24, weight: .bold))
             Text(version)
                 .font(.subheadline)
@@ -520,9 +520,9 @@ struct AboutView: View {
 
 ## Part 3: CLI
 
-The CLI source is in `MacTermCLI/`. It reuses all model files from `MacTerm/Models/` via shared source entries in `project.yml`.
+The CLI source is in `BinateCLI/`. It reuses all model files from `Binate/Models/` via shared source entries in `project.yml`.
 
-### `MacTermCLI.swift` — ArgumentParser basics
+### `BinateCLI.swift` — ArgumentParser basics
 
 **What it does:** Defines the root CLI command and all subcommands.
 
@@ -532,30 +532,30 @@ The CLI source is in `MacTermCLI/`. It reuses all model files from `MacTerm/Mode
 - Nested `Subcommand` enums
 - `CommandConfiguration` for help text and subcommand registration
 
-**Read:** The root `MacTermCLI` struct, `GlobalOptions`, then pick any command in `Commands/`.
+**Read:** The root `BinateCLI` struct, `GlobalOptions`, then pick any command in `Commands/`.
 
-**Test file:** `MacTermCLITests/CommandTests.swift`
+**Test file:** `BinateCLITests/CommandTests.swift`
 
 ---
 
 ### `HeadlessSession.swift` — Model composition without UI
 
-**What it does:** Creates a serial session with hex, decoder, and script support — but no SwiftUI. Used by `macterm direct`.
+**What it does:** Creates a serial session with hex, decoder, and script support — but no SwiftUI. Used by `binate direct`.
 
 **Why it's interesting:** It mirrors `SessionContainerView.onAppear` but purely in code. Comparing the two shows you what SwiftUI does vs. what's plain Swift.
 
-**Test file:** `MacTermCLITests/HeadlessSessionTests.swift`
+**Test file:** `BinateCLITests/HeadlessSessionTests.swift`
 
 ---
 
 ## Part 4: The App Entry Point
 
-#### `MacTermApp.swift` — Where everything starts
+#### `BinateApp.swift` — Where everything starts
 
 **What it does:** The `@main` app entry point. Sets up the window, menus, and keyboard shortcuts.
 
 **Concepts you'll learn:**
-- `@main struct MacTermApp: App` — SwiftUI app lifecycle
+- `@main struct BinateApp: App` — SwiftUI app lifecycle
 - `@NSApplicationDelegateAdaptor` — bridging to AppKit for features SwiftUI doesn't cover
 - `@StateObject` for app-level state (`SessionStore`, `MacroStore`)
 - `.commands { ... }` for menu bar items
@@ -563,7 +563,7 @@ The CLI source is in `MacTermCLI/`. It reuses all model files from `MacTerm/Mode
 - `NotificationCenter` for macro shortcut dispatch
 - `@FocusedValue` — pass actions from the focused view to the menu bar
 
-**Read:** `MacTermApp.body` (the scene/window setup), then `AppDelegate` (keyboard monitoring and menu building).
+**Read:** `BinateApp.body` (the scene/window setup), then `AppDelegate` (keyboard monitoring and menu building).
 
 ---
 
@@ -595,7 +595,7 @@ The CLI source is in `MacTermCLI/`. It reuses all model files from `MacTerm/Mode
 | `[weak self]` | DecoderEngine timer | Prevent retain cycles |
 | `DispatchQueue` | SessionLogger | Thread-safe operations |
 | `Data` / `[UInt8]` | HexDataStore, SerialConnection | Raw byte buffers |
-| `#if MACTERM_GUI` | LogPalette, ProtocolDecoder | Conditional compilation |
+| `#if BINATE_GUI` | LogPalette, ProtocolDecoder | Conditional compilation |
 | `extension` | MacroAction + Codable | Add capabilities to existing types |
 
 ## SwiftUI View Modifiers Reference
@@ -629,7 +629,7 @@ Try these modifications to test your understanding:
 7. **Modify a theme** — Change the hex TX/RX colors in `LogPalette.swift` and see the change in the hex view.
 
 ### Integration
-8. **Add a CLI command** — Create a `PingCommand.swift` that sends "AT\r\n" and waits for "OK". Register it in `MacTermCLI.swift`. Add a parsing test.
+8. **Add a CLI command** — Create a `PingCommand.swift` that sends "AT\r\n" and waits for "OK". Register it in `BinateCLI.swift`. Add a parsing test.
 9. **Add an observer** — In `HexDataStore`, add a new observer that counts how many lines contain only 0x00 bytes. Wire it up in tests.
 
 ---
@@ -640,17 +640,17 @@ Tests are your safety net. After any change:
 
 ```bash
 # GUI tests — covers all model + view logic
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm \
+xcodebuild test -project Binate.xcodeproj -scheme Binate \
   -destination 'platform=macOS'
 
 # CLI tests — covers argument parsing + headless session
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI \
+xcodebuild test -project Binate.xcodeproj -scheme BinateCLI \
   -destination 'platform=macOS'
 
 # Single test class (faster iteration)
-xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm \
+xcodebuild test -project Binate.xcodeproj -scheme Binate \
   -destination 'platform=macOS' \
-  -only-testing:MacTermTests/ATCommandDecoderTests
+  -only-testing:BinateTests/ATCommandDecoderTests
 
 # Run from Xcode — Cmd+U runs all tests, click the diamond next to a test to run just that one
 ```

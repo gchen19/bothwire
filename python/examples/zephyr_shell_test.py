@@ -3,16 +3,16 @@
 Zephyr Shell Test — verifies basic shell functionality on a Zephyr RTOS device.
 
 Usage:
-    macterm script run python/examples/zephyr_shell_test.py
+    binate script run python/examples/zephyr_shell_test.py
 
 Requires a connected Zephyr device with shell enabled (uart:~$ prompt).
 Each test clears the receive buffer before sending to avoid stale matches.
 """
 import sys
 import time
-from macterm import MacTerm
+from binate import Binate
 
-mt = MacTerm()
+mt = Binate()
 failures = 0
 total = 0
 

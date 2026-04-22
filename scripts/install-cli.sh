@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install the macterm CLI binary, shell completions, and man page.
+# Install the binate CLI binary, shell completions, and man page.
 #
 # Usage:
 #   ./scripts/install-cli.sh [--prefix /usr/local]
@@ -19,16 +19,16 @@ SKIP_BUILD="${SKIP_BUILD:-0}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-echo "==> MacTerm CLI Installer"
+echo "==> Binate CLI Installer"
 echo ""
 
 # 1. Build
 if [ "$SKIP_BUILD" != "1" ]; then
-    echo "Building MacTermCLI (Release)..."
+    echo "Building BinateCLI (Release)..."
     cd "$PROJECT_DIR"
     xcodegen generate 2>/dev/null || true
-    xcodebuild -project MacTerm.xcodeproj \
-        -scheme MacTermCLI \
+    xcodebuild -project Binate.xcodeproj \
+        -scheme BinateCLI \
         -configuration Release \
         -destination 'platform=macOS' \
         build \
@@ -37,26 +37,26 @@ if [ "$SKIP_BUILD" != "1" ]; then
 fi
 
 # Find the built binary
-BINARY=$(find ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Release/macterm \
+BINARY=$(find ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Release/binate \
     -type f 2>/dev/null | head -1)
 
 if [ -z "$BINARY" ]; then
     # Fall back to Debug
-    BINARY=$(find ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/macterm \
+    BINARY=$(find ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/binate \
         -type f 2>/dev/null | head -1)
 fi
 
 if [ -z "$BINARY" ]; then
-    echo "Error: macterm binary not found in DerivedData." >&2
+    echo "Error: binate binary not found in DerivedData." >&2
     exit 1
 fi
 
 # 2. Install binary
 echo ""
-echo "Installing binary to $INSTALL_DIR/macterm..."
+echo "Installing binary to $INSTALL_DIR/binate..."
 mkdir -p "$INSTALL_DIR"
-cp "$BINARY" "$INSTALL_DIR/macterm"
-chmod 755 "$INSTALL_DIR/macterm"
+cp "$BINARY" "$INSTALL_DIR/binate"
+chmod 755 "$INSTALL_DIR/binate"
 
 # 3. Install shell completions
 echo "Installing shell completions..."
@@ -72,8 +72,8 @@ if [ -z "$BASH_COMP_DIR" ]; then
 fi
 if [ -n "$BASH_COMP_DIR" ]; then
     mkdir -p "$BASH_COMP_DIR"
-    "$INSTALL_DIR/macterm" --generate-completion-script bash > "$BASH_COMP_DIR/macterm" 2>/dev/null || true
-    echo "  bash: $BASH_COMP_DIR/macterm"
+    "$INSTALL_DIR/binate" --generate-completion-script bash > "$BASH_COMP_DIR/binate" 2>/dev/null || true
+    echo "  bash: $BASH_COMP_DIR/binate"
 fi
 
 # Zsh
@@ -87,8 +87,8 @@ if [ -z "$ZSH_COMP_DIR" ]; then
 fi
 if [ -n "$ZSH_COMP_DIR" ]; then
     mkdir -p "$ZSH_COMP_DIR"
-    "$INSTALL_DIR/macterm" --generate-completion-script zsh > "$ZSH_COMP_DIR/_macterm" 2>/dev/null || true
-    echo "  zsh:  $ZSH_COMP_DIR/_macterm"
+    "$INSTALL_DIR/binate" --generate-completion-script zsh > "$ZSH_COMP_DIR/_binate" 2>/dev/null || true
+    echo "  zsh:  $ZSH_COMP_DIR/_binate"
 fi
 
 # Fish
@@ -102,29 +102,29 @@ if [ -z "$FISH_COMP_DIR" ]; then
 fi
 if [ -n "$FISH_COMP_DIR" ]; then
     mkdir -p "$FISH_COMP_DIR"
-    "$INSTALL_DIR/macterm" --generate-completion-script fish > "$FISH_COMP_DIR/macterm.fish" 2>/dev/null || true
-    echo "  fish: $FISH_COMP_DIR/macterm.fish"
+    "$INSTALL_DIR/binate" --generate-completion-script fish > "$FISH_COMP_DIR/binate.fish" 2>/dev/null || true
+    echo "  fish: $FISH_COMP_DIR/binate.fish"
 fi
 
 # 4. Install man page
 echo "Installing man page..."
 mkdir -p "$MAN_DIR"
-if [ -f "$PROJECT_DIR/docs/macterm.1" ]; then
-    cp "$PROJECT_DIR/docs/macterm.1" "$MAN_DIR/macterm.1"
-    echo "  man:  $MAN_DIR/macterm.1"
+if [ -f "$PROJECT_DIR/docs/binate.1" ]; then
+    cp "$PROJECT_DIR/docs/binate.1" "$MAN_DIR/binate.1"
+    echo "  man:  $MAN_DIR/binate.1"
 else
     # Generate from binary
-    "$SCRIPT_DIR/generate-manpage.sh" "$INSTALL_DIR/macterm" > "$MAN_DIR/macterm.1" 2>/dev/null || true
-    echo "  man:  $MAN_DIR/macterm.1 (generated)"
+    "$SCRIPT_DIR/generate-manpage.sh" "$INSTALL_DIR/binate" > "$MAN_DIR/binate.1" 2>/dev/null || true
+    echo "  man:  $MAN_DIR/binate.1 (generated)"
 fi
 
 # 5. Summary
 echo ""
 echo "==> Installation complete!"
 echo ""
-echo "  Binary:      $INSTALL_DIR/macterm"
-echo "  Man page:    $MAN_DIR/macterm.1"
-echo "  Config:      ~/.config/macterm/cli.json"
+echo "  Binary:      $INSTALL_DIR/binate"
+echo "  Man page:    $MAN_DIR/binate.1"
+echo "  Config:      ~/.config/binate/cli.json"
 echo ""
-echo "Run 'macterm --help' to get started."
-echo "Run 'man macterm' to view the manual."
+echo "Run 'binate --help' to get started."
+echo "Run 'man binate' to view the manual."

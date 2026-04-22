@@ -3,6 +3,6 @@ set -e
 
 xcodegen generate
 xcodebuild test \
-  -project MacTerm.xcodeproj \
-  -scheme MacTerm \
+  -project Binate.xcodeproj \
+  -scheme Binate \
   -destination 'platform=macOS'

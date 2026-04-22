@@ -11,9 +11,9 @@ modify the expected response patterns.
 
 Requires: loopback adapter or socat virtual pair.
 """
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-ser = MacTerm()
+ser = Binate()
 ser.log("=== Protocol Stress Test ===", "info")
 ser.log("Requires TX->RX loopback", "info")
 

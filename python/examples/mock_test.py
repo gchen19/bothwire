@@ -3,21 +3,21 @@
 Mock device test — tests the scripting bridge using a virtual serial port.
 
 Run with:
-    macterm script run --mock-echo python/examples/mock_test.py
+    binate script run --mock-echo python/examples/mock_test.py
 
 Or with the echo responder:
-    macterm script run --mock-responder python/examples/mock_responder_echo.py python/examples/mock_test.py
+    binate script run --mock-responder python/examples/mock_responder_echo.py python/examples/mock_test.py
 
 Or dry-run (no echo, just tests send/buffer operations):
-    macterm script run --mock python/examples/mock_test.py
+    binate script run --mock python/examples/mock_test.py
 
 No hardware required — uses a PTY pair as a virtual serial port.
 """
 import sys
 import time
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-mt = MacTerm()
+mt = Binate()
 failures = 0
 total = 0
 

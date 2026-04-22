@@ -12,9 +12,9 @@ provides a simple test runner framework that:
 Adapt the test functions for your specific device.
 """
 import sys
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-ser = MacTerm()
+ser = Binate()
 
 # ── Test Runner ─────────────────────────────────────────────────
 

@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: macterm-ui
+        working-directory: binate-ui
     steps:
       - uses: actions/checkout@v4
 
@@ -32,7 +32,7 @@ jobs:
         run: npm install
 
       - name: Rust tests
-        working-directory: macterm-ui/src-tauri
+        working-directory: binate-ui/src-tauri
         run: cargo test
 
       - name: TypeScript tests
@@ -88,11 +88,11 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build MacTerm app
-        run: xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build
+      - name: Build Binate app
+        run: xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build
 
-      - name: Build MacTermCLI
-        run: xcodebuild -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS' build
+      - name: Build BinateCLI
+        run: xcodebuild -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS' build
 
   macos-test:
     name: macOS Tests
@@ -110,8 +110,8 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Test MacTermCLI
-        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLITests -destination 'platform=macOS'
+      - name: Test BinateCLI
+        run: xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
 
-      - name: Test MacTerm app
-        run: xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' -skip-testing:MacTermTests/AppControlServerTests -skip-testing:MacTermTests/ScriptEngineTests
+      - name: Test Binate app
+        run: xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' -skip-testing:BinateTests/AppControlServerTests -skip-testing:BinateTests/ScriptEngineTests

@@ -115,9 +115,9 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(appearance.backgroundColor)
             VStack(alignment: .leading, spacing: 3) {
-                Text("$ echo \"Hello, MacTerm!\"")
+                Text("$ echo \"Hello, Binate!\"")
                     .foregroundStyle(appearance.defaultTextColor)
-                Text("Hello, MacTerm!")
+                Text("Hello, Binate!")
                     .foregroundStyle(appearance.defaultTextColor)
                 HStack(spacing: 0) {
                     Text("$ ")

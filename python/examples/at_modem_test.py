@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Example: AT modem test suite.
 
-Run this from MacTerm's "Run Script" button while connected to an AT
+Run this from Binate's "Run Script" button while connected to an AT
 command-capable device (modem, cellular module, ESP32, etc.).
 
-All serial data flows through MacTerm's terminal view, hex view, and
+All serial data flows through Binate's terminal view, hex view, and
 logging — you see everything on screen while the script runs.
 """
 
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-ser = MacTerm()
+ser = Binate()
 ser.log("=== AT Modem Test Suite ===", "info")
 
 # Test 1: Basic connectivity

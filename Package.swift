@@ -18,28 +18,28 @@ let testExcludes = [
 ]
 
 let package = Package(
-    name: "MacTermPackage",
+    name: "BinatePackage",
     platforms: [.macOS(.v14)],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
     ],
     targets: [
-        // Shared model + CLI library — named "MacTerm" so @testable import MacTerm works.
+        // Shared model + CLI library — named "Binate" so @testable import Binate works.
         // All types are internal; @testable import exposes them to tests.
         .target(
-            name: "MacTerm",
+            name: "Binate",
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             path: ".",
-            exclude: modelExcludes.map { "MacTerm/Models/\($0)" } + [
-                "MacTerm/Views",
-                "MacTerm/MacTermApp.swift",
-                "MacTerm/MacTerm.entitlements",
-                "MacTerm/Assets.xcassets",
-                "MacTermCLI/EntryPoint.swift",
-                "MacTermTests",
-                "MacTermCLITests",
+            exclude: modelExcludes.map { "Binate/Models/\($0)" } + [
+                "Binate/Views",
+                "Binate/BinateApp.swift",
+                "Binate/Binate.entitlements",
+                "Binate/Assets.xcassets",
+                "BinateCLI/EntryPoint.swift",
+                "BinateTests",
+                "BinateCLITests",
                 "scripts",
                 "docs",
                 "python",
@@ -49,24 +49,24 @@ let package = Package(
                 "README.md",
             ],
             sources: [
-                "MacTerm/Models",
-                "MacTermCLI",
+                "Binate/Models",
+                "BinateCLI",
             ]
         ),
 
-        // CLI binary — just the @main entry point, depends on MacTerm library
+        // CLI binary — just the @main entry point, depends on Binate library
         .executableTarget(
-            name: "macterm-cli",
-            dependencies: ["MacTerm"],
-            path: "MacTermCLI",
+            name: "binate-cli",
+            dependencies: ["Binate"],
+            path: "BinateCLI",
             sources: ["EntryPoint.swift"]
         ),
 
-        // Tests — @testable import MacTerm gives access to all internal types
+        // Tests — @testable import Binate gives access to all internal types
         .testTarget(
-            name: "MacTermTests",
-            dependencies: ["MacTerm"],
-            path: "MacTermTests",
+            name: "BinateTests",
+            dependencies: ["Binate"],
+            path: "BinateTests",
             exclude: testExcludes
         ),
     ]

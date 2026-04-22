@@ -11,7 +11,7 @@
 
 The main window uses a `NavigationSplitView` with a dark theme throughout.
 
-### Standard Serial Session View (`screenshots/Macterm_swift.png`, `session_pane.png`)
+### Standard Serial Session View (`screenshots/Binate_swift.png`, `session_pane.png`)
 
 ```
 ┌─ Sidebar ──────┬─ Terminal ──────────┬─ Hex View ──┬─ Decoder View ─┐
@@ -36,7 +36,7 @@ The main window uses a `NavigationSplitView` with a dark theme throughout.
 - Script panel spans the full bottom, with its own toolbar row
 - Status bar is a single row at the very bottom with port info + modem LEDs
 
-### Toolbar Area (top of main content, from `screenshots/Macterm_swift.png`)
+### Toolbar Area (top of main content, from `screenshots/Binate_swift.png`)
 
 The macOS native toolbar shows (right side of title bar):
 ```
@@ -287,9 +287,9 @@ Popover list of macros:
 │ at_modem_test.py   │ #!/usr/bin/env python3                     │
 │ at_modem_test2.py  │ """Example AT modem test suite..."""        │
 │ test1_protocol.py  │                                             │
-│ interactive_debug  │ from macterm import MacTerm, TimeoutError   │
+│ interactive_debug  │ from binate import Binate, TimeoutError   │
 │ loopback_test.py   │                                             │
-│ production_test.py │ ser = MacTerm()                             │
+│ production_test.py │ ser = Binate()                             │
 │ wifi_test.py       │ ser.log("AT Modem Test Suite...", "info")   │
 │ mock_responder.py  │                                             │
 │ capture_shell.py   │ # Test 1: Basic connectivity                │

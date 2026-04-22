@@ -2,7 +2,7 @@
 
 > **Last updated:** 2026-04-09
 >
-> **Status:** PAL protocols have **not yet been implemented**. This document describes the target design. The current codebase uses concrete classes (`SerialPortManager`, `SerialConnection`) directly. Code sharing between the GUI app and CLI is done via `project.yml` source entries with `#if MACTERM_GUI` guards — not a `MacTermCore` framework. See the "Current State" section below.
+> **Status:** PAL protocols have **not yet been implemented**. This document describes the target design. The current codebase uses concrete classes (`SerialPortManager`, `SerialConnection`) directly. Code sharing between the GUI app and CLI is done via `project.yml` source entries with `#if BINATE_GUI` guards — not a `BinateCore` framework. See the "Current State" section below.
 
 ## 1. Overview
 
@@ -173,8 +173,8 @@ protocol IPCClientConnection {
 
 | Platform | Implementation |
 |----------|---------------|
-| macOS/Linux | Unix domain socket at `/tmp/macterm-{id}.sock` (current implementation) |
-| Windows | Unix domain socket (Win10 1803+) at `%TEMP%\macterm-{id}.sock`, or named pipe `\\.\pipe\macterm-{id}` as fallback |
+| macOS/Linux | Unix domain socket at `/tmp/binate-{id}.sock` (current implementation) |
+| Windows | Unix domain socket (Win10 1803+) at `%TEMP%\binate-{id}.sock`, or named pipe `\\.\pipe\binate-{id}` as fallback |
 
 ### 2.4 ProcessLauncher
 
@@ -248,11 +248,11 @@ For Windows, the config struct itself is portable — the translation to `DCB` f
 
 ### Current State (as of 2026-04-09)
 
-Code sharing between the GUI app and CLI is **already working** via `project.yml` source entries — the CLI target includes `MacTerm/Models/` with two exclusions (`FocusedValues.swift`, `TerminalAppearance.swift`). A formal `MacTermCore` framework was **not extracted**. Instead, `#if MACTERM_GUI` guards SwiftUI references in 8 model files.
+Code sharing between the GUI app and CLI is **already working** via `project.yml` source entries — the CLI target includes `Binate/Models/` with two exclusions (`FocusedValues.swift`, `TerminalAppearance.swift`). A formal `BinateCore` framework was **not extracted**. Instead, `#if BINATE_GUI` guards SwiftUI references in 8 model files.
 
 This approach works for macOS (two targets sharing one set of source files) but doesn't scale well to Linux/Windows, which need `Package.swift` for `swift build`. The PAL work should include creating a `Package.swift` alongside the protocol definitions.
 
-**Files currently guarded with `#if MACTERM_GUI`:**
+**Files currently guarded with `#if BINATE_GUI`:**
 - `LogPalette.swift` — SwiftUI `Color`
 - `ProtocolDecoder.swift` — SwiftUI `Color`
 - `RouterTrafficStore.swift` — SwiftUI `Color`
@@ -267,7 +267,7 @@ This approach works for macOS (two targets sharing one set of source files) but 
 The PAL protocols and platform backends should be organized as follows. This can coexist with the current `project.yml` source-sharing approach — the macOS GUI app continues to use `xcodegen`, while Linux/Windows use `Package.swift`:
 
 ```
-MacTerm/Models/                     # Shared model layer (existing location)
+Binate/Models/                     # Shared model layer (existing location)
 │   ├── SerialPortConfig.swift      # Portable config struct
 │   ├── Session.swift               # ConnectionType, SessionConfig
 │   ├── all decoders, transfers, stores...
@@ -288,10 +288,10 @@ MacTerm/Models/                     # Shared model layer (existing location)
 
 ### Step 1: Define protocols (new files)
 
-Create the protocol files inside `MacTermCore/Platform/Protocols/`:
+Create the protocol files inside `BinateCore/Platform/Protocols/`:
 
 ```
-MacTermCore/Platform/Protocols/
+BinateCore/Platform/Protocols/
 ├── SerialPortEnumerator.swift
 ├── SerialPortConnectionProtocol.swift
 ├── IPCTransport.swift
@@ -347,24 +347,24 @@ The CLI's `HeadlessSession` (CLI Phase 3) and the GUI's `SessionContainerView` b
 - All existing unit tests pass without modification
 - No behavioral changes observable by the user
 - `SerialConnectionTests` still work against the protocol-conforming class
-- CLI `macterm direct` still works via `PlatformFactory`
+- CLI `binate direct` still works via `PlatformFactory`
 
 ---
 
 ## 5. File Organization (Post-Refactor)
 
-After PAL introduction (the model files stay in their current location `MacTerm/Models/`; the macOS GUI app continues to include them via `project.yml`; the `Package.swift` includes them for cross-platform CLI builds):
+After PAL introduction (the model files stay in their current location `Binate/Models/`; the macOS GUI app continues to include them via `project.yml`; the `Package.swift` includes them for cross-platform CLI builds):
 
 ```
-MacTerm/Models/                            # Shared model layer (current location, no SwiftUI/AppKit)
+Binate/Models/                            # Shared model layer (current location, no SwiftUI/AppKit)
 ├── SerialPortConfig.swift                 # Portable config struct
 ├── Session.swift                          # ConnectionType, SessionConfig
 ├── ConnectionProfile.swift                # Profile model + ProfileStore
-├── Macro.swift                            # Macro model + MacroStore (#if MACTERM_GUI)
-├── XmodemTransfer.swift                   # XMODEM protocol engine (#if MACTERM_GUI)
-├── YmodemTransfer.swift                   # YMODEM protocol engine (#if MACTERM_GUI)
-├── ZmodemTransfer.swift                   # ZMODEM protocol engine (#if MACTERM_GUI)
-├── ProtocolDecoder.swift                  # Core decoder types (#if MACTERM_GUI)
+├── Macro.swift                            # Macro model + MacroStore (#if BINATE_GUI)
+├── XmodemTransfer.swift                   # XMODEM protocol engine (#if BINATE_GUI)
+├── YmodemTransfer.swift                   # YMODEM protocol engine (#if BINATE_GUI)
+├── ZmodemTransfer.swift                   # ZMODEM protocol engine (#if BINATE_GUI)
+├── ProtocolDecoder.swift                  # Core decoder types (#if BINATE_GUI)
 ├── ATCommandDecoder.swift                 # AT decoder
 ├── NMEADecoder.swift                      # NMEA decoder
 ├── FrameDecoder.swift                     # Binary frame decoder
@@ -375,11 +375,11 @@ MacTerm/Models/                            # Shared model layer (current locatio
 ├── ModbusTransport.swift                  # Modbus transport protocols (Serial RTU/TCP/Tunnel)
 ├── ModbusClientConfig.swift               # Modbus connection config
 ├── JSONPluginDecoder.swift                # JSON rule decoder
-├── ProtocolDictionaryDecoder.swift        # JSON schema-driven generic decoder (#if MACTERM_GUI)
+├── ProtocolDictionaryDecoder.swift        # JSON schema-driven generic decoder (#if BINATE_GUI)
 ├── DecoderStore.swift                     # Decoder registry
 ├── DecoderEngine.swift                    # Per-session decoder engine (multi-observer)
 ├── HexDataStore.swift                     # Hex data + multi-observer flush callbacks
-├── LogPalette.swift                       # Color palette (#if MACTERM_GUI)
+├── LogPalette.swift                       # Color palette (#if BINATE_GUI)
 ├── CompanionLogger.swift                  # Companion log writer (plain text + HTML)
 ├── ScriptReceiveBuffer.swift              # Script RX buffer
 ├── ScriptServer.swift                     # Uses IPCTransport protocol
@@ -388,7 +388,7 @@ MacTerm/Models/                            # Shared model layer (current locatio
 ├── BatchConfigStore.swift                 # Batch script configuration
 ├── RouterConfig.swift                     # Router session config
 ├── RouterEngine.swift                     # Bidirectional forwarding (state machine)
-├── RouterTrafficStore.swift               # Traffic ring buffer (#if MACTERM_GUI)
+├── RouterTrafficStore.swift               # Traffic ring buffer (#if BINATE_GUI)
 ├── SessionLogger.swift                    # Raw/timestamped session logging
 ├── SSHKeyManager.swift                    # SSH key management
 └── Platform/                              # PAL (new)
@@ -411,8 +411,8 @@ MacTerm/Models/                            # Shared model layer (current locatio
     ├── PlatformFactory.swift
     └── PlatformPaths.swift
 
-MacTerm/                                   # macOS GUI app
-├── MacTermApp.swift
+Binate/                                   # macOS GUI app
+├── BinateApp.swift
 ├── Models/
 │   ├── SessionStore.swift                 # Observable session list (SwiftUI)
 │   ├── AppControlServer.swift             # App-level socket
@@ -421,9 +421,9 @@ MacTerm/                                   # macOS GUI app
 └── Views/
     └── (all SwiftUI views — 15+ files)
 
-MacTermCLI/                                # CLI binary
+BinateCLI/                                # CLI binary
 ├── EntryPoint.swift                       # @main
-├── MacTermCLI.swift                       # ParsableCommand root + GlobalOptions
+├── BinateCLI.swift                       # ParsableCommand root + GlobalOptions
 ├── CLIConfig.swift                        # Persistent CLI config
 ├── SocketClient.swift                     # One-shot socket client
 ├── StreamingSocketClient.swift            # Persistent socket client for streaming
@@ -455,7 +455,7 @@ These components are already platform-neutral and need no protocol wrapping:
 - **BatchScriptRunner** — Sequential script execution with pass/fail tracking
 - **ModbusClient** — Modbus client logic (FC01-FC07, FC0F, FC10); uses `SerialConnection` via callbacks
 - **ModbusTransport** — Transport protocol definitions; serial transport wraps `SerialConnection`
-- **LogPalette** — Color definitions (SwiftUI `Color` behind `#if MACTERM_GUI`, non-GUI uses hex strings)
+- **LogPalette** — Color definitions (SwiftUI `Color` behind `#if BINATE_GUI`, non-GUI uses hex strings)
 
 ---
 
@@ -507,7 +507,7 @@ The only UI-adjacent protocol is the terminal emulator integration. Currently, `
 
 The implemented CLI demonstrates an important point: the **socket-based architecture** (`AppControlServer` + per-session `ScriptServer`) effectively acts as a platform-neutral API layer between any UI and the model core. The CLI already uses this architecture with 17 commands, streaming/follow mode, and headless serial sessions. A cross-platform GUI could communicate with the model layer either by:
 
-1. **Direct linking** — Import `MacTermCore` as a framework and call APIs directly (same process)
+1. **Direct linking** — Import `BinateCore` as a framework and call APIs directly (same process)
 2. **Socket IPC** — Connect to the same Unix/named-pipe sockets that the CLI uses (separate process)
 
 Option 2 is particularly interesting for the Tauri/web UI path: a Rust backend could connect to the model layer process via sockets, avoiding the complexity of Swift-to-Rust FFI entirely. The existing JSON wire protocol (documented in [PythonScriptingBridge.md](PythonScriptingBridge.md)) is already proven — the CLI's `StreamingSocketClient` uses it for real-time event streaming (hex, decoder messages, RX data).

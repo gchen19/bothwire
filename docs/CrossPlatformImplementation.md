@@ -117,7 +117,7 @@ sudo usermod -a -G dialout $USER
 **Provide a udev rules file** for the installer:
 
 ```
-# /etc/udev/rules.d/99-macterm.rules
+# /etc/udev/rules.d/99-binate.rules
 SUBSYSTEM=="tty", MODE="0666"
 ```
 
@@ -135,7 +135,7 @@ Foundation `Process` works on Swift for Linux (swift-corelibs-foundation). The `
 
 ### 1.5 IPC (Scripting Bridge)
 
-Unix domain sockets work identically on Linux. The `/tmp/macterm-{id}.sock` path works without changes. The `poll()` system call is also identical.
+Unix domain sockets work identically on Linux. The `/tmp/binate-{id}.sock` path works without changes. The `poll()` system call is also identical.
 
 No changes needed to `ScriptServer` or `ScriptReceiveBuffer`.
 
@@ -374,7 +374,7 @@ func openPort(_ path: String) throws -> HANDLE {
 
 ```c
 HANDLE hPipe = CreateNamedPipe(
-    "\\\\.\\pipe\\macterm-{session-id}",
+    "\\\\.\\pipe\\binate-{session-id}",
     PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE,
     1,           // Max instances
@@ -384,7 +384,7 @@ HANDLE hPipe = CreateNamedPipe(
 ConnectNamedPipe(hPipe, &overlapped);
 ```
 
-Named pipes are more idiomatic on Windows and don't have the path length limitation. The Python client would use `open("\\\\.\\pipe\\macterm-{id}", "r+b")` or `win32pipe` module.
+Named pipes are more idiomatic on Windows and don't have the path length limitation. The Python client would use `open("\\\\.\\pipe\\binate-{id}", "r+b")` or `win32pipe` module.
 
 **Recommendation:** Support both. Try `AF_UNIX` first (simpler, cross-platform Python client code), fall back to named pipes.
 
@@ -430,9 +430,9 @@ Qt works on Windows with full native look-and-feel. `QSerialPort` handles serial
 | `.msi` | WiX Toolset | Traditional installer |
 | MSIX | MSIX Packaging Tool | Microsoft Store, sideload |
 | Portable `.exe` | N/A | No install, single executable |
-| winget | `winget` manifest | `winget install macterm` |
-| Chocolatey | `.nuspec` | `choco install macterm` |
-| Scoop | JSON manifest | `scoop install macterm` |
+| winget | `winget` manifest | `winget install binate` |
+| Chocolatey | `.nuspec` | `choco install binate` |
+| Scoop | JSON manifest | `scoop install binate` |
 
 **Recommended:** Start with portable `.exe` (simplest) + `.msi` installer (corporate-friendly). Add winget manifest for discoverability.
 
@@ -448,20 +448,20 @@ Qt works on Windows with full native look-and-feel. `QSerialPort` handles serial
 | Linux | N/A | SwiftPM (`swift build`) — CLI only initially |
 | Windows | N/A | SwiftPM (`swift build`) or CMake |
 
-**Current state:** No `Package.swift` exists. The macOS build uses `project.yml` (xcodegen) exclusively, with the CLI target sharing `MacTerm/Models/` via source entries. A `Package.swift` must be created for cross-platform builds. It will coexist with `project.yml`:
+**Current state:** No `Package.swift` exists. The macOS build uses `project.yml` (xcodegen) exclusively, with the CLI target sharing `Binate/Models/` via source entries. A `Package.swift` must be created for cross-platform builds. It will coexist with `project.yml`:
 
-> **Note:** The `Package.swift` example below assumes the PAL protocols from [CrossPlatformPAL.md](CrossPlatformPAL.md) have been implemented and the code reorganized into `MacTermCore/` directories. Until then, a simpler `Package.swift` pointing at the existing `MacTerm/Models/` and `MacTermCLI/` directories can be used as a starting point.
+> **Note:** The `Package.swift` example below assumes the PAL protocols from [CrossPlatformPAL.md](CrossPlatformPAL.md) have been implemented and the code reorganized into `BinateCore/` directories. Until then, a simpler `Package.swift` pointing at the existing `Binate/Models/` and `BinateCLI/` directories can be used as a starting point.
 
 ```swift
 // Package.swift
 import PackageDescription
 
 let package = Package(
-    name: "MacTerm",
+    name: "Binate",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "macterm", targets: ["MacTermCLI"]),
-        .library(name: "MacTermCore", targets: ["MacTermCore"]),
+        .executable(name: "binate", targets: ["BinateCLI"]),
+        .library(name: "BinateCore", targets: ["BinateCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
@@ -470,15 +470,15 @@ let package = Package(
     targets: [
         // Shared model layer — platform-neutral decoders, transfers, stores
         .target(
-            name: "MacTermCore",
-            path: "MacTermCore/Models"
+            name: "BinateCore",
+            path: "BinateCore/Models"
         ),
 
         // Platform backends — conditionally compiled per OS
         .target(
-            name: "MacTermPlatform",
-            dependencies: ["MacTermCore"],
-            path: "MacTermCore/Platform",
+            name: "BinatePlatform",
+            dependencies: ["BinateCore"],
+            path: "BinateCore/Platform",
             sources: {
                 var sources = ["Protocols/", "PlatformFactory.swift", "PlatformPaths.swift"]
                 #if os(macOS)
@@ -498,26 +498,26 @@ let package = Package(
 
         // CLI binary — compiles on all platforms
         .executableTarget(
-            name: "MacTermCLI",
+            name: "BinateCLI",
             dependencies: [
-                "MacTermCore",
-                "MacTermPlatform",
+                "BinateCore",
+                "BinatePlatform",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
-            path: "MacTermCLI"
+            path: "BinateCLI"
         ),
 
         // Tests — model tests run on all platforms
         .testTarget(
-            name: "MacTermTests",
-            dependencies: ["MacTermCore", "MacTermPlatform"],
-            path: "MacTermTests"
+            name: "BinateTests",
+            dependencies: ["BinateCore", "BinatePlatform"],
+            path: "BinateTests"
         ),
     ]
 )
 ```
 
-> **Note:** The macOS GUI app continues to build via `xcodegen` + `project.yml` and links `MacTermCore` as a framework target. The `Package.swift` is for CLI and cross-platform CI only.
+> **Note:** The macOS GUI app continues to build via `xcodegen` + `project.yml` and links `BinateCore` as a framework target. The `Package.swift` is for CLI and cross-platform CI only.
 
 ### 3.2 CI Matrix
 
@@ -569,13 +569,13 @@ jobs:
 
 All 5 CLI phases are done:
 - [x] CLI Phase 0: `AppControlServer` socket for session management
-- [x] CLI Phase 1: `macterm` CLI binary with Swift Argument Parser (17 commands)
+- [x] CLI Phase 1: `binate` CLI binary with Swift Argument Parser (17 commands)
 - [x] CLI Phase 2: Extended per-session socket protocol (hex, decoder, log, config, script)
-- [x] CLI Phase 3: `HeadlessSession` + headless mode (`macterm direct`)
+- [x] CLI Phase 3: `HeadlessSession` + headless mode (`binate direct`)
 - [x] CLI Phase 4: Streaming/follow mode (subscribe/unsubscribe, `StreamingSocketClient`)
 - [x] CLI Phase 5: Shell completions, CLI config, settings command
 
-**Code sharing:** `project.yml` source entries (macOS GUI) + `Package.swift` (Linux/Windows CLI). `#if MACTERM_GUI` guards SwiftUI in 8 model files. `CombineShim.swift` stubs `ObservableObject`/`@Published` on non-Apple platforms.
+**Code sharing:** `project.yml` source entries (macOS GUI) + `Package.swift` (Linux/Windows CLI). `#if BINATE_GUI` guards SwiftUI in 8 model files. `CombineShim.swift` stubs `ObservableObject`/`@Published` on non-Apple platforms.
 
 ### XP Phase 0: Platform Abstraction Layer + Package.swift — COMPLETE
 
@@ -600,7 +600,7 @@ All major features ported from Swift to Rust + TypeScript:
 - [x] Multi-session support with per-session isolation
 - [x] SSH/Shell sessions via portable-pty crate
 - [x] Connection profiles with persistence
-- [x] Settings persistence (~/.config/macterm/)
+- [x] Settings persistence (~/.config/binate/)
 - [x] ~300+ Rust tests, ~100+ TypeScript tests
 - [x] CI: 4 GitHub Actions jobs (Tauri Rust+TS, Linux Swift, macOS Build, macOS Tests)
 
@@ -611,7 +611,7 @@ All major features ported from Swift to Rust + TypeScript:
 Tested on Ubuntu 24.04 / Swift 6.0.3 with FTDI FT232R hardware.
 
 - [x] Install Swift toolchain on target Linux machine (Ubuntu 24.04)
-- [x] Run `swift build` for shared models + `MacTermCLI` on Ubuntu
+- [x] Run `swift build` for shared models + `BinateCLI` on Ubuntu
 - [x] Fix swift-corelibs-foundation incompatibilities (Combine → CombineShim, Darwin → Glibc)
 - [x] Implement Linux port discovery (`/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*`, `/dev/ttyAMA*`) with sysfs friendly names
 - [x] Filter phantom ttyS* ports (sysfs type > 0)
@@ -619,15 +619,15 @@ Tested on Ubuntu 24.04 / Swift 6.0.3 with FTDI FT232R hardware.
 - [x] Verify Unix domain sockets work on Linux (ScriptServer, SocketClient, StreamingSocketClient)
 - [x] Verify modem signal control works on Linux (TIOCMGET/TIOCMBIS/TIOCMBIC)
 - [x] Run full test suite on Linux — 743 tests pass (`swift test`)
-- [x] Test `macterm direct /dev/ttyUSB0 --baud 115200` end-to-end — TX/RX loopback verified
-- [x] Test `macterm ports` — FTDI detected with manufacturer, product, VID/PID, driver via sysfs
+- [x] Test `binate direct /dev/ttyUSB0 --baud 115200` end-to-end — TX/RX loopback verified
+- [x] Test `binate ports` — FTDI detected with manufacturer, product, VID/PID, driver via sysfs
 - [x] Test socket protocol — session_info, send, hex_dump, decoder_list, modem_status, get_config all working
 
 **Lower-priority Swift CLI items not yet verified on Linux:**
-- [ ] `macterm direct` interactive mode (without `--background`)
+- [ ] `binate direct` interactive mode (without `--background`)
 - [ ] `--reconnect` flag (USB hotplug re-enumeration)
-- [ ] `macterm follow`, `macterm hex dump --follow`, `macterm decoders messages --follow`
-- [ ] Python scripting bridge on Linux (`macterm script run/batch`)
+- [ ] `binate follow`, `binate hex dump --follow`, `binate decoders messages --follow`
+- [ ] Python scripting bridge on Linux (`binate script run/batch`)
 - [ ] Custom baud rates (`termios2` BOTHER — needs implementation)
 - [ ] Router engine with real dual-port hardware
 - [ ] HexDataStore timer-based flush (may need RunLoop on Linux)

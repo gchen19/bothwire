@@ -85,7 +85,7 @@ A script is considered **failed** when:
 A script is considered **passed** when:
 - The Python process exits with code 0
 
-Note: Script-level pass/fail assertions (via `macterm.log_pass()` / `macterm.log_fail()`) are informational only and do not affect the batch pass/fail determination. Only the exit code matters.
+Note: Script-level pass/fail assertions (via `binate.log_pass()` / `binate.log_fail()`) are informational only and do not affect the batch pass/fail determination. Only the exit code matters.
 
 ## Implementation Notes
 

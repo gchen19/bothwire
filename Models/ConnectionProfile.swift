@@ -89,7 +89,7 @@ class ProfileStore: ObservableObject {
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let appDir = appSupport.appendingPathComponent("MacTerm", isDirectory: true)
+        let appDir = appSupport.appendingPathComponent("Binate", isDirectory: true)
         try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
         self.fileURL = appDir.appendingPathComponent("profiles.json")
         load()

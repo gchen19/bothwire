@@ -6,7 +6,7 @@ This script acts as a simulated serial device. It reads commands from stdin
 (which is connected to the PTY master) and writes responses to stdout.
 
 Usage:
-    macterm script run --mock-responder python/examples/mock_responder_echo.py python/examples/mock_test.py
+    binate script run --mock-responder python/examples/mock_responder_echo.py python/examples/mock_test.py
 
 Simulates a device with these commands:
     AT      -> OK

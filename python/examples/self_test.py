@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test: exercises every MacTerm scripting API that doesn't require
+"""Self-test: exercises every Binate scripting API that doesn't require
 a device to be responding.
 
 Works with ANY serial connection (including a disconnected port or a
@@ -7,16 +7,16 @@ socat virtual pair with nothing on the other end). Good for verifying
 the scripting bridge is wired up correctly.
 
 Usage:
-    1. Open any serial connection in MacTerm
+    1. Open any serial connection in Binate
     2. Click Run Script -> select this file
     3. Watch the Script Output panel for results
 """
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-ser = MacTerm()
+ser = Binate()
 
 # ── Logging levels ──────────────────────────────────────────────
-ser.log("=== MacTerm Scripting Bridge Self-Test ===", "info")
+ser.log("=== Binate Scripting Bridge Self-Test ===", "info")
 ser.log("This is an info message", "info")
 ser.log("This is a warning message", "warning")
 ser.log("This is an error message", "error")
@@ -48,7 +48,7 @@ else:
 
 # ── Send data (will appear in terminal + hex view) ──────────────
 ser.log("Sending test string...", "info")
-ser.send("Hello from MacTerm script!\r\n")
+ser.send("Hello from Binate script!\r\n")
 ser.log("send() completed", "pass")
 
 ser.log("Sending hex bytes...", "info")

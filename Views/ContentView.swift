@@ -99,7 +99,7 @@ struct ContentView: View {
                 Image(systemName: "terminal")
                     .font(.system(size: 48))
                     .foregroundStyle(.secondary)
-                Text("MacTerm")
+                Text("Binate")
                     .font(.largeTitle)
                     .fontWeight(.semibold)
                 Text("Open a new connection to get started.")

@@ -1,8 +1,8 @@
-# MacTerm — Mac App Store Approval Guidance
+# Binate — Mac App Store Approval Guidance
 
 ## Current State Assessment
 
-MacTerm in its current form **cannot be submitted to the Mac App Store**. The three core features — serial port access, SSH, and local shell — use APIs and patterns that violate App Store sandbox requirements.
+Binate in its current form **cannot be submitted to the Mac App Store**. The three core features — serial port access, SSH, and local shell — use APIs and patterns that violate App Store sandbox requirements.
 
 This document covers what needs to change and outlines two distribution strategies.
 
@@ -12,7 +12,7 @@ This document covers what needs to change and outlines two distribution strategi
 
 ### 1. App Sandbox is Disabled
 
-- `MacTerm.entitlements` is empty — no sandbox enabled.
+- `Binate.entitlements` is empty — no sandbox enabled.
 - **Mac App Store requires all apps to be sandboxed.** No exceptions.
 
 ### 2. Direct `/dev/*` Serial Port Access
@@ -65,7 +65,7 @@ This document covers what needs to change and outlines two distribution strategi
 
 Serial does **not** use `open("/dev/cu.*")` for USB devices. Instead, they communicate **directly with USB hardware** using IOKit's user-space USB APIs — bypassing kernel drivers entirely.
 
-| Approach | MacTerm (current) | Serial by Decisive Tactics |
+| Approach | Binate (current) | Serial by Decisive Tactics |
 |----------|-------------------|---------------------------|
 | USB-serial adapter | Kernel driver creates `/dev/cu.*` → app opens that file | App talks **directly to USB endpoints** via IOKit |
 | FTDI/Prolific/CH34x | Requires third-party kext or DriverKit driver | **Built-in** — app contains its own protocol implementation per chip |
@@ -99,7 +99,7 @@ Each chip family has its own vendor-specific USB command set. This is a signific
 
 ## Distribution Strategy A: Direct Distribution (Recommended)
 
-This is what iTerm2, CoolTerm, minicom, and most terminal apps do. **No sandbox required.** All current MacTerm features work as-is.
+This is what iTerm2, CoolTerm, minicom, and most terminal apps do. **No sandbox required.** All current Binate features work as-is.
 
 ### Requirements
 
@@ -123,7 +123,7 @@ settings:
 
 #### Step 2: Add Hardened Runtime Entitlements
 
-Update `MacTerm.entitlements`:
+Update `Binate.entitlements`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -149,46 +149,46 @@ Start minimal — add entitlements only as needed when the hardened runtime bloc
 
 ```bash
 # Build release archive
-xcodebuild archive -project MacTerm.xcodeproj -scheme MacTerm \
-  -archivePath build/MacTerm.xcarchive
+xcodebuild archive -project Binate.xcodeproj -scheme Binate \
+  -archivePath build/Binate.xcarchive
 
 # Export signed app
-xcodebuild -exportArchive -archivePath build/MacTerm.xcarchive \
+xcodebuild -exportArchive -archivePath build/Binate.xcarchive \
   -exportOptionsPlist ExportOptions.plist \
   -exportPath build/
 
 # Notarize
-xcrun notarytool submit build/MacTerm.app.zip \
+xcrun notarytool submit build/Binate.app.zip \
   --apple-id you@email.com \
   --team-id YOUR_TEAM_ID \
   --password @keychain:AC_PASSWORD \
   --wait
 
 # Staple the notarization ticket
-xcrun stapler staple build/MacTerm.app
+xcrun stapler staple build/Binate.app
 ```
 
 #### Step 4: Create DMG for Distribution
 
 ```bash
-hdiutil create -volname MacTerm -srcfolder build/MacTerm.app \
-  -ov -format UDZO MacTerm.dmg
+hdiutil create -volname Binate -srcfolder build/Binate.app \
+  -ov -format UDZO Binate.dmg
 
 # Notarize the DMG too
-xcrun notarytool submit MacTerm.dmg \
+xcrun notarytool submit Binate.dmg \
   --apple-id you@email.com \
   --team-id YOUR_TEAM_ID \
   --password @keychain:AC_PASSWORD \
   --wait
 
-xcrun stapler staple MacTerm.dmg
+xcrun stapler staple Binate.dmg
 ```
 
 #### Step 5: Distribute
 
 - GitHub Releases
 - Project website
-- Homebrew Cask (`brew install --cask macterm`)
+- Homebrew Cask (`brew install --cask binate`)
 
 Users can download and open without Gatekeeper warnings thanks to notarization.
 
@@ -216,7 +216,7 @@ Since there's no App Store handling payments, you need your own payment and lice
 
 1. User visits your website → clicks "Buy" → Paddle/Lemon Squeezy checkout
 2. Processor charges the card, emails a **license key** to the user
-3. User opens MacTerm → enters license key in a registration dialog
+3. User opens Binate → enters license key in a registration dialog
 4. App validates the key (offline cryptographic signature check or online activation ping)
 5. App unlocks / removes trial limitations
 
@@ -382,7 +382,7 @@ The free tier should be the **best free serial terminal on macOS** — better th
 
 ### Tier Split
 
-#### Free Tier — "MacTerm"
+#### Free Tier — "Binate"
 
 A complete, polished serial terminal that beats every free alternative:
 
@@ -414,9 +414,9 @@ A complete, polished serial terminal that beats every free alternative:
 - `screen` / `minicom` — no GUI, cryptic key bindings, no multi-session
 - CoolTerm — dated UI, no SSH, no VT100 emulation
 - PuTTY (via Wine/ports) — not native, clunky on macOS
-- MacTerm free tier — native SwiftUI, modern sidebar, serial + SSH + shell, just works
+- Binate free tier — native SwiftUI, modern sidebar, serial + SSH + shell, just works
 
-#### Pro Tier — "MacTerm Pro"
+#### Pro Tier — "Binate Pro"
 
 Customization and power features for daily users:
 
@@ -446,7 +446,7 @@ Pro features are **visible but locked** — not hidden. This is critical for con
 - Toolbar shows hex, decoder, macro, logging, XMODEM buttons — but they're dimmed with a small lock icon
 - Clicking a locked button shows an inline upgrade prompt (not a popup)
 - Settings shows the Appearance tab with theme/font options grayed out and a "Pro" badge
-- The decoder pane slot shows a tasteful "Unlock Protocol Decoders with MacTerm Pro" placeholder
+- The decoder pane slot shows a tasteful "Unlock Protocol Decoders with Binate Pro" placeholder
 - Connection profiles section in the sidebar shows "Save this connection" with a Pro badge
 
 The free experience never feels broken or nagging — it's a complete tool. The Pro features are just visibly available when they want more.
@@ -556,7 +556,7 @@ struct ProUpgradePrompt: View {
                 .foregroundStyle(.tint)
             Text("Unlock \(feature)")
                 .font(.headline)
-            Text("Part of MacTerm Pro — includes themes, decoders, macros, file transfer, logging, and more.")
+            Text("Part of Binate Pro — includes themes, decoders, macros, file transfer, logging, and more.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -611,7 +611,7 @@ if paddle.activated() {
 ```swift
 import StoreKit
 
-let proProductID = "com.macterm.pro"
+let proProductID = "com.binate.pro"
 
 // Purchase:
 if let product = try await Product.products(for: [proProductID]).first {
@@ -659,7 +659,7 @@ Ship **two distributions**:
 1. **Direct download** (Developer ID + notarization) — full features, no sandbox. Ship immediately with 1-2 days of work.
 2. **App Store version** — serial + SSH only, sandboxed. Develop over 5-9 weeks as a parallel effort.
 
-This gets MacTerm into users' hands quickly while working toward App Store presence for discoverability and trust.
+This gets Binate into users' hands quickly while working toward App Store presence for discoverability and trust.
 
 ---
 

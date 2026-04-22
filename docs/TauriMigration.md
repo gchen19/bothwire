@@ -13,10 +13,10 @@
 ```
 ┌─────────────────────────────┐
 │  Tauri (Rust) — thin relay  │
-│  spawns macterm-cli (Swift)  │
+│  spawns binate-cli (Swift)  │
 │  forwards JSON over socket  │
 ├─────────────────────────────┤
-│  macterm-cli (Swift binary) │  ← runtime dependency
+│  binate-cli (Swift binary) │  ← runtime dependency
 │  SerialConnection (termios) │
 │  Protocol decoders          │
 │  ScriptServer (Unix socket) │
@@ -26,7 +26,7 @@
 ```
 
 **Problems:**
-- Users need Swift runtime or a bundled macterm-cli binary
+- Users need Swift runtime or a bundled binate-cli binary
 - Three languages (Swift + Rust + TypeScript)
 - Socket relay adds latency and a failure point
 - `#if os(Linux)` / `#if os(macOS)` branching throughout Swift code
@@ -115,16 +115,16 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 ### Phase 0: Scaffold (DONE)
 
-- [x] Tauri project created (`macterm-ui/`)
+- [x] Tauri project created (`binate-ui/`)
 - [x] React + TypeScript + Vite configured
 - [x] xterm.js integrated with terminal rendering
 - [x] Basic toolbar (port picker, baud, connect/disconnect)
-- [x] Rust backend spawns macterm-cli and relays via socket
+- [x] Rust backend spawns binate-cli and relays via socket
 - [x] Builds on Linux (`.deb` and binary produced)
 
 ### Phase 1: Native Rust Serial I/O (DONE)
 
-**Goal:** Eliminate macterm-cli dependency. The Tauri app handles serial I/O directly.
+**Goal:** Eliminate binate-cli dependency. The Tauri app handles serial I/O directly.
 
 - [x] Add `serialport` crate to Cargo.toml
 - [x] Implement `serial.rs` — open, configure, read, write, close
@@ -135,7 +135,7 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 - [x] Break signal
 - [x] Baud rate + config (data bits, stop bits, parity, flow control)
 - [x] Disconnect detection + auto-reconnect
-- [x] Remove macterm-cli spawn/relay code
+- [x] Remove binate-cli spawn/relay code
 
 ### Phase 2: Connection UI (DONE)
 
@@ -232,7 +232,7 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 - [x] `script_server.rs` — Unix domain socket server in Rust (Linux/macOS)
 - [x] JSON command protocol (same wire format as Swift version)
-- [x] Python `macterm` client package works unchanged
+- [x] Python `binate` client package works unchanged
 - [x] Script panel UI — ScriptPanel component (output log with pass/fail, state indicator)
 - [x] Batch script runner
 - [x] Pause/resume/step execution control
@@ -275,16 +275,16 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 **Goal:** Replace Swift CLI with Rust CLI using `clap`.
 
-- [x] `clap` command structure — 8 subcommands implemented in `bin/macterm.rs`
+- [x] `clap` command structure — 8 subcommands implemented in `bin/binate.rs`
 - [x] Shares Rust backend library (serial, decoders, hex, transfers)
-- [x] `macterm direct <port>` headless mode
-- [x] `macterm ports` — list available serial ports
-- [x] `macterm send` — send data to active session
-- [x] `macterm hex` — hex dump
-- [x] `macterm decoders` — decoder control
-- [x] `macterm settings` — CLI configuration
-- [x] `macterm info` — session info
-- [x] `macterm status` — app status
+- [x] `binate direct <port>` headless mode
+- [x] `binate ports` — list available serial ports
+- [x] `binate send` — send data to active session
+- [x] `binate hex` — hex dump
+- [x] `binate decoders` — decoder control
+- [x] `binate settings` — CLI configuration
+- [x] `binate info` — session info
+- [x] `binate status` — app status
 - [ ] Shell completions via `clap_complete`
 - [ ] JSON output mode (`--json`) for all commands
 - [ ] Remaining subcommands to match Swift CLI's 19 (receive, buffer, modem, break, log, config, follow, profiles, sessions, script)
@@ -298,7 +298,7 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 | Component | Fate | Status |
 |-----------|------|--------|
 | macOS SwiftUI app | Keep running as-is (native experience) | Active |
-| Swift CLI (macterm-cli) | Keep working independently on macOS + Linux | Active (19 commands, 743 tests) |
+| Swift CLI (binate-cli) | Keep working independently on macOS + Linux | Active (19 commands, 743 tests) |
 | Swift models (decoders, transfers) | Reference implementation — Rust port complete | Rust has ~300+ tests |
 | Swift tests (743) | Continue running in CI alongside Rust tests | Active in CI |
 | `#if os(Linux)` guards | Still used by Swift CLI on Linux | Active |
@@ -315,7 +315,7 @@ Once the Tauri app reaches full UI polish, the SwiftUI app can optionally be ret
 ### Development
 
 ```bash
-cd macterm-ui
+cd binate-ui
 npm install                    # Frontend deps (once)
 cargo tauri dev                # Dev mode with hot-reload
 ```

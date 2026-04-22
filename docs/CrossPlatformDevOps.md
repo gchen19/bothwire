@@ -4,7 +4,7 @@
 >
 > **Related docs:** [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md) | [CrossPlatformPAL.md](CrossPlatformPAL.md) | [CrossPlatformImplementation.md](CrossPlatformImplementation.md) | [TauriMigration.md](TauriMigration.md)
 
-This document covers the development infrastructure, CI/CD pipeline, icon licensing, and day-to-day workflow for building and maintaining MacTerm across macOS, Linux, and Windows.
+This document covers the development infrastructure, CI/CD pipeline, icon licensing, and day-to-day workflow for building and maintaining Binate across macOS, Linux, and Windows.
 
 ---
 
@@ -17,40 +17,40 @@ The project has three build paths: the macOS native app (xcodegen + Xcode), the 
 | macOS (native GUI + CLI) | `project.yml` | `xcodegen generate && xcodebuild build` | SwiftUI app + Swift CLI |
 | macOS (Swift CLI only) | `Package.swift` | `swift build` | Swift CLI + shared models |
 | Linux (Swift CLI only) | `Package.swift` | `swift build` | Swift CLI + shared models |
-| All platforms (Tauri app) | `macterm-ui/src-tauri/Cargo.toml` | `cd macterm-ui && cargo tauri build` | Rust backend + React frontend |
-| All platforms (Rust CLI) | `macterm-ui/src-tauri/Cargo.toml` | `cd macterm-ui/src-tauri && cargo build` | Rust CLI binary |
+| All platforms (Tauri app) | `binate-ui/src-tauri/Cargo.toml` | `cd binate-ui && cargo tauri build` | Rust backend + React frontend |
+| All platforms (Rust CLI) | `binate-ui/src-tauri/Cargo.toml` | `cd binate-ui/src-tauri && cargo build` | Rust CLI binary |
 
 ### Source sharing
 
-**Swift:** `Package.swift` and `project.yml` coexist in the repo root. Both include model files from `MacTerm/Models/`. `#if MACTERM_GUI` guards SwiftUI references; `#if os(Linux)` / `#if os(macOS)` guards platform backends.
+**Swift:** `Package.swift` and `project.yml` coexist in the repo root. Both include model files from `Binate/Models/`. `#if BINATE_GUI` guards SwiftUI references; `#if os(Linux)` / `#if os(macOS)` guards platform backends.
 
-**Rust/TypeScript:** The Tauri app in `macterm-ui/` is self-contained with its own Cargo.toml and package.json. The Rust backend reimplements all features natively using the `serialport` crate for cross-platform serial I/O.
+**Rust/TypeScript:** The Tauri app in `binate-ui/` is self-contained with its own Cargo.toml and package.json. The Rust backend reimplements all features natively using the `serialport` crate for cross-platform serial I/O.
 
 ---
 
 ## 2. Repository Structure
 
 ```
-MacTerm/
+Binate/
 ├── Package.swift                  ← SwiftPM (Linux/macOS Swift CLI)
 ├── project.yml                    ← xcodegen (macOS native GUI + CLI)
 ├── .github/workflows/
 │   └── build.yml                  ← CI: 4 jobs (Tauri, Linux Swift, macOS Build, macOS Tests)
 │
-├── MacTerm/Models/                ← shared Swift model layer
+├── Binate/Models/                ← shared Swift model layer
 │   ├── (decoders, transfers, stores, engines...)
 │   └── Platform/                  ← #if os() guards for macOS/Linux
 │
-├── MacTerm/Views/                 ← macOS SwiftUI (not built on Linux)
-├── MacTermCLI/                    ← Swift CLI (macOS + Linux)
-├── MacTermTests/                  ← Swift model + GUI tests
-├── MacTermCLITests/               ← Swift CLI tests
+├── Binate/Views/                 ← macOS SwiftUI (not built on Linux)
+├── BinateCLI/                    ← Swift CLI (macOS + Linux)
+├── BinateTests/                  ← Swift model + GUI tests
+├── BinateCLITests/               ← Swift CLI tests
 │
-└── macterm-ui/                    ← Tauri cross-platform app
+└── binate-ui/                    ← Tauri cross-platform app
     ├── src/                       ← React + TypeScript frontend (13 components)
     ├── src-tauri/
     │   ├── src/                   ← Rust backend (serial, decoders, hex, logging, transfers, router, scripting, macros, profiles, settings)
-    │   ├── bin/macterm.rs         ← Rust CLI (8 clap subcommands)
+    │   ├── bin/binate.rs         ← Rust CLI (8 clap subcommands)
     │   └── Cargo.toml
     ├── package.json
     └── vite.config.ts
@@ -66,10 +66,10 @@ The CI pipeline runs 4 jobs on every push/PR:
 
 | Job | Runner | What it does | Test count |
 |-----|--------|-------------|------------|
-| **Tauri Rust+TS** | ubuntu-24.04 | `cargo test` + `npm test` in `macterm-ui/` | ~300+ Rust, ~100+ TS |
+| **Tauri Rust+TS** | ubuntu-24.04 | `cargo test` + `npm test` in `binate-ui/` | ~300+ Rust, ~100+ TS |
 | **Linux Swift** | ubuntu-24.04 (swift:6.0-noble) | `swift build` + `swift test` | 743 Swift tests |
 | **macOS Build** | macos-14 | `xcodegen generate` + `xcodebuild build` (app + CLI) | Build only |
-| **macOS Tests** | macos-14 | `xcodebuild test` (MacTerm + MacTermCLI schemes) | Full Swift test suite |
+| **macOS Tests** | macos-14 | `xcodebuild test` (Binate + BinateCLI schemes) | Full Swift test suite |
 
 ```yaml
 name: Build & Test
@@ -81,9 +81,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Rust tests
-        run: cd macterm-ui/src-tauri && cargo test
+        run: cd binate-ui/src-tauri && cargo test
       - name: TypeScript tests
-        run: cd macterm-ui && npm ci && npm test
+        run: cd binate-ui && npm ci && npm test
 
   linux-swift:
     runs-on: ubuntu-24.04
@@ -100,8 +100,8 @@ jobs:
       - name: Build (xcodegen)
         run: |
           xcodegen generate
-          xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build
-          xcodebuild -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS' build
+          xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build
+          xcodebuild -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS' build
 
   macos-tests:
     runs-on: macos-14
@@ -110,8 +110,8 @@ jobs:
       - name: Test (xcodegen)
         run: |
           xcodegen generate
-          xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
-          xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLI -destination 'platform=macOS'
+          xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'
+          xcodebuild test -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS'
 ```
 
 ### Test tiers
@@ -139,7 +139,7 @@ jobs:
 ### Tauri development (cross-platform — primary path)
 
 ```bash
-cd macterm-ui
+cd binate-ui
 npm install                    # Frontend deps (once)
 cargo tauri dev                # Dev mode with hot-reload
 cargo tauri build              # Release build for current platform
@@ -148,8 +148,8 @@ cargo tauri build              # Release build for current platform
 Run tests:
 
 ```bash
-cd macterm-ui/src-tauri && cargo test    # Rust tests (~300+)
-cd macterm-ui && npm test                # TypeScript tests (~100+)
+cd binate-ui/src-tauri && cargo test    # Rust tests (~300+)
+cd binate-ui && npm test                # TypeScript tests (~100+)
 ```
 
 ### macOS native app development
@@ -158,7 +158,7 @@ Nothing changes for macOS GUI development:
 
 ```bash
 xcodegen generate
-xcodebuild -project MacTerm.xcodeproj -scheme MacTerm build
+xcodebuild -project Binate.xcodeproj -scheme Binate build
 ```
 
 After touching shared model code, verify cross-platform compatibility:
@@ -184,7 +184,7 @@ Build and test:
 ```bash
 swift build
 swift test    # 743 tests
-.build/debug/macterm direct /dev/ttyUSB0 --baud 115200
+.build/debug/binate direct /dev/ttyUSB0 --baud 115200
 ```
 
 Serial port permissions:
@@ -199,7 +199,7 @@ sudo usermod -a -G dialout $USER
 The Tauri app builds for Windows but has not been tested with real hardware:
 
 ```powershell
-cd macterm-ui
+cd binate-ui
 cargo tauri build    # Produces .msi and .exe
 ```
 
@@ -209,13 +209,13 @@ cargo tauri build    # Produces .msi and .exe
 
 ### The problem
 
-MacTerm uses **67 unique SF Symbols** across 25 Swift files. Apple's license **explicitly restricts SF Symbols to Apple platforms only** — they cannot be extracted, redistributed, or rendered on Linux or Windows. The same restriction applies to SF Pro and SF Compact fonts.
+Binate uses **67 unique SF Symbols** across 25 Swift files. Apple's license **explicitly restricts SF Symbols to Apple platforms only** — they cannot be extracted, redistributed, or rendered on Linux or Windows. The same restriction applies to SF Pro and SF Compact fonts.
 
 Two model-layer files reference SF Symbol names directly:
-- `MacTerm/Models/Session.swift` — `ConnectionType.systemImage` (5 symbols)
-- `MacTerm/Models/ModbusClientConfig.swift` — `ModbusTransportType.systemImage` (2 symbols)
+- `Binate/Models/Session.swift` — `ConnectionType.systemImage` (5 symbols)
+- `Binate/Models/ModbusClientConfig.swift` — `ModbusTransportType.systemImage` (2 symbols)
 
-All other usage is in `MacTerm/Views/` (SwiftUI views, macOS-only).
+All other usage is in `Binate/Views/` (SwiftUI views, macOS-only).
 
 ### Current SF Symbol inventory
 
@@ -243,7 +243,7 @@ All other usage is in `MacTerm/Views/` (SwiftUI views, macOS-only).
 | Lucide | ~1,500 | ISC | No | 1 |
 | Feather | ~287 | MIT | No | 1 |
 
-**Phosphor Icons is the best fit** for MacTerm because:
+**Phosphor Icons is the best fit** for Binate because:
 
 1. **Official SwiftUI package** — `phosphor-swift` provides native `Image` integration; only major icon set with this
 2. **7,000+ icons** — coverage for all 67 SF Symbols used, including domain-specific ones like terminal, waveform, cable
@@ -289,7 +289,7 @@ enum AppIcon: String {
     // ... etc.
 }
 
-#if MACTERM_GUI
+#if BINATE_GUI
 import SwiftUI
 extension AppIcon {
     /// SF Symbol name (macOS only)
@@ -334,14 +334,14 @@ Compilation conditions used across the codebase:
 
 | Condition | Defined by | Purpose |
 |-----------|-----------|---------|
-| `MACTERM_GUI` | `project.yml` (app + test targets) | Guards SwiftUI `Color`, `Image`, AppKit imports |
+| `BINATE_GUI` | `project.yml` (app + test targets) | Guards SwiftUI `Color`, `Image`, AppKit imports |
 | `os(macOS)` | Compiler | Darwin-specific APIs (IOKit, IOSSIOSPEED, NSPasteboard) |
 | `os(Linux)` | Compiler | Linux serial backends (sysfs, termios2, BOTHER) |
 | `os(Windows)` | Compiler | Win32 serial backends (SetupDi, DCB, CreateFile) |
 
 ### Files with existing guards
 
-**`#if MACTERM_GUI`** (8 files):
+**`#if BINATE_GUI`** (8 files):
 - `LogPalette.swift` — SwiftUI `Color`
 - `ProtocolDecoder.swift` — SwiftUI `Color`
 - `RouterTrafficStore.swift` — SwiftUI `Color`
@@ -369,11 +369,11 @@ Compilation conditions used across the codebase:
 
 ```bash
 # Build Release
-xcodebuild -project MacTerm.xcodeproj -scheme MacTerm \
+xcodebuild -project Binate.xcodeproj -scheme Binate \
   -configuration Release -destination 'platform=macOS' build
 
 # Install
-cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Release/MacTerm.app /Applications/
+cp -R ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Release/Binate.app /Applications/
 ./scripts/install-cli.sh
 ```
 
@@ -386,13 +386,13 @@ cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Release/Mac
 | AppImage | `appimagetool` | Universal, no install | Second |
 | `.rpm` | `rpmbuild` | Fedora, RHEL, openSUSE | Later |
 | Flatpak | `flatpak-builder` | Sandboxed, Flathub | Later |
-| Homebrew | `macterm-cli.rb` formula | Linuxbrew | Later |
+| Homebrew | `binate-cli.rb` formula | Linuxbrew | Later |
 
 Initial Linux release is CLI-only:
 
 ```bash
 swift build -c release
-sudo cp .build/release/macterm /usr/local/bin/
+sudo cp .build/release/binate /usr/local/bin/
 ```
 
 ### Windows (future)
@@ -401,8 +401,8 @@ sudo cp .build/release/macterm /usr/local/bin/
 |--------|------|-------------|----------|
 | Portable `.exe` | `swift build -c release` | Manual | First |
 | `.msi` | WiX Toolset | Traditional installer | Second |
-| winget | manifest | `winget install macterm` | Later |
-| Scoop | JSON manifest | `scoop install macterm` | Later |
+| winget | manifest | `winget install binate` | Later |
+| Scoop | JSON manifest | `scoop install binate` | Later |
 
 ---
 

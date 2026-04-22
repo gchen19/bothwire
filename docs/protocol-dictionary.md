@@ -5,7 +5,7 @@ The Protocol Dictionary Decoder is a JSON schema-driven decoder that can describ
 ## Quick Start
 
 1. Create a JSON file with `"type": "protocol-dictionary"` (see examples below)
-2. In MacTerm, go to **Settings → Decoders → Import Protocol Dictionary...**
+2. In Binate, go to **Settings → Decoders → Import Protocol Dictionary...**
 3. Select your JSON file
 4. Enable the decoder in the per-session **Decoder Settings** popover
 

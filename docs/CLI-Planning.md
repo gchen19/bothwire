@@ -1,12 +1,12 @@
-# MacTerm CLI — Planning Document
+# Binate CLI — Planning Document
 
 ## Motivation
 
-MacTerm currently operates as a GUI-only macOS application. Adding a CLI layer enables:
+Binate currently operates as a GUI-only macOS application. Adding a CLI layer enables:
 
 1. **Headless automation** — CI/CD pipelines, production test harnesses, device provisioning scripts
 2. **AI tool integration** — Claude Code, Copilot, and other AI agents can operate serial devices, run tests, and read buffers without a human clicking through UI
-3. **Power-user workflows** — chain serial operations with shell pipelines (`macterm send "AT" | grep OK`)
+3. **Power-user workflows** — chain serial operations with shell pipelines (`binate send "AT" | grep OK`)
 4. **Remote access** — SSH into a Mac and use serial devices without screen sharing
 5. **Testability** — integration tests can exercise the full stack from the command line
 
@@ -18,7 +18,7 @@ MacTerm currently operates as a GUI-only macOS application. Adding a CLI layer e
 |-----------|-----------|
 | **Reuse existing infrastructure** | The Python scripting bridge (Unix socket + JSON protocol) already solves 70% of the problem. Extend it, don't reinvent. |
 | **Two-tier IPC** | App-level socket for session management; per-session sockets (already exist) for data I/O. |
-| **CLI-first, library-second** | Ship a `macterm` CLI binary first; the Python library already exists and can be extended. |
+| **CLI-first, library-second** | Ship a `binate` CLI binary first; the Python library already exists and can be extended. |
 | **Headless-capable** | Some operations (direct serial I/O) should work without the GUI running at all. |
 | **Exit codes and structured output** | Every command returns 0/non-zero. JSON output mode (`--json`) for machine consumption. |
 | **Incremental delivery** | Each phase is independently useful. Don't block serial CLI on router CLI. |
@@ -29,12 +29,12 @@ MacTerm currently operates as a GUI-only macOS application. Adding a CLI layer e
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│                    macterm CLI                       │
+│                    binate CLI                       │
 │  (Swift CLI binary, installed to /usr/local/bin)     │
 └───────────┬─────────────────────┬───────────────────┘
             │                     │
      App-level socket       Per-session socket
-  /tmp/macterm-app.sock    /tmp/macterm-{id}.sock
+  /tmp/binate-app.sock    /tmp/binate-{id}.sock
             │                     │
             ▼                     ▼
 ┌───────────────────┐   ┌─────────────────────┐
@@ -53,19 +53,19 @@ MacTerm currently operates as a GUI-only macOS application. Adding a CLI layer e
 
 ### Why two sockets?
 
-- **App-level socket** (`/tmp/macterm-app.sock`) — manages the application itself: listing sessions, creating/closing connections, enumerating serial ports, loading profiles. Only one per running MacTerm instance.
-- **Per-session sockets** (`/tmp/macterm-{session-id}.sock`) — already exist for the scripting bridge. Handle all data I/O for a specific session: send, receive, wait_for, modem control, buffer access.
+- **App-level socket** (`/tmp/binate-app.sock`) — manages the application itself: listing sessions, creating/closing connections, enumerating serial ports, loading profiles. Only one per running Binate instance.
+- **Per-session sockets** (`/tmp/binate-{session-id}.sock`) — already exist for the scripting bridge. Handle all data I/O for a specific session: send, receive, wait_for, modem control, buffer access.
 
-The CLI automatically routes commands to the right socket. `macterm send "AT"` targets the active session's socket. `macterm sessions list` targets the app socket.
+The CLI automatically routes commands to the right socket. `binate send "AT"` targets the active session's socket. `binate sessions list` targets the app socket.
 
 ### Why a Swift CLI binary (not Python)?
 
 - **Single binary, zero dependencies** — no Python version issues, no pip, no venv
-- **Shared code** — can import MacTerm's models directly (SerialPortConfig, ConnectionProfile, etc.)
+- **Shared code** — can import Binate's models directly (SerialPortConfig, ConnectionProfile, etc.)
 - **Swift Argument Parser** — excellent CLI framework, auto-generates help and shell completions
 - **Headless mode** — a Swift binary can directly open serial ports using the existing `SerialConnection` class without needing the GUI app running
 
-That said, the Python `macterm` library will also be extended with the new commands, giving users a choice.
+That said, the Python `binate` library will also be extended with the new commands, giving users a choice.
 
 ---
 
@@ -74,78 +74,78 @@ That said, the Python `macterm` library will also be extended with the new comma
 ### Top-level structure
 
 ```
-macterm <subcommand> [options]
+binate <subcommand> [options]
 
 Session Management:
-  macterm sessions list                       # List active sessions
-  macterm sessions create serial <port> [opts] # Create a serial session
-  macterm sessions create shell               # Create a local shell session
-  macterm sessions close <session-id>         # Close a session
-  macterm sessions select <session-id>        # Switch active session
+  binate sessions list                       # List active sessions
+  binate sessions create serial <port> [opts] # Create a serial session
+  binate sessions create shell               # Create a local shell session
+  binate sessions close <session-id>         # Close a session
+  binate sessions select <session-id>        # Switch active session
 
 Port Discovery:
-  macterm ports list                          # List available serial ports
-  macterm ports monitor                       # Watch for port connect/disconnect
+  binate ports list                          # List available serial ports
+  binate ports monitor                       # Watch for port connect/disconnect
 
 Connection Profiles:
-  macterm profiles list                       # List saved profiles
-  macterm profiles connect <name>             # Connect using a saved profile
-  macterm profiles save <name> [opts]         # Save current session as profile
-  macterm profiles delete <name>              # Delete a profile
+  binate profiles list                       # List saved profiles
+  binate profiles connect <name>             # Connect using a saved profile
+  binate profiles save <name> [opts]         # Save current session as profile
+  binate profiles delete <name>              # Delete a profile
 
 Serial I/O (operates on active session or --session <id>):
-  macterm send <text>                         # Send string
-  macterm send --hex "FF 01 03"               # Send hex bytes
-  macterm send --file <path>                  # Send file contents
-  macterm receive                             # Print received data (streaming)
-  macterm receive --timeout 5                 # Read for N seconds
-  macterm receive --wait-for "OK"             # Block until pattern seen
-  macterm receive --wait-for-regex "\d+"      # Block until regex matches
-  macterm buffer                              # Dump current receive buffer
-  macterm buffer --clear                      # Dump and clear
+  binate send <text>                         # Send string
+  binate send --hex "FF 01 03"               # Send hex bytes
+  binate send --file <path>                  # Send file contents
+  binate receive                             # Print received data (streaming)
+  binate receive --timeout 5                 # Read for N seconds
+  binate receive --wait-for "OK"             # Block until pattern seen
+  binate receive --wait-for-regex "\d+"      # Block until regex matches
+  binate buffer                              # Dump current receive buffer
+  binate buffer --clear                      # Dump and clear
 
 Modem Control:
-  macterm modem status                        # Show CTS/DSR/DCD/RI
-  macterm modem dtr on|off                    # Set DTR
-  macterm modem rts on|off                    # Set RTS
-  macterm break                               # Send break signal
+  binate modem status                        # Show CTS/DSR/DCD/RI
+  binate modem dtr on|off                    # Set DTR
+  binate modem rts on|off                    # Set RTS
+  binate break                               # Send break signal
 
 Hex View:
-  macterm hex dump                            # Dump hex store contents
-  macterm hex dump --last 100                 # Last N bytes
-  macterm hex clear                           # Clear hex store
+  binate hex dump                            # Dump hex store contents
+  binate hex dump --last 100                 # Last N bytes
+  binate hex clear                           # Clear hex store
 
 Decoders:
-  macterm decoders list                       # List available decoders
-  macterm decoders enable <decoder-id>        # Enable a decoder
-  macterm decoders disable <decoder-id>       # Disable a decoder
-  macterm decoders messages                   # Dump decoded messages
-  macterm decoders messages --follow          # Stream decoded messages
+  binate decoders list                       # List available decoders
+  binate decoders enable <decoder-id>        # Enable a decoder
+  binate decoders disable <decoder-id>       # Disable a decoder
+  binate decoders messages                   # Dump decoded messages
+  binate decoders messages --follow          # Stream decoded messages
 
 Logging:
-  macterm log start <file> [--timestamped]    # Start session logging
-  macterm log stop                            # Stop logging
+  binate log start <file> [--timestamped]    # Start session logging
+  binate log stop                            # Stop logging
 
 File Transfer:
-  macterm xmodem send <file>                  # XMODEM send
-  macterm xmodem receive <file>               # XMODEM receive
-  macterm ymodem send <file>                  # YMODEM send
-  macterm zmodem send <file>                  # ZMODEM send
+  binate xmodem send <file>                  # XMODEM send
+  binate xmodem receive <file>               # XMODEM receive
+  binate ymodem send <file>                  # YMODEM send
+  binate zmodem send <file>                  # ZMODEM send
 
 Scripting:
-  macterm script run <file.py>                # Run a Python script
-  macterm script pause                        # Pause running script
-  macterm script resume                       # Resume paused script
-  macterm script step                         # Execute one command
-  macterm script stop                         # Stop script
+  binate script run <file.py>                # Run a Python script
+  binate script pause                        # Pause running script
+  binate script resume                       # Resume paused script
+  binate script step                         # Execute one command
+  binate script stop                         # Stop script
 
 Router:
-  macterm router create <portA> <portB> [opts] # Create router session
-  macterm router start                        # Start forwarding
-  macterm router pause                        # Pause forwarding
-  macterm router stop                         # Stop forwarding
-  macterm router traffic                      # Dump traffic log
-  macterm router traffic --follow             # Stream traffic
+  binate router create <portA> <portB> [opts] # Create router session
+  binate router start                        # Start forwarding
+  binate router pause                        # Pause forwarding
+  binate router stop                         # Stop forwarding
+  binate router traffic                      # Dump traffic log
+  binate router traffic --follow             # Stream traffic
 
 Global Options:
   --session <id>         Target a specific session (default: active)
@@ -158,18 +158,18 @@ Global Options:
 ### Interactive mode
 
 ```
-macterm interactive [--session <id>]
+binate interactive [--session <id>]
 ```
 
-Opens a raw terminal session — stdin goes to the serial port, serial output goes to stdout. Like `screen /dev/cu.usbserial 115200` but through MacTerm (so hex view, decoders, and logging all still work).
+Opens a raw terminal session — stdin goes to the serial port, serial output goes to stdout. Like `screen /dev/cu.usbserial 115200` but through Binate (so hex view, decoders, and logging all still work).
 
 ### Headless mode (no GUI required)
 
 ```
-macterm direct <port> [--baud 115200] [--databits 8] [--stopbits 1] [--parity none]
+binate direct <port> [--baud 115200] [--databits 8] [--stopbits 1] [--parity none]
 ```
 
-Opens a serial port directly using `SerialConnection` without requiring the MacTerm GUI app to be running. Useful for:
+Opens a serial port directly using `SerialConnection` without requiring the Binate GUI app to be running. Useful for:
 - CI/CD environments (build servers, test farms)
 - SSH-only access to a Mac with serial devices
 - Docker containers (future)
@@ -186,24 +186,24 @@ In headless mode, the CLI creates its own `SerialConnection` instance and expose
 Commit: `53f5128` — Add app-level control socket for CLI/AI tool integration
 
 **Files created:**
-- `MacTerm/Models/AppControlServer.swift` — App-level Unix domain socket server at `/tmp/macterm-app.sock`
+- `Binate/Models/AppControlServer.swift` — App-level Unix domain socket server at `/tmp/binate-app.sock`
 
 **Commands implemented:** `list_sessions`, `create_session` (serial/shell), `close_session`, `select_session`, `list_ports`, `list_profiles`, `connect_profile`, `app_status`
 
 **Changes to existing files:**
-- `MacTermApp.swift` — Starts `AppControlServer` on app launch
+- `BinateApp.swift` — Starts `AppControlServer` on app launch
 - `SessionStore.swift` — Added methods for programmatic session creation
 
 ### Phase 1: Swift CLI Binary ✅ DONE
 
-Commit: `5b488b2` — Add macterm CLI tool with session, port, and serial I/O commands
+Commit: `5b488b2` — Add binate CLI tool with session, port, and serial I/O commands
 
-**New target added to `project.yml`:** `MacTermCLI` (command-line tool, Swift Argument Parser dependency)
+**New target added to `project.yml`:** `BinateCLI` (command-line tool, Swift Argument Parser dependency)
 
 **Files created:**
 ```
-MacTermCLI/
-├── MacTermCLI.swift            # @main entry point, root command with subcommands
+BinateCLI/
+├── BinateCLI.swift            # @main entry point, root command with subcommands
 ├── SocketClient.swift          # Connects to app/session sockets, JSON request/response
 ├── Commands/
 │   ├── SessionsCommand.swift   # sessions list/create/close/select
@@ -215,7 +215,7 @@ MacTermCLI/
 │   ├── ModemCommand.swift      # modem status/dtr/rts
 │   ├── BreakCommand.swift      # send break signal
 │   └── StatusCommand.swift     # app status
-MacTermCLITests/
+BinateCLITests/
 └── CommandTests.swift          # 18 CLI unit tests with mock server
 ```
 
@@ -231,7 +231,7 @@ Merged: `9cfb80c` — Merge branch 'cli-phase2'
 
 **5 new CLI commands** added:
 ```
-MacTermCLI/Commands/
+BinateCLI/Commands/
 ├── HexCommand.swift        # hex dump [--last N] / hex clear
 ├── DecodersCommand.swift   # decoders list/enable/disable/messages
 ├── LogCommand.swift        # log start <path> [--timestamped] / log stop
@@ -244,7 +244,7 @@ MacTermCLI/Commands/
 - `DecoderEngine.swift` — Added `decoderInfo` public accessor
 - `SessionContainerView.swift` — Wired new ScriptServer refs, logging state callback
 - `SocketClient.swift` — Increased read buffer to 256KB
-- `MacTermCLI.swift` — Registered 5 new subcommands
+- `BinateCLI.swift` — Registered 5 new subcommands
 
 **Tests:**
 - `ExtendedProtocolTests.swift` — 18 server-side tests covering all 11 commands
@@ -254,28 +254,28 @@ MacTermCLI/Commands/
 
 ### Phase 3: Headless / Direct Mode ✅ DONE
 
-Commit: `b093ea0` — Add headless serial session and `macterm direct` command (CLI Phase 3)
+Commit: `b093ea0` — Add headless serial session and `binate direct` command (CLI Phase 3)
 
-**Shared code strategy:** Source sharing via `project.yml` (Option B). `MacTerm/Models/` added to CLI target sources, excluding `FocusedValues.swift` and `TerminalAppearance.swift` (GUI-only). `#if MACTERM_GUI` compilation condition guards SwiftUI `Color` usage in shared files (`LogPalette`, `ProtocolDecoder`, `RouterTrafficStore`, `XmodemTransfer`).
+**Shared code strategy:** Source sharing via `project.yml` (Option B). `Binate/Models/` added to CLI target sources, excluding `FocusedValues.swift` and `TerminalAppearance.swift` (GUI-only). `#if BINATE_GUI` compilation condition guards SwiftUI `Color` usage in shared files (`LogPalette`, `ProtocolDecoder`, `RouterTrafficStore`, `XmodemTransfer`).
 
 **Files created:**
-- `MacTerm/Models/HexDataStore.swift` — Extracted from `HexView.swift` (Foundation/Combine only) for CLI sharing
-- `MacTermCLI/HeadlessSession.swift` — Wires `SerialConnection` + `HexDataStore` + `DecoderEngine` + `DecoderStore` + `ScriptServer` + `ScriptReceiveBuffer` without SwiftUI
-- `MacTermCLI/Commands/DirectCommand.swift` — `macterm direct <port> [--baud N] [--data-bits N] [--stop-bits S] [--parity P] [--rts-cts] [--xon-xoff] [--echo] [--background]`
+- `Binate/Models/HexDataStore.swift` — Extracted from `HexView.swift` (Foundation/Combine only) for CLI sharing
+- `BinateCLI/HeadlessSession.swift` — Wires `SerialConnection` + `HexDataStore` + `DecoderEngine` + `DecoderStore` + `ScriptServer` + `ScriptReceiveBuffer` without SwiftUI
+- `BinateCLI/Commands/DirectCommand.swift` — `binate direct <port> [--baud N] [--data-bits N] [--stop-bits S] [--parity P] [--rts-cts] [--xon-xoff] [--echo] [--background]`
 
 **Modified files:**
-- `LogPalette.swift`, `ProtocolDecoder.swift`, `RouterTrafficStore.swift` — Added `#if MACTERM_GUI` guards around SwiftUI `Color` usage
+- `LogPalette.swift`, `ProtocolDecoder.swift`, `RouterTrafficStore.swift` — Added `#if BINATE_GUI` guards around SwiftUI `Color` usage
 - `XmodemTransfer.swift`, `YmodemTransfer.swift`, `ZmodemTransfer.swift`, `Macro.swift` — Changed `import SwiftUI` → `import Combine`
 - `SerialConnection.swift`, `DecoderStore.swift`, `ScriptReceiveBuffer.swift`, `ConnectionProfile.swift`, `SessionStore.swift`, `SSHKeyManager.swift`, `AppControlServer.swift` — Added `import Combine`
 - `ScriptServer.swift` — Added `localEcho` property (replaces `TerminalAppearance.shared` reference)
 - `SessionContainerView.swift` — Sets `scriptServer.localEcho` from `TerminalAppearance.shared`
-- `project.yml` — Added `MACTERM_GUI` compilation condition to app/test targets; added `MacTerm/Models` sources to CLI targets
+- `project.yml` — Added `BINATE_GUI` compilation condition to app/test targets; added `Binate/Models` sources to CLI targets
 
 **Tests:**
-- `MacTermCLITests/HeadlessSessionTests.swift` — 10 PTY-based tests (data flow, socket lifecycle, send/receive, logging, shutdown)
-- `MacTermCLITests/CommandTests.swift` — 4 new DirectCommand parsing tests
+- `BinateCLITests/HeadlessSessionTests.swift` — 10 PTY-based tests (data flow, socket lifecycle, send/receive, logging, shutdown)
+- `BinateCLITests/CommandTests.swift` — 4 new DirectCommand parsing tests
 
-**Deliverable:** `macterm direct /dev/cu.usbserial-1420 --baud 115200` works without MacTerm.app running. Interactive mode (raw terminal) and background mode (socket-only) both supported.
+**Deliverable:** `binate direct /dev/cu.usbserial-1420 --baud 115200` works without Binate.app running. Interactive mode (raw terminal) and background mode (socket-only) both supported.
 
 ### Phase 4: Streaming & Follow Mode ✅ DONE
 
@@ -288,8 +288,8 @@ Commit: `72fdea0` — Add CLI streaming & follow mode (subscribe/unsubscribe, St
 - `unsubscribe` — stop streaming
 
 **Files created:**
-- `MacTermCLI/StreamingSocketClient.swift` — Persistent socket client with `DispatchSource.makeReadSource` for non-blocking reads; line-buffered JSON parsing; routes events vs responses via separate callbacks
-- `MacTermCLI/Commands/FollowCommand.swift` — `macterm follow [--hex] [--decoder] [--rx]` streams live data (all channels by default)
+- `BinateCLI/StreamingSocketClient.swift` — Persistent socket client with `DispatchSource.makeReadSource` for non-blocking reads; line-buffered JSON parsing; routes events vs responses via separate callbacks
+- `BinateCLI/Commands/FollowCommand.swift` — `binate follow [--hex] [--decoder] [--rx]` streams live data (all channels by default)
 
 **Modified files:**
 - `HexDataStore.swift` — `linesFlushedObservers` dictionary (`[UUID: callback]`) for multi-observer support
@@ -298,33 +298,33 @@ Commit: `72fdea0` — Add CLI streaming & follow mode (subscribe/unsubscribe, St
 - `HexCommand.swift`, `DecodersCommand.swift`, `ReceiveCommand.swift` — Added `--follow` flag for streaming mode
 
 **Tests:**
-- `MacTermCLITests/StreamingSocketClientTests.swift` — 4 tests: connect/receive, event vs response routing, disconnect handling, partial line buffering
-- `MacTermCLITests/CommandTests.swift` — 7 new tests: follow command channels, `--follow` flags on hex/decoders/receive
+- `BinateCLITests/StreamingSocketClientTests.swift` — 4 tests: connect/receive, event vs response routing, disconnect handling, partial line buffering
+- `BinateCLITests/CommandTests.swift` — 7 new tests: follow command channels, `--follow` flags on hex/decoders/receive
 
-**Deliverable:** `macterm follow --hex --decoder` streams hex and decoder data in real time. `macterm hex dump --follow`, `macterm decoders messages --follow`, and `macterm receive --follow` also stream via subscribe/unsubscribe protocol.
+**Deliverable:** `binate follow --hex --decoder` streams hex and decoder data in real time. `binate hex dump --follow`, `binate decoders messages --follow`, and `binate receive --follow` also stream via subscribe/unsubscribe protocol.
 
 ### Phase 5: Shell Completions & Polish ✅ DONE
 
 Commit: `850728e` — Add CLI config, settings command, shell completions, and install scripts
 
 **Files created:**
-- `MacTermCLI/CLIConfig.swift` — Persistent config at `~/.config/macterm/cli.json` (Codable, snake_case JSON keys)
-- `MacTermCLI/Commands/CLISettingsCommand.swift` — `macterm settings show|set|reset|path` subcommands
+- `BinateCLI/CLIConfig.swift` — Persistent config at `~/.config/binate/cli.json` (Codable, snake_case JSON keys)
+- `BinateCLI/Commands/CLISettingsCommand.swift` — `binate settings show|set|reset|path` subcommands
 - `scripts/generate-manpage.sh` — Generates roff man page from `--experimental-dump-help` JSON (with static fallback)
 - `scripts/install-cli.sh` — Builds Release, installs binary + bash/zsh/fish completions + man page
-- `scripts/uninstall-cli.sh` — Removes binary + completions + man page (preserves `~/.config/macterm/`)
-- `docs/macterm.1` — Man page with all 17 commands, global options, configuration, examples
-- `HomebrewFormula/macterm-cli.rb` — Homebrew formula for source-based install
+- `scripts/uninstall-cli.sh` — Removes binary + completions + man page (preserves `~/.config/binate/`)
+- `docs/binate.1` — Man page with all 17 commands, global options, configuration, examples
+- `HomebrewFormula/binate-cli.rb` — Homebrew formula for source-based install
 
 **Modified files:**
-- `MacTermCLI/MacTermCLI.swift` — Registered `CLISettingsCommand`; added `effectiveJSON`, `effectiveSession`, `effectiveAppSocket` computed properties to `GlobalOptions` that merge CLI flags with `CLIConfig` fallbacks
-- `MacTermCLI/Commands/DirectCommand.swift` — Refactored `parity`/`stopBits` from `String` to `ParityOption`/`StopBitsOption` enums (`CaseIterable, ExpressibleByArgument`) for automatic shell completion; added `completion: .file()` to port argument
+- `BinateCLI/BinateCLI.swift` — Registered `CLISettingsCommand`; added `effectiveJSON`, `effectiveSession`, `effectiveAppSocket` computed properties to `GlobalOptions` that merge CLI flags with `CLIConfig` fallbacks
+- `BinateCLI/Commands/DirectCommand.swift` — Refactored `parity`/`stopBits` from `String` to `ParityOption`/`StopBitsOption` enums (`CaseIterable, ExpressibleByArgument`) for automatic shell completion; added `completion: .file()` to port argument
 
 **Tests:**
-- `MacTermCLITests/CLIConfigTests.swift` — 8 tests: missing/corrupted file defaults, round-trip save/load, partial config, coding keys, effective value fallback, command-line override
-- `MacTermCLITests/CommandTests.swift` — 7 new tests: settings show/set/reset/path parsing, parity/stopBits enum parsing, invalid value rejection
+- `BinateCLITests/CLIConfigTests.swift` — 8 tests: missing/corrupted file defaults, round-trip save/load, partial config, coding keys, effective value fallback, command-line override
+- `BinateCLITests/CommandTests.swift` — 7 new tests: settings show/set/reset/path parsing, parity/stopBits enum parsing, invalid value rejection
 
-**Deliverable:** `macterm settings set output_format json` persists defaults. `macterm direct --parity <TAB>` suggests `none`, `odd`, `even`. `scripts/install-cli.sh` builds + installs binary + completions + man page.
+**Deliverable:** `binate settings set output_format json` persists defaults. `binate direct --parity <TAB>` suggests `none`, `odd`, `even`. `scripts/install-cli.sh` builds + installs binary + completions + man page.
 
 ---
 
@@ -368,10 +368,10 @@ This table shows all commands the per-session socket will support after CLI work
 
 ### As an MCP Tool Server
 
-The most powerful integration path for Claude Code is exposing MacTerm as an **MCP (Model Context Protocol) tool server**. This would allow Claude Code to directly call MacTerm functions as tools.
+The most powerful integration path for Claude Code is exposing Binate as an **MCP (Model Context Protocol) tool server**. This would allow Claude Code to directly call Binate functions as tools.
 
 ```json
-// Example MCP tool definitions MacTerm would expose
+// Example MCP tool definitions Binate would expose
 {
   "tools": [
     {
@@ -403,9 +403,9 @@ The most powerful integration path for Claude Code is exposing MacTerm as an **M
 }
 ```
 
-**Implementation:** A thin MCP server (Python or Node.js) that translates MCP tool calls into MacTerm socket commands. Could be:
-- A standalone `macterm-mcp` process that connects to the MacTerm sockets
-- Built into the CLI: `macterm mcp serve` starts an MCP stdio server
+**Implementation:** A thin MCP server (Python or Node.js) that translates MCP tool calls into Binate socket commands. Could be:
+- A standalone `binate-mcp` process that connects to the Binate sockets
+- Built into the CLI: `binate mcp serve` starts an MCP stdio server
 
 ### As CLI Tools for Claude Code
 
@@ -413,52 +413,52 @@ Even without MCP, Claude Code can use the CLI directly via Bash:
 
 ```bash
 # Claude Code can run these directly
-macterm ports list --json
-macterm send "AT\r\n"
-macterm receive --wait-for "OK" --timeout 5 --json
-macterm modem status --json
-macterm decoders messages --last 10 --json
+binate ports list --json
+binate send "AT\r\n"
+binate receive --wait-for "OK" --timeout 5 --json
+binate modem status --json
+binate decoders messages --last 10 --json
 ```
 
 The `--json` flag is critical for AI consumption — structured output that Claude Code can parse reliably.
 
 ### CLAUDE.md Integration for AI Discoverability
 
-To make MacTerm's CLI discoverable by Claude Code when working in the MacTerm project or with serial devices, the project's CLAUDE.md should document available CLI commands. See the "CLAUDE.md Evolution Strategy" section below.
+To make Binate's CLI discoverable by Claude Code when working in the Binate project or with serial devices, the project's CLAUDE.md should document available CLI commands. See the "CLAUDE.md Evolution Strategy" section below.
 
 ---
 
 ## CLAUDE.md Evolution Strategy
 
-As MacTerm grows, the CLAUDE.md should evolve to document CLI capabilities so that Claude Code (and developers reading the file) can discover and use them. Here's the strategy:
+As Binate grows, the CLAUDE.md should evolve to document CLI capabilities so that Claude Code (and developers reading the file) can discover and use them. Here's the strategy:
 
 ### New Section: `## CLI Reference`
 
 Add after the existing `## Python Scripting Bridge` section:
 
 ```markdown
-## CLI Tool (`macterm`)
+## CLI Tool (`binate`)
 
-MacTerm ships a CLI tool for automation, scripting, and AI agent integration.
+Binate ships a CLI tool for automation, scripting, and AI agent integration.
 
 ### Installation
 \`\`\`bash
 # Build and install
-xcodegen generate && xcodebuild -scheme MacTermCLI -configuration Release
-cp build/Release/macterm /usr/local/bin/
+xcodegen generate && xcodebuild -scheme BinateCLI -configuration Release
+cp build/Release/binate /usr/local/bin/
 \`\`\`
 
 ### Quick Reference
 | Command | Description |
 |---------|-------------|
-| `macterm ports list` | List serial ports |
-| `macterm sessions list` | List active sessions |
-| `macterm send "text"` | Send to active session |
-| `macterm receive --wait-for "OK"` | Wait for pattern |
-| `macterm buffer` | Dump receive buffer |
-| `macterm modem status` | Read CTS/DSR/DCD/RI |
-| `macterm hex dump` | Dump hex view |
-| `macterm decoders messages` | Get decoded messages |
+| `binate ports list` | List serial ports |
+| `binate sessions list` | List active sessions |
+| `binate send "text"` | Send to active session |
+| `binate receive --wait-for "OK"` | Wait for pattern |
+| `binate buffer` | Dump receive buffer |
+| `binate modem status` | Read CTS/DSR/DCD/RI |
+| `binate hex dump` | Dump hex view |
+| `binate decoders messages` | Get decoded messages |
 
 Use `--json` for machine-readable output (AI agents, scripts).
 Use `--session <id>` to target a specific session.
@@ -466,16 +466,16 @@ Use `--session <id>` to target a specific session.
 
 ### Rule: Every New Feature Gets a CLI Row
 
-When adding a new feature to MacTerm, the implementation checklist in CLAUDE.md should expand to include CLI exposure:
+When adding a new feature to Binate, the implementation checklist in CLAUDE.md should expand to include CLI exposure:
 
 ```markdown
 **After implementing a feature, always:**
-1. Add unit tests in `MacTermTests/`
+1. Add unit tests in `BinateTests/`
 2. Run `xcodegen generate` and verify tests pass
-3. **Add CLI command(s)** for the new feature in `MacTermCLI/Commands/`
+3. **Add CLI command(s)** for the new feature in `BinateCLI/Commands/`
 4. **Add socket protocol command(s)** in `ScriptServer.swift` or `AppControlServer.swift`
 5. **Update the CLI Reference table** in CLAUDE.md
-6. **Update the Python client** in `python/macterm/client.py` if applicable
+6. **Update the Python client** in `python/binate/client.py` if applicable
 7. **Update the protocol table** in docs/CLI-Planning.md
 ```
 
@@ -487,8 +487,8 @@ Each roadmap phase item should note its CLI surface:
 ### Phase 5 — Modbus Client (TODO)
 - [ ] ModbusClient class (FC01-FC07, FC0F, FC10)
 - [ ] Modbus Client UI panel
-- [ ] **CLI: `macterm modbus read <fc> <addr> <count>`**
-- [ ] **CLI: `macterm modbus write <fc> <addr> <values>`**
+- [ ] **CLI: `binate modbus read <fc> <addr> <count>`**
+- [ ] **CLI: `binate modbus write <fc> <addr> <values>`**
 - [ ] **Socket: `modbus_read`, `modbus_write` commands**
 ```
 
@@ -509,7 +509,7 @@ When the MCP server is available, add to CLAUDE.md:
 ```markdown
 ## MCP Server (AI Agent Integration)
 
-MacTerm can act as an MCP tool server, allowing Claude Code to directly
+Binate can act as an MCP tool server, allowing Claude Code to directly
 interact with serial devices.
 
 ### Setup
@@ -517,8 +517,8 @@ Add to `~/.claude/claude_desktop_config.json`:
 \`\`\`json
 {
   "mcpServers": {
-    "macterm": {
-      "command": "macterm",
+    "binate": {
+      "command": "binate",
       "args": ["mcp", "serve"]
     }
   }
@@ -530,12 +530,12 @@ Add to `~/.claude/claude_desktop_config.json`:
 
 ## Shared Code Strategy
 
-Currently all models live in the `MacTerm` app target. The CLI needs access to types like `SerialPortConfig`, `ConnectionProfile`, `SerialConnection`, etc.
+Currently all models live in the `Binate` app target. The CLI needs access to types like `SerialPortConfig`, `ConnectionProfile`, `SerialConnection`, etc.
 
 ### Option A: Shared Framework (Recommended)
 
 ```
-MacTermCore/           # New framework target
+BinateCore/           # New framework target
 ├── SerialConnection.swift
 ├── SerialPortConfig.swift
 ├── SerialPortManager.swift
@@ -550,8 +550,8 @@ MacTermCore/           # New framework target
 ├── XmodemTransfer.swift
 └── SessionLogger.swift
 
-MacTerm/               # App target — links MacTermCore
-├── MacTermApp.swift
+Binate/               # App target — links BinateCore
+├── BinateApp.swift
 ├── Models/
 │   ├── Session.swift
 │   ├── SessionStore.swift
@@ -559,7 +559,7 @@ MacTerm/               # App target — links MacTermCore
 └── Views/
     └── (all views)
 
-MacTermCLI/            # CLI target — links MacTermCore
+BinateCLI/            # CLI target — links BinateCore
 ├── main.swift
 ├── Commands/
 └── SocketClient.swift
@@ -571,11 +571,11 @@ MacTermCLI/            # CLI target — links MacTermCore
 ### Option B: Source Sharing via project.yml
 
 ```yaml
-MacTermCLI:
+BinateCLI:
   type: tool
   sources:
-    - MacTermCLI/
-    - MacTerm/Models/  # Shared source files
+    - BinateCLI/
+    - Binate/Models/  # Shared source files
 ```
 
 **Pros:** No framework overhead, simple.
@@ -594,7 +594,7 @@ Start with **Option B** (source sharing) for Phase 1, using `#if canImport(Swift
 | Phase | Test File | What's Tested | Status |
 |-------|-----------|---------------|--------|
 | 0 | `ScriptBridgeTests.swift` | ScriptServer socket lifecycle, JSON commands, pause/resume | ✅ |
-| 1 | `MacTermCLITests/CommandTests.swift` | CLI argument parsing, mock server responses (30 tests) | ✅ |
+| 1 | `BinateCLITests/CommandTests.swift` | CLI argument parsing, mock server responses (30 tests) | ✅ |
 | 2 | `ExtendedProtocolTests.swift` | 11 new socket commands: hex, decoder, log, config, info (18 tests) | ✅ |
 | 3 | `HeadlessSessionTests.swift` | PTY-based headless session wiring, data flow, socket lifecycle, send/receive, logging, shutdown (10 tests) | ✅ |
 | 4 | `StreamingSocketClientTests.swift` | Connect/receive events, event vs response routing, disconnect handling, partial line buffering (4 tests) | ✅ |
@@ -605,18 +605,18 @@ Start with **Option B** (source sharing) for Phase 1, using `#if canImport(Swift
 ### Integration Tests
 
 ```bash
-# Start MacTerm, create a loopback serial session, then:
-macterm send "hello" && macterm receive --wait-for "hello" --timeout 2
+# Start Binate, create a loopback serial session, then:
+binate send "hello" && binate receive --wait-for "hello" --timeout 2
 echo $?  # Should be 0
 
 # Test JSON output parsing
-macterm ports list --json | python3 -c "import sys,json; print(json.load(sys.stdin))"
+binate ports list --json | python3 -c "import sys,json; print(json.load(sys.stdin))"
 
 # Test headless mode with socat
 socat -d -d pty,raw,echo=0 pty,raw,echo=0 &
-macterm direct /dev/ttys001 --baud 115200 &
+binate direct /dev/ttys001 --baud 115200 &
 echo "test" > /dev/ttys002
-macterm receive --wait-for "test" --timeout 2
+binate receive --wait-for "test" --timeout 2
 ```
 
 ---
@@ -625,8 +625,8 @@ macterm receive --wait-for "test" --timeout 2
 
 | Risk | Mitigation |
 |------|-----------|
-| SwiftUI dependencies in model files block CLI compilation | ✅ Resolved: `#if MACTERM_GUI` compilation condition (not `canImport(SwiftUI)` which is always true on macOS). 4 files guarded. |
-| Socket path collisions between headless and GUI instances | Use different socket naming: `/tmp/macterm-app.sock` (GUI) vs `/tmp/macterm-cli-{pid}.sock` (headless) |
+| SwiftUI dependencies in model files block CLI compilation | ✅ Resolved: `#if BINATE_GUI` compilation condition (not `canImport(SwiftUI)` which is always true on macOS). 4 files guarded. |
+| Socket path collisions between headless and GUI instances | Use different socket naming: `/tmp/binate-app.sock` (GUI) vs `/tmp/binate-cli-{pid}.sock` (headless) |
 | CLI binary size bloat from SwiftTerm dependency | SwiftTerm is only needed for terminal emulation (views); CLI can exclude it if using framework target |
 | Backward compatibility of socket protocol | Version the protocol: `{"version": 2, "cmd": "..."}`. Server handles both v1 and v2. |
 | Race conditions in streaming mode | Use async/await with proper cancellation; test with concurrent readers |
@@ -646,7 +646,7 @@ Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ✅ �
 - **Phase 0** ✅ — App control socket for session management
 - **Phase 1** ✅ — Swift CLI binary with session/send/receive/modem commands
 - **Phase 2** ✅ — Extended protocol: hex, decoders, logging, config, info (11 commands + 5 CLI commands)
-- **Phase 3** ✅ — Headless/direct mode: use serial stack without GUI (source sharing via `project.yml`, `#if MACTERM_GUI` guards)
+- **Phase 3** ✅ — Headless/direct mode: use serial stack without GUI (source sharing via `project.yml`, `#if BINATE_GUI` guards)
 - **Phase 4** ✅ — Streaming & follow mode: subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries
 - **Phase 5** ✅ — Shell completions, CLI config, settings command, install/uninstall scripts, man page, Homebrew formula
 
@@ -656,34 +656,34 @@ Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ✅ �
 
 ## Appendix: Example AI Agent Session
 
-This shows how Claude Code would interact with MacTerm CLI to debug a serial device:
+This shows how Claude Code would interact with Binate CLI to debug a serial device:
 
 ```
 User: "The ESP32 on /dev/cu.usbserial-1420 isn't responding to AT commands. Debug it."
 
 Claude Code:
-$ macterm ports list --json
+$ binate ports list --json
 {"ok": true, "ports": ["/dev/cu.usbserial-1420"]}
 
-$ macterm sessions create serial /dev/cu.usbserial-1420 --baud 115200 --json
+$ binate sessions create serial /dev/cu.usbserial-1420 --baud 115200 --json
 {"ok": true, "session": {"id": "abc-123", "name": "cu.usbserial-1420", "connected": true}}
 
-$ macterm send "AT\r\n"
-$ macterm receive --wait-for "OK" --timeout 3 --json
+$ binate send "AT\r\n"
+$ binate receive --wait-for "OK" --timeout 3 --json
 {"ok": false, "error": "timeout", "buffer": ""}
 
 # No response — try different baud rate
-$ macterm send "AT\r\n" --session abc-123
-$ macterm receive --wait-for "OK" --timeout 3 --json
+$ binate send "AT\r\n" --session abc-123
+$ binate receive --wait-for "OK" --timeout 3 --json
 {"ok": false, "error": "timeout", "buffer": "garbled text here"}
 
 # Getting garbled data suggests wrong baud rate. Try 9600:
-$ macterm sessions close abc-123
-$ macterm sessions create serial /dev/cu.usbserial-1420 --baud 9600 --json
+$ binate sessions close abc-123
+$ binate sessions create serial /dev/cu.usbserial-1420 --baud 9600 --json
 {"ok": true, "session": {"id": "def-456", ...}}
 
-$ macterm send "AT\r\n"
-$ macterm receive --wait-for "OK" --timeout 3 --json
+$ binate send "AT\r\n"
+$ binate receive --wait-for "OK" --timeout 3 --json
 {"ok": true, "match": "OK", "buffer": "AT\r\nOK\r\n"}
 
 # Found it — device is at 9600 baud, not 115200.

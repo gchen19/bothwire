@@ -53,7 +53,7 @@ Create a dedicated serial `DispatchQueue` for all log writes:
 
 ```swift
 class SessionLogger {
-    private static let writeQueue = DispatchQueue(label: "com.macterm.logger", qos: .utility)
+    private static let writeQueue = DispatchQueue(label: "com.binate.logger", qos: .utility)
 
     func log(_ data: Data) {
         let dataCopy = data  // Data is value type, cheap CoW

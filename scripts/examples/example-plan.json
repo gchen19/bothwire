@@ -1,52 +1,52 @@
 {
-  "goal": "Add YMODEM file transfer support to MacTerm",
+  "goal": "Add YMODEM file transfer support to Binate",
   "generated_at": "2026-02-26T10:00:00-08:00",
   "max_budget_usd": 5.00,
   "context": {
     "key_files": [
-      "MacTerm/Models/XmodemTransfer.swift",
-      "MacTerm/Views/XmodemProgressView.swift",
-      "MacTerm/Views/SessionContainerView.swift",
-      "MacTermTests/XmodemTransferTests.swift"
+      "Binate/Models/XmodemTransfer.swift",
+      "Binate/Views/XmodemProgressView.swift",
+      "Binate/Views/SessionContainerView.swift",
+      "BinateTests/XmodemTransferTests.swift"
     ],
-    "conventions": "Swift, SwiftUI, @testable import MacTerm, POSIX serial I/O via SerialConnection",
-    "build_command": "xcodegen generate && xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build",
-    "test_command": "xcodegen generate && xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'",
+    "conventions": "Swift, SwiftUI, @testable import Binate, POSIX serial I/O via SerialConnection",
+    "build_command": "xcodegen generate && xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build",
+    "test_command": "xcodegen generate && xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'",
     "lint_command": "echo 'no linter configured'"
   },
   "tasks": [
     {
       "id": "01-ymodem-model",
       "phase": "1-foundation",
-      "description": "Create a new file MacTerm/Models/YmodemTransfer.swift implementing the YMODEM protocol engine. Follow the same pattern as XmodemTransfer.swift — use an actor or class with async send/receive methods. YMODEM extends XMODEM with: (1) Block 0 containing filename and file size, (2) 1024-byte blocks (STX header) in addition to 128-byte blocks (SOH), (3) CRC-16 checksums (no fallback to simple checksum), (4) batch file transfer capability. Implement YmodemSender and YmodemReceiver as separate types. Use the same SerialConnection.dataInterceptor pattern for receive. Include proper error handling and progress reporting via a callback closure.",
-      "files": ["MacTerm/Models/YmodemTransfer.swift"],
+      "description": "Create a new file Binate/Models/YmodemTransfer.swift implementing the YMODEM protocol engine. Follow the same pattern as XmodemTransfer.swift — use an actor or class with async send/receive methods. YMODEM extends XMODEM with: (1) Block 0 containing filename and file size, (2) 1024-byte blocks (STX header) in addition to 128-byte blocks (SOH), (3) CRC-16 checksums (no fallback to simple checksum), (4) batch file transfer capability. Implement YmodemSender and YmodemReceiver as separate types. Use the same SerialConnection.dataInterceptor pattern for receive. Include proper error handling and progress reporting via a callback closure.",
+      "files": ["Binate/Models/YmodemTransfer.swift"],
       "depends_on": [],
-      "verification": "xcodegen generate && xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build",
+      "verification": "xcodegen generate && xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build",
       "estimated_complexity": "high",
-      "rollback_hint": "Delete MacTerm/Models/YmodemTransfer.swift"
+      "rollback_hint": "Delete Binate/Models/YmodemTransfer.swift"
     },
     {
       "id": "02-ymodem-tests",
       "phase": "1-foundation",
-      "description": "Create MacTermTests/YmodemTransferTests.swift with unit tests for the YMODEM protocol engine. Follow the testing patterns from XmodemTransferTests.swift — test block 0 encoding/decoding, CRC-16 computation, 1024-byte block splitting, and protocol loopback using a mock data source. Test edge cases: empty filename, zero-length file, file size exceeding 4GB representation. Use @testable import MacTerm.",
-      "files": ["MacTermTests/YmodemTransferTests.swift"],
+      "description": "Create BinateTests/YmodemTransferTests.swift with unit tests for the YMODEM protocol engine. Follow the testing patterns from XmodemTransferTests.swift — test block 0 encoding/decoding, CRC-16 computation, 1024-byte block splitting, and protocol loopback using a mock data source. Test edge cases: empty filename, zero-length file, file size exceeding 4GB representation. Use @testable import Binate.",
+      "files": ["BinateTests/YmodemTransferTests.swift"],
       "depends_on": ["01-ymodem-model"],
-      "verification": "xcodegen generate && xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'",
+      "verification": "xcodegen generate && xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'",
       "estimated_complexity": "medium",
-      "rollback_hint": "Delete MacTermTests/YmodemTransferTests.swift"
+      "rollback_hint": "Delete BinateTests/YmodemTransferTests.swift"
     },
     {
       "id": "03-ymodem-ui",
       "phase": "2-integration",
       "description": "Update the SessionContainerView.swift toolbar to add YMODEM Send and YMODEM Receive options alongside the existing XMODEM buttons. Reuse or extend XmodemProgressView.swift to show progress for YMODEM transfers (it should already support showing filename, progress percentage, and bytes transferred). Wire the toolbar buttons to call the YmodemSender/YmodemReceiver from the new model. Add appropriate menu items if the XMODEM menu items exist.",
       "files": [
-        "MacTerm/Views/SessionContainerView.swift",
-        "MacTerm/Views/XmodemProgressView.swift"
+        "Binate/Views/SessionContainerView.swift",
+        "Binate/Views/XmodemProgressView.swift"
       ],
       "depends_on": ["01-ymodem-model"],
-      "verification": "xcodegen generate && xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build",
+      "verification": "xcodegen generate && xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build",
       "estimated_complexity": "medium",
-      "rollback_hint": "git checkout MacTerm/Views/SessionContainerView.swift MacTerm/Views/XmodemProgressView.swift"
+      "rollback_hint": "git checkout Binate/Views/SessionContainerView.swift Binate/Views/XmodemProgressView.swift"
     },
     {
       "id": "04-final-verification",
@@ -54,7 +54,7 @@
       "description": "Run the complete build and test suite to ensure everything compiles and all tests pass. Fix any remaining issues. Verify that XMODEM functionality is not broken by the YMODEM additions.",
       "files": [],
       "depends_on": ["02-ymodem-tests", "03-ymodem-ui"],
-      "verification": "xcodegen generate && xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'",
+      "verification": "xcodegen generate && xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'",
       "estimated_complexity": "low",
       "rollback_hint": "N/A — verification step"
     }

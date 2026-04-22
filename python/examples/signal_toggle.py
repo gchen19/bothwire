@@ -13,9 +13,9 @@ Works with any serial connection — signals are toggled even if no
 device responds.
 """
 import time
-from macterm import MacTerm
+from binate import Binate
 
-ser = MacTerm()
+ser = Binate()
 ser.log("=== Signal Toggle & Reset Sequences ===", "info")
 
 # ── Show current modem status ───────────────────────────────────

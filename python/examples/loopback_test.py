@@ -5,16 +5,16 @@ Requires either:
   - A USB-to-serial adapter with TX wired to RX (physical loopback)
   - A socat virtual serial pair:
       socat -d -d pty,raw,echo=0 pty,raw,echo=0
-    Then connect MacTerm to one PTY and run:
+    Then connect Binate to one PTY and run:
       cat < /dev/ttys.XXX > /dev/ttys.XXX &
     on the other to create a software loopback.
 
 This script sends data and verifies it echoes back, testing the full
 send -> serial wire -> receive -> buffer -> pattern match pipeline.
 """
-from macterm import MacTerm, TimeoutError
+from binate import Binate, TimeoutError
 
-ser = MacTerm()
+ser = Binate()
 ser.log("=== Loopback Test ===", "info")
 ser.log("Requires TX->RX loopback (hardware or socat)", "info")
 

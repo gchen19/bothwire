@@ -1,10 +1,10 @@
-# Cross-Platform Roadmap — MacTerm on Linux & Windows
+# Cross-Platform Roadmap — Binate on Linux & Windows
 
 > **Last updated:** 2026-04-11
 
 ## 1. Executive Summary
 
-MacTerm is a USB/serial terminal application. The original macOS version is built with SwiftUI, AppKit, and direct POSIX I/O. Cross-platform support is now achieved via a **Tauri migration** (Rust backend + React/TypeScript frontend) that produces native apps for Linux, Windows, and macOS from a single codebase.
+Binate is a USB/serial terminal application. The original macOS version is built with SwiftUI, AppKit, and direct POSIX I/O. Cross-platform support is now achieved via a **Tauri migration** (Rust backend + React/TypeScript frontend) that produces native apps for Linux, Windows, and macOS from a single codebase.
 
 The Tauri migration is **essentially complete** as of April 2026. All major features have been ported from Swift to Rust + TypeScript. The Swift CLI also compiles and runs on Linux. What remains is UI polish, Modbus active client, and Windows testing.
 
@@ -14,13 +14,13 @@ This document lays out the phasing, key decisions, and trade-offs.
 
 The cross-platform rewrite to **Rust + TypeScript via Tauri** is feature-complete as of April 2026:
 
-- **Rust backend** (`macterm-ui/src-tauri/`): serial.rs, pty_session.rs, session.rs, decoders/ (AT, NMEA, Modbus RTU/ASCII, Frame), hex_store.rs, logger.rs, transfer/ (XMODEM/YMODEM/ZMODEM + CRC), macros.rs, script_server.rs, profiles.rs, settings.rs, router.rs
-- **Rust CLI** (`macterm-ui/src-tauri/bin/macterm.rs`): 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
+- **Rust backend** (`binate-ui/src-tauri/`): serial.rs, pty_session.rs, session.rs, decoders/ (AT, NMEA, Modbus RTU/ASCII, Frame), hex_store.rs, logger.rs, transfer/ (XMODEM/YMODEM/ZMODEM + CRC), macros.rs, script_server.rs, profiles.rs, settings.rs, router.rs
+- **Rust CLI** (`binate-ui/src-tauri/bin/binate.rs`): 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
 - **React frontend**: 13 components (Sidebar, ConnectionDialog with Serial/SSH/Shell/Router tabs, StatusBar, HexView, DecoderPane, ScriptPanel, MacroEditor, MacroList, ProfileManager, SettingsPanel, RouterView, TransferProgress)
 - **Multi-session support** with per-session isolation (hex, decoder, logger, script server)
 - **SSH/Shell sessions** via portable-pty crate
 - **Connection profiles** with persistence
-- **Settings persistence** (~/.config/macterm/)
+- **Settings persistence** (~/.config/binate/)
 - **~300+ Rust tests, ~100+ TypeScript tests**
 
 ### Swift CLI on Linux — Complete
@@ -120,13 +120,13 @@ These architectural decisions should be made before significant implementation b
 All 5 CLI phases are done. The foundation for cross-platform work is in place:
 
 - `AppControlServer` — app-level socket for session management
-- `macterm` CLI binary — 17 commands, Swift Argument Parser (compiles on Linux/Windows)
+- `binate` CLI binary — 17 commands, Swift Argument Parser (compiles on Linux/Windows)
 - Extended socket protocol — hex, decoder, log, config, script commands over IPC
 - `HeadlessSession` — standalone serial session without GUI
 - Streaming/follow mode — real-time event streaming via subscribe/unsubscribe
 - Shell completions + persistent CLI config
 
-**Code sharing** is implemented via `project.yml` source entries (macOS) and `Package.swift` (Linux/Windows). The `#if MACTERM_GUI` compilation condition guards SwiftUI references in 8 model files. A `CombineShim.swift` provides `ObservableObject`/`@Published` stubs on platforms without Combine.
+**Code sharing** is implemented via `project.yml` source entries (macOS) and `Package.swift` (Linux/Windows). The `#if BINATE_GUI` compilation condition guards SwiftUI references in 8 model files. A `CombineShim.swift` provides `ObservableObject`/`@Published` stubs on platforms without Combine.
 
 ### Phase 0: Platform Abstraction Layer (COMPLETE)
 **Goal:** Introduce platform abstraction protocols without changing behavior.
@@ -143,13 +143,13 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 **Note:** The formal PAL protocols (`SerialPortEnumerator`, `PlatformFactory`, etc.) were bypassed in favor of `#if os()` guards for Swift and the `serialport` crate for Rust. The Tauri migration makes formal Swift PAL protocols unnecessary — Rust's `serialport` crate handles all platform abstraction natively.
 
 ### Phase 1: Linux Support (COMPLETE)
-**Goal:** MacTerm CLI builds and runs on Linux. Tauri GUI covers Linux.
+**Goal:** Binate CLI builds and runs on Linux. Tauri GUI covers Linux.
 
 #### 1a. CLI on Linux — COMPLETE
 **Achieved on Ubuntu 24.04 / Swift 6.0.3 (April 2026):**
 - [x] `swift build` compiles shared models + CLI (via `Package.swift`)
 - [x] All 19 CLI subcommands work
-- [x] `macterm direct /dev/ttyUSB0 --baud 115200` — headless serial session
+- [x] `binate direct /dev/ttyUSB0 --baud 115200` — headless serial session
 - [x] Serial loopback verified with FTDI FT232R hardware (TX/RX byte counters correct)
 - [x] Socket protocol working (session_info, send, hex_dump, decoder_list, modem_status, get_buffer, get_config)
 - [x] Linux port discovery via sysfs — friendly names, VID/PID, driver info
@@ -159,10 +159,10 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] Modem signals readable (CTS/DSR/DCD/RI)
 
 **Lower-priority Swift CLI items not yet verified on Linux:**
-- [ ] `macterm direct` interactive mode (without `--background`)
+- [ ] `binate direct` interactive mode (without `--background`)
 - [ ] `--reconnect` flag (USB hotplug re-enumeration)
-- [ ] `macterm follow`, `macterm hex dump --follow`, `macterm decoders messages --follow`
-- [ ] Python scripting bridge (`macterm script run/batch`)
+- [ ] `binate follow`, `binate hex dump --follow`, `binate decoders messages --follow`
+- [ ] Python scripting bridge (`binate script run/batch`)
 - [ ] Custom baud rates (needs `termios2` BOTHER implementation)
 - [ ] Router engine bidirectional forwarding with real hardware
 - [ ] HexDataStore flush (timer-based flush may need RunLoop on Linux)
@@ -178,7 +178,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] Temp paths work on Linux (`/tmp/`)
 - [ ] Write udev rules for serial port permissions (`dialout` group)
 - [x] `.deb` and `.AppImage` packaging via Tauri build
-- [ ] Homebrew formula for CLI: `brew install macterm-cli` (Linuxbrew)
+- [ ] Homebrew formula for CLI: `brew install binate-cli` (Linuxbrew)
 
 ### Phase 2: Windows Support (IN PROGRESS)
 **Goal:** Tauri app builds and runs on Windows. Testing needed.
@@ -283,11 +283,11 @@ All 5 CLI phases are done (17 commands, headless mode, streaming, shell completi
 
 ### CLI Milestones
 
-- [x] `macterm direct /dev/ttyUSB0 --baud 115200` works on Linux *(verified April 2026, FTDI FT232R)*
-- [x] `macterm ports` enumerates serial devices on Linux with sysfs metadata *(verified)*
+- [x] `binate direct /dev/ttyUSB0 --baud 115200` works on Linux *(verified April 2026, FTDI FT232R)*
+- [x] `binate ports` enumerates serial devices on Linux with sysfs metadata *(verified)*
 - [x] `swift test` passes on Linux *(743 tests, verified)*
-- [x] Rust CLI (`macterm`) with 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
-- [ ] `macterm direct COM3 --baud 115200` works on Windows *(Tauri builds, untested)*
+- [x] Rust CLI (`binate`) with 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
+- [ ] `binate direct COM3 --baud 115200` works on Windows *(Tauri builds, untested)*
 - [ ] Windows end-to-end testing with real serial hardware
 
 ### Tauri GUI Milestones

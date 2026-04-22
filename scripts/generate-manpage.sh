@@ -1,8 +1,8 @@
 #!/bin/bash
-# Generate a man page for the macterm CLI.
+# Generate a man page for the binate CLI.
 #
 # Usage:
-#   ./scripts/generate-manpage.sh [path-to-macterm-binary]
+#   ./scripts/generate-manpage.sh [path-to-binate-binary]
 #
 # If no binary path is given, looks in the default DerivedData location.
 # Outputs roff man page to stdout.
@@ -13,11 +13,11 @@ BINARY="${1:-}"
 
 if [ -z "$BINARY" ]; then
     # Find the most recently built binary
-    BINARY=$(find ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/*/macterm \
+    BINARY=$(find ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/*/binate \
         -type f 2>/dev/null | head -1)
     if [ -z "$BINARY" ]; then
-        echo "Error: macterm binary not found. Build it first:" >&2
-        echo "  xcodebuild -scheme MacTermCLI -destination 'platform=macOS' build" >&2
+        echo "Error: binate binary not found. Build it first:" >&2
+        echo "  xcodebuild -scheme BinateCLI -destination 'platform=macOS' build" >&2
         exit 1
     fi
 fi
@@ -38,10 +38,10 @@ import json, sys, textwrap
 
 data = json.loads('''$HELP_JSON''')
 
-name = data.get('commandName', 'macterm')
-abstract = data.get('abstract', 'MacTerm CLI')
+name = data.get('commandName', 'binate')
+abstract = data.get('abstract', 'Binate CLI')
 
-print('.TH MACTERM 1 \"$DATE\" \"$VERSION\" \"MacTerm CLI Manual\"')
+print('.TH BINATE 1 \"$DATE\" \"$VERSION\" \"Binate CLI Manual\"')
 print('.SH NAME')
 print(f'{name} \\\\- {abstract}')
 print('.SH SYNOPSIS')
@@ -51,8 +51,8 @@ print('[options]')
 print('.SH DESCRIPTION')
 print(f'{abstract}.')
 print('.PP')
-print('The macterm CLI provides command-line control of serial ports, either by')
-print('talking to the running MacTerm GUI app (via Unix domain sockets) or')
+print('The binate CLI provides command-line control of serial ports, either by')
+print('talking to the running Binate GUI app (via Unix domain sockets) or')
 print('standalone in headless mode.')
 print('.SH COMMANDS')
 
@@ -73,7 +73,7 @@ print('.B --json')
 print('Machine-readable JSON output.')
 print('.TP')
 print('.B --app-socket <path>')
-print('Override app socket path (default: /tmp/macterm-app.sock).')
+print('Override app socket path (default: /tmp/binate-app.sock).')
 print('.TP')
 print('.B --version')
 print('Show version.')
@@ -81,17 +81,17 @@ print('.TP')
 print('.B -h, --help')
 print('Show help information.')
 print('.SH CONFIGURATION')
-print('CLI configuration is stored in ~/.config/macterm/cli.json.')
-print('Use \"macterm settings\" to manage configuration.')
+print('CLI configuration is stored in ~/.config/binate/cli.json.')
+print('Use \"binate settings\" to manage configuration.')
 print('.SH FILES')
 print('.TP')
-print('.I ~/.config/macterm/cli.json')
+print('.I ~/.config/binate/cli.json')
 print('CLI configuration file.')
 print('.TP')
-print('.I /tmp/macterm-app.sock')
-print('App control socket (created by the MacTerm GUI app).')
+print('.I /tmp/binate-app.sock')
+print('App control socket (created by the Binate GUI app).')
 print('.TP')
-print('.I /tmp/macterm-<session-id>.sock')
+print('.I /tmp/binate-<session-id>.sock')
 print('Per-session socket for serial sessions.')
 print('.SH AUTHORS')
 print('George Chen')
@@ -106,16 +106,16 @@ fi
 HELP=$("$BINARY" --help 2>&1 || true)
 
 cat <<ROFF
-.TH MACTERM 1 "$DATE" "$VERSION" "MacTerm CLI Manual"
+.TH BINATE 1 "$DATE" "$VERSION" "Binate CLI Manual"
 .SH NAME
-macterm \- MacTerm CLI \(em control serial ports, sessions, and profiles
+binate \- Binate CLI \(em control serial ports, sessions, and profiles
 .SH SYNOPSIS
-.B macterm
+.B binate
 .IR command
 [options]
 .SH DESCRIPTION
-The macterm CLI provides command-line control of serial ports, either by
-talking to the running MacTerm GUI app (via Unix domain sockets) or
+The binate CLI provides command-line control of serial ports, either by
+talking to the running Binate GUI app (via Unix domain sockets) or
 standalone in headless mode.
 .SH COMMANDS
 .TP
@@ -178,7 +178,7 @@ Target a specific session by ID.
 Machine-readable JSON output.
 .TP
 .B --app-socket <path>
-Override app socket path (default: /tmp/macterm-app.sock).
+Override app socket path (default: /tmp/binate-app.sock).
 .TP
 .B --version
 Show version.
@@ -186,8 +186,8 @@ Show version.
 .B -h, --help
 Show help information.
 .SH CONFIGURATION
-CLI configuration is stored in ~/.config/macterm/cli.json.
-Use "macterm settings" to manage configuration.
+CLI configuration is stored in ~/.config/binate/cli.json.
+Use "binate settings" to manage configuration.
 .PP
 Valid configuration keys:
 .TP
@@ -204,13 +204,13 @@ Override app socket path.
 Default baud rate for headless mode.
 .SH FILES
 .TP
-.I ~/.config/macterm/cli.json
+.I ~/.config/binate/cli.json
 CLI configuration file.
 .TP
-.I /tmp/macterm-app.sock
-App control socket (created by the MacTerm GUI app).
+.I /tmp/binate-app.sock
+App control socket (created by the Binate GUI app).
 .TP
-.I /tmp/macterm-<session-id>.sock
+.I /tmp/binate-<session-id>.sock
 Per-session socket for serial sessions.
 .SH AUTHORS
 George Chen

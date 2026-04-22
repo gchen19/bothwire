@@ -1,4 +1,4 @@
-name: MacTerm
+name: Binate
 options:
   bundleIdPrefix: com.georgechen
   deploymentTarget:
@@ -15,14 +15,14 @@ packages:
     from: "1.3.0"
 
 targets:
-  MacTerm:
+  Binate:
     type: application
     platform: macOS
     sources:
-      - MacTerm
+      - Binate
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.georgechen.MacTerm
+        PRODUCT_BUNDLE_IDENTIFIER: com.georgechen.binate
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -30,28 +30,28 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.developer-tools"
         SWIFT_VERSION: "5.9"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
-        CODE_SIGN_ENTITLEMENTS: MacTerm/MacTerm.entitlements
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: MACTERM_GUI
+        CODE_SIGN_ENTITLEMENTS: Binate/Binate.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: BINATE_GUI
     entitlements:
-      path: MacTerm/MacTerm.entitlements
+      path: Binate/Binate.entitlements
     dependencies:
       - package: SwiftTerm
     info:
-      path: MacTerm/Info.plist
+      path: Binate/Info.plist
       properties:
-        CFBundleName: MacTerm
-        CFBundleDisplayName: MacTerm
+        CFBundleName: Binate
+        CFBundleDisplayName: Binate
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: "Copyright © 2025 George Chen. All rights reserved."
 
-  MacTermCLI:
+  BinateCLI:
     type: tool
     platform: macOS
     sources:
-      - MacTermCLI
-      - path: MacTerm/Models
+      - BinateCLI
+      - path: Binate/Models
         excludes:
           - FocusedValues.swift
           - TerminalAppearance.swift
@@ -59,36 +59,36 @@ targets:
       base:
         SWIFT_VERSION: "5.9"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
-        PRODUCT_NAME: macterm
+        PRODUCT_NAME: binate
     dependencies:
       - package: swift-argument-parser
         product: ArgumentParser
 
-  MacTermTests:
+  BinateTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - MacTermTests
+      - BinateTests
     dependencies:
-      - target: MacTerm
+      - target: Binate
     settings:
       base:
         SWIFT_VERSION: "5.9"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
         GENERATE_INFOPLIST_FILE: "YES"
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MacTerm.app/Contents/MacOS/MacTerm"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Binate.app/Contents/MacOS/Binate"
         BUNDLE_LOADER: "$(TEST_HOST)"
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: MACTERM_GUI
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: BINATE_GUI
 
-  MacTermCLITests:
+  BinateCLITests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - MacTermCLITests
-      - path: MacTermCLI
+      - BinateCLITests
+      - path: BinateCLI
         excludes:
           - EntryPoint.swift
-      - path: MacTerm/Models
+      - path: Binate/Models
         excludes:
           - FocusedValues.swift
           - TerminalAppearance.swift

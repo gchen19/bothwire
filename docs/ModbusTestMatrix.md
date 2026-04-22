@@ -332,7 +332,7 @@ Only if the client supports these. 8 byte-orders possible but usually only 2 are
 | Target unit ID 2 with unit ID 1 responding to broadcasts | 4 | N |
 | Client addresses unknown unit ID → Timeout (no server answers) | 4 | M |
 
-Multi-drop is low priority unless MacTerm explicitly advertises multi-server support; needs two HIL boards or a second software server on the bus.
+Multi-drop is low priority unless Binate explicitly advertises multi-server support; needs two HIL boards or a second software server on the bus.
 
 ---
 

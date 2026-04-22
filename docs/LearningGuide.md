@@ -1,9 +1,9 @@
-# Learning Rust + TypeScript Through MacTerm
+# Learning Rust + TypeScript Through Binate
 
 > **Last updated:** 2026-04-11
 >
-> A guided tour of the MacTerm Tauri codebase for learning Rust and TypeScript/React.
-> All code lives in `macterm-ui/`.
+> A guided tour of the Binate Tauri codebase for learning Rust and TypeScript/React.
+> All code lives in `binate-ui/`.
 
 ## How to Use This Guide
 
@@ -16,32 +16,32 @@
 
 ```bash
 # Run a specific module's Rust tests
-cd macterm-ui/src-tauri && cargo test settings
-cd macterm-ui/src-tauri && cargo test hex_store
-cd macterm-ui/src-tauri && cargo test decoders::at
+cd binate-ui/src-tauri && cargo test settings
+cd binate-ui/src-tauri && cargo test hex_store
+cd binate-ui/src-tauri && cargo test decoders::at
 
 # Run all Rust tests (skip slow PTY tests)
 cargo test --lib -- --skip pty --skip shell --skip ssh
 
 # Run TypeScript tests
-cd macterm-ui && npm run test
+cd binate-ui && npm run test
 
 # Run a specific TS test file
 npx vitest run src/__tests__/StatusBar.test.tsx
 
 # Build and launch the app (hot-reload)
-cd macterm-ui && npx tauri dev
+cd binate-ui && npx tauri dev
 
 # Build the Rust CLI
-cd macterm-ui/src-tauri && cargo build --bin macterm
-./target/debug/macterm --help
+cd binate-ui/src-tauri && cargo build --bin binate
+./target/debug/binate --help
 ```
 
 ---
 
 ## Part 1: Rust Backend
 
-All Rust source is in `macterm-ui/src-tauri/src/`.
+All Rust source is in `binate-ui/src-tauri/src/`.
 
 ### Level 1: Data Models (start here)
 
@@ -256,7 +256,7 @@ cargo test session -- --skip pty
 
 **Read:** `AppState` struct, `connect()` (the wiring), any command function.
 
-#### `bin/macterm.rs` — Standalone CLI binary
+#### `bin/binate.rs` — Standalone CLI binary
 
 **What it does:** A complete CLI that reuses all backend modules.
 
@@ -268,8 +268,8 @@ cargo test session -- --skip pty
 - How a binary crate uses a library crate (`app_lib::serial::*`)
 
 ```bash
-cargo build --bin macterm
-./target/debug/macterm --help
+cargo build --bin binate
+./target/debug/binate --help
 ```
 
 ---
@@ -296,7 +296,7 @@ cargo test transfer::xmodem
 
 ## Part 2: TypeScript / React Frontend
 
-All TypeScript source is in `macterm-ui/src/`.
+All TypeScript source is in `binate-ui/src/`.
 
 ### Level 1: Simple Components
 
@@ -435,7 +435,7 @@ Try these modifications to test your understanding:
 ### Rust exercises
 1. **Add a field** to `AppSettings` in settings.rs (e.g., `auto_connect: bool`). Make sure `serde(default)` handles old config files.
 2. **Add a decoder** — copy `at.rs`, rename it, change the parsing logic. Register it in `mod.rs`.
-3. **Add a CLI command** — add a `macterm profiles` subcommand to `bin/macterm.rs`.
+3. **Add a CLI command** — add a `binate profiles` subcommand to `bin/binate.rs`.
 4. **Add a test** — write a test for `hex_store.rs` that verifies ASCII display of control characters.
 
 ### TypeScript exercises

@@ -1,0 +1,2628 @@
+//! Python scripting bridge — Unix domain socket server.
+//!
+//! Listens on `/tmp/binate-{session-id}.sock`, accepts one client at a time,
+//! reads newline-delimited JSON commands, and dispatches them. This implements
+//! the same wire protocol as the Swift `ScriptServer.swift` so the existing
+//! Python `binate` client works unchanged.
+
+use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
+use crate::hex_store::{HexEntry, HexStore};
+use crate::logger::{LogFormat, SessionLogger};
+use crate::serial::{SerialConfig, SerialSession};
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+/// RX observer callback type.
+pub type RxObserver = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// Multi-observer registry for RX bytes. Separate from `SerialSession` so the
+/// single reader callback in `run_direct` can tap it without any multi-
+/// observer plumbing in `SerialSession` itself (matches the minimum-invasive
+/// design note in CLAUDE.md).
+#[derive(Default)]
+pub struct RxObservers {
+    observers: Mutex<HashMap<Uuid, RxObserver>>,
+}
+
+impl RxObservers {
+    pub fn new() -> Self {
+        Self {
+            observers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Register an observer; returns the token used to remove it later.
+    pub fn register(&self, cb: RxObserver) -> Uuid {
+        let token = Uuid::new_v4();
+        self.observers.lock().unwrap().insert(token, cb);
+        token
+    }
+
+    pub fn remove(&self, token: &Uuid) {
+        self.observers.lock().unwrap().remove(token);
+    }
+
+    /// Fan out raw RX bytes to all registered observers.
+    pub fn dispatch(&self, data: &[u8]) {
+        let guard = self.observers.lock().unwrap();
+        if guard.is_empty() {
+            return;
+        }
+        for cb in guard.values() {
+            cb(data);
+        }
+    }
+
+    /// Total observers currently registered (for tests).
+    pub fn len(&self) -> usize {
+        self.observers.lock().unwrap().len()
+    }
+}
+
+/// Accumulates RX data for pattern matching and buffer inspection.
+pub struct ReceiveBuffer {
+    buffer: Arc<Mutex<String>>,
+}
+
+impl ReceiveBuffer {
+    pub fn new() -> Self {
+        Self {
+            buffer: Arc::new(Mutex::new(String::new())),
+        }
+    }
+
+    /// Feed received data (called from the serial reader callback).
+    pub fn feed(&self, data: &[u8]) {
+        let text = String::from_utf8_lossy(data);
+        let mut buf = self.buffer.lock().unwrap();
+        buf.push_str(&text);
+    }
+
+    /// Get buffer contents, optionally clearing.
+    pub fn get(&self, clear: bool) -> String {
+        let mut buf = self.buffer.lock().unwrap();
+        let contents = buf.clone();
+        if clear {
+            buf.clear();
+        }
+        contents
+    }
+
+    /// Clear the buffer.
+    pub fn clear(&self) {
+        self.buffer.lock().unwrap().clear();
+    }
+
+    /// Wait for a literal pattern to appear in the buffer.
+    /// Returns `Ok(buffer_snapshot)` on match or `Err(buffer_snapshot)` on timeout.
+    pub fn wait_for(&self, pattern: &str, timeout: Duration) -> Result<String, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let buf = self.buffer.lock().unwrap();
+                if buf.contains(pattern) {
+                    return Ok(buf.clone());
+                }
+            }
+            if Instant::now() >= deadline {
+                let buf = self.buffer.lock().unwrap();
+                return Err(buf.clone());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Wait for a regex pattern to match in the buffer.
+    /// Returns `Ok((matched_text, buffer_snapshot))` on match or `Err(buffer_snapshot)` on timeout.
+    pub fn wait_for_regex(
+        &self,
+        pattern: &str,
+        timeout: Duration,
+    ) -> Result<(String, String), String> {
+        let re = match regex::Regex::new(pattern) {
+            Ok(r) => r,
+            Err(e) => return Err(format!("Invalid regex: {}", e)),
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let buf = self.buffer.lock().unwrap();
+                if let Some(m) = re.find(&buf) {
+                    return Ok((m.as_str().to_string(), buf.clone()));
+                }
+            }
+            if Instant::now() >= deadline {
+                let buf = self.buffer.lock().unwrap();
+                return Err(buf.clone());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Shared references the ScriptServer needs for command dispatch.
+pub struct ScriptDeps {
+    pub session: Arc<Mutex<Option<SerialSession>>>,
+    pub hex_store: Arc<Mutex<HexStore>>,
+    pub decoder_engine: Arc<Mutex<DecoderEngine>>,
+    pub receive_buffer: Arc<ReceiveBuffer>,
+    pub logger: Arc<Mutex<SessionLogger>>,
+    /// RX byte dispatcher — the reader callback in `run_direct` /
+    /// session setup should call `rx_observers.dispatch(data)` alongside
+    /// the hex/decoder/buffer/logger calls so streaming subscribers see
+    /// raw RX bytes. Defaults to an empty dispatcher; subscribe handlers
+    /// register into it.
+    pub rx_observers: Arc<RxObservers>,
+    /// Called whenever the script sends a `log` or `breakpoint` command so
+    /// the owner's UI can surface it. Default is a no-op (see `null_sink`)
+    /// for CLI/test contexts that don't need events.
+    pub event_sink: Arc<EventSink>,
+    /// Gate the script blocks on when it hits a breakpoint. The owner's UI
+    /// releases it via `BreakpointGate::release`.
+    pub breakpoint_gate: Arc<BreakpointGate>,
+    /// Gate consulted at every command-dispatch entry. The owner's UI flips
+    /// it via `StepGate::pause`/`resume`/`step` to pause script execution.
+    pub step_gate: Arc<StepGate>,
+    /// The run_id of the currently-active script on this session, if any.
+    /// Set by the GUI's `script_run` command before spawn; cleared on exit.
+    /// Included in emitted events so the frontend can filter by run.
+    pub current_run_id: Arc<Mutex<Option<String>>>,
+}
+
+/// Callback invoked for script-initiated events (log messages, breakpoints).
+/// The owner wires this to `AppHandle::emit` in the GUI or a stdout printer
+/// in the CLI.
+pub type EventSink = dyn Fn(&str, serde_json::Value) + Send + Sync;
+
+/// A no-op EventSink for contexts that don't forward events.
+pub fn null_sink() -> Arc<EventSink> {
+    Arc::new(|_, _| {})
+}
+
+/// Condvar-backed gate that a script thread blocks on when hit via
+/// `BreakpointGate::block`. Released by the owner's UI via
+/// `BreakpointGate::release`.
+pub struct BreakpointGate {
+    state: Mutex<BreakpointState>,
+    cv: Condvar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BreakpointState {
+    /// Script is running normally.
+    Running,
+    /// Script has hit a breakpoint and is waiting to be released.
+    Blocked,
+    /// Script has been aborted — release immediately, let the script exit.
+    Aborted,
+}
+
+impl BreakpointGate {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(BreakpointState::Running),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Block the current thread until `release` or `abort` is called.
+    /// Returns `true` if the caller should continue, `false` if the run
+    /// should abort. If the gate is already in the Aborted state, returns
+    /// false immediately without blocking — this means once `abort()` has
+    /// been called, every subsequent breakpoint on this run exits fast.
+    pub fn block(&self) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if *s == BreakpointState::Aborted {
+            return false;
+        }
+        *s = BreakpointState::Blocked;
+        while *s == BreakpointState::Blocked {
+            s = self.cv.wait(s).unwrap();
+        }
+        let aborted = *s == BreakpointState::Aborted;
+        if !aborted {
+            *s = BreakpointState::Running;
+        }
+        !aborted
+    }
+
+    /// Release a currently-blocked breakpoint. No-op if not blocked.
+    pub fn release(&self) {
+        let mut s = self.state.lock().unwrap();
+        if *s == BreakpointState::Blocked {
+            *s = BreakpointState::Running;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Signal that the run is aborting — any current block returns false,
+    /// and subsequent blocks return false immediately.
+    pub fn abort(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = BreakpointState::Aborted;
+        self.cv.notify_all();
+    }
+
+    /// Reset the gate to the Running state, typically called between runs so
+    /// a prior Aborted state doesn't linger.
+    pub fn reset(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = BreakpointState::Running;
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        *self.state.lock().unwrap() == BreakpointState::Blocked
+    }
+}
+
+impl Default for BreakpointGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Gate that lets the UI pause/resume/step script execution at command
+/// boundaries. Unlike `BreakpointGate` (which is called from inside a
+/// single `breakpoint` command), `StepGate::wait_if_paused` is called at
+/// the top of every command dispatch, so any `pause()` causes the next
+/// command to block until `resume()` or `step()`.
+pub struct StepGate {
+    state: Mutex<StepState>,
+    cv: Condvar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum StepState {
+    /// Script is running normally — `wait_if_paused` passes through.
+    Running,
+    /// Script is paused — `wait_if_paused` blocks until released.
+    Paused,
+    /// One command will be released, then the gate re-enters Paused.
+    Stepping,
+    /// Run is aborting — `wait_if_paused` returns WaitResult::Aborted.
+    Aborted,
+}
+
+/// Result of `StepGate::wait_if_paused`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WaitResult {
+    /// Continue dispatching the command.
+    Continue,
+    /// Abort the run — caller should return an aborted response.
+    Aborted,
+}
+
+impl StepGate {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(StepState::Running),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Called at the start of every gated command. Blocks while paused,
+    /// returns `Continue` once released, or `Aborted` if the run is
+    /// shutting down.
+    pub fn wait_if_paused(&self) -> WaitResult {
+        let mut s = self.state.lock().unwrap();
+        if *s == StepState::Aborted {
+            return WaitResult::Aborted;
+        }
+        while *s == StepState::Paused {
+            s = self.cv.wait(s).unwrap();
+        }
+        if *s == StepState::Aborted {
+            return WaitResult::Aborted;
+        }
+        if *s == StepState::Stepping {
+            // Step released exactly one command; re-enter Paused so the
+            // next command blocks again.
+            *s = StepState::Paused;
+        }
+        WaitResult::Continue
+    }
+
+    /// Request a pause. No effect if already paused or aborted.
+    pub fn pause(&self) {
+        let mut s = self.state.lock().unwrap();
+        if *s == StepState::Running {
+            *s = StepState::Paused;
+        }
+    }
+
+    /// Resume normal execution. No-op unless currently paused.
+    pub fn resume(&self) {
+        let mut s = self.state.lock().unwrap();
+        if matches!(*s, StepState::Paused | StepState::Stepping) {
+            *s = StepState::Running;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Release one queued command, then re-pause. No-op unless paused.
+    pub fn step(&self) {
+        let mut s = self.state.lock().unwrap();
+        if *s == StepState::Paused {
+            *s = StepState::Stepping;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Signal that the run is aborting — any current wait returns Aborted,
+    /// and subsequent waits return Aborted immediately.
+    pub fn abort(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = StepState::Aborted;
+        self.cv.notify_all();
+    }
+
+    /// Reset to Running between runs so a prior Paused/Aborted state
+    /// doesn't linger.
+    pub fn reset(&self) {
+        let mut s = self.state.lock().unwrap();
+        *s = StepState::Running;
+    }
+
+    pub fn is_paused(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), StepState::Paused | StepState::Stepping)
+    }
+}
+
+impl Default for StepGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Per-session Unix domain socket server for the Python scripting bridge.
+pub struct ScriptServer {
+    socket_path: String,
+    listener_handle: Option<JoinHandle<()>>,
+    running: Arc<AtomicBool>,
+}
+
+impl ScriptServer {
+    /// Create a new ScriptServer (does NOT start listening yet).
+    pub fn new(session_id: &str) -> Self {
+        Self {
+            socket_path: format!("/tmp/binate-{}.sock", session_id),
+            listener_handle: None,
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Create with a custom socket path (for testing).
+    #[cfg(test)]
+    pub fn with_path(path: &str) -> Self {
+        Self {
+            socket_path: path.to_string(),
+            listener_handle: None,
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The path of the Unix domain socket.
+    pub fn socket_path(&self) -> &str {
+        &self.socket_path
+    }
+
+    /// Whether the server is currently running.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    /// Start listening for connections. Spawns a background thread.
+    pub fn start(&mut self, deps: Arc<ScriptDeps>) {
+        if self.running.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // Clean up stale socket
+        let _ = std::fs::remove_file(&self.socket_path);
+
+        let listener = match UnixListener::bind(&self.socket_path) {
+            Ok(l) => l,
+            Err(e) => {
+                log::error!("ScriptServer: failed to bind {}: {}", self.socket_path, e);
+                return;
+            }
+        };
+
+        // Set non-blocking so we can check the `running` flag periodically
+        listener
+            .set_nonblocking(true)
+            .expect("set_nonblocking failed");
+
+        self.running.store(true, Ordering::Relaxed);
+        let running = self.running.clone();
+        let socket_path = self.socket_path.clone();
+
+        let handle = std::thread::spawn(move || {
+            log::info!("ScriptServer: listening on {}", socket_path);
+
+            while running.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        log::info!("ScriptServer: client connected");
+                        // Set blocking mode for the client stream
+                        stream.set_nonblocking(false).ok();
+                        handle_client(stream, &deps, &running);
+                        log::info!("ScriptServer: client disconnected");
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // No pending connection — sleep and retry
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(e) => {
+                        log::error!("ScriptServer: accept error: {}", e);
+                        break;
+                    }
+                }
+            }
+
+            // Clean up socket file
+            let _ = std::fs::remove_file(&socket_path);
+            log::info!("ScriptServer: stopped");
+        });
+
+        self.listener_handle = Some(handle);
+    }
+
+    /// Stop the server and clean up.
+    pub fn stop(&mut self) {
+        if !self.running.load(Ordering::Relaxed) {
+            return;
+        }
+        self.running.store(false, Ordering::Relaxed);
+
+        if let Some(handle) = self.listener_handle.take() {
+            let _ = handle.join();
+        }
+
+        // Ensure socket file is removed
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+impl Drop for ScriptServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Per-client state: tokens of registered observers so they can be torn
+/// down on disconnect or when `unsubscribe` is received.
+#[derive(Default)]
+struct ClientSubscriptions {
+    hex_token: Option<Uuid>,
+    decoder_token: Option<Uuid>,
+    rx_token: Option<Uuid>,
+}
+
+/// Handle a single connected client — read lines, dispatch commands, write responses.
+fn handle_client(
+    stream: UnixStream,
+    deps: &Arc<ScriptDeps>,
+    running: &Arc<AtomicBool>,
+) {
+    // Set a read timeout so we periodically check if we should stop
+    stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .ok();
+
+    let reader = BufReader::new(stream.try_clone().expect("stream clone"));
+    // Shared writer — response thread (this thread) and observer callbacks
+    // (called from the serial reader thread) both write through this mutex.
+    let writer = Arc::new(Mutex::new(stream));
+    let subs: Arc<Mutex<ClientSubscriptions>> = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+    for line_result in reader.lines() {
+        if !running.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let line = match line_result {
+            Ok(l) => l,
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => break, // Client disconnected or error
+        };
+
+        if line.is_empty() {
+            continue;
+        }
+
+        // Parse once for dispatch so subscribe/unsubscribe can access writer/subs.
+        let parsed: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => {
+                if write_line(&writer, &error_response("Invalid JSON command")).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+        let cmd = match parsed.get("cmd").and_then(|v| v.as_str()) {
+            Some(c) => c.to_string(),
+            None => {
+                if write_line(&writer, &error_response("Missing 'cmd' field")).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let response = match cmd.as_str() {
+            "subscribe" => handle_subscribe(&parsed, deps, &writer, &subs),
+            "unsubscribe" => {
+                teardown_subscriptions(&subs, deps);
+                ok_response()
+            }
+            _ => dispatch_command(&line, deps),
+        };
+
+        if write_line(&writer, &response).is_err() {
+            break;
+        }
+    }
+
+    // Client disconnected — tear down any subscriptions.
+    teardown_subscriptions(&subs, deps);
+}
+
+/// Write a newline-terminated response to the client.
+fn write_line(writer: &Arc<Mutex<UnixStream>>, line: &str) -> std::io::Result<()> {
+    let mut w = writer.lock().unwrap();
+    w.write_all(line.as_bytes())?;
+    w.write_all(b"\n")?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Write a raw line (assumed already newline-terminated) to the client —
+/// used by observer callbacks to push events.
+fn write_raw(writer: &Arc<Mutex<UnixStream>>, line: &str) {
+    if let Ok(mut w) = writer.lock() {
+        let _ = w.write_all(line.as_bytes());
+        let _ = w.flush();
+    }
+}
+
+/// Parse a JSON command line and dispatch to the appropriate handler.
+fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
+    let parsed: serde_json::Value = match serde_json::from_str(json_str) {
+        Ok(v) => v,
+        Err(_) => return error_response("Invalid JSON command"),
+    };
+
+    let cmd = match parsed.get("cmd").and_then(|v| v.as_str()) {
+        Some(c) => c,
+        None => return error_response("Missing 'cmd' field"),
+    };
+
+    // Pause gate: every command except `log` blocks here if the UI has
+    // paused the run. `log` bypasses so progress/info lines still reach
+    // the panel while paused.
+    if cmd != "log" {
+        if deps.step_gate.wait_if_paused() == WaitResult::Aborted {
+            return serde_json::json!({
+                "ok": false,
+                "error": "Script aborted",
+                "aborted": true,
+            })
+            .to_string();
+        }
+    }
+
+    match cmd {
+        "send" => handle_send(&parsed, deps),
+        "send_hex" => handle_send_hex(&parsed, deps),
+        "send_break" => handle_send_break(deps),
+        "wait_for" => handle_wait_for(&parsed, deps),
+        "wait_for_regex" => handle_wait_for_regex(&parsed, deps),
+        "get_buffer" => handle_get_buffer(&parsed, deps),
+        "session_info" => handle_session_info(deps),
+        "modem_status" => handle_modem_status(deps),
+        "set_dtr" => handle_set_dtr(&parsed, deps),
+        "set_rts" => handle_set_rts(&parsed, deps),
+        "hex_dump" => handle_hex_dump(deps),
+        "hex_clear" => handle_hex_clear(deps),
+        "decoder_list" => handle_decoder_list(deps),
+        "decoder_enable" => handle_decoder_enable(&parsed, deps),
+        "decoder_disable" => handle_decoder_disable(&parsed, deps),
+        "decoder_messages" => handle_decoder_messages(&parsed, deps),
+        "config_get" => handle_config_get(deps),
+        "config_update" => handle_config_update(&parsed, deps),
+        "sleep" => handle_sleep(&parsed),
+        "log" => handle_log(&parsed, deps),
+        "breakpoint" => handle_breakpoint(&parsed, deps),
+        "log_start" => handle_log_start(&parsed, deps),
+        "log_stop" => handle_log_stop(&parsed, deps),
+        _ => error_response(&format!("Unknown command: {}", cmd)),
+    }
+}
+
+// ── Subscribe / Unsubscribe ───────────────────────────────────────────
+
+/// Format "now" as an ISO-8601 string with millisecond precision (UTC).
+/// Matches Swift's `ISO8601DateFormatter` with `.withFractionalSeconds`.
+fn iso8601_now() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let ms = now.subsec_millis();
+    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0).unwrap_or_default();
+    format!("{}.{:03}Z", dt.format("%Y-%m-%dT%H:%M:%S"), ms)
+}
+
+/// Format a millisecond-precision epoch timestamp as ISO-8601.
+fn iso8601_from_millis(ms_since_epoch: u64) -> String {
+    let secs = (ms_since_epoch / 1000) as i64;
+    let ms = (ms_since_epoch % 1000) as u32;
+    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0).unwrap_or_default();
+    format!("{}.{:03}Z", dt.format("%Y-%m-%dT%H:%M:%S"), ms)
+}
+
+fn push_hex_event(writer: &Arc<Mutex<UnixStream>>, entry: &HexEntry) {
+    let event = serde_json::json!({
+        "event": "hex",
+        "data": {
+            "offset": entry.offset,
+            "hex": entry.hex_string(),
+            "ascii": entry.ascii_string(),
+            "direction": entry.direction,
+            "timestamp": iso8601_now(),
+        }
+    });
+    let mut s = event.to_string();
+    s.push('\n');
+    write_raw(writer, &s);
+}
+
+fn push_decoder_event(writer: &Arc<Mutex<UnixStream>>, msg: &DecodedMessage) {
+    let fields: Vec<serde_json::Value> = msg
+        .fields
+        .iter()
+        .map(|f| serde_json::json!({"name": f.name, "value": f.value}))
+        .collect();
+    let direction = match msg.direction {
+        Direction::Tx => "tx",
+        Direction::Rx => "rx",
+    };
+    let event = serde_json::json!({
+        "event": "decoder",
+        "data": {
+            "timestamp": iso8601_from_millis(msg.timestamp),
+            "direction": direction,
+            "decoder": msg.decoder_name,
+            "summary": msg.summary,
+            "fields": fields,
+        }
+    });
+    let mut s = event.to_string();
+    s.push('\n');
+    write_raw(writer, &s);
+}
+
+fn push_rx_event(writer: &Arc<Mutex<UnixStream>>, data: &[u8]) {
+    let hex_str: String = data.iter().map(|b| format!("{:02X}", b)).collect();
+    let text = String::from_utf8_lossy(data).to_string();
+    let event = serde_json::json!({
+        "event": "rx",
+        "data": {
+            "bytes": hex_str,
+            "text": text,
+            "length": data.len(),
+            "timestamp": iso8601_now(),
+        }
+    });
+    let mut s = event.to_string();
+    s.push('\n');
+    write_raw(writer, &s);
+}
+
+fn handle_subscribe(
+    parsed: &serde_json::Value,
+    deps: &Arc<ScriptDeps>,
+    writer: &Arc<Mutex<UnixStream>>,
+    subs: &Arc<Mutex<ClientSubscriptions>>,
+) -> String {
+    let channels_val = match parsed.get("channels") {
+        Some(v) => v,
+        None => return error_response("Missing or empty 'channels' array"),
+    };
+    let channels = match channels_val.as_array() {
+        Some(a) if !a.is_empty() => a,
+        _ => return error_response("Missing or empty 'channels' array"),
+    };
+
+    let valid: std::collections::HashSet<&str> =
+        ["hex", "decoder", "rx"].iter().copied().collect();
+    let mut requested: Vec<String> = Vec::new();
+    for v in channels {
+        match v.as_str() {
+            Some(s) if valid.contains(s) => {
+                if !requested.iter().any(|r| r == s) {
+                    requested.push(s.to_string());
+                }
+            }
+            Some(s) => {
+                return error_response(&format!(
+                    "Invalid channels: {}. Valid: hex, decoder, rx",
+                    s
+                ));
+            }
+            None => return error_response("'channels' must be an array of strings"),
+        }
+    }
+
+    // Tear down any previous subscription first.
+    teardown_subscriptions(subs, deps);
+
+    // Register new observers.
+    if requested.iter().any(|s| s == "hex") {
+        let w = writer.clone();
+        let cb: crate::hex_store::LinesFlushedObserver = Box::new(move |entries: &[HexEntry]| {
+            for e in entries {
+                push_hex_event(&w, e);
+            }
+        });
+        let token = Uuid::new_v4();
+        if let Ok(mut hs) = deps.hex_store.lock() {
+            hs.lines_flushed_observers.insert(token, cb);
+        }
+        subs.lock().unwrap().hex_token = Some(token);
+    }
+
+    if requested.iter().any(|s| s == "decoder") {
+        let w = writer.clone();
+        let cb: crate::decoders::MessagesDecodedObserver =
+            Box::new(move |messages: &[DecodedMessage]| {
+                for m in messages {
+                    push_decoder_event(&w, m);
+                }
+            });
+        let token = Uuid::new_v4();
+        if let Ok(mut eng) = deps.decoder_engine.lock() {
+            eng.messages_decoded_observers.insert(token, cb);
+        }
+        subs.lock().unwrap().decoder_token = Some(token);
+    }
+
+    if requested.iter().any(|s| s == "rx") {
+        let w = writer.clone();
+        let token = deps.rx_observers.register(Box::new(move |data: &[u8]| {
+            push_rx_event(&w, data);
+        }));
+        subs.lock().unwrap().rx_token = Some(token);
+    }
+
+    let mut sorted = requested.clone();
+    sorted.sort();
+    serde_json::json!({"ok": true, "subscribed": sorted}).to_string()
+}
+
+fn teardown_subscriptions(subs: &Arc<Mutex<ClientSubscriptions>>, deps: &ScriptDeps) {
+    let (hex_t, dec_t, rx_t) = {
+        let mut s = subs.lock().unwrap();
+        (s.hex_token.take(), s.decoder_token.take(), s.rx_token.take())
+    };
+    if let Some(t) = hex_t {
+        if let Ok(mut hs) = deps.hex_store.lock() {
+            hs.lines_flushed_observers.remove(&t);
+        }
+    }
+    if let Some(t) = dec_t {
+        if let Ok(mut eng) = deps.decoder_engine.lock() {
+            eng.messages_decoded_observers.remove(&t);
+        }
+    }
+    if let Some(t) = rx_t {
+        deps.rx_observers.remove(&t);
+    }
+}
+
+// ── Command Handlers ──────────────────────────────────────────────────
+
+fn handle_send(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let data = match parsed.get("data").and_then(|v| v.as_str()) {
+        Some(d) => d,
+        None => return error_response("Missing or invalid 'data' field"),
+    };
+
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+
+    let bytes = data.as_bytes();
+    match session.write(bytes) {
+        Ok(_) => {
+            if let Ok(mut hs) = deps.hex_store.lock() {
+                hs.append_tx(bytes);
+            }
+            ok_response()
+        }
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_send_hex(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let hex_str = match parsed.get("data").and_then(|v| v.as_str()) {
+        Some(d) => d,
+        None => return error_response("Missing 'data' field"),
+    };
+
+    let bytes: Vec<u8> = hex_str
+        .split_whitespace()
+        .filter_map(|h| u8::from_str_radix(h, 16).ok())
+        .collect();
+
+    if bytes.is_empty() {
+        return error_response("Invalid hex data");
+    }
+
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+
+    match session.write(&bytes) {
+        Ok(_) => {
+            if let Ok(mut hs) = deps.hex_store.lock() {
+                hs.append_tx(&bytes);
+            }
+            ok_response()
+        }
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_send_break(deps: &ScriptDeps) -> String {
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+    match session.send_break() {
+        Ok(()) => ok_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_wait_for(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let pattern = match parsed.get("pattern").and_then(|v| v.as_str()) {
+        Some(p) => p,
+        None => return error_response("Missing 'pattern' field"),
+    };
+    let timeout = parsed
+        .get("timeout")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(10.0);
+    let duration = Duration::from_secs_f64(timeout);
+
+    match deps.receive_buffer.wait_for(pattern, duration) {
+        Ok(buffer) => {
+            serde_json::json!({"ok": true, "match": pattern, "buffer": buffer}).to_string()
+        }
+        Err(buffer) => {
+            serde_json::json!({"ok": false, "error": "timeout", "buffer": buffer}).to_string()
+        }
+    }
+}
+
+fn handle_wait_for_regex(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let pattern = match parsed.get("pattern").and_then(|v| v.as_str()) {
+        Some(p) => p,
+        None => return error_response("Missing 'pattern' field"),
+    };
+    let timeout = parsed
+        .get("timeout")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(10.0);
+    let duration = Duration::from_secs_f64(timeout);
+
+    match deps.receive_buffer.wait_for_regex(pattern, duration) {
+        Ok((matched, buffer)) => {
+            serde_json::json!({"ok": true, "match": matched, "buffer": buffer}).to_string()
+        }
+        Err(buffer) => {
+            // Could be a regex parse error (no "timeout" prefix) or actual timeout
+            if buffer.starts_with("Invalid regex:") {
+                error_response(&buffer)
+            } else {
+                serde_json::json!({"ok": false, "error": "timeout", "buffer": buffer}).to_string()
+            }
+        }
+    }
+}
+
+fn handle_get_buffer(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let clear = parsed
+        .get("clear")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let contents = deps.receive_buffer.get(clear);
+    serde_json::json!({"ok": true, "buffer": contents}).to_string()
+}
+
+fn handle_session_info(deps: &ScriptDeps) -> String {
+    let guard = deps.session.lock().unwrap();
+    match guard.as_ref() {
+        Some(session) => {
+            let status = session.status();
+            serde_json::json!({
+                "ok": true,
+                "connected": status.connected,
+                "port": status.port,
+                "bytes_sent": status.bytes_sent,
+                "bytes_received": status.bytes_received,
+            })
+            .to_string()
+        }
+        None => serde_json::json!({
+            "ok": true,
+            "connected": false,
+            "port": "",
+            "bytes_sent": 0,
+            "bytes_received": 0,
+        })
+        .to_string(),
+    }
+}
+
+fn handle_modem_status(deps: &ScriptDeps) -> String {
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+    match session.modem_status() {
+        Ok(status) => serde_json::json!({
+            "ok": true,
+            "cts": status.cts,
+            "dsr": status.dsr,
+            "dcd": status.dcd,
+            "ri": status.ri,
+        })
+        .to_string(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_set_dtr(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let enabled = parsed
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+    match session.set_dtr(enabled) {
+        Ok(()) => ok_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_set_rts(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let enabled = parsed
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+    match session.set_rts(enabled) {
+        Ok(()) => ok_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_hex_dump(deps: &ScriptDeps) -> String {
+    let mut hs = deps.hex_store.lock().unwrap();
+    hs.flush_pending();
+
+    let entries: Vec<serde_json::Value> = hs
+        .entries()
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "offset": e.offset,
+                "hex": e.hex_string(),
+                "ascii": e.ascii_string(),
+                "direction": e.direction,
+                "timestamp": e.timestamp,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "ok": true,
+        "entries": entries,
+        "rx_bytes": hs.rx_bytes(),
+        "tx_bytes": hs.tx_bytes(),
+    })
+    .to_string()
+}
+
+fn handle_hex_clear(deps: &ScriptDeps) -> String {
+    let mut hs = deps.hex_store.lock().unwrap();
+    hs.clear();
+    ok_response()
+}
+
+fn handle_decoder_list(deps: &ScriptDeps) -> String {
+    let engine = deps.decoder_engine.lock().unwrap();
+    let decoders: Vec<serde_json::Value> = engine
+        .list()
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "id": d.id,
+                "name": d.name,
+                "enabled": d.enabled,
+            })
+        })
+        .collect();
+    serde_json::json!({"ok": true, "decoders": decoders}).to_string()
+}
+
+fn handle_decoder_enable(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let id = match parsed.get("id").and_then(|v| v.as_str()) {
+        Some(i) => i,
+        None => return error_response("Missing 'id' field"),
+    };
+    let mut engine = deps.decoder_engine.lock().unwrap();
+    if engine.enable(id) {
+        ok_response()
+    } else {
+        error_response(&format!("Unknown decoder: {}", id))
+    }
+}
+
+fn handle_decoder_disable(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let id = match parsed.get("id").and_then(|v| v.as_str()) {
+        Some(i) => i,
+        None => return error_response("Missing 'id' field"),
+    };
+    let mut engine = deps.decoder_engine.lock().unwrap();
+    if engine.disable(id) {
+        ok_response()
+    } else {
+        error_response(&format!("Unknown decoder: {}", id))
+    }
+}
+
+fn handle_decoder_messages(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let since = parsed.get("since").and_then(|v| v.as_u64());
+    let limit = parsed
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|l| l as usize);
+
+    let engine = deps.decoder_engine.lock().unwrap();
+    let msgs = engine.messages(since, limit);
+    let total = engine.messages(None, None).len();
+
+    let messages: Vec<serde_json::Value> = msgs
+        .iter()
+        .map(|m| {
+            let fields: Vec<serde_json::Value> = m
+                .fields
+                .iter()
+                .map(|f| serde_json::json!({"name": f.name, "value": f.value}))
+                .collect();
+            serde_json::json!({
+                "timestamp": m.timestamp,
+                "direction": m.direction,
+                "decoder": m.decoder_name,
+                "summary": m.summary,
+                "fields": fields,
+            })
+        })
+        .collect();
+
+    serde_json::json!({"ok": true, "messages": messages, "total": total}).to_string()
+}
+
+// Map the Rust `flow_control` string to the pair of CTS/XON booleans the
+// Swift wire protocol uses. Rust can only represent one at a time.
+fn flow_control_to_bools(flow_control: &str) -> (bool, bool) {
+    match flow_control.to_lowercase().as_str() {
+        "hardware" | "rtscts" => (true, false),
+        "software" | "xonxoff" => (false, true),
+        _ => (false, false),
+    }
+}
+
+// Map a pair of CTS/XON booleans back to a Rust `flow_control` string.
+// If both are requested, hardware wins (matches Swift's `.rtsCts` preference).
+fn bools_to_flow_control(cts: bool, xon: bool) -> &'static str {
+    match (cts, xon) {
+        (true, _) => "hardware",
+        (false, true) => "software",
+        (false, false) => "none",
+    }
+}
+
+// Convert the Rust parity string ("none"/"odd"/"even") to Swift's capitalised
+// form ("None"/"Odd"/"Even"). Falls through unchanged if already capitalised.
+fn parity_to_wire(parity: &str) -> &'static str {
+    match parity.to_lowercase().as_str() {
+        "odd" => "Odd",
+        "even" => "Even",
+        _ => "None",
+    }
+}
+
+// Parse Swift-wire parity ("None"/"Odd"/"Even") back to Rust's lowercase form.
+fn parity_from_wire(parity: &str) -> Option<&'static str> {
+    match parity {
+        "None" | "none" => Some("none"),
+        "Odd" | "odd" => Some("odd"),
+        "Even" | "even" => Some("even"),
+        _ => None,
+    }
+}
+
+// Parse Swift-wire stop bits ("1" / "1.5" / "2") to the Rust u8.
+// 1.5 is not supported on Linux/POSIX and is coerced to 2 to match Swift
+// fallback behaviour on unsupported hardware.
+fn stop_bits_from_wire(s: &str) -> Option<u8> {
+    match s {
+        "1" => Some(1),
+        "1.5" | "2" => Some(2),
+        _ => None,
+    }
+}
+
+fn handle_config_get(deps: &ScriptDeps) -> String {
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+    let cfg = session.config();
+    let (cts, xon) = flow_control_to_bools(&cfg.flow_control);
+    serde_json::json!({
+        "ok": true,
+        "config": {
+            "baud_rate": cfg.baud_rate,
+            "data_bits": cfg.data_bits,
+            "stop_bits": cfg.stop_bits.to_string(),
+            "parity": parity_to_wire(&cfg.parity),
+            "flow_control_cts": cts,
+            "flow_control_xon": xon,
+        }
+    })
+    .to_string()
+}
+
+fn handle_config_update(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let guard = deps.session.lock().unwrap();
+    let session = match guard.as_ref() {
+        Some(s) => s,
+        None => return error_response("No serial connection"),
+    };
+
+    // Start from current config and apply overrides from the JSON payload.
+    let mut new_cfg: SerialConfig = session.config();
+
+    if let Some(b) = parsed.get("baud_rate").and_then(|v| v.as_u64()) {
+        new_cfg.baud_rate = b as u32;
+    }
+    if let Some(db) = parsed.get("data_bits").and_then(|v| v.as_u64()) {
+        new_cfg.data_bits = db as u8;
+    }
+    if let Some(sb) = parsed.get("stop_bits").and_then(|v| v.as_str()) {
+        match stop_bits_from_wire(sb) {
+            Some(n) => new_cfg.stop_bits = n,
+            None => return error_response(&format!("Invalid stop_bits: {}", sb)),
+        }
+    }
+    if let Some(p) = parsed.get("parity").and_then(|v| v.as_str()) {
+        match parity_from_wire(p) {
+            Some(rust_form) => new_cfg.parity = rust_form.into(),
+            None => return error_response(&format!("Invalid parity: {}", p)),
+        }
+    }
+
+    // Flow control: Swift sends two booleans. Treat an omitted field as "keep
+    // the current value". If either field is present the combined result is
+    // applied via `bools_to_flow_control` (hardware > software > none).
+    let cur_cts = parsed
+        .get("flow_control_cts")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            let (c, _) = flow_control_to_bools(&new_cfg.flow_control);
+            c
+        });
+    let cur_xon = parsed
+        .get("flow_control_xon")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            let (_, x) = flow_control_to_bools(&new_cfg.flow_control);
+            x
+        });
+    new_cfg.flow_control = bools_to_flow_control(cur_cts, cur_xon).to_string();
+
+    match session.reconfigure(&new_cfg) {
+        Ok(()) => ok_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_sleep(parsed: &serde_json::Value) -> String {
+    let seconds = parsed
+        .get("seconds")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.5);
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    ok_response()
+}
+
+fn handle_log(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let message = parsed
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let level = parsed
+        .get("level")
+        .and_then(|v| v.as_str())
+        .unwrap_or("info");
+    log::info!("[script:{}] {}", level, message);
+    let run_id = deps
+        .current_run_id
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    (deps.event_sink)(
+        "script-log",
+        serde_json::json!({
+            "runId": run_id,
+            "level": level,
+            "text": message,
+            "tsMs": now_ms(),
+        }),
+    );
+    ok_response()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Pause the script until the owner's UI releases the breakpoint. The script
+/// blocks here until `BreakpointGate::release` (Continue) or `::abort`
+/// (Stop) is called.
+fn handle_breakpoint(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let message = parsed
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Breakpoint");
+
+    let run_id = deps
+        .current_run_id
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+
+    // Surface the breakpoint in the log pane.
+    (deps.event_sink)(
+        "script-log",
+        serde_json::json!({
+            "runId": run_id,
+            "level": "warning",
+            "text": format!("⏸ Breakpoint: {}", message),
+            "tsMs": now_ms(),
+        }),
+    );
+    // Flip the run state so the UI shows a Continue button.
+    (deps.event_sink)(
+        "script-state",
+        serde_json::json!({
+            "runId": run_id,
+            "state": "paused",
+            "breakpointMessage": message,
+        }),
+    );
+
+    let continued = deps.breakpoint_gate.block();
+
+    // Returning state lets the UI flip back to "running" immediately so the
+    // Continue button disappears.
+    (deps.event_sink)(
+        "script-state",
+        serde_json::json!({
+            "runId": run_id,
+            "state": if continued { "running" } else { "stopped" },
+        }),
+    );
+
+    if !continued {
+        // Signal the client that the breakpoint was aborted so the Python
+        // client can raise an exception and exit cleanly.
+        return serde_json::json!({
+            "ok": false,
+            "error": "Breakpoint aborted",
+            "aborted": true,
+        })
+        .to_string();
+    }
+    ok_response()
+}
+
+fn handle_log_start(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let path = match parsed.get("path").and_then(|v| v.as_str()) {
+        Some(p) => p,
+        None => return error_response("Missing or invalid 'path' field"),
+    };
+    let timestamped = parsed
+        .get("timestamped")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let format = if timestamped {
+        LogFormat::Timestamped
+    } else {
+        LogFormat::Raw
+    };
+    let mut logger = deps.logger.lock().unwrap();
+    match logger.start(path, format) {
+        Ok(()) => ok_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn handle_log_stop(_parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let mut logger = deps.logger.lock().unwrap();
+    logger.stop();
+    ok_response()
+}
+
+// ── JSON Helpers ──────────────────────────────────────────────────────
+
+fn ok_response() -> String {
+    r#"{"ok":true}"#.to_string()
+}
+
+fn error_response(message: &str) -> String {
+    serde_json::json!({"ok": false, "error": message}).to_string()
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    // ── ReceiveBuffer Tests ───────────────────────────────────────────
+
+    #[test]
+    fn test_receive_buffer_feed_and_get() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"Hello ");
+        buf.feed(b"World");
+        assert_eq!(buf.get(false), "Hello World");
+        // Non-clearing get should preserve contents
+        assert_eq!(buf.get(false), "Hello World");
+    }
+
+    #[test]
+    fn test_receive_buffer_clear() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"test data");
+        let contents = buf.get(true);
+        assert_eq!(contents, "test data");
+        // After clear, buffer should be empty
+        assert_eq!(buf.get(false), "");
+    }
+
+    #[test]
+    fn test_receive_buffer_wait_for_immediate() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"Expected OK response");
+        let result = buf.wait_for("OK", Duration::from_millis(100));
+        assert!(result.is_ok());
+        assert!(result.unwrap().contains("OK"));
+    }
+
+    #[test]
+    fn test_receive_buffer_wait_for_timeout() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"no match here");
+        let result = buf.wait_for("OK", Duration::from_millis(200));
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err(), "no match here");
+    }
+
+    #[test]
+    fn test_receive_buffer_wait_for_regex_immediate() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"value=42 done");
+        let result = buf.wait_for_regex(r"value=\d+", Duration::from_millis(100));
+        assert!(result.is_ok());
+        let (matched, buffer) = result.unwrap();
+        assert_eq!(matched, "value=42");
+        assert!(buffer.contains("done"));
+    }
+
+    #[test]
+    fn test_receive_buffer_wait_for_regex_timeout() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"no digits here");
+        let result = buf.wait_for_regex(r"\d+", Duration::from_millis(200));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_receive_buffer_wait_for_regex_invalid() {
+        let buf = ReceiveBuffer::new();
+        let result = buf.wait_for_regex(r"[invalid", Duration::from_millis(100));
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Invalid regex"));
+    }
+
+    #[test]
+    fn test_receive_buffer_wait_for_delayed_data() {
+        let buf = Arc::new(ReceiveBuffer::new());
+        let buf_clone = buf.clone();
+
+        // Feed data after a short delay
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            buf_clone.feed(b"OK\r\n");
+        });
+
+        let result = buf.wait_for("OK", Duration::from_secs(2));
+        assert!(result.is_ok());
+    }
+
+    // ── Server Lifecycle Tests ────────────────────────────────────────
+
+    #[test]
+    fn test_server_socket_lifecycle() {
+        let socket_path = format!(
+            "/tmp/binate-test-lifecycle-{}.sock",
+            std::process::id()
+        );
+        let mut server = ScriptServer::with_path(&socket_path);
+
+        assert!(!server.is_running());
+        assert!(!std::path::Path::new(&socket_path).exists());
+
+        let deps = Arc::new(ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+        });
+
+        server.start(deps);
+        assert!(server.is_running());
+        // Socket file should exist
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(std::path::Path::new(&socket_path).exists());
+
+        server.stop();
+        assert!(!server.is_running());
+        // Socket file should be cleaned up
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!std::path::Path::new(&socket_path).exists());
+    }
+
+    // ── Command Dispatch Tests ────────────────────────────────────────
+
+    fn make_deps() -> ScriptDeps {
+        ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::new())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Replace the event_sink on a ScriptDeps with a recording closure and
+    /// return an Arc to the captured events for assertions.
+    fn capture_events(
+        deps: &mut ScriptDeps,
+    ) -> Arc<Mutex<Vec<(String, serde_json::Value)>>> {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = captured.clone();
+        deps.event_sink = Arc::new(move |name, payload| {
+            captured_cb.lock().unwrap().push((name.to_string(), payload));
+        });
+        captured
+    }
+
+    #[test]
+    fn test_log_command_emits_script_log_event() {
+        let mut deps = make_deps();
+        *deps.current_run_id.lock().unwrap() = Some("run-123".into());
+        let captured = capture_events(&mut deps);
+
+        let resp = dispatch_command(
+            r#"{"cmd": "log", "message": "hello", "level": "pass"}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+
+        let events = captured.lock().unwrap().clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "script-log");
+        assert_eq!(events[0].1["runId"], "run-123");
+        assert_eq!(events[0].1["level"], "pass");
+        assert_eq!(events[0].1["text"], "hello");
+    }
+
+    #[test]
+    fn test_breakpoint_blocks_until_release() {
+        let mut deps = make_deps();
+        *deps.current_run_id.lock().unwrap() = Some("run-bp".into());
+        let captured = capture_events(&mut deps);
+        let gate = deps.breakpoint_gate.clone();
+
+        let deps_arc = Arc::new(deps);
+        let deps_for_thread = deps_arc.clone();
+        let handle = std::thread::spawn(move || {
+            dispatch_command(
+                r#"{"cmd": "breakpoint", "message": "check state"}"#,
+                &deps_for_thread,
+            )
+        });
+
+        // Wait until the gate is actually blocked.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !gate.is_blocked() {
+            if std::time::Instant::now() > deadline {
+                panic!("breakpoint never blocked");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Release → dispatch_command returns ok.
+        gate.release();
+        let resp = handle.join().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true, "resp was: {}", resp);
+
+        // Events: script-log (warning), script-state paused, script-state running.
+        let events = captured.lock().unwrap().clone();
+        let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"script-log"), "events: {:?}", names);
+        let states: Vec<&str> = events
+            .iter()
+            .filter(|(n, _)| n == "script-state")
+            .map(|(_, p)| p["state"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(states, vec!["paused", "running"]);
+    }
+
+    #[test]
+    fn test_breakpoint_abort_returns_error() {
+        let mut deps = make_deps();
+        *deps.current_run_id.lock().unwrap() = Some("run-bp-abort".into());
+        let _captured = capture_events(&mut deps);
+        let gate = deps.breakpoint_gate.clone();
+
+        let deps_arc = Arc::new(deps);
+        let deps_for_thread = deps_arc.clone();
+        let handle = std::thread::spawn(move || {
+            dispatch_command(
+                r#"{"cmd": "breakpoint", "message": "x"}"#,
+                &deps_for_thread,
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !gate.is_blocked() {
+            if std::time::Instant::now() > deadline {
+                panic!("breakpoint never blocked");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        gate.abort();
+        let resp = handle.join().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["aborted"], true);
+    }
+
+    #[test]
+    fn test_breakpoint_gate_reset_clears_aborted_state() {
+        let gate = BreakpointGate::new();
+        gate.abort();
+        // While aborted, block returns false immediately.
+        assert!(!gate.block());
+        // After reset, the gate is Running again — subsequent block would
+        // wait, so test that in a thread.
+        gate.reset();
+        let gate_arc = Arc::new(gate);
+        let gate_for_thread = gate_arc.clone();
+        let h = std::thread::spawn(move || gate_for_thread.block());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate_arc.release();
+        assert!(h.join().unwrap());
+    }
+
+    #[test]
+    fn test_step_gate_running_passes_through() {
+        let gate = StepGate::new();
+        assert_eq!(gate.wait_if_paused(), WaitResult::Continue);
+        assert!(!gate.is_paused());
+    }
+
+    #[test]
+    fn test_step_gate_pause_blocks_then_resume_releases() {
+        let gate = Arc::new(StepGate::new());
+        gate.pause();
+        assert!(gate.is_paused());
+        let g2 = gate.clone();
+        let h = std::thread::spawn(move || g2.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate.resume();
+        assert_eq!(h.join().unwrap(), WaitResult::Continue);
+        assert!(!gate.is_paused());
+    }
+
+    #[test]
+    fn test_step_gate_step_releases_one_then_re_pauses() {
+        let gate = Arc::new(StepGate::new());
+        gate.pause();
+        let g2 = gate.clone();
+        let h = std::thread::spawn(move || g2.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate.step();
+        assert_eq!(h.join().unwrap(), WaitResult::Continue);
+        // After step, gate is paused again so the next wait blocks.
+        assert!(gate.is_paused());
+        let g3 = gate.clone();
+        let h2 = std::thread::spawn(move || g3.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(!h2.is_finished(), "second wait should still be blocked");
+        gate.resume();
+        assert_eq!(h2.join().unwrap(), WaitResult::Continue);
+    }
+
+    #[test]
+    fn test_step_gate_abort_unblocks_and_returns_aborted() {
+        let gate = Arc::new(StepGate::new());
+        gate.pause();
+        let g2 = gate.clone();
+        let h = std::thread::spawn(move || g2.wait_if_paused());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate.abort();
+        assert_eq!(h.join().unwrap(), WaitResult::Aborted);
+        // Subsequent waits also return Aborted immediately.
+        assert_eq!(gate.wait_if_paused(), WaitResult::Aborted);
+    }
+
+    #[test]
+    fn test_step_gate_reset_clears_aborted_state() {
+        let gate = StepGate::new();
+        gate.abort();
+        assert_eq!(gate.wait_if_paused(), WaitResult::Aborted);
+        gate.reset();
+        assert_eq!(gate.wait_if_paused(), WaitResult::Continue);
+    }
+
+    #[test]
+    fn test_step_gate_pause_ignored_when_aborted() {
+        let gate = StepGate::new();
+        gate.abort();
+        gate.pause();
+        // Still aborted — pause should not override abort.
+        assert_eq!(gate.wait_if_paused(), WaitResult::Aborted);
+    }
+
+    #[test]
+    fn test_json_command_parsing_invalid() {
+        let deps = make_deps();
+        let resp = dispatch_command("not json", &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("Invalid JSON"));
+    }
+
+    #[test]
+    fn test_json_command_missing_cmd() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"data": "hello"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("cmd"));
+    }
+
+    #[test]
+    fn test_json_command_unknown_cmd() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "nonexistent"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("Unknown command"));
+    }
+
+    #[test]
+    fn test_session_info_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "session_info"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["connected"], false);
+        assert_eq!(v["bytes_sent"], 0);
+        assert_eq!(v["bytes_received"], 0);
+    }
+
+    #[test]
+    fn test_send_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "send", "data": "hello"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("No serial"));
+    }
+
+    #[test]
+    fn test_get_buffer_empty() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "get_buffer"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["buffer"], "");
+    }
+
+    #[test]
+    fn test_get_buffer_with_data() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"test data here");
+        let resp = dispatch_command(r#"{"cmd": "get_buffer"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["buffer"], "test data here");
+    }
+
+    #[test]
+    fn test_get_buffer_with_clear() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"data");
+        let resp = dispatch_command(r#"{"cmd": "get_buffer", "clear": true}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["buffer"], "data");
+
+        // Should be empty now
+        let resp2 = dispatch_command(r#"{"cmd": "get_buffer"}"#, &deps);
+        let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+        assert_eq!(v2["buffer"], "");
+    }
+
+    #[test]
+    fn test_sleep_command() {
+        let deps = make_deps();
+        let start = Instant::now();
+        let resp = dispatch_command(r#"{"cmd": "sleep", "seconds": 0.1}"#, &deps);
+        let elapsed = start.elapsed();
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(elapsed >= Duration::from_millis(80)); // allow some slack
+    }
+
+    #[test]
+    fn test_log_command() {
+        let deps = make_deps();
+        let resp =
+            dispatch_command(r#"{"cmd": "log", "message": "test msg", "level": "info"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+    }
+
+    #[test]
+    fn test_hex_dump_empty() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "hex_dump"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["entries"].as_array().unwrap().len(), 0);
+        assert_eq!(v["rx_bytes"], 0);
+        assert_eq!(v["tx_bytes"], 0);
+    }
+
+    #[test]
+    fn test_hex_clear_command() {
+        let deps = make_deps();
+        deps.hex_store.lock().unwrap().append_rx(&[1, 2, 3]);
+        let resp = dispatch_command(r#"{"cmd": "hex_clear"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(deps.hex_store.lock().unwrap().rx_bytes(), 0);
+    }
+
+    #[test]
+    fn test_decoder_list_command() {
+        let deps = ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+        };
+        let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        let decoders = v["decoders"].as_array().unwrap();
+        assert!(decoders.len() >= 3); // at least AT, NMEA, Modbus RTU
+    }
+
+    #[test]
+    fn test_decoder_enable_disable() {
+        let deps = ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+        };
+
+        // Enable
+        let resp = dispatch_command(
+            r#"{"cmd": "decoder_enable", "id": "at-commands"}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+
+        // Verify enabled
+        let list_resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
+        let lv: serde_json::Value = serde_json::from_str(&list_resp).unwrap();
+        let at_decoder = lv["decoders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == "at-commands")
+            .unwrap();
+        assert_eq!(at_decoder["enabled"], true);
+
+        // Disable
+        let resp = dispatch_command(
+            r#"{"cmd": "decoder_disable", "id": "at-commands"}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+    }
+
+    #[test]
+    fn test_decoder_messages_command() {
+        let deps = ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+        };
+
+        // Enable AT decoder and process data
+        deps.decoder_engine.lock().unwrap().enable("at-commands");
+        deps.decoder_engine
+            .lock()
+            .unwrap()
+            .process(b"OK\r\n", Direction::Rx);
+
+        let resp = dispatch_command(r#"{"cmd": "decoder_messages"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(v["messages"].as_array().unwrap().len() >= 1);
+        assert!(v["total"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn test_modem_status_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "modem_status"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("No serial"));
+    }
+
+    #[test]
+    fn test_set_dtr_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "set_dtr", "enabled": true}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn test_set_rts_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "set_rts", "enabled": false}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn test_send_break_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "send_break"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn test_send_hex_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "send_hex", "data": "FF 01"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn test_send_hex_invalid_data() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "send_hex", "data": "ZZ GG"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("Invalid hex"));
+    }
+
+    #[test]
+    fn test_wait_for_command() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"response OK done");
+        let resp = dispatch_command(
+            r#"{"cmd": "wait_for", "pattern": "OK", "timeout": 0.5}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["match"], "OK");
+        assert!(v["buffer"].as_str().unwrap().contains("OK"));
+    }
+
+    #[test]
+    fn test_wait_for_timeout_command() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"no match");
+        let resp = dispatch_command(
+            r#"{"cmd": "wait_for", "pattern": "OK", "timeout": 0.2}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "timeout");
+        assert_eq!(v["buffer"], "no match");
+    }
+
+    // ── Config Command Tests ──────────────────────────────────────────
+
+    #[test]
+    fn test_handle_config_get_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "config_get"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("No serial"));
+    }
+
+    #[test]
+    fn test_handle_config_update_no_connection() {
+        let deps = make_deps();
+        let resp = dispatch_command(
+            r#"{"cmd": "config_update", "baud_rate": 9600}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("No serial"));
+    }
+
+    #[test]
+    fn test_flow_control_to_bools() {
+        assert_eq!(flow_control_to_bools("none"), (false, false));
+        assert_eq!(flow_control_to_bools("hardware"), (true, false));
+        assert_eq!(flow_control_to_bools("RtsCts"), (true, false));
+        assert_eq!(flow_control_to_bools("software"), (false, true));
+        assert_eq!(flow_control_to_bools("XonXoff"), (false, true));
+        assert_eq!(flow_control_to_bools("unknown"), (false, false));
+    }
+
+    #[test]
+    fn test_bools_to_flow_control() {
+        assert_eq!(bools_to_flow_control(false, false), "none");
+        assert_eq!(bools_to_flow_control(true, false), "hardware");
+        assert_eq!(bools_to_flow_control(false, true), "software");
+        // Both true -> prefer hardware (matches Swift .rtsCts preference)
+        assert_eq!(bools_to_flow_control(true, true), "hardware");
+    }
+
+    #[test]
+    fn test_parity_wire_roundtrip() {
+        assert_eq!(parity_to_wire("none"), "None");
+        assert_eq!(parity_to_wire("odd"), "Odd");
+        assert_eq!(parity_to_wire("even"), "Even");
+        assert_eq!(parity_from_wire("None"), Some("none"));
+        assert_eq!(parity_from_wire("Odd"), Some("odd"));
+        assert_eq!(parity_from_wire("Even"), Some("even"));
+        assert_eq!(parity_from_wire("garbage"), None);
+    }
+
+    #[test]
+    fn test_stop_bits_from_wire() {
+        assert_eq!(stop_bits_from_wire("1"), Some(1));
+        assert_eq!(stop_bits_from_wire("2"), Some(2));
+        // 1.5 coerces to 2 (not natively supported on POSIX)
+        assert_eq!(stop_bits_from_wire("1.5"), Some(2));
+        assert_eq!(stop_bits_from_wire("3"), None);
+    }
+
+    #[test]
+    fn test_wait_for_regex_command() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"temp=23.5C");
+        let resp = dispatch_command(
+            r#"{"cmd": "wait_for_regex", "pattern": "temp=\\d+\\.\\d+", "timeout": 0.5}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["match"], "temp=23.5");
+    }
+
+    // ── log_start / log_stop Tests ────────────────────────────────────
+
+    #[test]
+    fn test_log_start_requires_path() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "log_start"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("path"));
+    }
+
+    #[test]
+    fn test_log_start_and_stop_raw() {
+        let deps = make_deps();
+        let log_path = std::env::temp_dir()
+            .join(format!(
+                "binate-test-log-start-{}-{}.log",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .to_string();
+
+        let cmd = format!(r#"{{"cmd": "log_start", "path": "{}"}}"#, log_path);
+        let resp = dispatch_command(&cmd, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(deps.logger.lock().unwrap().is_active());
+
+        // Feed a byte through the logger directly (the server path fills this
+        // in from the serial reader in real use).
+        deps.logger.lock().unwrap().log(b"hello");
+
+        let resp2 = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+        assert_eq!(v2["ok"], true);
+        assert!(!deps.logger.lock().unwrap().is_active());
+
+        let contents = std::fs::read(&log_path).unwrap();
+        assert_eq!(contents, b"hello");
+        let _ = std::fs::remove_file(&log_path);
+    }
+
+    #[test]
+    fn test_log_start_timestamped_flag() {
+        let deps = make_deps();
+        let log_path = std::env::temp_dir()
+            .join(format!(
+                "binate-test-log-ts-{}-{}.log",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .to_string();
+
+        let cmd = format!(
+            r#"{{"cmd": "log_start", "path": "{}", "timestamped": true}}"#,
+            log_path
+        );
+        let resp = dispatch_command(&cmd, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+
+        let resp2 = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+        assert_eq!(v2["ok"], true);
+
+        // Timestamped format writes header + footer
+        let contents = std::fs::read_to_string(&log_path).unwrap();
+        assert!(contents.contains("--- Session log started at"));
+        assert!(contents.contains("--- Session log ended at"));
+        let _ = std::fs::remove_file(&log_path);
+    }
+
+    #[test]
+    fn test_log_stop_idempotent_without_start() {
+        let deps = make_deps();
+        // Calling stop when not started should not be an error.
+        let resp = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(!deps.logger.lock().unwrap().is_active());
+
+        // Calling twice in a row is likewise fine.
+        let resp2 = dispatch_command(r#"{"cmd": "log_stop"}"#, &deps);
+        let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+        assert_eq!(v2["ok"], true);
+    }
+
+    #[test]
+    fn test_log_start_invalid_path() {
+        let deps = make_deps();
+        // A path inside a non-existent parent dir should fail start().
+        let cmd =
+            r#"{"cmd": "log_start", "path": "/this/surely/does/not/exist/binate.log"}"#;
+        let resp = dispatch_command(cmd, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(!deps.logger.lock().unwrap().is_active());
+    }
+
+    // ── Python Client Compatibility Test ──────────────────────────────
+
+    #[test]
+    fn test_python_client_compatibility() {
+        let socket_path = format!(
+            "/tmp/binate-test-compat-{}.sock",
+            std::process::id()
+        );
+        let mut server = ScriptServer::with_path(&socket_path);
+
+        let receive_buffer = Arc::new(ReceiveBuffer::new());
+        receive_buffer.feed(b"some serial data");
+
+        let deps = Arc::new(ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer,
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+        });
+
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Connect like the Python client does
+        let mut stream = UnixStream::connect(&socket_path).expect("connect to socket");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+
+        // Test session_info — the most common first command
+        let cmd = r#"{"cmd": "session_info"}"#;
+        stream
+            .write_all(format!("{}\n", cmd).as_bytes())
+            .unwrap();
+
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut response = String::new();
+        reader.read_line(&mut response).unwrap();
+
+        let v: serde_json::Value = serde_json::from_str(response.trim()).unwrap();
+        assert_eq!(v["ok"], true);
+        // The Python client checks these fields:
+        assert!(v.get("connected").is_some());
+        assert!(v.get("bytes_sent").is_some());
+        assert!(v.get("bytes_received").is_some());
+
+        // Test get_buffer — verify Python client expected format
+        let cmd2 = r#"{"cmd": "get_buffer", "clear": false}"#;
+        stream
+            .write_all(format!("{}\n", cmd2).as_bytes())
+            .unwrap();
+
+        let mut response2 = String::new();
+        reader.read_line(&mut response2).unwrap();
+
+        let v2: serde_json::Value = serde_json::from_str(response2.trim()).unwrap();
+        assert_eq!(v2["ok"], true);
+        assert_eq!(v2["buffer"], "some serial data");
+
+        // Test log command
+        let cmd3 = r#"{"cmd": "log", "message": "test", "level": "info"}"#;
+        stream
+            .write_all(format!("{}\n", cmd3).as_bytes())
+            .unwrap();
+
+        let mut response3 = String::new();
+        reader.read_line(&mut response3).unwrap();
+
+        let v3: serde_json::Value = serde_json::from_str(response3.trim()).unwrap();
+        assert_eq!(v3["ok"], true);
+
+        // Clean up
+        drop(reader);
+        server.stop();
+    }
+
+    // ── Subscribe / Unsubscribe Tests ─────────────────────────────────
+
+    fn make_arc_deps() -> Arc<ScriptDeps> {
+        Arc::new(ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// Connect a pair of UnixStreams (client_side, server_side) for in-process
+    /// testing of subscribe handlers without needing a full ScriptServer.
+    fn unix_pair() -> (UnixStream, UnixStream) {
+        UnixStream::pair().expect("UnixStream::pair")
+    }
+
+    #[test]
+    fn test_subscribe_missing_channels() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("channels"));
+    }
+
+    #[test]
+    fn test_subscribe_empty_array() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":[]}"#).unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn test_subscribe_invalid_channel() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["bogus"]}"#).unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("Invalid"));
+    }
+
+    #[test]
+    fn test_subscribe_all_channels_registers_observers() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
+                .unwrap();
+        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        let subscribed = v["subscribed"].as_array().unwrap();
+        // Returned in sorted order.
+        assert_eq!(subscribed[0], "decoder");
+        assert_eq!(subscribed[1], "hex");
+        assert_eq!(subscribed[2], "rx");
+
+        // Verify observers are registered.
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+        assert_eq!(
+            deps.decoder_engine
+                .lock()
+                .unwrap()
+                .messages_decoded_observers
+                .len(),
+            1
+        );
+        assert_eq!(deps.rx_observers.len(), 1);
+    }
+
+    #[test]
+    fn test_unsubscribe_removes_observers() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
+                .unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        teardown_subscriptions(&subs, &deps);
+
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 0);
+        assert_eq!(
+            deps.decoder_engine
+                .lock()
+                .unwrap()
+                .messages_decoded_observers
+                .len(),
+            0
+        );
+        assert_eq!(deps.rx_observers.len(), 0);
+    }
+
+    #[test]
+    fn test_subscribe_replaces_previous_subscription() {
+        let deps = make_arc_deps();
+        let (_client, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        // Subscribe to all three
+        let p1: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
+                .unwrap();
+        let _ = handle_subscribe(&p1, &deps, &writer, &subs);
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+
+        // Re-subscribe to just hex — should tear down the decoder/rx subscriptions.
+        let p2: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex"]}"#).unwrap();
+        let resp = handle_subscribe(&p2, &deps, &writer, &subs);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+        assert_eq!(
+            deps.decoder_engine
+                .lock()
+                .unwrap()
+                .messages_decoded_observers
+                .len(),
+            0
+        );
+        assert_eq!(deps.rx_observers.len(), 0);
+    }
+
+    #[test]
+    fn test_subscribed_client_receives_hex_event() {
+        // Register a hex subscription then simulate RX data into the hex store
+        // and verify an event line is written to the client side of the socket pair.
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        client_side
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .ok();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex"]}"#).unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        // Simulate 16 bytes of RX data — this should produce one hex line and
+        // dispatch to our observer, which writes to the server_side socket.
+        deps.hex_store.lock().unwrap().append_rx(&[0x41u8; 16]);
+
+        let mut reader = BufReader::new(client_side);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read event line");
+
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["event"], "hex");
+        assert_eq!(v["data"]["direction"], "RX");
+        assert!(v["data"]["hex"].as_str().unwrap().contains("41"));
+    }
+
+    #[test]
+    fn test_subscribed_client_receives_rx_event() {
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        client_side
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .ok();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["rx"]}"#).unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        deps.rx_observers.dispatch(b"hello\r\n");
+
+        let mut reader = BufReader::new(client_side);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read event line");
+
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["event"], "rx");
+        assert_eq!(v["data"]["text"], "hello\r\n");
+        assert_eq!(v["data"]["length"], 7);
+    }
+
+    #[test]
+    fn test_subscribed_client_receives_decoder_event() {
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        client_side
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .ok();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        // Enable AT decoder so `process("OK\r\n")` produces a message.
+        deps.decoder_engine.lock().unwrap().enable("at-commands");
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(r#"{"cmd":"subscribe","channels":["decoder"]}"#).unwrap();
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        deps.decoder_engine
+            .lock()
+            .unwrap()
+            .process(b"OK\r\n", Direction::Rx);
+
+        let mut reader = BufReader::new(client_side);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read event line");
+
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["event"], "decoder");
+        assert!(v["data"]["summary"].as_str().unwrap().contains("OK"));
+    }
+
+    #[test]
+    fn test_rx_observers_register_and_remove() {
+        let obs = RxObservers::new();
+        let counter = Arc::new(Mutex::new(0u32));
+        let c = counter.clone();
+        let token = obs.register(Box::new(move |_| {
+            *c.lock().unwrap() += 1;
+        }));
+        obs.dispatch(b"x");
+        obs.dispatch(b"y");
+        assert_eq!(*counter.lock().unwrap(), 2);
+        obs.remove(&token);
+        obs.dispatch(b"z");
+        assert_eq!(*counter.lock().unwrap(), 2);
+        assert_eq!(obs.len(), 0);
+    }
+
+    // ── Subscribe via live socket (end-to-end) ────────────────────────
+
+    #[test]
+    fn test_subscribe_via_live_socket() {
+        let socket_path = format!(
+            "/tmp/binate-test-subscribe-{}.sock",
+            std::process::id()
+        );
+        let mut server = ScriptServer::with_path(&socket_path);
+        let deps = make_arc_deps();
+        let deps_clone = deps.clone();
+        server.start(deps_clone);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let stream = UnixStream::connect(&socket_path).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+
+        // Send subscribe
+        writer
+            .write_all(b"{\"cmd\":\"subscribe\",\"channels\":[\"hex\"]}\n")
+            .unwrap();
+        writer.flush().unwrap();
+
+        let mut resp_line = String::new();
+        reader.read_line(&mut resp_line).expect("response");
+        let v: serde_json::Value = serde_json::from_str(resp_line.trim()).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(v.get("subscribed").is_some());
+
+        // Feed hex data — should produce one event line.
+        deps.hex_store.lock().unwrap().append_rx(&[0x58u8; 16]);
+
+        let mut event_line = String::new();
+        reader.read_line(&mut event_line).expect("event");
+        let ev: serde_json::Value = serde_json::from_str(event_line.trim()).unwrap();
+        assert_eq!(ev["event"], "hex");
+
+        // Send unsubscribe
+        writer.write_all(b"{\"cmd\":\"unsubscribe\"}\n").unwrap();
+        writer.flush().unwrap();
+
+        let mut resp2 = String::new();
+        reader.read_line(&mut resp2).expect("unsubscribe response");
+        let v2: serde_json::Value = serde_json::from_str(resp2.trim()).unwrap();
+        assert_eq!(v2["ok"], true);
+
+        // After unsubscribe the observers should be gone.
+        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 0);
+
+        server.stop();
+    }
+}

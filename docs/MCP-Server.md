@@ -1,21 +1,21 @@
-# MacTerm MCP Server
+# Binate MCP Server
 
-The `macterm-mcp` binary is a [Model Context Protocol](https://modelcontextprotocol.io) server that exposes MacTerm's serial-control capabilities as tool calls. AI agents (Claude Code, Claude Desktop, Cursor, etc.) can connect to it over stdio and drive live serial sessions — list ports, open connections, send/receive data, inspect hex buffers, toggle protocol decoders.
+The `binate-mcp` binary is a [Model Context Protocol](https://modelcontextprotocol.io) server that exposes Binate's serial-control capabilities as tool calls. AI agents (Claude Code, Claude Desktop, Cursor, etc.) can connect to it over stdio and drive live serial sessions — list ports, open connections, send/receive data, inspect hex buffers, toggle protocol decoders.
 
-The MCP server is a thin translation layer over the existing Unix-domain socket protocol at `/tmp/macterm-app.sock` (app-level) and `/tmp/macterm-{session-id}.sock` (per-session). **The MacTerm app — or a `macterm direct` headless session — must be running** for tools to work.
+The MCP server is a thin translation layer over the existing Unix-domain socket protocol at `/tmp/binate-app.sock` (app-level) and `/tmp/binate-{session-id}.sock` (per-session). **The Binate app — or a `binate direct` headless session — must be running** for tools to work.
 
 ## Build & install
 
 ```bash
-cd macterm-ui/src-tauri
-cargo build --release --bin macterm-mcp
-# Binary lands at target/release/macterm-mcp
+cd binate-ui/src-tauri
+cargo build --release --bin binate-mcp
+# Binary lands at target/release/binate-mcp
 ```
 
 Install somewhere on your PATH, e.g.:
 
 ```bash
-cp target/release/macterm-mcp /usr/local/bin/
+cp target/release/binate-mcp /usr/local/bin/
 ```
 
 ## Claude Code integration
@@ -25,8 +25,8 @@ Add an `mcpServers` entry to your Claude Code config (`~/.claude.json` or projec
 ```json
 {
   "mcpServers": {
-    "macterm": {
-      "command": "/usr/local/bin/macterm-mcp",
+    "binate": {
+      "command": "/usr/local/bin/binate-mcp",
       "args": []
     }
   }
@@ -42,8 +42,8 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS 
 ```json
 {
   "mcpServers": {
-    "macterm": {
-      "command": "/usr/local/bin/macterm-mcp"
+    "binate": {
+      "command": "/usr/local/bin/binate-mcp"
     }
   }
 }
@@ -91,7 +91,7 @@ Every tool returns a JSON string. On success: the underlying socket response (sh
 
 | Tool | Description |
 |---|---|
-| `app_status` | Whether MacTerm is running, version, session/profile counts. |
+| `app_status` | Whether Binate is running, version, session/profile counts. |
 
 ## Deferred to v2
 
@@ -106,8 +106,8 @@ The following roadmap items are **not** included in this first cut — they need
 ## Test plan
 
 This test plan assumes:
-- MacTerm app (Tauri build) or `macterm direct /dev/pts/XX` is running.
-- `macterm-mcp` is installed and configured for Claude Code / Claude Desktop as above.
+- Binate app (Tauri build) or `binate direct /dev/pts/XX` is running.
+- `binate-mcp` is installed and configured for Claude Code / Claude Desktop as above.
 - For loopback: a `socat -d -d pty,raw,echo=0 pty,raw,echo=0` pair, or a USB-serial adapter with TX-RX jumpered.
 
 Work through each row with the agent. **Expected output is the shape of the JSON payload, not exact bytes.** The agent should be able to drive each call unassisted once prompted ("list serial ports", "connect to /dev/pts/4 at 9600 baud", etc.).
@@ -116,7 +116,7 @@ Work through each row with the agent. **Expected output is the shape of the JSON
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | "Is MacTerm running?" | `app_status` | `ok: true`, `running: true`, version string returned. |
+| 1 | "Is Binate running?" | `app_status` | `ok: true`, `running: true`, version string returned. |
 | 2 | "List the serial ports on this host." | `ports_list` | Array of port objects; at least the expected `socat` or USB-serial device visible. |
 | 3 | "Show me every open session." | `sessions_list` | Array (possibly empty). |
 | 4 | "Open a serial connection to `/dev/pts/4` at 9600 baud." | `serial_connect` | Returns `{"ok": true, "session_id": "..."}`. |
@@ -168,8 +168,8 @@ Needs a USB-serial adapter or a socat-pty pair (the latter won't report most mod
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | Stop MacTerm. "Is it running?" | `app_status` | `{"ok": false, "error": "Socket not found at /tmp/macterm-app.sock. Is MacTerm running?"}`. |
-| 2 | Restart MacTerm (no active session). "Send 'hi'." | `serial_send` | `{"ok": false, "error": "No active session; pass session_id"}`. |
+| 1 | Stop Binate. "Is it running?" | `app_status` | `{"ok": false, "error": "Socket not found at /tmp/binate-app.sock. Is Binate running?"}`. |
+| 2 | Restart Binate (no active session). "Send 'hi'." | `serial_send` | `{"ok": false, "error": "No active session; pass session_id"}`. |
 | 3 | "Call modem_set with signal='dcd'." | `modem_set` | `{"ok": false, "error": "Unknown signal 'dcd' (expected 'dtr' or 'rts')"}`. |
 | 4 | "Close session 'does-not-exist'." | `session_disconnect` | `{"ok": false, "error": ...}` from `close_session` handler. |
 
@@ -191,8 +191,8 @@ These verify the agent can chain tool calls to accomplish a task.
 
 ## Implementation notes
 
-- Binary: `macterm-ui/src-tauri/src/bin/macterm_mcp.rs` (single file, ~450 lines including tests).
+- Binary: `binate-ui/src-tauri/src/bin/binate_mcp.rs` (single file, ~450 lines including tests).
 - Uses `rmcp 1.5` with `#[tool_router]` + `#[tool]` macros, `stdio` transport, tokio multi-thread runtime.
-- Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/macterm.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
-- Unit tests (`src/bin/macterm_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the MacTerm app.
+- Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/binate.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
+- Unit tests (`src/bin/binate_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Binate app.
 - Does **not** modify the app or existing CLI — purely additive.

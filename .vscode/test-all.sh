@@ -4,11 +4,11 @@ set -e
 xcodegen generate
 
 xcodebuild test \
-  -project MacTerm.xcodeproj \
-  -scheme MacTerm \
+  -project Binate.xcodeproj \
+  -scheme Binate \
   -destination 'platform=macOS'
 
 xcodebuild test \
-  -project MacTerm.xcodeproj \
-  -scheme MacTermCLITests \
+  -project Binate.xcodeproj \
+  -scheme BinateCLITests \
   -destination 'platform=macOS'

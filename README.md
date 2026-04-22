@@ -1,4 +1,4 @@
-# MacTerm
+# Binate
 
 A native macOS USB/Serial terminal application — the macOS equivalent of [TeraTerm](https://teratermproject.github.io/).
 
@@ -33,7 +33,7 @@ Built with SwiftUI and [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm).
 ### Scripting & Automation
 - **Python scripting bridge** — per-session Unix socket server with JSON command protocol
 - **Macro system** — define, edit, and run command sequences with delays (Cmd+1-9 shortcuts)
-- **CLI tool (`macterm`)** — full command-line control of serial ports and sessions (see below)
+- **CLI tool (`binate`)** — full command-line control of serial ports and sessions (see below)
 
 ### Router/Sniffer
 - **Serial-to-serial bridge** — bidirectional forwarding between two serial ports
@@ -62,16 +62,16 @@ brew install xcodegen
 ### 2. Clone and build
 
 ```bash
-git clone https://github.com/yourusername/MacTerm.git
-cd MacTerm
+git clone https://github.com/yourusername/Binate.git
+cd Binate
 xcodegen generate
-xcodebuild -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS' build
+xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build
 ```
 
 ### 3. Install to /Applications
 
 ```bash
-cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTerm.app /Applications/
+cp -R ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/Binate.app /Applications/
 ```
 
 ### 4. Install the CLI tool
@@ -80,35 +80,35 @@ cp -R ~/Library/Developer/Xcode/DerivedData/MacTerm-*/Build/Products/Debug/MacTe
 ./scripts/install-cli.sh
 ```
 
-This builds the `macterm` binary (Release), installs it to `/usr/local/bin/`, and sets up shell completions and man page.
+This builds the `binate` binary (Release), installs it to `/usr/local/bin/`, and sets up shell completions and man page.
 
 For user-local install without sudo:
 ```bash
 PREFIX=~/.local ./scripts/install-cli.sh
 ```
 
-## CLI Tool (`macterm`)
+## CLI Tool (`binate`)
 
-The `macterm` CLI provides command-line control of serial ports — either by talking to the running MacTerm GUI app or standalone in headless mode.
+The `binate` CLI provides command-line control of serial ports — either by talking to the running Binate GUI app or standalone in headless mode.
 
 ### App-Connected Mode
 
-When the MacTerm GUI is running, the CLI can snoop on and interact with live sessions:
+When the Binate GUI is running, the CLI can snoop on and interact with live sessions:
 
 ```bash
-macterm sessions list              # List active sessions
-macterm ports                      # List available serial ports
-macterm send "AT\r"                # Send data (escape sequences interpreted: \r \n \t \0 \xNN)
-macterm send --raw "literal\r\n"   # Send without escape interpretation
-macterm send --hex "FF 01 03"      # Send raw hex bytes
-macterm buffer                     # Read receive buffer
-macterm hex dump                   # Hex dump of session data
-macterm hex dump --follow           # Live stream hex data
-macterm follow --rx                # Stream raw RX data
-macterm decoders messages          # View decoded protocol messages
-macterm config get                 # Read serial port configuration
-macterm modem get                  # Read modem signals
-macterm info                       # Session info
+binate sessions list              # List active sessions
+binate ports                      # List available serial ports
+binate send "AT\r"                # Send data (escape sequences interpreted: \r \n \t \0 \xNN)
+binate send --raw "literal\r\n"   # Send without escape interpretation
+binate send --hex "FF 01 03"      # Send raw hex bytes
+binate buffer                     # Read receive buffer
+binate hex dump                   # Hex dump of session data
+binate hex dump --follow           # Live stream hex data
+binate follow --rx                # Stream raw RX data
+binate decoders messages          # View decoded protocol messages
+binate config get                 # Read serial port configuration
+binate modem get                  # Read modem signals
+binate info                       # Session info
 ```
 
 All commands support `--session <id>` to target a specific session and `--json` for machine-readable output.
@@ -118,24 +118,24 @@ All commands support `--session <id>` to target a specific session and `--json` 
 Open a serial session without the GUI:
 
 ```bash
-macterm direct /dev/cu.usbserial-1420 --baud 115200              # Interactive
-macterm direct /dev/cu.usbserial-1420 --baud 115200 --background # Background (socket-only)
+binate direct /dev/cu.usbserial-1420 --baud 115200              # Interactive
+binate direct /dev/cu.usbserial-1420 --baud 115200 --background # Background (socket-only)
 ```
 
 ### Claude Code / AI Agent Integration
 
-The `macterm` CLI enables AI agents (Claude Code, scripts, etc.) to interact with serial devices:
+The `binate` CLI enables AI agents (Claude Code, scripts, etc.) to interact with serial devices:
 
 ```bash
 # List ports to find devices
-macterm ports
+binate ports
 
 # Snoop on a GUI session — send commands and read responses
-macterm send "help\r"
-macterm buffer
+binate send "help\r"
+binate buffer
 
 # Or open a headless session for standalone access
-macterm direct /dev/cu.usbmodem201101 --baud 115200 --background
+binate direct /dev/cu.usbmodem201101 --baud 115200 --background
 ```
 
 When a CLI client connects to a GUI session, the terminal displays a green "Remote" badge and border to indicate external access.
@@ -143,10 +143,10 @@ When a CLI client connects to a GUI session, the terminal displays a green "Remo
 **Setup for Claude Code:**
 
 1. Build and install the CLI: `./scripts/install-cli.sh` (or `PREFIX=~/.local ./scripts/install-cli.sh`)
-2. Ensure `macterm` is on PATH
-3. Add `Bash(macterm:*)` to allowed permissions in `.claude/settings.local.json`:
+2. Ensure `binate` is on PATH
+3. Add `Bash(binate:*)` to allowed permissions in `.claude/settings.local.json`:
    ```json
-   { "permissions": { "allow": ["Bash(macterm:*)"] } }
+   { "permissions": { "allow": ["Bash(binate:*)"] } }
    ```
 4. The CLI is now available to Claude Code for serial port interaction
 
@@ -154,7 +154,7 @@ When a CLI client connects to a GUI session, the terminal displays a green "Remo
 
 ### Opening a connection
 
-1. Launch MacTerm
+1. Launch Binate
 2. Click the **+** button in the toolbar (or press **Cmd+N**)
 3. Select a connection type:
    - **Serial** — pick a port from the dropdown, set baud rate. Expand "Advanced" for data bits, stop bits, parity, and flow control.
@@ -182,9 +182,9 @@ cd python && pip install -e .
 ```
 
 ```python
-from macterm import MacTerm
+from binate import Binate
 
-mt = MacTerm()
+mt = Binate()
 mt.send("AT\r\n")
 response = mt.wait_for("OK", timeout=5)
 print(response)
@@ -195,11 +195,11 @@ See [docs/PythonScriptingBridge.md](docs/PythonScriptingBridge.md) for the full 
 ## Project Structure
 
 ```
-MacTerm/
+Binate/
 ├── project.yml                      # xcodegen project spec
 ├── CLAUDE.md                        # Development guide and roadmap
-├── MacTerm/
-│   ├── MacTermApp.swift             # App entry point
+├── Binate/
+│   ├── BinateApp.swift             # App entry point
 │   ├── Models/                      # Core data models and engines
 │   │   ├── SerialConnection.swift   # Direct POSIX termios serial I/O
 │   │   ├── ScriptServer.swift       # Per-session Unix socket server
@@ -210,12 +210,12 @@ MacTerm/
 │       ├── ContentView.swift        # Main window (sidebar + detail)
 │       ├── SessionContainerView.swift # Serial session container
 │       └── ...
-├── MacTermCLI/                      # CLI tool source
-│   ├── MacTermCLI.swift             # ArgumentParser root command
+├── BinateCLI/                      # CLI tool source
+│   ├── BinateCLI.swift             # ArgumentParser root command
 │   ├── HeadlessSession.swift        # Standalone serial session
 │   └── Commands/                    # CLI subcommands
-├── MacTermTests/                    # Unit tests (GUI target)
-├── MacTermCLITests/                 # Unit tests (CLI target)
+├── BinateTests/                    # Unit tests (GUI target)
+├── BinateCLITests/                 # Unit tests (CLI target)
 ├── python/                          # Python scripting client package
 ├── scripts/                         # Install/uninstall scripts
 └── docs/                            # Design documents
@@ -242,14 +242,14 @@ Serial I/O uses POSIX `termios` APIs directly. SSH uses the system `/usr/bin/ssh
 
 **Build fails with "No such module 'SwiftTerm'"**
 - Make sure you ran `xcodegen generate` first
-- Try: `xcodebuild -resolvePackageDependencies -project MacTerm.xcodeproj`
+- Try: `xcodebuild -resolvePackageDependencies -project Binate.xcodeproj`
 
 **Serial port "Resource busy"**
 - Another process has the port open. Check with: `lsof /dev/cu.yourdevice`
 - Close other terminal apps (screen, minicom) that may hold the port
 
 **CLI can't connect to GUI session**
-- Ensure MacTerm GUI is running
+- Ensure Binate GUI is running
 - The per-session socket is created when a serial session is opened in the GUI
 
 ## Contributing
@@ -259,8 +259,8 @@ Serial I/O uses POSIX `termios` APIs directly. SSH uses the system `/usr/bin/ssh
 3. After adding/removing source files, regenerate the project: `xcodegen generate`
 4. Build and test:
    ```bash
-   xcodebuild test -project MacTerm.xcodeproj -scheme MacTerm -destination 'platform=macOS'
-   xcodebuild test -project MacTerm.xcodeproj -scheme MacTermCLITests -destination 'platform=macOS'
+   xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'
+   xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
    ```
 5. Submit a pull request
 
