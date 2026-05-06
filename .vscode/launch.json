@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:MacTerm}",
+            "name": "Debug binate-cli",
+            "target": "binate-cli",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug binate-cli"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:MacTerm}",
+            "name": "Release binate-cli",
+            "target": "binate-cli",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release binate-cli"
+        }
+    ]
+}
