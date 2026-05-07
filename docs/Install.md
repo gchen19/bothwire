@@ -114,9 +114,9 @@ sudo install -m 0755 target/release/binate-mcp /usr/local/bin/binate-mcp
 Generate shell completions for the CLI (optional):
 
 ```bash
-binate --generate-completion-script zsh  | sudo tee /usr/local/share/zsh/site-functions/_binate >/dev/null
-binate --generate-completion-script bash | sudo tee /usr/local/etc/bash_completion.d/binate >/dev/null
-binate --generate-completion-script fish > ~/.config/fish/completions/binate.fish
+binate completions zsh  | sudo tee /usr/local/share/zsh/site-functions/_binate >/dev/null
+binate completions bash | sudo tee /usr/local/etc/bash_completion.d/binate >/dev/null
+binate completions fish > ~/.config/fish/completions/binate.fish
 ```
 
 ## 4. Wire up the MCP server
@@ -162,7 +162,7 @@ Restart Claude Desktop.
 binate --version                      # CLI prints version
 binate ports                          # lists available serial ports
 open -a Binate                        # macOS — launches the app
-binate-mcp --help 2>&1 | head -1      # MCP server is on PATH (it speaks stdio, no human help)
+command -v binate-mcp                 # MCP server is on PATH (the binary speaks stdio MCP — running it directly will hang waiting for an `initialize` request, which is expected)
 ```
 
 In Claude Code, run `/mcp` and confirm `binate` is connected. Then ask the agent to call `mcp__binate__ports_list` — it should return the same list as `binate ports`.
