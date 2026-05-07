@@ -1677,12 +1677,16 @@ fn run_direct(args: &DirectArgs) {
 
 #[derive(clap::Args)]
 struct SendArgs {
-    /// Text to send (supports \r\n escape sequences)
+    /// Text to send. Supports escape sequences: \r \n \t \0 \\ \xNN
     text: String,
 
     /// Send as hex bytes (e.g., "48 45 4C 4C 4F")
     #[arg(long)]
     hex: bool,
+
+    /// Send text literally without interpreting escape sequences
+    #[arg(long)]
+    raw: bool,
 
     /// Output as JSON
     #[arg(long)]
@@ -1705,12 +1709,11 @@ fn run_send(args: &SendArgs) {
     let cmd = if args.hex {
         json!({ "cmd": "send_hex", "data": args.text })
     } else {
-        // Process escape sequences
-        let text = args
-            .text
-            .replace("\\r", "\r")
-            .replace("\\n", "\n")
-            .replace("\\t", "\t");
+        let text = if args.raw {
+            args.text.clone()
+        } else {
+            app_lib::escapes::interpret_escapes(&args.text)
+        };
         json!({ "cmd": "send", "data": text })
     };
 
@@ -4334,7 +4337,21 @@ mod tests {
             Commands::Send(args) => {
                 assert_eq!(args.text, "AT\\r\\n");
                 assert!(!args.hex);
+                assert!(!args.raw);
                 assert!(args.session.is_none());
+            }
+            _ => panic!("Expected Send command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parsing_send_raw_flag() {
+        let cli = Cli::parse_from(["binate", "send", "--raw", "literal\\r"]);
+        match cli.command {
+            Commands::Send(args) => {
+                assert!(args.raw);
+                assert!(!args.hex);
+                assert_eq!(args.text, "literal\\r");
             }
             _ => panic!("Expected Send command"),
         }

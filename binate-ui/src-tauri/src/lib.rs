@@ -1,5 +1,6 @@
 pub mod app_control_server;
 pub mod decoders;
+pub mod escapes;
 pub mod hex_store;
 pub mod logger;
 pub mod macros;

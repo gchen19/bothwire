@@ -127,11 +127,17 @@ struct SerialConnectArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct SerialSendArgs {
-    /// Data to send. Interpreted as text unless `hex` is true.
+    /// Data to send. Interpreted as text unless `hex` is true. Backslash
+    /// escape sequences `\r \n \t \0 \\ \xNN` are decoded by default; set
+    /// `raw: true` to send the string literally. Ignored when `hex` is true.
     data: String,
     /// When true, `data` is a hex string (e.g., `"FF 01 02"`).
     #[serde(default)]
     hex: bool,
+    /// When true, send `data` literally without interpreting backslash
+    /// escapes. Ignored when `hex` is true.
+    #[serde(default)]
+    raw: bool,
     #[serde(default)]
     session_id: Option<String>,
 }
@@ -214,7 +220,10 @@ impl BinateTools {
         })))
     }
 
-    #[tool(description = "Send text (or hex bytes, when `hex` is true) to a serial session. Defaults to the active session.")]
+    #[tool(description = "Send text (or hex bytes, when `hex` is true) to a serial session. \
+                          Backslash escapes in `data` are decoded by default: \
+                          `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). \
+                          Defaults to the active session.")]
     async fn serial_send(&self, Parameters(args): Parameters<SerialSendArgs>) -> String {
         let id = match resolve_session(args.session_id) {
             Ok(v) => v,
@@ -223,7 +232,12 @@ impl BinateTools {
         let cmd = if args.hex {
             json!({"cmd": "send_hex", "data": args.data})
         } else {
-            json!({"cmd": "send", "data": args.data})
+            let text = if args.raw {
+                args.data
+            } else {
+                app_lib::escapes::interpret_escapes(&args.data)
+            };
+            json!({"cmd": "send", "data": text})
         };
         json_tool_result(send_session_cmd(&id, cmd))
     }
