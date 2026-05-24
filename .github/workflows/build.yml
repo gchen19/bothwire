@@ -11,6 +11,7 @@ jobs:
   tauri:
     name: Tauri (Rust + TypeScript)
     runs-on: [self-hosted, binate]
+    timeout-minutes: 40  # backstop: never let a hung test wedge the single self-hosted runner
     defaults:
       run:
         working-directory: binate-ui
@@ -34,7 +35,10 @@ jobs:
 
       - name: Rust tests
         working-directory: binate-ui/src-tauri
-        run: cargo test
+        # --test-threads=1: PTY/process tests deadlock intermittently under high
+        # parallelism on the many-core self-hosted runner (24 cores). Serialize to
+        # avoid the race until the underlying concurrency bug is fixed.
+        run: cargo test -- --test-threads=1
 
       - name: TypeScript tests
         run: npm run test
@@ -46,6 +50,7 @@ jobs:
   linux-swift:
     name: Linux Swift CLI
     runs-on: [self-hosted, binate]
+    timeout-minutes: 30  # backstop against a hung test wedging the self-hosted runner
     steps:
       - uses: actions/checkout@v4
 
