@@ -310,8 +310,15 @@ mod tests {
         // Wait for output
         std::thread::sleep(Duration::from_millis(1000));
 
-        let rx = received.lock().unwrap();
-        let output = String::from_utf8_lossy(&rx);
+        // Copy the buffer into an owned String and drop the lock *before*
+        // close(): close() joins the reader thread, whose on_data callback
+        // also locks `received`. Holding this lock across close() deadlocks if
+        // a late output chunk arrives while the reader is mid-callback — which
+        // happens under load when the shell's echo lands after the sleep above.
+        let output = {
+            let rx = received.lock().unwrap();
+            String::from_utf8_lossy(&rx).into_owned()
+        };
         assert!(
             output.contains("hello_pty_test"),
             "Expected 'hello_pty_test' in output, got: {}",

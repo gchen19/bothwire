@@ -35,10 +35,7 @@ jobs:
 
       - name: Rust tests
         working-directory: binate-ui/src-tauri
-        # --test-threads=1: PTY/process tests deadlock intermittently under high
-        # parallelism on the many-core self-hosted runner (24 cores). Serialize to
-        # avoid the race until the underlying concurrency bug is fixed.
-        run: cargo test -- --test-threads=1
+        run: cargo test
 
       - name: TypeScript tests
         run: npm run test
