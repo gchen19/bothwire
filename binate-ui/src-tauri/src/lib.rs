@@ -17,35 +17,37 @@ pub mod transfer;
 
 use app_control_server::{AppControlDeps, AppControlServer};
 use decoders::{
-    json_plugin::JSONDecoderDefinition,
-    protocol_dictionary::ProtocolDictionaryDefinition, DecodedMessage, DecoderInfo, Direction,
+    json_plugin::JSONDecoderDefinition, protocol_dictionary::ProtocolDictionaryDefinition,
+    DecodedMessage, DecoderInfo, Direction,
 };
 use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
 use macros::MacroStore;
 use modbus::{
+    ascii_transport::SerialASCIITransport,
     client::{ModbusClient, ModbusClientError, ModbusFrameLogEntry, RegisterValue, TransportKind},
     config::{ModbusClientConfig, ModbusDeviceProfile, ModbusProfileStore, ModbusTransportType},
     ipc::{ModbusSessionEntry, ModbusSessionInfo, PollTarget},
-    ascii_transport::SerialASCIITransport,
     tcp_transport::ModbusTCPTransport,
     tcp_tunnel_transport::ModbusTCPTunnelTransport,
     transport::SerialRTUTransport,
 };
 use profiles::{ConnectionProfile, ProfileStore};
-use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
-use settings::SettingsStore;
 use pty_session::PtySession;
-use script_server::{BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer, StepGate};
+use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
+use script_server::{
+    BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer, StepGate,
+};
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
 use session::{SessionBackend, SessionEntry};
-use transfer::TransferProgress;
+use settings::SettingsStore;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use transfer::TransferProgress;
 
 /// Line ending translation mode for RX data display
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,8 +88,13 @@ struct AppState {
     /// Protocol Dictionary definitions (incl. migrated legacy AT dictionaries).
     protocol_dict_defs: Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
     transfer_progress: Arc<Mutex<TransferProgress>>,
+    // Reserved for the in-progress file-transfer feature; constructed but not
+    // yet read by the Tauri UI, so the state plumbing is ready to wire up.
+    #[allow(dead_code)]
     transfer_cancel: Arc<AtomicBool>,
+    #[allow(dead_code)]
     transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
+    #[allow(dead_code)]
     transfer_active: Arc<AtomicBool>,
     router_engine: Arc<Mutex<RouterEngine>>,
     /// Live Modbus client sessions keyed by session id.
@@ -115,7 +122,9 @@ fn resolve_session_id(state: &AppState, session_id: Option<String>) -> Result<St
         Some(id) => Ok(id),
         None => {
             let active = state.active_session_id.lock().unwrap();
-            active.clone().ok_or_else(|| "No active session".to_string())
+            active
+                .clone()
+                .ok_or_else(|| "No active session".to_string())
         }
     }
 }
@@ -140,9 +149,10 @@ fn translate_line_ending(data: &[u8], mode: LineEnding) -> Vec<u8> {
             }
             out
         }
-        LineEnding::CrToLf => {
-            data.iter().map(|&b| if b == b'\r' { b'\n' } else { b }).collect()
-        }
+        LineEnding::CrToLf => data
+            .iter()
+            .map(|&b| if b == b'\r' { b'\n' } else { b })
+            .collect(),
         LineEnding::LfToCrLf => {
             let mut out = Vec::with_capacity(data.len() * 2);
             for &b in data {
@@ -183,8 +193,7 @@ fn create_serial_session_impl(
     let serial = SerialSession::open(&params.port, &config)?;
     let session_id = uuid::Uuid::new_v4().to_string();
 
-    let mut entry =
-        SessionEntry::new(session_id.clone(), params.port.clone(), params.baud, serial);
+    let mut entry = SessionEntry::new(session_id.clone(), params.port.clone(), params.baud, serial);
     entry.apply_json_plugins(&json_plugin_defs.lock().unwrap());
     entry.apply_protocol_dictionaries(&protocol_dict_defs.lock().unwrap());
 
@@ -213,10 +222,9 @@ fn create_serial_session_impl(
         let step_gate = Arc::new(StepGate::new());
         let current_run_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let app_for_sink = app.clone();
-        let event_sink: Arc<script_server::EventSink> =
-            Arc::new(move |name, payload| {
-                let _ = app_for_sink.emit(name, payload);
-            });
+        let event_sink: Arc<script_server::EventSink> = Arc::new(move |name, payload| {
+            let _ = app_for_sink.emit(name, payload);
+        });
         let deps = Arc::new(ScriptDeps {
             session: session_proxy,
             hex_store: hex_proxy,
@@ -320,10 +328,13 @@ fn setup_session_reader(
         let mode = *line_ending.lock().unwrap();
         let output = translate_line_ending(data, mode);
         let text = String::from_utf8_lossy(&output).to_string();
-        let _ = app_rx.emit("serial-rx", serde_json::json!({
-            "sessionId": session_id_for_reader,
-            "data": text,
-        }));
+        let _ = app_rx.emit(
+            "serial-rx",
+            serde_json::json!({
+                "sessionId": session_id_for_reader,
+                "data": text,
+            }),
+        );
     };
 
     match &entry.backend {
@@ -344,18 +355,26 @@ fn start_status_poller(
             let status = {
                 let sessions = sessions_arc.lock().unwrap();
                 sessions.get(&session_id).map(|e| {
-                    (e.is_connected(), e.name.clone(), e.bytes_sent(), e.bytes_received())
+                    (
+                        e.is_connected(),
+                        e.name.clone(),
+                        e.bytes_sent(),
+                        e.bytes_received(),
+                    )
                 })
             };
             match status {
                 Some((connected, port, bytes_sent, bytes_received)) => {
-                    let _ = app.emit("session-status", serde_json::json!({
-                        "sessionId": session_id,
-                        "connected": connected,
-                        "port": port,
-                        "bytes_sent": bytes_sent,
-                        "bytes_received": bytes_received,
-                    }));
+                    let _ = app.emit(
+                        "session-status",
+                        serde_json::json!({
+                            "sessionId": session_id,
+                            "connected": connected,
+                            "port": port,
+                            "bytes_sent": bytes_sent,
+                            "bytes_received": bytes_received,
+                        }),
+                    );
                     if !connected {
                         break;
                     }
@@ -372,6 +391,7 @@ fn list_ports() -> Result<Vec<PortInfo>, String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command: args mirror the frontend connect form
 fn connect(
     port: String,
     baud: u32,
@@ -423,12 +443,7 @@ fn connect_ssh(
     app: AppHandle,
 ) -> Result<String, String> {
     let ssh_port = port.unwrap_or(22);
-    let pty = PtySession::open_ssh(
-        &host,
-        ssh_port,
-        &username,
-        identity_file.as_deref(),
-    )?;
+    let pty = PtySession::open_ssh(&host, ssh_port, &username, identity_file.as_deref())?;
 
     let session_id = uuid::Uuid::new_v4().to_string();
     let display_name = format!("{}@{}", username, host);
@@ -522,7 +537,11 @@ fn disconnect(session_id: Option<String>, state: State<AppState>) -> Result<(), 
 }
 
 #[tauri::command]
-fn send_data(data: String, session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+fn send_data(
+    data: String,
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
@@ -551,7 +570,10 @@ fn send_hex(hex: String, session_id: Option<String>, state: State<AppState>) -> 
 }
 
 #[tauri::command]
-fn modem_status(session_id: Option<String>, state: State<AppState>) -> Result<serial::ModemStatus, String> {
+fn modem_status(
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<serial::ModemStatus, String> {
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
@@ -595,7 +617,10 @@ fn send_break(session_id: Option<String>, state: State<AppState>) -> Result<(), 
 }
 
 #[tauri::command]
-fn session_status(session_id: Option<String>, state: State<AppState>) -> Result<serde_json::Value, String> {
+fn session_status(
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
@@ -655,7 +680,12 @@ fn set_line_ending(mode: String, state: State<AppState>) -> Result<(), String> {
         "cr_to_crlf" => LineEnding::CrToLfCr,
         "cr_to_lf" => LineEnding::CrToLf,
         "lf_to_crlf" => LineEnding::LfToCrLf,
-        _ => return Err(format!("Invalid line ending mode: {}. Options: raw, cr_to_crlf, cr_to_lf, lf_to_crlf", mode)),
+        _ => {
+            return Err(format!(
+                "Invalid line ending mode: {}. Options: raw, cr_to_crlf, cr_to_lf, lf_to_crlf",
+                mode
+            ))
+        }
     };
     *state.line_ending.lock().unwrap() = le;
     Ok(())
@@ -683,7 +713,7 @@ fn get_local_echo(state: State<AppState>) -> bool {
 
 #[tauri::command]
 fn set_font_size(size: u32, state: State<AppState>) -> Result<(), String> {
-    if size < 6 || size > 72 {
+    if !(6..=72).contains(&size) {
         return Err(format!("Font size must be between 6 and 72, got {}", size));
     }
     state.font_size.store(size, Ordering::Relaxed);
@@ -697,8 +727,11 @@ fn get_font_size(state: State<AppState>) -> u32 {
 
 #[tauri::command]
 fn set_scrollback(lines: u32, state: State<AppState>) -> Result<(), String> {
-    if lines < 100 || lines > 1_000_000 {
-        return Err(format!("Scrollback must be between 100 and 1000000, got {}", lines));
+    if !(100..=1_000_000).contains(&lines) {
+        return Err(format!(
+            "Scrollback must be between 100 and 1000000, got {}",
+            lines
+        ));
     }
     state.scrollback.store(lines, Ordering::Relaxed);
     Ok(())
@@ -710,13 +743,22 @@ fn get_scrollback(state: State<AppState>) -> u32 {
 }
 
 #[tauri::command]
-fn hex_dump(since_index: Option<usize>, session_id: Option<String>, state: State<AppState>) -> Result<HexDumpResponse, String> {
+fn hex_dump(
+    since_index: Option<usize>,
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<HexDumpResponse, String> {
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
     entry.hex_store.flush_pending();
     let idx = since_index.unwrap_or(0);
-    let entries: Vec<HexEntryJson> = entry.hex_store.entries_since(idx).iter().map(|e| e.into()).collect();
+    let entries: Vec<HexEntryJson> = entry
+        .hex_store
+        .entries_since(idx)
+        .iter()
+        .map(|e| e.into())
+        .collect();
     Ok(HexDumpResponse {
         entries,
         total_entries: entry.hex_store.entry_count(),
@@ -735,7 +777,10 @@ fn hex_clear(session_id: Option<String>, state: State<AppState>) -> Result<(), S
 }
 
 #[tauri::command]
-fn decoder_list(session_id: Option<String>, state: State<AppState>) -> Result<Vec<DecoderInfo>, String> {
+fn decoder_list(
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<Vec<DecoderInfo>, String> {
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
@@ -743,23 +788,44 @@ fn decoder_list(session_id: Option<String>, state: State<AppState>) -> Result<Ve
 }
 
 #[tauri::command]
-fn decoder_enable(id: String, session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+fn decoder_enable(
+    id: String,
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    if entry.decoder_engine.enable(&id) { Ok(()) } else { Err(format!("Unknown decoder: {}", id)) }
+    if entry.decoder_engine.enable(&id) {
+        Ok(())
+    } else {
+        Err(format!("Unknown decoder: {}", id))
+    }
 }
 
 #[tauri::command]
-fn decoder_disable(id: String, session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+fn decoder_disable(
+    id: String,
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    if entry.decoder_engine.disable(&id) { Ok(()) } else { Err(format!("Unknown decoder: {}", id)) }
+    if entry.decoder_engine.disable(&id) {
+        Ok(())
+    } else {
+        Err(format!("Unknown decoder: {}", id))
+    }
 }
 
 #[tauri::command]
-fn decoder_messages(since: Option<u64>, limit: Option<usize>, session_id: Option<String>, state: State<AppState>) -> Result<Vec<DecodedMessage>, String> {
+fn decoder_messages(
+    since: Option<u64>,
+    limit: Option<usize>,
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<Vec<DecodedMessage>, String> {
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
@@ -767,9 +833,18 @@ fn decoder_messages(since: Option<u64>, limit: Option<usize>, session_id: Option
 }
 
 #[tauri::command]
-fn log_start(path: String, timestamped: bool, session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+fn log_start(
+    path: String,
+    timestamped: bool,
+    session_id: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
-    let format = if timestamped { LogFormat::Timestamped } else { LogFormat::Raw };
+    let format = if timestamped {
+        LogFormat::Timestamped
+    } else {
+        LogFormat::Raw
+    };
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
     entry.logger.start(&path, format)
@@ -829,12 +904,15 @@ fn send_file(
         }
         bytes_sent += data.len() as u64;
 
-        let _ = app.emit("send-file-progress", serde_json::json!({
-            "sessionId": sid,
-            "sent": i + 1,
-            "total": total,
-            "bytes": bytes_sent,
-        }));
+        let _ = app.emit(
+            "send-file-progress",
+            serde_json::json!({
+                "sessionId": sid,
+                "sent": i + 1,
+                "total": total,
+                "bytes": bytes_sent,
+            }),
+        );
 
         if i < lines.len() - 1 {
             std::thread::sleep(delay);
@@ -925,8 +1003,7 @@ fn protocol_dictionary_import(
     let source = std::path::Path::new(&source_path);
     let def = ProtocolDictionaryDefinition::load_from_path(source)?;
     let dir = decoder_plugins_dir();
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Could not create decoders dir: {}", e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create decoders dir: {}", e))?;
     let dest = dir.join(format!("{}.json", def.id));
     let serialized = serde_json::to_string_pretty(&def)
         .map_err(|e| format!("Could not serialize dictionary: {}", e))?;
@@ -1040,11 +1117,7 @@ fn json_plugin_import(
 /// Remove the plugin whose decoder-id matches `id` from disk and the
 /// in-memory list. `id` is the UI-facing `json-<uuid>` form.
 #[tauri::command]
-fn json_plugin_delete(
-    id: String,
-    state: State<AppState>,
-    app: AppHandle,
-) -> Result<(), String> {
+fn json_plugin_delete(id: String, state: State<AppState>, app: AppHandle) -> Result<(), String> {
     let uuid = id
         .strip_prefix("json-")
         .ok_or_else(|| format!("Not a JSON plugin id: {}", id))?;
@@ -1132,7 +1205,12 @@ fn run_macro_by_id(
                 if let Some(ref hex) = action.text {
                     let bytes: Result<Vec<u8>, _> = hex
                         .split_whitespace()
-                        .map(|h| u8::from_str_radix(h.trim_start_matches("0x").trim_start_matches("0X"), 16))
+                        .map(|h| {
+                            u8::from_str_radix(
+                                h.trim_start_matches("0x").trim_start_matches("0X"),
+                                16,
+                            )
+                        })
                         .collect();
                     let bytes = bytes.map_err(|e| format!("Invalid hex: {}", e))?;
                     if !bytes.is_empty() {
@@ -1176,14 +1254,18 @@ fn profile_list(state: State<AppState>) -> Vec<ConnectionProfile> {
 fn profile_save(profile: ConnectionProfile, state: State<AppState>) -> Result<(), String> {
     let mut store = state.profile_store.lock().unwrap();
     store.add(profile);
-    store.save().map_err(|e| format!("Failed to save profiles: {}", e))
+    store
+        .save()
+        .map_err(|e| format!("Failed to save profiles: {}", e))
 }
 
 #[tauri::command]
 fn profile_delete(id: String, state: State<AppState>) -> Result<(), String> {
     let mut store = state.profile_store.lock().unwrap();
     store.remove(&id);
-    store.save().map_err(|e| format!("Failed to save profiles: {}", e))
+    store
+        .save()
+        .map_err(|e| format!("Failed to save profiles: {}", e))
 }
 
 #[tauri::command]
@@ -1191,7 +1273,10 @@ fn profile_connect(id: String, state: State<AppState>) -> Result<ConnectionProfi
     let mut store = state.profile_store.lock().unwrap();
     store.mark_used(&id);
     let _ = store.save();
-    store.get(&id).cloned().ok_or_else(|| format!("Profile not found: {}", id))
+    store
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("Profile not found: {}", id))
 }
 
 #[tauri::command]
@@ -1200,10 +1285,15 @@ fn get_settings(state: State<AppState>) -> settings::AppSettings {
 }
 
 #[tauri::command]
-fn update_settings(new_settings: settings::AppSettings, state: State<AppState>) -> Result<(), String> {
+fn update_settings(
+    new_settings: settings::AppSettings,
+    state: State<AppState>,
+) -> Result<(), String> {
     let mut store = state.settings_store.lock().unwrap();
     // SettingsStore::update already persists to disk; no extra save() needed.
-    store.update(new_settings.clone()).map_err(|e| format!("{}", e))?;
+    store
+        .update(new_settings.clone())
+        .map_err(|e| e.to_string())?;
     // Apply to live state
     *state.line_ending.lock().unwrap() = match new_settings.line_ending.as_str() {
         "raw" => LineEnding::Raw,
@@ -1211,9 +1301,15 @@ fn update_settings(new_settings: settings::AppSettings, state: State<AppState>) 
         "lf_to_crlf" => LineEnding::LfToCrLf,
         _ => LineEnding::CrToLfCr,
     };
-    state.local_echo.store(new_settings.local_echo, Ordering::Relaxed);
-    state.font_size.store(new_settings.font_size, Ordering::Relaxed);
-    state.scrollback.store(new_settings.scrollback, Ordering::Relaxed);
+    state
+        .local_echo
+        .store(new_settings.local_echo, Ordering::Relaxed);
+    state
+        .font_size
+        .store(new_settings.font_size, Ordering::Relaxed);
+    state
+        .scrollback
+        .store(new_settings.scrollback, Ordering::Relaxed);
     Ok(())
 }
 
@@ -1221,7 +1317,7 @@ fn update_settings(new_settings: settings::AppSettings, state: State<AppState>) 
 fn reset_settings(state: State<AppState>) -> Result<settings::AppSettings, String> {
     let mut store = state.settings_store.lock().unwrap();
     // SettingsStore::reset already persists to disk; no extra save() needed.
-    store.reset().map_err(|e| format!("{}", e))?;
+    store.reset().map_err(|e| e.to_string())?;
     Ok(store.get().clone())
 }
 
@@ -1240,7 +1336,7 @@ fn update_batch_config(
     s.batch_folder_path = folder_path;
     s.batch_stop_on_failure = stop_on_failure;
     s.batch_delay_sec = delay_sec;
-    store.update(s).map_err(|e| format!("{}", e))?;
+    store.update(s).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1319,12 +1415,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn emit_script_log<R: Runtime>(
-    app: &AppHandle<R>,
-    run_id: &str,
-    level: &str,
-    text: &str,
-) {
+fn emit_script_log<R: Runtime>(app: &AppHandle<R>, run_id: &str, level: &str, text: &str) {
     let _ = app.emit(
         "script-log",
         serde_json::json!({
@@ -1450,7 +1541,13 @@ fn script_run(
             );
         }
 
-        let final_state = if stopped { "stopped" } else if passed { "finished" } else { "failed" };
+        let final_state = if stopped {
+            "stopped"
+        } else if passed {
+            "finished"
+        } else {
+            "failed"
+        };
         emit_script_state(
             &app_thread,
             &run_id_thread,
@@ -1507,8 +1604,7 @@ fn script_batch_run(
     let app_thread = app.clone();
     let run_id_thread = run_id.clone();
     let deps_for_thread = deps.clone();
-    let paths: Vec<std::path::PathBuf> =
-        files.iter().map(std::path::PathBuf::from).collect();
+    let paths: Vec<std::path::PathBuf> = files.iter().map(std::path::PathBuf::from).collect();
 
     std::thread::spawn(move || {
         emit_script_state(&app_thread, &run_id_thread, "running", None, None);
@@ -1574,10 +1670,7 @@ fn script_batch_run(
                     );
                     let level = if result.passed { "pass" } else { "fail" };
                     let msg = if result.passed {
-                        format!(
-                            "PASS: {} ({} ms)",
-                            result.file, result.duration_ms
-                        )
+                        format!("PASS: {} ({} ms)", result.file, result.duration_ms)
                     } else {
                         format!(
                             "FAIL: {} (exit {}, {} ms)",
@@ -1615,7 +1708,13 @@ fn script_batch_run(
         } else {
             "failed"
         };
-        emit_script_state(&app_thread, &run_id_thread, final_state, None, Some(duration_ms));
+        emit_script_state(
+            &app_thread,
+            &run_id_thread,
+            final_state,
+            None,
+            Some(duration_ms),
+        );
         active_scripts.lock().unwrap().remove(&run_id_thread);
         *deps_for_thread.current_run_id.lock().unwrap() = None;
         deps_for_thread.breakpoint_gate.release();
@@ -1662,10 +1761,7 @@ fn script_stop(run_id: String, state: State<AppState>) -> Result<(), String> {
 /// Release a currently-paused breakpoint on the given (or active) session's
 /// running script. Script returns from `ser.breakpoint()` and keeps going.
 #[tauri::command]
-fn script_continue(
-    session_id: Option<String>,
-    state: State<AppState>,
-) -> Result<(), String> {
+fn script_continue(session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
     let (_sid, deps) = session_script_deps(&state, session_id)?;
     deps.breakpoint_gate.release();
     Ok(())
@@ -1681,7 +1777,12 @@ fn script_pause(
 ) -> Result<(), String> {
     let (_sid, deps) = session_script_deps(&state, session_id)?;
     deps.step_gate.pause();
-    let run_id = deps.current_run_id.lock().unwrap().clone().unwrap_or_default();
+    let run_id = deps
+        .current_run_id
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
     emit_script_state(&app, &run_id, "paused", None, None);
     Ok(())
 }
@@ -1695,7 +1796,12 @@ fn script_resume(
 ) -> Result<(), String> {
     let (_sid, deps) = session_script_deps(&state, session_id)?;
     deps.step_gate.resume();
-    let run_id = deps.current_run_id.lock().unwrap().clone().unwrap_or_default();
+    let run_id = deps
+        .current_run_id
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
     emit_script_state(&app, &run_id, "running", None, None);
     Ok(())
 }
@@ -1704,10 +1810,7 @@ fn script_resume(
 /// state event — the final state is still `paused`, and the UI keeps the
 /// paused banner while the stepped command executes.
 #[tauri::command]
-fn script_step(
-    session_id: Option<String>,
-    state: State<AppState>,
-) -> Result<(), String> {
+fn script_step(session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
     let (_sid, deps) = session_script_deps(&state, session_id)?;
     deps.step_gate.step();
     Ok(())
@@ -1717,7 +1820,13 @@ fn script_step(
 /// GUI on mount to re-subscribe after a panel close/reopen.
 #[tauri::command]
 fn script_active_runs(state: State<AppState>) -> Vec<String> {
-    state.active_scripts.lock().unwrap().keys().cloned().collect()
+    state
+        .active_scripts
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
 }
 
 #[tauri::command]
@@ -1739,8 +1848,8 @@ fn script_list_folder(path: String) -> Result<Vec<ScriptFileInfo>, String> {
     let mut out = Vec::new();
     let mut stack = vec![base.clone()];
     while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir)
-            .map_err(|e| format!("Read dir {}: {}", dir.display(), e))?;
+        let entries =
+            std::fs::read_dir(&dir).map_err(|e| format!("Read dir {}: {}", dir.display(), e))?;
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
@@ -1937,7 +2046,10 @@ fn save_batch_report(
         html.push_str("<h1>Binate Batch Report</h1>");
         html.push_str("<div>");
         if let Some(folder) = &summary.folder_path {
-            html.push_str(&format!("<div>Folder: <code>{}</code></div>", html_escape(folder)));
+            html.push_str(&format!(
+                "<div>Folder: <code>{}</code></div>",
+                html_escape(folder)
+            ));
         }
         if let Some(ts) = &summary.finished_at {
             html.push_str(&format!("<div>Finished: {}</div>", html_escape(ts)));
@@ -2057,7 +2169,10 @@ fn router_clear(state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn router_hex_dump(since_index: Option<usize>, state: State<AppState>) -> Result<HexDumpResponse, String> {
+fn router_hex_dump(
+    since_index: Option<usize>,
+    state: State<AppState>,
+) -> Result<HexDumpResponse, String> {
     let engine = state.router_engine.lock().unwrap();
     Ok(engine.hex_dump(since_index))
 }
@@ -2081,7 +2196,11 @@ fn router_decoder_disable(id: String, state: State<AppState>) -> Result<bool, St
 }
 
 #[tauri::command]
-fn router_decoder_messages(since: Option<u64>, limit: Option<usize>, state: State<AppState>) -> Result<Vec<DecodedMessage>, String> {
+fn router_decoder_messages(
+    since: Option<u64>,
+    limit: Option<usize>,
+    state: State<AppState>,
+) -> Result<Vec<DecodedMessage>, String> {
     let engine = state.router_engine.lock().unwrap();
     Ok(engine.decoder_messages(since, limit))
 }
@@ -2511,10 +2630,7 @@ fn modbus_profiles_list(state: State<AppState>) -> Vec<ModbusDeviceProfile> {
 }
 
 #[tauri::command]
-fn modbus_profile_save(
-    profile: ModbusDeviceProfile,
-    state: State<AppState>,
-) -> Result<(), String> {
+fn modbus_profile_save(profile: ModbusDeviceProfile, state: State<AppState>) -> Result<(), String> {
     let mut store = state.modbus_profile_store.lock().unwrap();
     store.add(profile);
     store.save()
@@ -2612,8 +2728,7 @@ pub fn run() {
         .join("settings.json");
     let settings_store = SettingsStore::load(settings_path);
 
-    let modbus_profile_store =
-        ModbusProfileStore::load(modbus::config::default_profile_path());
+    let modbus_profile_store = ModbusProfileStore::load(modbus::config::default_profile_path());
 
     let plugins_dir = decoder_plugins_dir();
     let json_plugin_defs = decoders::json_plugin::scan_plugins_dir(&plugins_dir);
@@ -2788,8 +2903,8 @@ pub fn run() {
             let create_serial_le = line_ending.clone();
             let create_serial_json = json_plugin_defs.clone();
             let create_serial_dicts = protocol_dict_defs.clone();
-            let create_serial: app_control_server::CreateSerialFn = Arc::new(
-                move |params: app_control_server::CreateSerialParams| {
+            let create_serial: app_control_server::CreateSerialFn =
+                Arc::new(move |params: app_control_server::CreateSerialParams| {
                     create_serial_session_impl(
                         params,
                         &create_serial_sessions,
@@ -2799,8 +2914,7 @@ pub fn run() {
                         &create_serial_dicts,
                         &create_serial_app,
                     )
-                },
-            );
+                });
 
             let create_shell_app = app.handle().clone();
             let create_shell_sessions = sessions.clone();
@@ -2808,17 +2922,16 @@ pub fn run() {
             let create_shell_le = line_ending.clone();
             let create_shell_json = json_plugin_defs.clone();
             let create_shell_dicts = protocol_dict_defs.clone();
-            let create_shell: app_control_server::CreateShellFn =
-                Arc::new(move || {
-                    create_shell_session_impl(
-                        &create_shell_sessions,
-                        &create_shell_active,
-                        &create_shell_le,
-                        &create_shell_json,
-                        &create_shell_dicts,
-                        &create_shell_app,
-                    )
-                });
+            let create_shell: app_control_server::CreateShellFn = Arc::new(move || {
+                create_shell_session_impl(
+                    &create_shell_sessions,
+                    &create_shell_active,
+                    &create_shell_le,
+                    &create_shell_json,
+                    &create_shell_dicts,
+                    &create_shell_app,
+                )
+            });
 
             let deps = Arc::new(AppControlDeps {
                 sessions,
@@ -2852,7 +2965,9 @@ mod tests {
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
             scrollback: Arc::new(AtomicU32::new(10000)),
-            macro_store: Arc::new(Mutex::new(MacroStore::load(std::env::temp_dir().join("binate-test-macros.json")))),
+            macro_store: Arc::new(Mutex::new(MacroStore::load(
+                std::env::temp_dir().join("binate-test-macros.json"),
+            ))),
             profile_store: Arc::new(Mutex::new(ProfileStore::new())),
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
@@ -2864,10 +2979,8 @@ mod tests {
             protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
             modbus_clients: Arc::new(Mutex::new(HashMap::new())),
             modbus_profile_store: Arc::new(Mutex::new(ModbusProfileStore::load(
-                std::env::temp_dir().join(format!(
-                    "binate-test-modbus-{}.json",
-                    uuid::Uuid::new_v4()
-                )),
+                std::env::temp_dir()
+                    .join(format!("binate-test-modbus-{}.json", uuid::Uuid::new_v4())),
             ))),
             active_scripts: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -2875,7 +2988,7 @@ mod tests {
 
     #[test]
     fn test_project_compiles() {
-        assert!(true);
+        // Reaching here means the crate compiled and the test harness linked.
     }
 
     #[test]
@@ -3117,7 +3230,11 @@ mod tests {
 
     // ── save_batch_report ───────────────────────────────────────────────
     fn batch_tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("binate-batch-report-{}-{}.txt", name, uuid::Uuid::new_v4()))
+        std::env::temp_dir().join(format!(
+            "binate-batch-report-{}-{}.txt",
+            name,
+            uuid::Uuid::new_v4()
+        ))
     }
 
     #[test]
@@ -3329,12 +3446,9 @@ mod tests {
         #[test]
         fn test_with_modbus_client_map_not_found() {
             let state = make_test_state();
-            let err = with_modbus_client_map::<()>(
-                &state.modbus_clients,
-                "nonexistent",
-                |_| Ok(()),
-            )
-            .unwrap_err();
+            let err =
+                with_modbus_client_map::<()>(&state.modbus_clients, "nonexistent", |_| Ok(()))
+                    .unwrap_err();
             assert!(
                 err.contains("not found"),
                 "expected 'not found' in: {}",
@@ -3351,8 +3465,8 @@ mod tests {
                 "s1",
                 vec![Ok(ModbusResponse {
                     unit_id: 0x01,
-                    function_code: 0x83,       // exception
-                    data: vec![0x02],           // Illegal Data Address
+                    function_code: 0x83, // exception
+                    data: vec![0x02],    // Illegal Data Address
                 })],
             );
             let err = with_modbus_client_map(&state.modbus_clients, "s1", |client| {

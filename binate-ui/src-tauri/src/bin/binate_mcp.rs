@@ -51,7 +51,9 @@ fn send_socket_command(socket_path: &Path, cmd: Value) -> Result<Value, String> 
     let mut buf = Vec::with_capacity(4096);
     let mut scratch = [0u8; 2048];
     loop {
-        let n = stream.read(&mut scratch).map_err(|e| format!("read: {}", e))?;
+        let n = stream
+            .read(&mut scratch)
+            .map_err(|e| format!("read: {}", e))?;
         if n == 0 {
             break;
         }
@@ -206,11 +208,10 @@ impl BinateTools {
         json_tool_result(send_app_cmd(json!({"cmd": "list_ports"})))
     }
 
-    #[tool(description = "Open a new serial session in the running Binate app. Returns the session_id to use for subsequent tool calls.")]
-    async fn serial_connect(
-        &self,
-        Parameters(args): Parameters<SerialConnectArgs>,
-    ) -> String {
+    #[tool(
+        description = "Open a new serial session in the running Binate app. Returns the session_id to use for subsequent tool calls."
+    )]
+    async fn serial_connect(&self, Parameters(args): Parameters<SerialConnectArgs>) -> String {
         let baud = args.baud.unwrap_or(115200);
         json_tool_result(send_app_cmd(json!({
             "cmd": "create_session",
@@ -220,10 +221,12 @@ impl BinateTools {
         })))
     }
 
-    #[tool(description = "Send text (or hex bytes, when `hex` is true) to a serial session. \
+    #[tool(
+        description = "Send text (or hex bytes, when `hex` is true) to a serial session. \
                           Backslash escapes in `data` are decoded by default: \
                           `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). \
-                          Defaults to the active session.")]
+                          Defaults to the active session."
+    )]
     async fn serial_send(&self, Parameters(args): Parameters<SerialSendArgs>) -> String {
         let id = match resolve_session(args.session_id) {
             Ok(v) => v,
@@ -242,7 +245,9 @@ impl BinateTools {
         json_tool_result(send_session_cmd(&id, cmd))
     }
 
-    #[tool(description = "Return buffered received data, or wait up to `timeout_sec` for a literal pattern if `wait_for` is provided.")]
+    #[tool(
+        description = "Return buffered received data, or wait up to `timeout_sec` for a literal pattern if `wait_for` is provided."
+    )]
     async fn serial_receive(&self, Parameters(args): Parameters<SerialReceiveArgs>) -> String {
         let id = match resolve_session(args.session_id) {
             Ok(v) => v,
@@ -260,7 +265,9 @@ impl BinateTools {
         json_tool_result(send_session_cmd(&id, cmd))
     }
 
-    #[tool(description = "Return session metadata (port, baud, bytes sent/received, connection state).")]
+    #[tool(
+        description = "Return session metadata (port, baud, bytes sent/received, connection state)."
+    )]
     async fn session_info(&self, Parameters(args): Parameters<SessionIdArg>) -> String {
         let id = match resolve_session(args.session_id) {
             Ok(v) => v,
@@ -338,7 +345,9 @@ impl BinateTools {
 
     // ── Hex / decoder tools ─────────────────────────────────────────────
 
-    #[tool(description = "Dump the session's current hex view buffer (recent bytes with direction + ASCII).")]
+    #[tool(
+        description = "Dump the session's current hex view buffer (recent bytes with direction + ASCII)."
+    )]
     async fn hex_dump(&self, Parameters(args): Parameters<SessionIdArg>) -> String {
         let id = match resolve_session(args.session_id) {
             Ok(v) => v,
@@ -398,7 +407,9 @@ impl BinateTools {
         json_tool_result(send_session_cmd(&id, json!({"cmd": "decoder_messages"})))
     }
 
-    #[tool(description = "App-level status: whether Binate is running, version, session/profile counts.")]
+    #[tool(
+        description = "App-level status: whether Binate is running, version, session/profile counts."
+    )]
     async fn app_status(&self) -> String {
         json_tool_result(send_app_cmd(json!({"cmd": "app_status"})))
     }
@@ -478,8 +489,8 @@ mod tests {
 
     #[test]
     fn test_send_socket_command_missing_socket() {
-        let err = send_socket_command(Path::new("/tmp/definitely-not-a-socket"), json!({}))
-            .unwrap_err();
+        let err =
+            send_socket_command(Path::new("/tmp/definitely-not-a-socket"), json!({})).unwrap_err();
         assert!(err.contains("Socket not found"), "got: {}", err);
     }
 

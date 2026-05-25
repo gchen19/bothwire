@@ -111,7 +111,9 @@ impl MacroStore {
         id: &str,
         send_fn: impl Fn(&[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
-        let mac = self.get(id).ok_or_else(|| format!("Macro not found: {}", id))?;
+        let mac = self
+            .get(id)
+            .ok_or_else(|| format!("Macro not found: {}", id))?;
 
         for action in &mac.actions {
             match action.action_type.as_str() {
@@ -609,9 +611,15 @@ mod tests {
 
     #[test]
     fn test_parse_hex_string() {
-        assert_eq!(parse_hex_string("41 42 43").unwrap(), vec![0x41, 0x42, 0x43]);
+        assert_eq!(
+            parse_hex_string("41 42 43").unwrap(),
+            vec![0x41, 0x42, 0x43]
+        );
         assert_eq!(parse_hex_string("0x41 0x42").unwrap(), vec![0x41, 0x42]);
-        assert_eq!(parse_hex_string("ff 00 7f").unwrap(), vec![0xFF, 0x00, 0x7F]);
+        assert_eq!(
+            parse_hex_string("ff 00 7f").unwrap(),
+            vec![0xFF, 0x00, 0x7F]
+        );
         assert!(parse_hex_string("GG").is_err());
     }
 

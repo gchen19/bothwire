@@ -45,12 +45,11 @@ jobs:
       - name: Install npm deps
         run: npm install
 
-      - name: Rust lint (clippy — fails on errors, surfaces warnings)
+      - name: Rust lint (clippy — gating, warnings are errors)
         working-directory: binate-ui/src-tauri
-        run: cargo clippy --all-targets
+        run: cargo clippy --all-targets -- -D warnings
 
-      - name: Rust format check (report-only until a fmt cleanup pass)
-        continue-on-error: true
+      - name: Rust format check (gating)
         working-directory: binate-ui/src-tauri
         run: cargo fmt --check
 

@@ -23,7 +23,7 @@ use std::time::Duration;
 // ─── CLI config ──────────────────────────────────────────────────────────────
 
 /// Persistent CLI defaults stored in ~/.config/binate/cli.json
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 struct CliConfig {
     #[serde(default)]
     default_baud: Option<u32>,
@@ -37,19 +37,6 @@ struct CliConfig {
     default_flow_control: Option<String>,
     #[serde(default)]
     json_output: Option<bool>,
-}
-
-impl Default for CliConfig {
-    fn default() -> Self {
-        Self {
-            default_baud: None,
-            default_data_bits: None,
-            default_stop_bits: None,
-            default_parity: None,
-            default_flow_control: None,
-            json_output: None,
-        }
-    }
 }
 
 impl CliConfig {
@@ -78,8 +65,8 @@ impl CliConfig {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config dir: {}", e))?;
         }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Serialize error: {}", e))?;
+        let json =
+            serde_json::to_string_pretty(self).map_err(|e| format!("Serialize error: {}", e))?;
         std::fs::write(&path, json).map_err(|e| format!("Write error: {}", e))
     }
 
@@ -97,9 +84,7 @@ fn send_socket_command(
 ) -> Result<serde_json::Value, String> {
     let mut stream =
         UnixStream::connect(socket_path).map_err(|e| format!("Socket connect error: {}", e))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .ok();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
 
     let mut msg = serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
     msg.push('\n');
@@ -236,8 +221,9 @@ impl StreamingSocketClient {
                             }
                         }
                     }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::TimedOut =>
+                    Err(ref e)
+                        if e.kind() == io::ErrorKind::WouldBlock
+                            || e.kind() == io::ErrorKind::TimedOut =>
                     {
                         continue;
                     }
@@ -255,8 +241,7 @@ impl StreamingSocketClient {
     fn send(&self, cmd: &serde_json::Value) -> Result<(), String> {
         let mut guard = self.writer.lock().unwrap();
         let w = guard.as_mut().ok_or_else(|| "Not connected".to_string())?;
-        let mut msg =
-            serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
+        let mut msg = serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
         msg.push('\n');
         w.write_all(msg.as_bytes())
             .map_err(|e| format!("Socket write error: {}", e))?;
@@ -295,8 +280,7 @@ fn find_session_socket(session_id: Option<&str>) -> Result<String, String> {
     }
 
     // Auto-discover: find first binate-*.sock
-    let read_dir =
-        std::fs::read_dir("/tmp").map_err(|e| format!("Cannot read /tmp: {}", e))?;
+    let read_dir = std::fs::read_dir("/tmp").map_err(|e| format!("Cannot read /tmp: {}", e))?;
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("binate-") && name.ends_with(".sock") && name != "binate-app.sock" {
@@ -614,7 +598,10 @@ struct ModbusPollArgs {
 /// Parse a u16 literal that may be hex (0xABCD) or decimal.
 fn parse_u16_literal(s: &str) -> Result<u16, String> {
     let trimmed = s.trim();
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
         u16::from_str_radix(hex, 16).map_err(|e| format!("invalid hex u16 {:?}: {}", s, e))
     } else {
         trimmed
@@ -666,9 +653,7 @@ fn parse_tcp_endpoint(raw: &str) -> (String, u16) {
 
 /// Build a live `ModbusClient` from the shared transport args. Returns an
 /// error string suitable for stderr / JSON error output.
-fn build_modbus_client(
-    args: &ModbusTransportArgs,
-) -> Result<std::sync::Arc<ModbusClient>, String> {
+fn build_modbus_client(args: &ModbusTransportArgs) -> Result<std::sync::Arc<ModbusClient>, String> {
     if let Some(port) = &args.rtu {
         let config = SerialConfig {
             baud_rate: args.baud,
@@ -724,12 +709,7 @@ fn modbus_fail(json_output: bool, msg: impl Into<String>) -> ! {
     std::process::exit(1);
 }
 
-fn modbus_emit_registers(
-    json_output: bool,
-    fc_label: &str,
-    start_address: u16,
-    registers: &[u16],
-) {
+fn modbus_emit_registers(json_output: bool, fc_label: &str, start_address: u16, registers: &[u16]) {
     if json_output {
         let arr: Vec<_> = registers
             .iter()
@@ -750,12 +730,7 @@ fn modbus_emit_registers(
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         for (i, v) in registers.iter().enumerate() {
-            println!(
-                "{:>5}  0x{:04X}  {}",
-                start_address as usize + i,
-                v,
-                v
-            );
+            println!("{:>5}  0x{:04X}  {}", start_address as usize + i, v, v);
         }
     }
 }
@@ -803,9 +778,7 @@ fn run_modbus(args: &ModbusArgs) {
         ModbusAction::ReadHolding(a) => run_modbus_read(a, "FC03 Read Holding Registers", 0x03),
         ModbusAction::ReadInput(a) => run_modbus_read(a, "FC04 Read Input Registers", 0x04),
         ModbusAction::ReadCoils(a) => run_modbus_read(a, "FC01 Read Coils", 0x01),
-        ModbusAction::ReadDiscrete(a) => {
-            run_modbus_read(a, "FC02 Read Discrete Inputs", 0x02)
-        }
+        ModbusAction::ReadDiscrete(a) => run_modbus_read(a, "FC02 Read Discrete Inputs", 0x02),
         ModbusAction::WriteRegister(a) => run_modbus_write_register(a),
         ModbusAction::WriteCoil(a) => run_modbus_write_coil(a),
         ModbusAction::WriteRegisters(a) => run_modbus_write_registers(a),
@@ -832,14 +805,15 @@ fn run_modbus_read(args: &ModbusReadArgs, label: &str, fc: u8) {
             Ok(coils) => modbus_emit_coils(json_output, label, args.address, &coils),
             Err(e) => modbus_fail(json_output, e.to_string()),
         },
-        0x03 => match client.read_holding_registers(args.transport.unit, args.address, args.count)
-        {
-            Ok(regs) => {
-                let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
-                modbus_emit_registers(json_output, label, args.address, &raws)
+        0x03 => {
+            match client.read_holding_registers(args.transport.unit, args.address, args.count) {
+                Ok(regs) => {
+                    let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
+                    modbus_emit_registers(json_output, label, args.address, &raws)
+                }
+                Err(e) => modbus_fail(json_output, e.to_string()),
             }
-            Err(e) => modbus_fail(json_output, e.to_string()),
-        },
+        }
         0x04 => match client.read_input_registers(args.transport.unit, args.address, args.count) {
             Ok(regs) => {
                 let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
@@ -935,10 +909,7 @@ fn run_modbus_read_exception(args: &ModbusExceptionArgs) {
                 });
                 println!("{}", serde_json::to_string_pretty(&out).unwrap());
             } else {
-                println!(
-                    "status: 0x{:02X}  0b{:08b}  ({})",
-                    status, status, status
-                );
+                println!("status: 0x{:02X}  0b{:08b}  ({})", status, status, status);
             }
         }
         Err(e) => modbus_fail(json_output, e.to_string()),
@@ -956,6 +927,7 @@ fn poll_kind_label(kind: PollKind) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // formats one poll event from its many independent fields
 fn modbus_emit_poll_event(
     json_output: bool,
     kind: PollKind,
@@ -1014,7 +986,8 @@ fn modbus_emit_poll_event(
                     let addr = address as usize + i;
                     match kind {
                         PollKind::Holding | PollKind::Input => {
-                            let raw = item.get("value").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                            let raw =
+                                item.get("value").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
                             println!("  {:>5}  0x{:04X}  {}", addr, raw, raw);
                         }
                         PollKind::Coils | PollKind::Discrete => {
@@ -1178,10 +1151,7 @@ where
     Ok((address, values))
 }
 
-fn apply_seeds(
-    table: &DataTable,
-    args: &ModbusServeArgs,
-) -> Result<(), String> {
+fn apply_seeds(table: &DataTable, args: &ModbusServeArgs) -> Result<(), String> {
     for spec in &args.seed_holding {
         let (addr, vals) = parse_seed_directive(spec, parse_u16_literal)?;
         if !table.write_holding(addr, &vals) {
@@ -1567,7 +1537,7 @@ fn run_direct(args: &DirectArgs) {
                         std::time::Instant::now() + Duration::from_secs(args.reconnect_timeout);
                     while std::time::Instant::now() < deadline && running.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_secs(1));
-                        if let Ok(_) = SerialSession::open(&args.port, &config) {
+                        if SerialSession::open(&args.port, &config).is_ok() {
                             eprintln!("Reconnected.");
                             break;
                         }
@@ -1803,14 +1773,9 @@ fn run_hex(args: &HexArgs) {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("??");
                             let offset = entry.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
-                            let hex =
-                                entry.get("hex").and_then(|v| v.as_str()).unwrap_or("");
-                            let ascii =
-                                entry.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
-                            println!(
-                                "{} {:08X}  {}  {}",
-                                dir, offset, hex, ascii
-                            );
+                            let hex = entry.get("hex").and_then(|v| v.as_str()).unwrap_or("");
+                            let ascii = entry.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
+                            println!("{} {:08X}  {}  {}", dir, offset, hex, ascii);
                         }
                     }
                 }
@@ -1931,16 +1896,12 @@ fn run_decoders(args: &DecodersArgs) {
                 Ok(resp) => {
                     if list_args.json {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
-                    } else if let Some(decoders) =
-                        resp.get("decoders").and_then(|v| v.as_array())
-                    {
+                    } else if let Some(decoders) = resp.get("decoders").and_then(|v| v.as_array()) {
                         for d in decoders {
                             let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("?");
                             let name = d.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                            let enabled = d
-                                .get("enabled")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
+                            let enabled =
+                                d.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
                             let status = if enabled { "[ON]" } else { "[OFF]" };
                             println!("{} {}  {}", status, id, name);
                         }
@@ -2032,18 +1993,11 @@ fn run_decoders(args: &DecodersArgs) {
                 Ok(resp) => {
                     if msg_args.json && !msg_args.follow {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
-                    } else if let Some(messages) =
-                        resp.get("messages").and_then(|v| v.as_array())
-                    {
+                    } else if let Some(messages) = resp.get("messages").and_then(|v| v.as_array()) {
                         for m in messages {
-                            let decoder =
-                                m.get("decoder").and_then(|v| v.as_str()).unwrap_or("?");
-                            let summary =
-                                m.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                            let dir = m
-                                .get("direction")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("?");
+                            let decoder = m.get("decoder").and_then(|v| v.as_str()).unwrap_or("?");
+                            let summary = m.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                            let dir = m.get("direction").and_then(|v| v.as_str()).unwrap_or("?");
                             println!("[{}] {} — {}", dir, decoder, summary);
                         }
                         if messages.is_empty() && !msg_args.follow {
@@ -2176,7 +2130,10 @@ fn run_config_get(args: &ConfigGetArgs) {
         }
     };
 
-    let baud = config.get("baud_rate").and_then(|v| v.as_u64()).unwrap_or(0);
+    let baud = config
+        .get("baud_rate")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let data_bits = config
         .get("data_bits")
         .and_then(|v| v.as_u64())
@@ -2404,7 +2361,10 @@ fn run_settings(args: &SettingsArgs) {
             match config.save() {
                 Ok(()) => {
                     if args.json {
-                        println!("{}", serde_json::to_string_pretty(&json!({"ok": true})).unwrap());
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({"ok": true})).unwrap()
+                        );
                     } else {
                         println!("Settings reset to defaults.");
                     }
@@ -2510,8 +2470,7 @@ fn run_status(args: &StatusArgs) {
     if let Ok(read_dir) = std::fs::read_dir("/tmp") {
         for entry in read_dir.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("binate-") && name.ends_with(".sock") && name != "binate-app.sock"
-            {
+            if name.starts_with("binate-") && name.ends_with(".sock") && name != "binate-app.sock" {
                 let sock_path = entry.path().to_string_lossy().to_string();
                 let session_id = name
                     .strip_prefix("binate-")
@@ -2539,7 +2498,11 @@ fn run_status(args: &StatusArgs) {
                 .get("connected")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let status_str = if connected { "connected" } else { "disconnected" };
+            let status_str = if connected {
+                "connected"
+            } else {
+                "disconnected"
+            };
             println!("  {} — {} ({})", id, port, status_str);
         }
     }
@@ -2708,7 +2671,10 @@ fn run_router(args: &RouterArgs) {
                         let ms = ((ts - ts.floor()) * 1000.0) as u64;
                         println!(
                             "{:02}:{:02}:{:02}.{:03} {} {}  {}",
-                            h, m, s, ms,
+                            h,
+                            m,
+                            s,
+                            ms,
                             entry.direction,
                             entry.hex_string(),
                             entry.ascii_string()
@@ -2789,12 +2755,25 @@ fn run_router(args: &RouterArgs) {
                     if status_args.json {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
                     } else {
-                        let state = resp.get("state").and_then(|v| v.get("state")).and_then(|v| v.as_str()).unwrap_or("Unknown");
-                        let a2b = resp.get("bytes_a_to_b").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let b2a = resp.get("bytes_b_to_a").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let state = resp
+                            .get("state")
+                            .and_then(|v| v.get("state"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Unknown");
+                        let a2b = resp
+                            .get("bytes_a_to_b")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let b2a = resp
+                            .get("bytes_b_to_a")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
                         let port_a = resp.get("port_a").and_then(|v| v.as_str()).unwrap_or("?");
                         let port_b = resp.get("port_b").and_then(|v| v.as_str()).unwrap_or("?");
-                        let count = resp.get("entry_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let count = resp
+                            .get("entry_count")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
 
                         println!("State:      {}", state);
                         println!("Port A:     {}", port_a);
@@ -2825,7 +2804,10 @@ fn run_router(args: &RouterArgs) {
                     } else if let Some(entries) = resp.get("entries").and_then(|v| v.as_array()) {
                         let mut shown = 0usize;
                         for entry in entries {
-                            let dir = entry.get("direction").and_then(|v| v.as_str()).unwrap_or("?");
+                            let dir = entry
+                                .get("direction")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("?");
 
                             // Direction filter
                             if let Some(ref filter) = traffic_args.direction {
@@ -2838,14 +2820,20 @@ fn run_router(args: &RouterArgs) {
 
                             let hex = entry.get("hex").and_then(|v| v.as_str()).unwrap_or("");
                             let ascii = entry.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
-                            let ts = entry.get("timestamp").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let ts = entry
+                                .get("timestamp")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
                             let secs = ts as u64 % 86400;
                             let h = secs / 3600;
                             let m = (secs % 3600) / 60;
                             let s = secs % 60;
                             let ms = ((ts - ts.floor()) * 1000.0) as u64;
 
-                            println!("{:02}:{:02}:{:02}.{:03} {} {}  {}", h, m, s, ms, dir, hex, ascii);
+                            println!(
+                                "{:02}:{:02}:{:02}.{:03} {} {}  {}",
+                                h, m, s, ms, dir, hex, ascii
+                            );
 
                             shown += 1;
                             if let Some(limit) = traffic_args.limit {
@@ -3586,10 +3574,7 @@ fn run_sessions_list(json: bool) {
                     return;
                 }
 
-                println!(
-                    "{:<3} {:<8} {:<10} {}",
-                    " ", "ID", "TYPE", "NAME"
-                );
+                println!("{:<3} {:<8} {:<10} NAME", " ", "ID", "TYPE");
                 for s in sessions {
                     let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -3602,7 +3587,10 @@ fn run_sessions_list(json: bool) {
                 return;
             }
             Err(e) => {
-                eprintln!("Warning: app socket query failed ({}); falling back to socket discovery.", e);
+                eprintln!(
+                    "Warning: app socket query failed ({}); falling back to socket discovery.",
+                    e
+                );
             }
         }
     }
@@ -3612,10 +3600,7 @@ fn run_sessions_list(json: bool) {
     if let Ok(read_dir) = std::fs::read_dir("/tmp") {
         for entry in read_dir.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("binate-")
-                && name.ends_with(".sock")
-                && name != "binate-app.sock"
-            {
+            if name.starts_with("binate-") && name.ends_with(".sock") && name != "binate-app.sock" {
                 let id = name
                     .strip_prefix("binate-")
                     .and_then(|s| s.strip_suffix(".sock"))
@@ -3637,7 +3622,10 @@ fn run_sessions_list(json: bool) {
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&json!({"ok": true, "sessions": arr})).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"ok": true, "sessions": arr})).unwrap()
+        );
         return;
     }
 
@@ -3646,10 +3634,10 @@ fn run_sessions_list(json: bool) {
         return;
     }
 
-    println!("{:<3} {:<8} {:<10} {}", " ", "ID", "TYPE", "NAME");
+    println!("{:<3} {:<8} {:<10} NAME", " ", "ID", "TYPE");
     for id in &sessions {
         let short = if id.len() > 8 { &id[..8] } else { id.as_str() };
-        println!("{:<3} {:<8} {:<10} {}", "  ", short, "headless", "direct");
+        println!("{:<3} {:<8} {:<10} direct", "  ", short, "headless");
     }
 }
 
@@ -3722,7 +3710,10 @@ fn resolve_profile_id(id_or_name: &str, json: bool) -> String {
         }
     };
     let empty = Vec::new();
-    let profiles = resp.get("profiles").and_then(|v| v.as_array()).unwrap_or(&empty);
+    let profiles = resp
+        .get("profiles")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
     for p in profiles {
         let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -3788,10 +3779,7 @@ fn run_profiles_list(json: bool) {
                 return;
             }
 
-            println!(
-                "{:<8} {:<10} {:<24} {}",
-                "ID", "TYPE", "NAME", "LAST USED"
-            );
+            println!("{:<8} {:<10} {:<24} LAST USED", "ID", "TYPE", "NAME");
             for p in profiles {
                 let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -3801,10 +3789,7 @@ fn run_profiles_list(json: bool) {
                     .and_then(|v| v.as_str())
                     .unwrap_or("never");
                 let short = if id.len() > 8 { &id[..8] } else { id };
-                println!(
-                    "{:<8} {:<10} {:<24} {}",
-                    short, kind, name, last_used
-                );
+                println!("{:<8} {:<10} {:<24} {}", short, kind, name, last_used);
             }
         }
         Err(e) => {
@@ -4089,34 +4074,31 @@ fn print_event(event: &serde_json::Value, json_mode: bool) {
         let _ = io::stdout().flush();
         return;
     }
-    let event_type = event
-        .get("event")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let event_type = event.get("event").and_then(|v| v.as_str()).unwrap_or("");
     let data = match event.get("data") {
         Some(d) => d,
         None => return,
     };
     match event_type {
         "hex" => {
-            let dir = data.get("direction").and_then(|v| v.as_str()).unwrap_or("??");
+            let dir = data
+                .get("direction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("??");
             let offset = data.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
             let hex = data.get("hex").and_then(|v| v.as_str()).unwrap_or("");
             let ascii = data.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
             println!("{} {:08X}  {}  {}", dir, offset, hex, ascii);
         }
         "decoder" => {
-            let timestamp = data
-                .get("timestamp")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let direction = data
-                .get("direction")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let timestamp = data.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
+            let direction = data.get("direction").and_then(|v| v.as_str()).unwrap_or("");
             let decoder = data.get("decoder").and_then(|v| v.as_str()).unwrap_or("");
             let summary = data.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-            let time_part = match (timestamp.find('T'), timestamp.find('.').or_else(|| timestamp.find('Z'))) {
+            let time_part = match (
+                timestamp.find('T'),
+                timestamp.find('.').or_else(|| timestamp.find('Z')),
+            ) {
                 (Some(t), Some(d)) if d > t + 1 => &timestamp[t + 1..d],
                 _ => timestamp,
             };
@@ -4200,10 +4182,7 @@ fn run_follow_loop(socket_path: &str, channels: &[&str], json_mode: bool) {
     }
 
     if !json_mode {
-        eprintln!(
-            "Streaming {}... Press Ctrl+C to stop.",
-            channels.join(", ")
-        );
+        eprintln!("Streaming {}... Press Ctrl+C to stop.", channels.join(", "));
     }
 
     // Ctrl+C handling: unsubscribe + disconnect + exit cleanly.
@@ -4507,15 +4486,22 @@ mod tests {
     #[test]
     fn test_cli_parsing_config_update_all_flags() {
         let cli = Cli::parse_from([
-            "binate", "config", "update",
-            "--baud", "9600",
-            "--data-bits", "7",
-            "--stop-bits", "2",
-            "--parity", "Even",
+            "binate",
+            "config",
+            "update",
+            "--baud",
+            "9600",
+            "--data-bits",
+            "7",
+            "--stop-bits",
+            "2",
+            "--parity",
+            "Even",
             "--rts-cts",
             "--xon-xoff",
             "--json",
-            "--session", "xyz",
+            "--session",
+            "xyz",
         ]);
         match cli.command {
             Commands::Config(args) => match args.action {
@@ -4538,9 +4524,7 @@ mod tests {
 
     #[test]
     fn test_cli_parsing_config_update_no_flow_control() {
-        let cli = Cli::parse_from([
-            "binate", "config", "update", "--no-flow-control",
-        ]);
+        let cli = Cli::parse_from(["binate", "config", "update", "--no-flow-control"]);
         match cli.command {
             Commands::Config(args) => match args.action {
                 Some(ConfigAction::Update(u)) => {
@@ -4682,9 +4666,7 @@ mod tests {
 
     #[test]
     fn test_cli_parsing_router_start() {
-        let cli = Cli::parse_from([
-            "binate", "router", "start", "/dev/ttyUSB0", "/dev/ttyUSB1",
-        ]);
+        let cli = Cli::parse_from(["binate", "router", "start", "/dev/ttyUSB0", "/dev/ttyUSB1"]);
         match cli.command {
             Commands::Router(args) => match args.action {
                 RouterAction::Start(s) => {
@@ -4705,14 +4687,23 @@ mod tests {
     #[test]
     fn test_cli_parsing_router_start_all_flags() {
         let cli = Cli::parse_from([
-            "binate", "router", "start",
-            "/dev/ttyS0", "/dev/ttyS1",
-            "--baud-a", "9600",
-            "--baud-b", "19200",
-            "--data-bits", "7",
-            "--stop-bits", "2",
-            "--parity", "even",
-            "--flow-control", "hardware",
+            "binate",
+            "router",
+            "start",
+            "/dev/ttyS0",
+            "/dev/ttyS1",
+            "--baud-a",
+            "9600",
+            "--baud-b",
+            "19200",
+            "--data-bits",
+            "7",
+            "--stop-bits",
+            "2",
+            "--parity",
+            "even",
+            "--flow-control",
+            "hardware",
             "--json",
             "--follow",
         ]);
@@ -4787,8 +4778,15 @@ mod tests {
     #[test]
     fn test_cli_parsing_router_traffic() {
         let cli = Cli::parse_from([
-            "binate", "router", "traffic",
-            "--json", "--limit", "100", "--direction", "a2b", "--follow",
+            "binate",
+            "router",
+            "traffic",
+            "--json",
+            "--limit",
+            "100",
+            "--direction",
+            "a2b",
+            "--follow",
         ]);
         match cli.command {
             Commands::Router(args) => match args.action {
@@ -4875,14 +4873,7 @@ mod tests {
 
     #[test]
     fn test_cli_parsing_log_stop_all_flags() {
-        let cli = Cli::parse_from([
-            "binate",
-            "log",
-            "stop",
-            "--json",
-            "--session",
-            "xyz-999",
-        ]);
+        let cli = Cli::parse_from(["binate", "log", "stop", "--json", "--session", "xyz-999"]);
         match cli.command {
             Commands::Log(args) => match args.action {
                 LogAction::Stop(s) => {
@@ -5123,11 +5114,7 @@ mod tests {
     #[test]
     fn test_streaming_client_connect_nonexistent_path() {
         let mut client = StreamingSocketClient::new("/tmp/binate-no-such-socket-xyz.sock");
-        let result = client.connect(
-            Box::new(|_| {}),
-            Box::new(|_| {}),
-            Box::new(|| {}),
-        );
+        let result = client.connect(Box::new(|_| {}), Box::new(|_| {}), Box::new(|| {}));
         assert!(result.is_err());
     }
 
@@ -5136,13 +5123,13 @@ mod tests {
         // Stand up a minimal script server, subscribe, send one raw command,
         // then verify that the client sees an event line routed to on_event
         // and a subscribe-response line routed to on_response.
+        use app_lib::decoders::DecoderEngine;
+        use app_lib::hex_store::HexStore;
+        use app_lib::logger::SessionLogger;
         use app_lib::script_server::{
             null_sink, BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer,
             StepGate,
         };
-        use app_lib::hex_store::HexStore;
-        use app_lib::decoders::DecoderEngine;
-        use app_lib::logger::SessionLogger;
 
         let session_id = format!("stream-client-{}", std::process::id());
         let socket_path = format!("/tmp/binate-{}.sock", session_id);
@@ -5533,7 +5520,14 @@ mod tests {
 
     #[test]
     fn test_cli_parsing_settings_set_json() {
-        let cli = Cli::parse_from(["binate", "settings", "set", "default_baud", "9600", "--json"]);
+        let cli = Cli::parse_from([
+            "binate",
+            "settings",
+            "set",
+            "default_baud",
+            "9600",
+            "--json",
+        ]);
         match cli.command {
             Commands::Settings(args) => {
                 assert!(args.json);
@@ -5876,7 +5870,13 @@ mod tests {
     #[test]
     fn test_modbus_poll_input_tcp_defaults() {
         let cli = Cli::parse_from([
-            "binate", "modbus", "poll", "input", "40001", "--tcp", "localhost",
+            "binate",
+            "modbus",
+            "poll",
+            "input",
+            "40001",
+            "--tcp",
+            "localhost",
         ]);
         match cli.command {
             Commands::Modbus(ma) => match ma.action {
@@ -5902,15 +5902,8 @@ mod tests {
             ("coils", PollKind::Coils),
             ("discrete", PollKind::Discrete),
         ] {
-            let cli = Cli::parse_from([
-                "binate",
-                "modbus",
-                "poll",
-                name,
-                "0",
-                "--tcp",
-                "127.0.0.1",
-            ]);
+            let cli =
+                Cli::parse_from(["binate", "modbus", "poll", name, "0", "--tcp", "127.0.0.1"]);
             match cli.command {
                 Commands::Modbus(ma) => match ma.action {
                     ModbusAction::Poll(args) => {
@@ -5926,15 +5919,20 @@ mod tests {
     #[test]
     fn test_modbus_poll_rejects_unknown_kind() {
         let result = Cli::try_parse_from([
-            "binate", "modbus", "poll", "registers", "0", "--tcp", "localhost",
+            "binate",
+            "modbus",
+            "poll",
+            "registers",
+            "0",
+            "--tcp",
+            "localhost",
         ]);
         assert!(result.is_err(), "unknown kind 'registers' must be rejected");
     }
 
     #[test]
     fn test_modbus_poll_requires_transport_flag() {
-        let result =
-            Cli::try_parse_from(["binate", "modbus", "poll", "holding", "100"]);
+        let result = Cli::try_parse_from(["binate", "modbus", "poll", "holding", "100"]);
         assert!(result.is_err(), "poll without --rtu/--tcp must be rejected");
     }
 
@@ -5969,17 +5967,25 @@ mod tests {
     fn test_modbus_poll_kind_label_matches_read_labels() {
         // The JSON "function" field should be identical to the labels used by
         // the one-shot read subcommands so downstream consumers can match.
-        assert_eq!(poll_kind_label(PollKind::Holding), "FC03 Read Holding Registers");
-        assert_eq!(poll_kind_label(PollKind::Input), "FC04 Read Input Registers");
+        assert_eq!(
+            poll_kind_label(PollKind::Holding),
+            "FC03 Read Holding Registers"
+        );
+        assert_eq!(
+            poll_kind_label(PollKind::Input),
+            "FC04 Read Input Registers"
+        );
         assert_eq!(poll_kind_label(PollKind::Coils), "FC01 Read Coils");
-        assert_eq!(poll_kind_label(PollKind::Discrete), "FC02 Read Discrete Inputs");
+        assert_eq!(
+            poll_kind_label(PollKind::Discrete),
+            "FC02 Read Discrete Inputs"
+        );
     }
 
     #[test]
     fn test_modbus_requires_transport_flag() {
         // Neither --rtu nor --tcp — must reject.
-        let result =
-            Cli::try_parse_from(["binate", "modbus", "read-holding", "100"]);
+        let result = Cli::try_parse_from(["binate", "modbus", "read-holding", "100"]);
         assert!(result.is_err(), "expected rejection without transport flag");
     }
 
@@ -6158,16 +6164,14 @@ mod tests {
 
     #[test]
     fn test_parse_seed_directive_registers() {
-        let (addr, vals) =
-            parse_seed_directive("100=1,2,0x3", parse_u16_literal).unwrap();
+        let (addr, vals) = parse_seed_directive("100=1,2,0x3", parse_u16_literal).unwrap();
         assert_eq!(addr, 100);
         assert_eq!(vals, vec![1u16, 2, 3]);
     }
 
     #[test]
     fn test_parse_seed_directive_coils() {
-        let (addr, vals) =
-            parse_seed_directive("5=on,off,true,0", parse_bool_literal).unwrap();
+        let (addr, vals) = parse_seed_directive("5=on,off,true,0", parse_bool_literal).unwrap();
         assert_eq!(addr, 5);
         assert_eq!(vals, vec![true, false, true, false]);
     }
@@ -6181,8 +6185,8 @@ mod tests {
 
     #[test]
     fn test_parse_seed_directive_empty_values_errors() {
-        let err = parse_seed_directive("0=", parse_u16_literal)
-            .expect_err("empty values must error");
+        let err =
+            parse_seed_directive("0=", parse_u16_literal).expect_err("empty values must error");
         assert!(
             err.contains("at least one value required"),
             "bad message: {}",
@@ -6206,14 +6210,8 @@ mod tests {
         assert_eq!(table.read_holding(0, 3).unwrap(), vec![100, 200, 300]);
         assert_eq!(table.read_holding(10, 1).unwrap(), vec![0xBEEF]);
         assert_eq!(table.read_input(0, 3).unwrap(), vec![11, 22, 33]);
-        assert_eq!(
-            table.read_coils(5, 3).unwrap(),
-            vec![true, false, true]
-        );
-        assert_eq!(
-            table.read_discrete(2, 3).unwrap(),
-            vec![true, false, true]
-        );
+        assert_eq!(table.read_coils(5, 3).unwrap(), vec![true, false, true]);
+        assert_eq!(table.read_discrete(2, 3).unwrap(), vec![true, false, true]);
     }
 
     #[test]
@@ -6270,10 +6268,7 @@ mod tests {
 
     #[test]
     fn test_parse_tcp_endpoint_ipv6_with_brackets_and_port() {
-        assert_eq!(
-            parse_tcp_endpoint("[::1]:5020"),
-            ("::1".to_string(), 5020)
-        );
+        assert_eq!(parse_tcp_endpoint("[::1]:5020"), ("::1".to_string(), 5020));
     }
 
     #[test]

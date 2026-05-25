@@ -161,7 +161,10 @@ mod tests {
     fn test_write_and_read_back_holding() {
         let t = DataTable::new();
         assert!(t.write_holding(100, &[0x1234, 0x5678, 0xABCD]));
-        assert_eq!(t.read_holding(100, 3).unwrap(), vec![0x1234, 0x5678, 0xABCD]);
+        assert_eq!(
+            t.read_holding(100, 3).unwrap(),
+            vec![0x1234, 0x5678, 0xABCD]
+        );
         // Neighbours still zero.
         assert_eq!(t.read_holding(99, 1).unwrap(), vec![0]);
         assert_eq!(t.read_holding(103, 1).unwrap(), vec![0]);
@@ -171,10 +174,7 @@ mod tests {
     fn test_write_and_read_back_coils() {
         let t = DataTable::new();
         assert!(t.write_coils(200, &[true, false, true, true]));
-        assert_eq!(
-            t.read_coils(200, 4).unwrap(),
-            vec![true, false, true, true]
-        );
+        assert_eq!(t.read_coils(200, 4).unwrap(), vec![true, false, true, true]);
     }
 
     #[test]

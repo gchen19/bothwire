@@ -5,6 +5,12 @@ pub struct ATCommandDecoder {
     buffer: Vec<u8>,
 }
 
+impl Default for ATCommandDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ATCommandDecoder {
     pub fn new() -> Self {
         Self { buffer: Vec::new() }
@@ -17,12 +23,11 @@ impl ATCommandDecoder {
         } else if trimmed.eq_ignore_ascii_case("ERROR") {
             ("Error: ERROR".to_string(), MessageColor::Red, "Response")
         } else if trimmed.starts_with("+CME ERROR:") || trimmed.starts_with("+CMS ERROR:") {
-            (
-                format!("Error: {}", trimmed),
-                MessageColor::Red,
-                "Response",
-            )
-        } else if trimmed.starts_with('+') && !trimmed.starts_with("+CME") && !trimmed.starts_with("+CMS") {
+            (format!("Error: {}", trimmed), MessageColor::Red, "Response")
+        } else if trimmed.starts_with('+')
+            && !trimmed.starts_with("+CME")
+            && !trimmed.starts_with("+CMS")
+        {
             // URC: unsolicited result code like +CREG: 1,5
             let urc_summary = format!("URC: {}", trimmed);
             (urc_summary, MessageColor::Yellow, "URC")
@@ -190,7 +195,10 @@ mod tests {
     fn test_at_buffering() {
         let mut decoder = ATCommandDecoder::new();
         let msgs1 = decoder.process(b"AT+CG", Direction::Tx);
-        assert!(msgs1.is_empty(), "Partial line should not produce a message");
+        assert!(
+            msgs1.is_empty(),
+            "Partial line should not produce a message"
+        );
 
         let msgs2 = decoder.process(b"MI\r\n", Direction::Tx);
         assert_eq!(msgs2.len(), 1);

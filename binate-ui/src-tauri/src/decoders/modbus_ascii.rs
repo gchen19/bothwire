@@ -6,13 +6,19 @@ pub struct ModbusASCIIDecoder {
     buffer: Vec<u8>,
 }
 
+impl Default for ModbusASCIIDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ModbusASCIIDecoder {
     pub fn new() -> Self {
         Self { buffer: Vec::new() }
     }
 
     fn decode_frame(&self, line: &str, direction: Direction) -> Option<DecodedMessage> {
-        let trimmed = line.trim_end_matches(|c| c == '\r' || c == '\n');
+        let trimmed = line.trim_end_matches(['\r', '\n']);
 
         // Must start with ':'
         if !trimmed.starts_with(':') {
@@ -75,19 +81,12 @@ impl ModbusASCIIDecoder {
                 MessageColor::Yellow,
             )
         } else if is_response {
-            (
-                format!("[ASCII] {} {}", fc_name, role),
-                MessageColor::Green,
-            )
+            (format!("[ASCII] {} {}", fc_name, role), MessageColor::Green)
         } else {
-            (
-                format!("[ASCII] {} {}", fc_name, role),
-                MessageColor::Cyan,
-            )
+            (format!("[ASCII] {} {}", fc_name, role), MessageColor::Cyan)
         };
 
-        let fields =
-            modbus_pdu::parse_pdu_fields(unit_id, function_code, pdu_data, is_response);
+        let fields = modbus_pdu::parse_pdu_fields(unit_id, function_code, pdu_data, is_response);
 
         Some(DecodedMessage {
             decoder_name: "Modbus ASCII".to_string(),
@@ -114,13 +113,8 @@ impl ProtocolDecoder for ModbusASCIIDecoder {
         self.buffer.extend_from_slice(data);
         let mut messages = Vec::new();
 
-        loop {
-            // Find line ending
-            let newline_pos = match self.buffer.iter().position(|&b| b == b'\n') {
-                Some(p) => p,
-                None => break,
-            };
-
+        // Find line ending
+        while let Some(newline_pos) = self.buffer.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = self.buffer.drain(..=newline_pos).collect();
             let line = String::from_utf8_lossy(&line_bytes).to_string();
 

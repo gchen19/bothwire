@@ -19,6 +19,12 @@ pub struct SessionLogger {
     file_path: String,
 }
 
+impl Default for SessionLogger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SessionLogger {
     pub fn new() -> Self {
         Self {
@@ -68,10 +74,8 @@ impl SessionLogger {
 
                 // Process complete lines
                 while let Some(newline_pos) = self.line_buffer.iter().position(|&b| b == b'\n') {
-                    let line_data: Vec<u8> =
-                        self.line_buffer.drain(..=newline_pos).collect();
-                    let timestamp =
-                        Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    let line_data: Vec<u8> = self.line_buffer.drain(..=newline_pos).collect();
+                    let timestamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                     let prefix = format!("[{}] ", timestamp);
                     if let Some(ref mut f) = self.file {
                         let _ = f.write_all(prefix.as_bytes());
@@ -96,8 +100,7 @@ impl SessionLogger {
         if self.format == LogFormat::Timestamped {
             // Flush remaining buffer
             if !self.line_buffer.is_empty() {
-                let timestamp =
-                    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let timestamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let prefix = format!("[{}] ", timestamp);
                 if let Some(ref mut f) = self.file {
                     let _ = f.write_all(prefix.as_bytes());
@@ -206,10 +209,20 @@ mod tests {
         let contents = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
         // Header, timestamped line, footer = at least 3 lines
-        assert!(lines.len() >= 3, "Expected at least 3 lines, got {}", lines.len());
+        assert!(
+            lines.len() >= 3,
+            "Expected at least 3 lines, got {}",
+            lines.len()
+        );
         // Data line should have a timestamp prefix
-        assert!(lines[1].starts_with('['), "Line should start with timestamp bracket");
-        assert!(lines[1].contains("test line"), "Line should contain 'test line'");
+        assert!(
+            lines[1].starts_with('['),
+            "Line should start with timestamp bracket"
+        );
+        assert!(
+            lines[1].contains("test line"),
+            "Line should contain 'test line'"
+        );
     }
 
     #[test]
@@ -228,7 +241,10 @@ mod tests {
         logger.stop();
 
         let contents = fs::read_to_string(&path).unwrap();
-        assert!(contents.contains("partial"), "Flushed data should contain 'partial'");
+        assert!(
+            contents.contains("partial"),
+            "Flushed data should contain 'partial'"
+        );
     }
 
     #[test]

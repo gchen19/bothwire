@@ -54,11 +54,7 @@ impl ModbusTCPTunnelTransport {
     /// Create a transport with a custom framing-silence gap. Useful if the
     /// downstream gateway is known to buffer aggressively (raise the delay)
     /// or the network is unusually quiet (lower it).
-    pub fn with_framing(
-        host: impl Into<String>,
-        port: u16,
-        framing_delay: Duration,
-    ) -> Self {
+    pub fn with_framing(host: impl Into<String>, port: u16, framing_delay: Duration) -> Self {
         Self {
             host: host.into(),
             port,
@@ -112,17 +108,15 @@ impl ModbusTCPTunnelTransport {
                 }
             }
         }
-        let stream = stream_opt
-            .ok_or_else(|| last_err.unwrap_or(ModbusTransportError::NotConnected))?;
+        let stream =
+            stream_opt.ok_or_else(|| last_err.unwrap_or(ModbusTransportError::NotConnected))?;
 
         // Set a write timeout so a stuck peer can't hang us indefinitely;
         // the read timeout is set per-request to the framing_delay so
         // silence acts as an end-of-frame signal.
         stream
             .set_write_timeout(Some(Duration::from_secs(5)))
-            .map_err(|e| {
-                ModbusTransportError::SendFailed(format!("set_write_timeout: {}", e))
-            })?;
+            .map_err(|e| ModbusTransportError::SendFailed(format!("set_write_timeout: {}", e)))?;
 
         *self.stream.lock().unwrap() = Some(stream);
         self.connected.store(true, Ordering::SeqCst);
@@ -173,9 +167,7 @@ impl ModbusTransport for ModbusTCPTunnelTransport {
         // Send the frame.
         {
             let mut guard = self.stream.lock().unwrap();
-            let stream = guard
-                .as_mut()
-                .ok_or(ModbusTransportError::NotConnected)?;
+            let stream = guard.as_mut().ok_or(ModbusTransportError::NotConnected)?;
             stream
                 .write_all(&frame)
                 .map_err(|e| ModbusTransportError::SendFailed(e.to_string()))?;
@@ -218,9 +210,7 @@ impl ModbusTransport for ModbusTCPTunnelTransport {
 
             let read_result = {
                 let mut guard = self.stream.lock().unwrap();
-                let stream = guard
-                    .as_mut()
-                    .ok_or(ModbusTransportError::ConnectionLost)?;
+                let stream = guard.as_mut().ok_or(ModbusTransportError::ConnectionLost)?;
                 stream.read(&mut buf)
             };
 
@@ -377,7 +367,12 @@ mod tests {
         );
         t.connect(Duration::from_secs(2)).unwrap();
         let resp = t
-            .send_request(0x11, 0x03, &[0x00, 0x6B, 0x00, 0x03], Duration::from_secs(2))
+            .send_request(
+                0x11,
+                0x03,
+                &[0x00, 0x6B, 0x00, 0x03],
+                Duration::from_secs(2),
+            )
             .unwrap();
         assert_eq!(resp.unit_id, 0x11);
         assert_eq!(resp.function_code, 0x03);

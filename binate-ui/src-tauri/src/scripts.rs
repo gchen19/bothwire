@@ -244,10 +244,7 @@ pub enum BatchEvent {
         error: String,
     },
     /// A script finished (either ran to completion or was skipped).
-    ScriptFinished {
-        index: usize,
-        result: ScriptResult,
-    },
+    ScriptFinished { index: usize, result: ScriptResult },
     /// All scripts have finished (either because we ran through the list or
     /// because stop-on-failure / cancel triggered).
     BatchFinished {
@@ -417,10 +414,7 @@ mod tests {
 
     #[test]
     fn find_binate_python_parent_picks_ancestor_with_package() {
-        let tmp = std::env::temp_dir().join(format!(
-            "mt-pyparent-{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("mt-pyparent-{}", std::process::id()));
         let pkg = tmp.join("python").join("binate");
         let examples = tmp.join("python").join("examples");
         std::fs::create_dir_all(&pkg).unwrap();
@@ -441,10 +435,7 @@ mod tests {
 
     #[test]
     fn find_binate_python_parent_none_when_no_sibling() {
-        let tmp = std::env::temp_dir().join(format!(
-            "mt-pyparent-none-{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("mt-pyparent-none-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let script = tmp.join("alone.py");
         std::fs::write(&script, "").unwrap();
@@ -501,8 +492,7 @@ mod tests {
 
     #[test]
     fn execute_script_propagates_nonzero_exit_code() {
-        let tmp =
-            std::env::temp_dir().join(format!("mt-script-fail-{}.py", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("mt-script-fail-{}.py", std::process::id()));
         std::fs::write(&tmp, "import sys\nsys.exit(3)\n").unwrap();
         let exit_code = execute_script(&tmp, "/tmp/dummy.sock", |_| {});
         let _ = std::fs::remove_file(&tmp);
@@ -534,10 +524,7 @@ mod tests {
             &cancel,
             move |ev| {
                 if let BatchEvent::ScriptStarted { index, .. } = &ev {
-                    events_cb
-                        .lock()
-                        .unwrap()
-                        .push(format!("started:{}", index));
+                    events_cb.lock().unwrap().push(format!("started:{}", index));
                 }
             },
         );

@@ -3,7 +3,7 @@
 //! Uses the `portable-pty` crate for cross-platform pseudo-terminal support.
 //! SSH spawns the system `ssh` binary (same approach as the Swift app).
 
-use portable_pty::{CommandBuilder, native_pty_system, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,10 @@ impl std::fmt::Debug for PtySession {
         f.debug_struct("PtySession")
             .field("running", &self.running.load(Ordering::Relaxed))
             .field("bytes_sent", &self.bytes_sent.load(Ordering::Relaxed))
-            .field("bytes_received", &self.bytes_received.load(Ordering::Relaxed))
+            .field(
+                "bytes_received",
+                &self.bytes_received.load(Ordering::Relaxed),
+            )
             .finish()
     }
 }
@@ -220,7 +223,7 @@ impl PtySession {
                     self.running.store(false, Ordering::Relaxed);
                     false
                 }
-                Ok(None) => true,        // Still running
+                Ok(None) => true, // Still running
                 Err(_) => {
                     self.running.store(false, Ordering::Relaxed);
                     false
@@ -336,7 +339,10 @@ mod tests {
         session.close();
 
         // After close, is_running should return false
-        assert!(!session.is_running(), "Shell should not be running after close");
+        assert!(
+            !session.is_running(),
+            "Shell should not be running after close"
+        );
     }
 
     #[test]
@@ -384,8 +390,14 @@ mod tests {
         session.write(b"echo test\n").unwrap();
         std::thread::sleep(Duration::from_millis(500));
 
-        assert!(session.bytes_sent() >= 10, "Should have sent at least 10 bytes");
-        assert!(session.bytes_received() > 0, "Should have received some output");
+        assert!(
+            session.bytes_sent() >= 10,
+            "Should have sent at least 10 bytes"
+        );
+        assert!(
+            session.bytes_received() > 0,
+            "Should have received some output"
+        );
 
         session.close();
     }

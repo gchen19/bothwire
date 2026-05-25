@@ -18,18 +18,14 @@ use std::path::PathBuf;
 /// Transport family for a Modbus client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum ModbusTransportType {
+    #[default]
     SerialRtu,
     SerialAscii,
     Tcp,
     /// RTU frames tunnelled over a TCP socket (Moxa/Lantronix gateways).
     TcpTunnel,
-}
-
-impl Default for ModbusTransportType {
-    fn default() -> Self {
-        Self::SerialRtu
-    }
 }
 
 /// Runtime configuration for a Modbus client session. This struct crosses the
@@ -225,8 +221,10 @@ mod tests {
     use super::*;
 
     fn temp_path() -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("binate-modbus-profile-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!(
+            "binate-modbus-profile-test-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("modbus-clients.json")
     }
@@ -311,8 +309,7 @@ mod tests {
 
     #[test]
     fn test_register_annotation_default_word_order() {
-        let json =
-            r#"{"address":100,"dataType":"uint16"}"#;
+        let json = r#"{"address":100,"dataType":"uint16"}"#;
         let ann: RegisterAnnotation = serde_json::from_str(json).unwrap();
         assert_eq!(ann.word_order, WordOrder::BigEndian);
         assert_eq!(ann.label, "");
@@ -423,8 +420,10 @@ mod tests {
 
     #[test]
     fn test_store_load_nonexistent_file() {
-        let path = std::env::temp_dir()
-            .join(format!("binate-nonexistent-{}/modbus.json", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!(
+            "binate-nonexistent-{}/modbus.json",
+            uuid::Uuid::new_v4()
+        ));
         let store = ModbusProfileStore::load(path);
         assert!(store.list().is_empty());
     }

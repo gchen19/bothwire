@@ -226,8 +226,7 @@ impl ModbusTransport for SerialRTUTransport {
         }
 
         let payload = &bytes[..bytes.len() - 2];
-        let received_crc =
-            (bytes[bytes.len() - 2] as u16) | ((bytes[bytes.len() - 1] as u16) << 8);
+        let received_crc = (bytes[bytes.len() - 2] as u16) | ((bytes[bytes.len() - 1] as u16) << 8);
         let computed_crc = modbus_pdu::crc16(payload);
 
         if received_crc != computed_crc {
@@ -394,12 +393,16 @@ mod tests {
         fn test_rtu_request_response_roundtrip() {
             let (mut master, slave) = create_pty_pair();
             let session = open_session(&slave);
-            let mut transport =
-                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
 
             // Run the request in a thread; simulate server replies on the master.
             let t = std::thread::spawn(move || {
-                transport.send_request(0x11, 0x03, &[0x00, 0x6B, 0x00, 0x03], Duration::from_secs(2))
+                transport.send_request(
+                    0x11,
+                    0x03,
+                    &[0x00, 0x6B, 0x00, 0x03],
+                    Duration::from_secs(2),
+                )
             });
 
             // Expected request: unit=0x11, fc=0x03, data=[0x00,0x6B,0x00,0x03], CRC.
@@ -425,11 +428,15 @@ mod tests {
         fn test_rtu_crc_error() {
             let (mut master, slave) = create_pty_pair();
             let session = open_session(&slave);
-            let mut transport =
-                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
 
             let t = std::thread::spawn(move || {
-                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(2))
+                transport.send_request(
+                    0x01,
+                    0x03,
+                    &[0x00, 0x00, 0x00, 0x01],
+                    Duration::from_secs(2),
+                )
             });
 
             // Drain the request (content doesn't matter for this test).
@@ -455,11 +462,15 @@ mod tests {
         fn test_rtu_timeout() {
             let (mut master, slave) = create_pty_pair();
             let session = open_session(&slave);
-            let mut transport =
-                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
 
             let t = std::thread::spawn(move || {
-                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_millis(200))
+                transport.send_request(
+                    0x01,
+                    0x03,
+                    &[0x00, 0x00, 0x00, 0x01],
+                    Duration::from_millis(200),
+                )
             });
 
             // Drain the request but never reply.
@@ -475,11 +486,15 @@ mod tests {
         fn test_rtu_frame_too_short() {
             let (mut master, slave) = create_pty_pair();
             let session = open_session(&slave);
-            let mut transport =
-                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
 
             let t = std::thread::spawn(move || {
-                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(1))
+                transport.send_request(
+                    0x01,
+                    0x03,
+                    &[0x00, 0x00, 0x00, 0x01],
+                    Duration::from_secs(1),
+                )
             });
 
             drain_master(&mut master, 8, Duration::from_secs(1));
@@ -503,8 +518,7 @@ mod tests {
             let session = open_session(&slave);
             session.close();
 
-            let mut transport =
-                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
             let err = transport
                 .send_request(0x01, 0x03, &[], Duration::from_secs(1))
                 .expect_err("should be NotConnected");
@@ -515,8 +529,7 @@ mod tests {
         fn test_rtu_frame_observers_fire() {
             let (mut master, slave) = create_pty_pair();
             let session = open_session(&slave);
-            let mut transport =
-                SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
 
             let sent_frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
             let recv_frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
@@ -532,7 +545,12 @@ mod tests {
             }
 
             let t = std::thread::spawn(move || {
-                transport.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(2))
+                transport.send_request(
+                    0x01,
+                    0x03,
+                    &[0x00, 0x00, 0x00, 0x01],
+                    Duration::from_secs(2),
+                )
             });
 
             let expected_req = build_rtu_frame(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01]);

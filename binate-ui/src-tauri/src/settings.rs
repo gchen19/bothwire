@@ -45,17 +45,39 @@ pub struct AppSettings {
     pub batch_delay_sec: u32,
 }
 
-fn default_font_size() -> u32 { 14 }
-fn default_font_family() -> String { "JetBrains Mono".into() }
-fn default_line_ending() -> String { "cr_to_crlf".into() }
-fn default_scrollback() -> u32 { 10000 }
-fn default_theme() -> String { "dark".into() }
-fn default_true() -> bool { true }
-fn default_baud() -> u32 { 115200 }
-fn default_data_bits() -> u8 { 8 }
-fn default_stop_bits() -> u8 { 1 }
-fn default_parity() -> String { "none".into() }
-fn default_flow_control() -> String { "none".into() }
+fn default_font_size() -> u32 {
+    14
+}
+fn default_font_family() -> String {
+    "JetBrains Mono".into()
+}
+fn default_line_ending() -> String {
+    "cr_to_crlf".into()
+}
+fn default_scrollback() -> u32 {
+    10000
+}
+fn default_theme() -> String {
+    "dark".into()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_baud() -> u32 {
+    115200
+}
+fn default_data_bits() -> u8 {
+    8
+}
+fn default_stop_bits() -> u8 {
+    1
+}
+fn default_parity() -> String {
+    "none".into()
+}
+fn default_flow_control() -> String {
+    "none".into()
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -108,7 +130,10 @@ impl SettingsStore {
         } else {
             AppSettings::default()
         };
-        Self { settings, file_path: path }
+        Self {
+            settings,
+            file_path: path,
+        }
     }
 
     /// Persist current settings to disk as JSON.
@@ -189,7 +214,10 @@ mod tests {
         store.save().unwrap();
 
         let store2 = SettingsStore::load(path.clone());
-        assert_eq!(store2.get().batch_folder_path.as_deref(), Some("/home/dev/scripts"));
+        assert_eq!(
+            store2.get().batch_folder_path.as_deref(),
+            Some("/home/dev/scripts")
+        );
         assert!(!store2.get().batch_stop_on_failure);
         assert_eq!(store2.get().batch_delay_sec, 5);
 

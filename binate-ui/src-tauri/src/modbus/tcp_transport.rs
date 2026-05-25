@@ -111,8 +111,8 @@ impl ModbusTCPTransport {
                 }
             }
         }
-        let stream = stream_opt
-            .ok_or_else(|| last_err.unwrap_or(ModbusTransportError::NotConnected))?;
+        let stream =
+            stream_opt.ok_or_else(|| last_err.unwrap_or(ModbusTransportError::NotConnected))?;
 
         // Short read timeout so the reader can poll `running` between reads.
         stream
@@ -423,7 +423,9 @@ mod tests {
         match err {
             ModbusTransportError::SendFailed(msg) => {
                 assert!(
-                    msg.contains("connect") || msg.contains("refused") || msg.contains("denied")
+                    msg.contains("connect")
+                        || msg.contains("refused")
+                        || msg.contains("denied")
                         || msg.contains("permitted"),
                     "unexpected error: {}",
                     msg
@@ -449,19 +451,19 @@ mod tests {
             assert_eq!(fc, 0x03);
             let txn_id = ((header[0] as u16) << 8) | header[1] as u16;
             // Reply with read-holding-registers response: 2 registers.
-            let resp = build_mbap_response(
-                txn_id,
-                unit_id,
-                0x03,
-                &[0x04, 0x00, 0x01, 0x00, 0x02],
-            );
+            let resp = build_mbap_response(txn_id, unit_id, 0x03, &[0x04, 0x00, 0x01, 0x00, 0x02]);
             stream.write_all(&resp).unwrap();
         });
 
         let mut t = ModbusTCPTransport::new(addr.ip().to_string(), addr.port());
         t.connect(Duration::from_secs(2)).unwrap();
         let resp = t
-            .send_request(0x11, 0x03, &[0x00, 0x00, 0x00, 0x02], Duration::from_secs(2))
+            .send_request(
+                0x11,
+                0x03,
+                &[0x00, 0x00, 0x00, 0x02],
+                Duration::from_secs(2),
+            )
             .unwrap();
         assert_eq!(resp.unit_id, 0x11);
         assert_eq!(resp.function_code, 0x03);
@@ -489,10 +491,20 @@ mod tests {
         let mut t = ModbusTCPTransport::new(addr.ip().to_string(), addr.port());
         t.connect(Duration::from_secs(2)).unwrap();
         let r1 = t
-            .send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(2))
+            .send_request(
+                0x01,
+                0x03,
+                &[0x00, 0x00, 0x00, 0x01],
+                Duration::from_secs(2),
+            )
             .unwrap();
         let r2 = t
-            .send_request(0x01, 0x03, &[0x00, 0x01, 0x00, 0x01], Duration::from_secs(2))
+            .send_request(
+                0x01,
+                0x03,
+                &[0x00, 0x01, 0x00, 0x01],
+                Duration::from_secs(2),
+            )
             .unwrap();
         assert_eq!(r1.data, vec![0x02, 0x00, 0x2A]);
         assert_eq!(r2.data, vec![0x02, 0x00, 0x2A]);
@@ -566,10 +578,7 @@ mod tests {
             ModbusTransportError::ConnectionLost
             | ModbusTransportError::NotConnected
             | ModbusTransportError::SendFailed(_) => {}
-            other => panic!(
-                "expected a disconnect-family error, got {:?}",
-                other
-            ),
+            other => panic!("expected a disconnect-family error, got {:?}", other),
         }
         assert!(!t.is_connected());
         handle.join().unwrap();
@@ -601,8 +610,13 @@ mod tests {
         }
 
         t.connect(Duration::from_secs(2)).unwrap();
-        t.send_request(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01], Duration::from_secs(2))
-            .unwrap();
+        t.send_request(
+            0x01,
+            0x03,
+            &[0x00, 0x00, 0x00, 0x01],
+            Duration::from_secs(2),
+        )
+        .unwrap();
         t.disconnect();
         handle.join().unwrap();
 
@@ -640,7 +654,12 @@ mod tests {
         t.connect(Duration::from_secs(2)).unwrap();
         for i in 0..3u16 {
             let r = t
-                .send_request(0x01, 0x03, &[0x00, i as u8, 0x00, 0x01], Duration::from_secs(2))
+                .send_request(
+                    0x01,
+                    0x03,
+                    &[0x00, i as u8, 0x00, 0x01],
+                    Duration::from_secs(2),
+                )
                 .expect("request should succeed");
             assert_eq!(r.data, vec![0x02, 0x00, 0x07]);
         }

@@ -89,14 +89,13 @@ impl ServerGuard {
     /// Spawn a server with a specific wire framer. `framer="socket"` is
     /// standard Modbus TCP with MBAP; `framer="rtu"` is RTU-over-TCP (the
     /// TCP Tunnel wire format).
+    // The child is owned by ServerGuard, whose Drop kills + waits it (see below);
+    // clippy can't track that across the returned struct.
+    #[allow(clippy::zombie_processes)]
     fn spawn_with_framer(framer: &str) -> Self {
         let python = find_python();
         let fixture = fixture_path();
-        assert!(
-            fixture.exists(),
-            "fixture missing at {}",
-            fixture.display()
-        );
+        assert!(fixture.exists(), "fixture missing at {}", fixture.display());
 
         let mut child = Command::new(&python)
             .arg(&fixture)
@@ -399,8 +398,7 @@ fn tunnel_illegal_address_returns_exception() {
 // that use pymodbus's server.
 
 fn pymodbus_client_fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/pymodbus_client.py")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pymodbus_client.py")
 }
 
 #[test]
@@ -410,17 +408,12 @@ fn pymodbus_client_drives_our_server_full_suite() {
     // Pre-seed nothing — the fixture starts from zeros and writes values
     // to establish state, then reads them back. This exercises FC05, FC06,
     // FC0F, FC10 on the simulator side in the same run as FC01, FC03.
-    let server = ModbusTcpServer::start("127.0.0.1:0", table, None)
-        .expect("start ModbusTcpServer");
+    let server = ModbusTcpServer::start("127.0.0.1:0", table, None).expect("start ModbusTcpServer");
     let addr = server.local_addr();
 
     let python = find_python();
     let fixture = pymodbus_client_fixture_path();
-    assert!(
-        fixture.exists(),
-        "fixture missing at {}",
-        fixture.display()
-    );
+    assert!(fixture.exists(), "fixture missing at {}", fixture.display());
 
     let output = Command::new(&python)
         .arg(&fixture)

@@ -30,8 +30,7 @@ use std::time::Duration;
 /// creation logic (which needs `AppHandle` for event emission and access
 /// to plugin/dictionary state) can live there — this module stays
 /// `AppHandle`-free and independently testable.
-pub type CreateSerialFn =
-    Arc<dyn Fn(CreateSerialParams) -> Result<String, String> + Send + Sync>;
+pub type CreateSerialFn = Arc<dyn Fn(CreateSerialParams) -> Result<String, String> + Send + Sync>;
 
 /// Same idea for shell/PTY sessions.
 pub type CreateShellFn = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
@@ -114,6 +113,12 @@ pub struct AppControlServer {
     socket_path: String,
     listener_handle: Option<JoinHandle<()>>,
     running: Arc<AtomicBool>,
+}
+
+impl Default for AppControlServer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppControlServer {
@@ -366,12 +371,10 @@ fn handle_active_session(deps: &AppControlDeps) -> String {
                 .to_string()
             } else {
                 // Active ID points to a removed session — return null.
-                serde_json::json!({"ok": true, "session_id": null, "session": null})
-                    .to_string()
+                serde_json::json!({"ok": true, "session_id": null, "session": null}).to_string()
             }
         }
-        None => serde_json::json!({"ok": true, "session_id": null, "session": null})
-            .to_string(),
+        None => serde_json::json!({"ok": true, "session_id": null, "session": null}).to_string(),
     }
 }
 
@@ -426,10 +429,7 @@ fn handle_list_profiles(deps: &AppControlDeps) -> String {
 /// update the active-session pointer if it was the one closed.
 ///
 /// JSON: `{"cmd":"close_session","session_id":"<uuid>"}`
-fn handle_close_session(
-    parsed: &serde_json::Value,
-    deps: &AppControlDeps,
-) -> String {
+fn handle_close_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
     let session_id = match parsed.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
         None => return error_response("Missing 'session_id' field"),
@@ -462,10 +462,7 @@ fn handle_close_session(
 /// `select_session` — change the active-session pointer.
 ///
 /// JSON: `{"cmd":"select_session","session_id":"<uuid>"}`
-fn handle_select_session(
-    parsed: &serde_json::Value,
-    deps: &AppControlDeps,
-) -> String {
+fn handle_select_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
     let session_id = match parsed.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
         None => return error_response("Missing 'session_id' field"),
@@ -485,10 +482,7 @@ fn handle_select_session(
 /// `delete_profile` — remove a saved ConnectionProfile by id and persist.
 ///
 /// JSON: `{"cmd":"delete_profile","profile_id":"<uuid>"}`
-fn handle_delete_profile(
-    parsed: &serde_json::Value,
-    deps: &AppControlDeps,
-) -> String {
+fn handle_delete_profile(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
     let profile_id = match parsed.get("profile_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
         None => return error_response("Missing 'profile_id' field"),
@@ -515,10 +509,7 @@ fn handle_delete_profile(
 ///   `{"cmd":"create_session","type":"serial","port":"/dev/ttyUSB0",`
 ///   `"baud":115200,"data_bits":8,"stop_bits":1,"parity":"none","flow_control":"none"}`
 /// JSON (shell): `{"cmd":"create_session","type":"shell"}`
-fn handle_create_session(
-    parsed: &serde_json::Value,
-    deps: &AppControlDeps,
-) -> String {
+fn handle_create_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
     let session_type = parsed
         .get("type")
         .and_then(|v| v.as_str())
@@ -558,9 +549,7 @@ fn handle_create_session(
             };
             match &deps.create_serial {
                 Some(creator) => match creator(params) {
-                    Ok(id) => {
-                        serde_json::json!({"ok": true, "session_id": id}).to_string()
-                    }
+                    Ok(id) => serde_json::json!({"ok": true, "session_id": id}).to_string(),
                     Err(e) => error_response(&e),
                 },
                 None => error_response("serial session creation not wired"),
@@ -573,9 +562,7 @@ fn handle_create_session(
             },
             None => error_response("shell session creation not wired"),
         },
-        "ssh" => error_response(
-            "SSH session creation not yet supported via CLI — use the GUI",
-        ),
+        "ssh" => error_response("SSH session creation not yet supported via CLI — use the GUI"),
         other => error_response(&format!("Unknown session type: {:?}", other)),
     }
 }
@@ -584,10 +571,7 @@ fn handle_create_session(
 /// session from it. Marks the profile `last_used` and persists.
 ///
 /// JSON: `{"cmd":"connect_profile","profile_id":"<uuid>"}`
-fn handle_connect_profile(
-    parsed: &serde_json::Value,
-    deps: &AppControlDeps,
-) -> String {
+fn handle_connect_profile(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
     let profile_id = match parsed.get("profile_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
         None => return error_response("Missing 'profile_id' field"),
@@ -658,10 +642,13 @@ mod tests {
     /// Build deps with injected creation callbacks that return scripted
     /// session ids without actually opening hardware. Counts invocations
     /// so tests can assert which path was hit.
-    fn make_deps_with_fake_creators()
-    -> (AppControlDeps, Arc<Mutex<Vec<CreateSerialParams>>>, Arc<Mutex<u32>>) {
-        let serial_calls: Arc<Mutex<Vec<CreateSerialParams>>> =
-            Arc::new(Mutex::new(Vec::new()));
+    #[allow(clippy::type_complexity)] // test helper returning several handles as a tuple
+    fn make_deps_with_fake_creators() -> (
+        AppControlDeps,
+        Arc<Mutex<Vec<CreateSerialParams>>>,
+        Arc<Mutex<u32>>,
+    ) {
+        let serial_calls: Arc<Mutex<Vec<CreateSerialParams>>> = Arc::new(Mutex::new(Vec::new()));
         let shell_calls: Arc<Mutex<u32>> = Arc::new(Mutex::new(0));
 
         let serial_calls_cb = serial_calls.clone();
@@ -794,7 +781,7 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert_eq!(v["running"], true);
         // Version string must be non-empty
-        assert!(v["version"].as_str().unwrap().len() > 0);
+        assert!(!v["version"].as_str().unwrap().is_empty());
         assert_eq!(v["session_count"], 0);
         assert_eq!(v["profile_count"], 0);
     }
@@ -832,7 +819,10 @@ mod tests {
         let deps = make_deps();
 
         let entry = make_fake_session_entry("sess-1", "Port A", 9600);
-        deps.sessions.lock().unwrap().insert(entry.id.clone(), entry);
+        deps.sessions
+            .lock()
+            .unwrap()
+            .insert(entry.id.clone(), entry);
         *deps.active_session_id.lock().unwrap() = Some("sess-1".to_string());
 
         let resp = dispatch_command(r#"{"cmd": "list_sessions"}"#, &deps);
@@ -865,7 +855,10 @@ mod tests {
     fn test_active_session_set() {
         let deps = make_deps();
         let entry = make_fake_session_entry("a1", "Active", 115200);
-        deps.sessions.lock().unwrap().insert(entry.id.clone(), entry);
+        deps.sessions
+            .lock()
+            .unwrap()
+            .insert(entry.id.clone(), entry);
         *deps.active_session_id.lock().unwrap() = Some("a1".to_string());
 
         let resp = dispatch_command(r#"{"cmd": "active_session"}"#, &deps);
@@ -946,7 +939,10 @@ mod tests {
         );
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true, "resp = {}", resp);
-        assert!(v["session_id"].as_str().unwrap().starts_with("fake-serial-"));
+        assert!(v["session_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("fake-serial-"));
         assert_eq!(*shell_calls.lock().unwrap(), 0);
 
         let calls = serial_calls.lock().unwrap();
@@ -979,10 +975,7 @@ mod tests {
     #[test]
     fn test_create_session_shell_invokes_shell_callback() {
         let (deps, serial_calls, shell_calls) = make_deps_with_fake_creators();
-        let resp = dispatch_command(
-            r#"{"cmd": "create_session", "type": "shell"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "create_session", "type": "shell"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
         assert!(v["session_id"].as_str().unwrap().starts_with("fake-shell-"));
@@ -993,10 +986,7 @@ mod tests {
     #[test]
     fn test_create_session_serial_without_port_errors() {
         let (deps, _, _) = make_deps_with_fake_creators();
-        let resp = dispatch_command(
-            r#"{"cmd": "create_session", "type": "serial"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "create_session", "type": "serial"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("port"));
@@ -1005,10 +995,7 @@ mod tests {
     #[test]
     fn test_create_session_unknown_type_errors() {
         let (deps, _, _) = make_deps_with_fake_creators();
-        let resp = dispatch_command(
-            r#"{"cmd": "create_session", "type": "nope"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "create_session", "type": "nope"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("Unknown"));
@@ -1031,10 +1018,7 @@ mod tests {
     #[test]
     fn test_create_session_ssh_currently_not_supported() {
         let (deps, _, _) = make_deps_with_fake_creators();
-        let resp = dispatch_command(
-            r#"{"cmd": "create_session", "type": "ssh"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "create_session", "type": "ssh"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("SSH"));
@@ -1045,16 +1029,10 @@ mod tests {
         let deps = make_deps();
         // Pre-populate with a PTY-backed fake session entry.
         let entry = make_fake_session_entry("sid-A", "/tmp/fake-A", 115200);
-        deps.sessions
-            .lock()
-            .unwrap()
-            .insert("sid-A".into(), entry);
+        deps.sessions.lock().unwrap().insert("sid-A".into(), entry);
         *deps.active_session_id.lock().unwrap() = Some("sid-A".into());
 
-        let resp = dispatch_command(
-            r#"{"cmd": "close_session", "session_id": "sid-A"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "close_session", "session_id": "sid-A"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["closed"], "sid-A");
@@ -1065,10 +1043,7 @@ mod tests {
     #[test]
     fn test_close_session_missing_session_errors() {
         let deps = make_deps();
-        let resp = dispatch_command(
-            r#"{"cmd": "close_session", "session_id": "ghost"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "close_session", "session_id": "ghost"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("Session not found"));
@@ -1077,20 +1052,17 @@ mod tests {
     #[test]
     fn test_close_session_non_active_leaves_active_alone() {
         let deps = make_deps();
-        deps.sessions
-            .lock()
-            .unwrap()
-            .insert("sid-A".into(), make_fake_session_entry("sid-A", "/tmp/fake-A", 115200));
-        deps.sessions
-            .lock()
-            .unwrap()
-            .insert("sid-B".into(), make_fake_session_entry("sid-B", "/tmp/fake-B", 115200));
+        deps.sessions.lock().unwrap().insert(
+            "sid-A".into(),
+            make_fake_session_entry("sid-A", "/tmp/fake-A", 115200),
+        );
+        deps.sessions.lock().unwrap().insert(
+            "sid-B".into(),
+            make_fake_session_entry("sid-B", "/tmp/fake-B", 115200),
+        );
         *deps.active_session_id.lock().unwrap() = Some("sid-A".into());
 
-        let _ = dispatch_command(
-            r#"{"cmd": "close_session", "session_id": "sid-B"}"#,
-            &deps,
-        );
+        let _ = dispatch_command(r#"{"cmd": "close_session", "session_id": "sid-B"}"#, &deps);
         assert_eq!(
             *deps.active_session_id.lock().unwrap(),
             Some("sid-A".into())
@@ -1101,19 +1073,16 @@ mod tests {
     #[test]
     fn test_select_session_sets_active() {
         let deps = make_deps();
-        deps.sessions
-            .lock()
-            .unwrap()
-            .insert("sid-A".into(), make_fake_session_entry("sid-A", "/tmp/fake-A", 115200));
-        deps.sessions
-            .lock()
-            .unwrap()
-            .insert("sid-B".into(), make_fake_session_entry("sid-B", "/tmp/fake-B", 115200));
-
-        let resp = dispatch_command(
-            r#"{"cmd": "select_session", "session_id": "sid-B"}"#,
-            &deps,
+        deps.sessions.lock().unwrap().insert(
+            "sid-A".into(),
+            make_fake_session_entry("sid-A", "/tmp/fake-A", 115200),
         );
+        deps.sessions.lock().unwrap().insert(
+            "sid-B".into(),
+            make_fake_session_entry("sid-B", "/tmp/fake-B", 115200),
+        );
+
+        let resp = dispatch_command(r#"{"cmd": "select_session", "session_id": "sid-B"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["active_session_id"], "sid-B");
@@ -1126,10 +1095,7 @@ mod tests {
     #[test]
     fn test_select_session_missing_session_errors() {
         let deps = make_deps();
-        let resp = dispatch_command(
-            r#"{"cmd": "select_session", "session_id": "ghost"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "select_session", "session_id": "ghost"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("Session not found"));
@@ -1143,10 +1109,7 @@ mod tests {
             .unwrap()
             .add(make_profile("p-1", "Lab board"));
 
-        let resp = dispatch_command(
-            r#"{"cmd": "delete_profile", "profile_id": "p-1"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "delete_profile", "profile_id": "p-1"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["deleted"], "p-1");
@@ -1156,10 +1119,7 @@ mod tests {
     #[test]
     fn test_delete_profile_missing_errors() {
         let deps = make_deps();
-        let resp = dispatch_command(
-            r#"{"cmd": "delete_profile", "profile_id": "ghost"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "delete_profile", "profile_id": "ghost"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("Profile not found"));
@@ -1180,10 +1140,7 @@ mod tests {
             last_used: None,
         });
 
-        let resp = dispatch_command(
-            r#"{"cmd": "connect_profile", "profile_id": "p-42"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "connect_profile", "profile_id": "p-42"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true, "resp = {}", resp);
         assert_eq!(v["profile_id"], "p-42");
@@ -1241,10 +1198,7 @@ mod tests {
 
     #[test]
     fn test_server_lifecycle_and_socket_roundtrip() {
-        let socket_path = format!(
-            "/tmp/binate-test-app-ctrl-{}.sock",
-            std::process::id()
-        );
+        let socket_path = format!("/tmp/binate-test-app-ctrl-{}.sock", std::process::id());
         let mut server = AppControlServer::with_path(&socket_path);
         assert!(!server.is_running());
 
@@ -1266,9 +1220,7 @@ mod tests {
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        stream
-            .write_all(b"{\"cmd\": \"app_status\"}\n")
-            .unwrap();
+        stream.write_all(b"{\"cmd\": \"app_status\"}\n").unwrap();
 
         let mut response = String::new();
         let mut buf = [0u8; 4096];

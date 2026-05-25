@@ -158,7 +158,7 @@ where
 {
     if data.is_empty() {
         // Nothing to send -- just send EOT
-        send_fn(&[EOT]).map_err(|e| XmodemError::SendFailed(e))?;
+        send_fn(&[EOT]).map_err(XmodemError::SendFailed)?;
         return Ok(());
     }
 
@@ -182,7 +182,9 @@ where
         }
     }
     if !got_init {
-        return Err(XmodemError::Timeout("waiting for receiver initiation".into()));
+        return Err(XmodemError::Timeout(
+            "waiting for receiver initiation".into(),
+        ));
     }
 
     // Build blocks based on mode
@@ -195,15 +197,21 @@ where
                 let mut retries = 0;
                 while retries < MAX_RETRIES {
                     let packet = build_packet_checksum(block, seq);
-                    send_fn(&packet).map_err(|e| XmodemError::SendFailed(e))?;
+                    send_fn(&packet).map_err(XmodemError::SendFailed)?;
 
                     if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
                         if !resp.is_empty() {
                             match resp[0] {
                                 ACK => break,
-                                NAK => { retries += 1; continue; }
+                                NAK => {
+                                    retries += 1;
+                                    continue;
+                                }
                                 CAN => return Err(XmodemError::CancelledByRemote),
-                                _ => { retries += 1; continue; }
+                                _ => {
+                                    retries += 1;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -224,15 +232,21 @@ where
                 let mut retries = 0;
                 while retries < MAX_RETRIES {
                     let packet = build_packet_crc(block, seq, false);
-                    send_fn(&packet).map_err(|e| XmodemError::SendFailed(e))?;
+                    send_fn(&packet).map_err(XmodemError::SendFailed)?;
 
                     if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
                         if !resp.is_empty() {
                             match resp[0] {
                                 ACK => break,
-                                NAK | CRC_INIT => { retries += 1; continue; }
+                                NAK | CRC_INIT => {
+                                    retries += 1;
+                                    continue;
+                                }
                                 CAN => return Err(XmodemError::CancelledByRemote),
-                                _ => { retries += 1; continue; }
+                                _ => {
+                                    retries += 1;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -253,15 +267,21 @@ where
                 let mut retries = 0;
                 while retries < MAX_RETRIES {
                     let packet = build_packet_crc(block, seq, *is_large);
-                    send_fn(&packet).map_err(|e| XmodemError::SendFailed(e))?;
+                    send_fn(&packet).map_err(XmodemError::SendFailed)?;
 
                     if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
                         if !resp.is_empty() {
                             match resp[0] {
                                 ACK => break,
-                                NAK | CRC_INIT => { retries += 1; continue; }
+                                NAK | CRC_INIT => {
+                                    retries += 1;
+                                    continue;
+                                }
                                 CAN => return Err(XmodemError::CancelledByRemote),
-                                _ => { retries += 1; continue; }
+                                _ => {
+                                    retries += 1;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -277,7 +297,7 @@ where
     }
 
     // Send EOT
-    send_fn(&[EOT]).map_err(|e| XmodemError::SendFailed(e))?;
+    send_fn(&[EOT]).map_err(XmodemError::SendFailed)?;
     let _ = recv_fn(1, std::time::Duration::from_secs(10)); // Wait for ACK
 
     Ok(())
@@ -301,7 +321,7 @@ where
 
     // Send initial byte to start transfer
     let init_byte = if use_crc { CRC_INIT } else { NAK };
-    send_fn(&[init_byte]).map_err(|e| XmodemError::SendFailed(e))?;
+    send_fn(&[init_byte]).map_err(XmodemError::SendFailed)?;
 
     let mut file_data = Vec::new();
     let mut expected_seq: u8 = 1;
@@ -316,19 +336,23 @@ where
 
         match header {
             EOT => {
-                send_fn(&[ACK]).map_err(|e| XmodemError::SendFailed(e))?;
+                send_fn(&[ACK]).map_err(XmodemError::SendFailed)?;
                 break;
             }
             CAN => return Err(XmodemError::CancelledByRemote),
             SOH | STX => {
-                let block_size = if header == STX { LARGE_BLOCK_SIZE } else { BLOCK_SIZE };
+                let block_size = if header == STX {
+                    LARGE_BLOCK_SIZE
+                } else {
+                    BLOCK_SIZE
+                };
                 let check_size = if use_crc { 2 } else { 1 };
                 let read_size = 2 + block_size + check_size; // seq + ~seq + data + check
 
                 let block_data = match recv_fn(read_size, std::time::Duration::from_secs(10)) {
                     Some(bytes) if bytes.len() == read_size => bytes,
                     _ => {
-                        send_fn(&[NAK]).map_err(|e| XmodemError::SendFailed(e))?;
+                        send_fn(&[NAK]).map_err(XmodemError::SendFailed)?;
                         continue;
                     }
                 };
@@ -339,7 +363,7 @@ where
 
                 // Validate sequence number
                 if seq != expected_seq || seq.wrapping_add(seq_comp) != 0xFF {
-                    send_fn(&[NAK]).map_err(|e| XmodemError::SendFailed(e))?;
+                    send_fn(&[NAK]).map_err(XmodemError::SendFailed)?;
                     continue;
                 }
 
@@ -349,27 +373,27 @@ where
                         | (block_data[2 + block_size + 1] as u16);
                     let calc_crc = crc16_xmodem(payload);
                     if recv_crc != calc_crc {
-                        send_fn(&[NAK]).map_err(|e| XmodemError::SendFailed(e))?;
+                        send_fn(&[NAK]).map_err(XmodemError::SendFailed)?;
                         continue;
                     }
                 } else {
                     let recv_cksum = block_data[2 + block_size];
                     let calc_cksum = checksum(payload);
                     if recv_cksum != calc_cksum {
-                        send_fn(&[NAK]).map_err(|e| XmodemError::SendFailed(e))?;
+                        send_fn(&[NAK]).map_err(XmodemError::SendFailed)?;
                         continue;
                     }
                 }
 
                 file_data.extend_from_slice(payload);
-                send_fn(&[ACK]).map_err(|e| XmodemError::SendFailed(e))?;
+                send_fn(&[ACK]).map_err(XmodemError::SendFailed)?;
 
                 expected_seq = expected_seq.wrapping_add(1);
                 block_count += 1;
                 progress_fn(block_count, block_count); // total unknown during receive
             }
             _ => {
-                send_fn(&[NAK]).map_err(|e| XmodemError::SendFailed(e))?;
+                send_fn(&[NAK]).map_err(XmodemError::SendFailed)?;
             }
         }
     }
@@ -431,8 +455,8 @@ mod tests {
         assert_eq!(blocks[0].len(), 128);
         assert_eq!(blocks[0][0], 0x41);
         // Remaining are SUB padding
-        for i in 1..128 {
-            assert_eq!(blocks[0][i], SUB, "Byte {} should be SUB", i);
+        for (i, &b) in blocks[0].iter().enumerate().skip(1) {
+            assert_eq!(b, SUB, "Byte {} should be SUB", i);
         }
     }
 
@@ -462,8 +486,8 @@ mod tests {
         assert_eq!(blocks[1].len(), 128);
         assert_eq!(blocks[1][0], 0x44);
         assert_eq!(blocks[1][1], 0x44);
-        for i in 2..128 {
-            assert_eq!(blocks[1][i], SUB, "Byte {} should be SUB", i);
+        for (i, &b) in blocks[1].iter().enumerate().skip(2) {
+            assert_eq!(b, SUB, "Byte {} should be SUB", i);
         }
     }
 
@@ -504,8 +528,8 @@ mod tests {
         assert_eq!(blocks[0][0], 0x41);
         assert_eq!(blocks[0][1], 0x42);
         assert_eq!(blocks[0][2], 0x43);
-        for i in 3..128 {
-            assert_eq!(blocks[0][i], SUB);
+        for &b in blocks[0].iter().skip(3) {
+            assert_eq!(b, SUB);
         }
     }
 

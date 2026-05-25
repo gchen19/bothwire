@@ -64,11 +64,22 @@ impl RxObservers {
     pub fn len(&self) -> usize {
         self.observers.lock().unwrap().len()
     }
+
+    /// Whether any observers are registered (for tests).
+    pub fn is_empty(&self) -> bool {
+        self.observers.lock().unwrap().is_empty()
+    }
 }
 
 /// Accumulates RX data for pattern matching and buffer inspection.
 pub struct ReceiveBuffer {
     buffer: Arc<Mutex<String>>,
+}
+
+impl Default for ReceiveBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ReceiveBuffer {
@@ -371,7 +382,10 @@ impl StepGate {
     }
 
     pub fn is_paused(&self) -> bool {
-        matches!(*self.state.lock().unwrap(), StepState::Paused | StepState::Stepping)
+        matches!(
+            *self.state.lock().unwrap(),
+            StepState::Paused | StepState::Stepping
+        )
     }
 }
 
@@ -507,11 +521,7 @@ struct ClientSubscriptions {
 }
 
 /// Handle a single connected client — read lines, dispatch commands, write responses.
-fn handle_client(
-    stream: UnixStream,
-    deps: &Arc<ScriptDeps>,
-    running: &Arc<AtomicBool>,
-) {
+fn handle_client(stream: UnixStream, deps: &Arc<ScriptDeps>, running: &Arc<AtomicBool>) {
     // Set a read timeout so we periodically check if we should stop
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
@@ -521,7 +531,8 @@ fn handle_client(
     // Shared writer — response thread (this thread) and observer callbacks
     // (called from the serial reader thread) both write through this mutex.
     let writer = Arc::new(Mutex::new(stream));
-    let subs: Arc<Mutex<ClientSubscriptions>> = Arc::new(Mutex::new(ClientSubscriptions::default()));
+    let subs: Arc<Mutex<ClientSubscriptions>> =
+        Arc::new(Mutex::new(ClientSubscriptions::default()));
 
     for line_result in reader.lines() {
         if !running.load(Ordering::Relaxed) {
@@ -530,8 +541,9 @@ fn handle_client(
 
         let line = match line_result {
             Ok(l) => l,
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                || e.kind() == std::io::ErrorKind::TimedOut =>
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
             {
                 continue;
             }
@@ -613,15 +625,13 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
     // Pause gate: every command except `log` blocks here if the UI has
     // paused the run. `log` bypasses so progress/info lines still reach
     // the panel while paused.
-    if cmd != "log" {
-        if deps.step_gate.wait_if_paused() == WaitResult::Aborted {
-            return serde_json::json!({
-                "ok": false,
-                "error": "Script aborted",
-                "aborted": true,
-            })
-            .to_string();
-        }
+    if cmd != "log" && deps.step_gate.wait_if_paused() == WaitResult::Aborted {
+        return serde_json::json!({
+            "ok": false,
+            "error": "Script aborted",
+            "aborted": true,
+        })
+        .to_string();
     }
 
     match cmd {
@@ -747,8 +757,7 @@ fn handle_subscribe(
         _ => return error_response("Missing or empty 'channels' array"),
     };
 
-    let valid: std::collections::HashSet<&str> =
-        ["hex", "decoder", "rx"].iter().copied().collect();
+    let valid: std::collections::HashSet<&str> = ["hex", "decoder", "rx"].iter().copied().collect();
     let mut requested: Vec<String> = Vec::new();
     for v in channels {
         match v.as_str() {
@@ -816,7 +825,11 @@ fn handle_subscribe(
 fn teardown_subscriptions(subs: &Arc<Mutex<ClientSubscriptions>>, deps: &ScriptDeps) {
     let (hex_t, dec_t, rx_t) = {
         let mut s = subs.lock().unwrap();
-        (s.hex_token.take(), s.decoder_token.take(), s.rx_token.take())
+        (
+            s.hex_token.take(),
+            s.decoder_token.take(),
+            s.rx_token.take(),
+        )
     };
     if let Some(t) = hex_t {
         if let Ok(mut hs) = deps.hex_store.lock() {
@@ -1279,10 +1292,7 @@ fn handle_sleep(parsed: &serde_json::Value) -> String {
 }
 
 fn handle_log(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
-    let message = parsed
-        .get("message")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let message = parsed.get("message").and_then(|v| v.as_str()).unwrap_or("");
     let level = parsed
         .get("level")
         .and_then(|v| v.as_str())
@@ -1505,10 +1515,7 @@ mod tests {
 
     #[test]
     fn test_server_socket_lifecycle() {
-        let socket_path = format!(
-            "/tmp/binate-test-lifecycle-{}.sock",
-            std::process::id()
-        );
+        let socket_path = format!("/tmp/binate-test-lifecycle-{}.sock", std::process::id());
         let mut server = ScriptServer::with_path(&socket_path);
 
         assert!(!server.is_running());
@@ -1559,13 +1566,14 @@ mod tests {
 
     /// Replace the event_sink on a ScriptDeps with a recording closure and
     /// return an Arc to the captured events for assertions.
-    fn capture_events(
-        deps: &mut ScriptDeps,
-    ) -> Arc<Mutex<Vec<(String, serde_json::Value)>>> {
+    fn capture_events(deps: &mut ScriptDeps) -> Arc<Mutex<Vec<(String, serde_json::Value)>>> {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let captured_cb = captured.clone();
         deps.event_sink = Arc::new(move |name, payload| {
-            captured_cb.lock().unwrap().push((name.to_string(), payload));
+            captured_cb
+                .lock()
+                .unwrap()
+                .push((name.to_string(), payload));
         });
         captured
     }
@@ -1644,10 +1652,7 @@ mod tests {
         let deps_arc = Arc::new(deps);
         let deps_for_thread = deps_arc.clone();
         let handle = std::thread::spawn(move || {
-            dispatch_command(
-                r#"{"cmd": "breakpoint", "message": "x"}"#,
-                &deps_for_thread,
-            )
+            dispatch_command(r#"{"cmd": "breakpoint", "message": "x"}"#, &deps_for_thread)
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !gate.is_blocked() {
@@ -1846,8 +1851,10 @@ mod tests {
     #[test]
     fn test_log_command() {
         let deps = make_deps();
-        let resp =
-            dispatch_command(r#"{"cmd": "log", "message": "test msg", "level": "info"}"#, &deps);
+        let resp = dispatch_command(
+            r#"{"cmd": "log", "message": "test msg", "level": "info"}"#,
+            &deps,
+        );
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
     }
@@ -1910,10 +1917,7 @@ mod tests {
         };
 
         // Enable
-        let resp = dispatch_command(
-            r#"{"cmd": "decoder_enable", "id": "at-commands"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "decoder_enable", "id": "at-commands"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
 
@@ -1929,10 +1933,7 @@ mod tests {
         assert_eq!(at_decoder["enabled"], true);
 
         // Disable
-        let resp = dispatch_command(
-            r#"{"cmd": "decoder_disable", "id": "at-commands"}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "decoder_disable", "id": "at-commands"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
     }
@@ -1962,7 +1963,7 @@ mod tests {
         let resp = dispatch_command(r#"{"cmd": "decoder_messages"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
-        assert!(v["messages"].as_array().unwrap().len() >= 1);
+        assert!(!v["messages"].as_array().unwrap().is_empty());
         assert!(v["total"].as_u64().unwrap() >= 1);
     }
 
@@ -2058,10 +2059,7 @@ mod tests {
     #[test]
     fn test_handle_config_update_no_connection() {
         let deps = make_deps();
-        let resp = dispatch_command(
-            r#"{"cmd": "config_update", "baud_rate": 9600}"#,
-            &deps,
-        );
+        let resp = dispatch_command(r#"{"cmd": "config_update", "baud_rate": 9600}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("No serial"));
@@ -2218,8 +2216,7 @@ mod tests {
     fn test_log_start_invalid_path() {
         let deps = make_deps();
         // A path inside a non-existent parent dir should fail start().
-        let cmd =
-            r#"{"cmd": "log_start", "path": "/this/surely/does/not/exist/binate.log"}"#;
+        let cmd = r#"{"cmd": "log_start", "path": "/this/surely/does/not/exist/binate.log"}"#;
         let resp = dispatch_command(cmd, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
@@ -2230,10 +2227,7 @@ mod tests {
 
     #[test]
     fn test_python_client_compatibility() {
-        let socket_path = format!(
-            "/tmp/binate-test-compat-{}.sock",
-            std::process::id()
-        );
+        let socket_path = format!("/tmp/binate-test-compat-{}.sock", std::process::id());
         let mut server = ScriptServer::with_path(&socket_path);
 
         let receive_buffer = Arc::new(ReceiveBuffer::new());
@@ -2263,9 +2257,7 @@ mod tests {
 
         // Test session_info — the most common first command
         let cmd = r#"{"cmd": "session_info"}"#;
-        stream
-            .write_all(format!("{}\n", cmd).as_bytes())
-            .unwrap();
+        stream.write_all(format!("{}\n", cmd).as_bytes()).unwrap();
 
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut response = String::new();
@@ -2280,9 +2272,7 @@ mod tests {
 
         // Test get_buffer — verify Python client expected format
         let cmd2 = r#"{"cmd": "get_buffer", "clear": false}"#;
-        stream
-            .write_all(format!("{}\n", cmd2).as_bytes())
-            .unwrap();
+        stream.write_all(format!("{}\n", cmd2).as_bytes()).unwrap();
 
         let mut response2 = String::new();
         reader.read_line(&mut response2).unwrap();
@@ -2293,9 +2283,7 @@ mod tests {
 
         // Test log command
         let cmd3 = r#"{"cmd": "log", "message": "test", "level": "info"}"#;
-        stream
-            .write_all(format!("{}\n", cmd3).as_bytes())
-            .unwrap();
+        stream.write_all(format!("{}\n", cmd3).as_bytes()).unwrap();
 
         let mut response3 = String::new();
         reader.read_line(&mut response3).unwrap();
@@ -2338,8 +2326,7 @@ mod tests {
         let writer = Arc::new(Mutex::new(server_side));
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
-        let parsed: serde_json::Value =
-            serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap();
         let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
@@ -2395,7 +2382,10 @@ mod tests {
         assert_eq!(subscribed[2], "rx");
 
         // Verify observers are registered.
-        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+        assert_eq!(
+            deps.hex_store.lock().unwrap().lines_flushed_observers.len(),
+            1
+        );
         assert_eq!(
             deps.decoder_engine
                 .lock()
@@ -2421,7 +2411,10 @@ mod tests {
 
         teardown_subscriptions(&subs, &deps);
 
-        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 0);
+        assert_eq!(
+            deps.hex_store.lock().unwrap().lines_flushed_observers.len(),
+            0
+        );
         assert_eq!(
             deps.decoder_engine
                 .lock()
@@ -2445,7 +2438,10 @@ mod tests {
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
                 .unwrap();
         let _ = handle_subscribe(&p1, &deps, &writer, &subs);
-        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+        assert_eq!(
+            deps.hex_store.lock().unwrap().lines_flushed_observers.len(),
+            1
+        );
 
         // Re-subscribe to just hex — should tear down the decoder/rx subscriptions.
         let p2: serde_json::Value =
@@ -2454,7 +2450,10 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
 
-        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 1);
+        assert_eq!(
+            deps.hex_store.lock().unwrap().lines_flushed_observers.len(),
+            1
+        );
         assert_eq!(
             deps.decoder_engine
                 .lock()
@@ -2574,10 +2573,7 @@ mod tests {
 
     #[test]
     fn test_subscribe_via_live_socket() {
-        let socket_path = format!(
-            "/tmp/binate-test-subscribe-{}.sock",
-            std::process::id()
-        );
+        let socket_path = format!("/tmp/binate-test-subscribe-{}.sock", std::process::id());
         let mut server = ScriptServer::with_path(&socket_path);
         let deps = make_arc_deps();
         let deps_clone = deps.clone();
@@ -2621,7 +2617,10 @@ mod tests {
         assert_eq!(v2["ok"], true);
 
         // After unsubscribe the observers should be gone.
-        assert_eq!(deps.hex_store.lock().unwrap().lines_flushed_observers.len(), 0);
+        assert_eq!(
+            deps.hex_store.lock().unwrap().lines_flushed_observers.len(),
+            0
+        );
 
         server.stop();
     }

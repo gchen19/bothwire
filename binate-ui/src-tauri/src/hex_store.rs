@@ -69,6 +69,12 @@ pub struct HexStore {
     pub lines_flushed_observers: HashMap<Uuid, LinesFlushedObserver>,
 }
 
+impl Default for HexStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HexStore {
     pub fn new() -> Self {
         Self {
@@ -280,7 +286,7 @@ mod tests {
     fn test_append_rx_single_line() {
         let mut store = HexStore::new();
         store.append_rx(&[0x41, 0x54, 0x0D, 0x0A]); // "AT\r\n" — less than 16 bytes
-        // Should be in pending, not yet an entry
+                                                    // Should be in pending, not yet an entry
         assert_eq!(store.entries().len(), 0);
         // Flush to create the entry
         store.flush_pending();
@@ -385,7 +391,7 @@ mod tests {
     fn test_entries_since() {
         let mut store = HexStore::new();
         for i in 0..3u8 {
-            store.append_rx(&vec![i; 16]);
+            store.append_rx(&[i; 16]);
         }
         assert_eq!(store.entries().len(), 3);
         assert_eq!(store.entries_since(0).len(), 3);

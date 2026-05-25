@@ -82,6 +82,12 @@ pub struct DecoderEngine {
     pub messages_decoded_observers: HashMap<Uuid, MessagesDecodedObserver>,
 }
 
+impl Default for DecoderEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DecoderEngine {
     pub fn new() -> Self {
         Self {

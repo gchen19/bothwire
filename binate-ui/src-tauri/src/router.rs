@@ -1,5 +1,5 @@
-use crate::decoders::{DecoderEngine, DecodedMessage, Direction};
-use crate::hex_store::{HexStore, HexDumpResponse, HexEntryJson};
+use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
+use crate::hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use crate::serial::{SerialConfig, SerialSession};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -222,6 +222,12 @@ pub struct RouterEngine {
     decoder_engine: Arc<Mutex<DecoderEngine>>,
 }
 
+impl Default for RouterEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RouterEngine {
     pub fn new() -> Self {
         Self {
@@ -261,12 +267,11 @@ impl RouterEngine {
             .map_err(|e| format!("Port A ({}): {}", config.port_a, e))?;
 
         // Open port B
-        let session_b = SerialSession::open(&config.port_b, &config.config_b)
-            .map_err(|e| {
-                // Close port A if port B fails
-                session_a.close();
-                format!("Port B ({}): {}", config.port_b, e)
-            })?;
+        let session_b = SerialSession::open(&config.port_b, &config.config_b).map_err(|e| {
+            // Close port A if port B fails
+            session_a.close();
+            format!("Port B ({}): {}", config.port_b, e)
+        })?;
 
         // Store port names and config for status reporting
         *self.port_a_name.lock().unwrap() = config.port_a.clone();
@@ -284,10 +289,7 @@ impl RouterEngine {
         self.traffic.lock().unwrap().clear();
 
         // Set up forwarding: A -> B
-        let port_b_for_a = {
-            let guard = session_b.try_clone_port();
-            guard
-        };
+        let port_b_for_a = { session_b.try_clone_port() };
         let traffic_a = self.traffic.clone();
         let emergency_a = self.emergency_flag.clone();
         let paused_a = self.paused.clone();
@@ -306,8 +308,12 @@ impl RouterEngine {
                     return;
                 }
                 // Feed hex store and decoder (A-received = RX)
-                if let Ok(mut h) = hex_a.lock() { h.append_rx(data); }
-                if let Ok(mut d) = dec_a.lock() { d.process(data, Direction::Rx); }
+                if let Ok(mut h) = hex_a.lock() {
+                    h.append_rx(data);
+                }
+                if let Ok(mut d) = dec_a.lock() {
+                    d.process(data, Direction::Rx);
+                }
                 // Forward A -> B
                 use std::io::Write;
                 let mut wb = writer_b.lock().unwrap();
@@ -335,10 +341,7 @@ impl RouterEngine {
         }
 
         // Set up forwarding: B -> A
-        let port_a_for_b = {
-            let guard = session_a.try_clone_port();
-            guard
-        };
+        let port_a_for_b = { session_a.try_clone_port() };
         let traffic_b = self.traffic.clone();
         let emergency_b = self.emergency_flag.clone();
         let paused_b = self.paused.clone();
@@ -357,8 +360,12 @@ impl RouterEngine {
                     return;
                 }
                 // Feed hex store and decoder (B-received = TX)
-                if let Ok(mut h) = hex_b.lock() { h.append_tx(data); }
-                if let Ok(mut d) = dec_b.lock() { d.process(data, Direction::Tx); }
+                if let Ok(mut h) = hex_b.lock() {
+                    h.append_tx(data);
+                }
+                if let Ok(mut d) = dec_b.lock() {
+                    d.process(data, Direction::Tx);
+                }
                 // Forward B -> A
                 use std::io::Write;
                 let mut wa = writer_a.lock().unwrap();
@@ -389,11 +396,7 @@ impl RouterEngine {
         *self.port_b.lock().unwrap() = Some(session_b);
         *self.state.lock().unwrap() = RouterState::Running;
 
-        log::info!(
-            "Router started: {} <-> {}",
-            config.port_a,
-            config.port_b
-        );
+        log::info!("Router started: {} <-> {}", config.port_a, config.port_b);
 
         Ok(())
     }
@@ -453,7 +456,8 @@ impl RouterEngine {
         let mut store = self.hex_store.lock().unwrap();
         store.flush_pending();
         let idx = since_index.unwrap_or(0);
-        let entries: Vec<HexEntryJson> = store.entries_since(idx).iter().map(|e| e.into()).collect();
+        let entries: Vec<HexEntryJson> =
+            store.entries_since(idx).iter().map(|e| e.into()).collect();
         HexDumpResponse {
             entries,
             total_entries: store.entry_count(),
@@ -463,7 +467,11 @@ impl RouterEngine {
     }
 
     /// Get decoded messages from router traffic.
-    pub fn decoder_messages(&self, since: Option<u64>, limit: Option<usize>) -> Vec<DecodedMessage> {
+    pub fn decoder_messages(
+        &self,
+        since: Option<u64>,
+        limit: Option<usize>,
+    ) -> Vec<DecodedMessage> {
         let engine = self.decoder_engine.lock().unwrap();
         engine.messages(since, limit)
     }
@@ -613,9 +621,9 @@ mod tests {
     fn test_byte_counters() {
         let mut store = TrafficStore::new(100);
         store.append("A\u{2192}B", b"12345"); // 5 bytes
-        store.append("B\u{2192}A", b"ab");      // 2 bytes
-        store.append("A\u{2192}B", b"xyz");     // 3 bytes
-        store.append("B\u{2192}A", b"qrst");    // 4 bytes
+        store.append("B\u{2192}A", b"ab"); // 2 bytes
+        store.append("A\u{2192}B", b"xyz"); // 3 bytes
+        store.append("B\u{2192}A", b"qrst"); // 4 bytes
 
         assert_eq!(store.bytes_a_to_b(), 8);
         assert_eq!(store.bytes_b_to_a(), 6);
@@ -775,10 +783,7 @@ mod tests {
 
             // Read from master_b
             unsafe {
-                let flags = libc::fcntl(
-                    std::os::fd::AsRawFd::as_raw_fd(&master_b),
-                    libc::F_GETFL,
-                );
+                let flags = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&master_b), libc::F_GETFL);
                 libc::fcntl(
                     std::os::fd::AsRawFd::as_raw_fd(&master_b),
                     libc::F_SETFL,
@@ -797,10 +802,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(500));
 
             unsafe {
-                let flags = libc::fcntl(
-                    std::os::fd::AsRawFd::as_raw_fd(&master_a),
-                    libc::F_GETFL,
-                );
+                let flags = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&master_a), libc::F_GETFL);
                 libc::fcntl(
                     std::os::fd::AsRawFd::as_raw_fd(&master_a),
                     libc::F_SETFL,
@@ -853,10 +855,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
 
             unsafe {
-                let flags = libc::fcntl(
-                    std::os::fd::AsRawFd::as_raw_fd(&master_b),
-                    libc::F_GETFL,
-                );
+                let flags = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&master_b), libc::F_GETFL);
                 libc::fcntl(
                     std::os::fd::AsRawFd::as_raw_fd(&master_b),
                     libc::F_SETFL,

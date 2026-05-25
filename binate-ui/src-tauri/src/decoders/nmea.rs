@@ -49,6 +49,12 @@ fn field_names_for_sentence(sentence_type: &str) -> Option<&'static [&'static st
     }
 }
 
+impl Default for NMEADecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NMEADecoder {
     pub fn new() -> Self {
         Self { buffer: Vec::new() }
@@ -56,7 +62,7 @@ impl NMEADecoder {
 
     /// Validate XOR checksum of an NMEA sentence string (including $ and *XX)
     pub fn validate_checksum(sentence: &str) -> bool {
-        let trimmed = sentence.trim_end_matches(|c| c == '\r' || c == '\n');
+        let trimmed = sentence.trim_end_matches(['\r', '\n']);
         // Must start with $ and have * followed by 2 hex digits
         if !trimmed.starts_with('$') {
             return false;
@@ -88,7 +94,7 @@ impl NMEADecoder {
     }
 
     fn parse_sentence(&self, sentence: &str, direction: Direction) -> DecodedMessage {
-        let trimmed = sentence.trim_end_matches(|c| c == '\r' || c == '\n');
+        let trimmed = sentence.trim_end_matches(['\r', '\n']);
         let valid = Self::validate_checksum(trimmed);
 
         // Extract sentence type (e.g., GPGGA from $GPGGA,...)
@@ -99,7 +105,7 @@ impl NMEADecoder {
         let sentence_type = csv_fields.first().copied().unwrap_or("UNKNOWN");
 
         let (summary, color) = if valid {
-            (format!("{}", sentence_type), MessageColor::Cyan)
+            (sentence_type.to_string(), MessageColor::Cyan)
         } else {
             (
                 format!("{} — BAD CHECKSUM", sentence_type),

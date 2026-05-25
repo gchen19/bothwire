@@ -394,7 +394,7 @@ impl ModbusClient {
         values: &[bool],
     ) -> Result<(), ModbusClientError> {
         let quantity = values.len() as u16;
-        let byte_count = ((values.len() + 7) / 8) as u8;
+        let byte_count = values.len().div_ceil(8) as u8;
         let mut coil_bytes = vec![0u8; byte_count as usize];
         for (i, &v) in values.iter().enumerate() {
             if v {
@@ -452,11 +452,7 @@ impl ModbusClient {
     /// The thread terminates when `stop_polling()` is called. Only one
     /// polling thread may run at a time — a second call with polling already
     /// running is a no-op (returns false).
-    pub fn start_polling<F>(
-        self: &Arc<Self>,
-        interval: Duration,
-        tick: F,
-    ) -> bool
+    pub fn start_polling<F>(self: &Arc<Self>, interval: Duration, tick: F) -> bool
     where
         F: Fn(&ModbusClient) + Send + 'static,
     {
@@ -474,9 +470,7 @@ impl ModbusClient {
             while running.load(Ordering::Relaxed) {
                 tick(&this);
                 let deadline = std::time::Instant::now() + interval;
-                while running.load(Ordering::Relaxed)
-                    && std::time::Instant::now() < deadline
-                {
+                while running.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(10).min(interval));
                 }
             }
@@ -689,10 +683,7 @@ mod tests {
     ) -> (Arc<ModbusClient>, Arc<Mutex<SentLog>>) {
         let mock = MockTransport::new(responses);
         let log = mock.sent_handle();
-        (
-            ModbusClient::new(Box::new(mock), TransportKind::Rtu),
-            log,
-        )
+        (ModbusClient::new(Box::new(mock), TransportKind::Rtu), log)
     }
 
     // ---- Register data types -------------------------------------------
@@ -717,13 +708,21 @@ mod tests {
             format_u16(0b1010_0011_0000_1111, RegisterDataType::Binary),
             "0b1010001100001111"
         );
-        assert_eq!(format_u16(7, RegisterDataType::Binary), "0b0000000000000111");
+        assert_eq!(
+            format_u16(7, RegisterDataType::Binary),
+            "0b0000000000000111"
+        );
     }
 
     #[test]
     fn test_format_u32_word_order() {
         // Big-endian: high | low = 0x0001_0002
-        let be = format_u32(0x0001, 0x0002, RegisterDataType::Uint32, WordOrder::BigEndian);
+        let be = format_u32(
+            0x0001,
+            0x0002,
+            RegisterDataType::Uint32,
+            WordOrder::BigEndian,
+        );
         assert_eq!(be, "65538");
         // Little-endian: low shifted up = 0x0002_0001
         let le = format_u32(
@@ -776,7 +775,10 @@ mod tests {
     fn test_parse_coil_response() {
         // byte_count=1, coils byte = 0b00001101 => [T, F, T, T, F, F, F, F]
         let bits = parse_coil_response(&[0x01, 0b0000_1101], 8);
-        assert_eq!(bits, vec![true, false, true, true, false, false, false, false]);
+        assert_eq!(
+            bits,
+            vec![true, false, true, true, false, false, false, false]
+        );
     }
 
     #[test]
@@ -960,7 +962,10 @@ mod tests {
         client.set_retries(1);
         client.set_timeout(Duration::from_millis(10));
         let err = client.read_holding_registers(0x01, 0, 1).unwrap_err();
-        assert_eq!(err, ModbusClientError::Transport(ModbusTransportError::Timeout));
+        assert_eq!(
+            err,
+            ModbusClientError::Transport(ModbusTransportError::Timeout)
+        );
     }
 
     #[test]
@@ -1062,9 +1067,7 @@ mod tests {
     // values) would pass every other test because the mock echoes
     // whatever it's given.
 
-    fn single_sent(
-        log: &Arc<Mutex<SentLog>>,
-    ) -> (u8, u8, Vec<u8>) {
+    fn single_sent(log: &Arc<Mutex<SentLog>>) -> (u8, u8, Vec<u8>) {
         let guard = log.lock().unwrap();
         assert_eq!(guard.len(), 1, "expected exactly one request");
         guard[0].clone()
@@ -1162,16 +1165,15 @@ mod tests {
             .write_multiple_coils(
                 0x01,
                 0x0013,
-                &[true, false, true, true, false, false, false, false, false, true],
+                &[
+                    true, false, true, true, false, false, false, false, false, true,
+                ],
             )
             .unwrap();
         let (_, fc, data) = single_sent(&log);
         assert_eq!(fc, 0x0F);
         // start=0x0013, quantity=0x000A, byte_count=0x02, then two packed bytes.
-        assert_eq!(
-            data,
-            vec![0x00, 0x13, 0x00, 0x0A, 0x02, 0x0D, 0x02]
-        );
+        assert_eq!(data, vec![0x00, 0x13, 0x00, 0x0A, 0x02, 0x0D, 0x02]);
     }
 
     #[test]
@@ -1186,10 +1188,7 @@ mod tests {
             .write_multiple_coils(0x01, 0, &[true, false, true])
             .unwrap();
         let (_, _, data) = single_sent(&log);
-        assert_eq!(
-            data,
-            vec![0x00, 0x00, 0x00, 0x03, 0x01, 0x05]
-        );
+        assert_eq!(data, vec![0x00, 0x00, 0x00, 0x03, 0x01, 0x05]);
     }
 
     #[test]
@@ -1293,22 +1292,82 @@ mod tests {
         // high, low, type, order, expected
         let cases: &[(u16, u16, RegisterDataType, WordOrder, &str)] = &[
             // Uint32 BE vs LE with asymmetric halves
-            (0x0001, 0x0002, RegisterDataType::Uint32, WordOrder::BigEndian, "65538"),
-            (0x0001, 0x0002, RegisterDataType::Uint32, WordOrder::LittleEndian, "131073"),
+            (
+                0x0001,
+                0x0002,
+                RegisterDataType::Uint32,
+                WordOrder::BigEndian,
+                "65538",
+            ),
+            (
+                0x0001,
+                0x0002,
+                RegisterDataType::Uint32,
+                WordOrder::LittleEndian,
+                "131073",
+            ),
             // Int32 BE
-            (0xFFFF, 0xFFFF, RegisterDataType::Int32, WordOrder::BigEndian, "-1"),
-            (0x8000, 0x0000, RegisterDataType::Int32, WordOrder::BigEndian, "-2147483648"),
-            (0x7FFF, 0xFFFF, RegisterDataType::Int32, WordOrder::BigEndian, "2147483647"),
+            (
+                0xFFFF,
+                0xFFFF,
+                RegisterDataType::Int32,
+                WordOrder::BigEndian,
+                "-1",
+            ),
+            (
+                0x8000,
+                0x0000,
+                RegisterDataType::Int32,
+                WordOrder::BigEndian,
+                "-2147483648",
+            ),
+            (
+                0x7FFF,
+                0xFFFF,
+                RegisterDataType::Int32,
+                WordOrder::BigEndian,
+                "2147483647",
+            ),
             // Int32 LE: swap high/low => 0x7FFF_FFFF BE encoding
-            (0xFFFF, 0x7FFF, RegisterDataType::Int32, WordOrder::LittleEndian, "2147483647"),
+            (
+                0xFFFF,
+                0x7FFF,
+                RegisterDataType::Int32,
+                WordOrder::LittleEndian,
+                "2147483647",
+            ),
             // Float32 BE: 1.0 = 0x3F80_0000
-            (0x3F80, 0x0000, RegisterDataType::Float32, WordOrder::BigEndian, "1"),
+            (
+                0x3F80,
+                0x0000,
+                RegisterDataType::Float32,
+                WordOrder::BigEndian,
+                "1",
+            ),
             // Float32 LE: swap halves => 1.0
-            (0x0000, 0x3F80, RegisterDataType::Float32, WordOrder::LittleEndian, "1"),
+            (
+                0x0000,
+                0x3F80,
+                RegisterDataType::Float32,
+                WordOrder::LittleEndian,
+                "1",
+            ),
             // Float32 -1.0 = 0xBF80_0000
-            (0xBF80, 0x0000, RegisterDataType::Float32, WordOrder::BigEndian, "-1"),
+            (
+                0xBF80,
+                0x0000,
+                RegisterDataType::Float32,
+                WordOrder::BigEndian,
+                "-1",
+            ),
             // Uint32 max
-            (0xFFFF, 0xFFFF, RegisterDataType::Uint32, WordOrder::BigEndian, "4294967295"),
+            (
+                0xFFFF,
+                0xFFFF,
+                RegisterDataType::Uint32,
+                WordOrder::BigEndian,
+                "4294967295",
+            ),
         ];
         for &(hi, lo, ty, order, expected) in cases {
             assert_eq!(
@@ -1368,10 +1427,7 @@ mod tests {
 
     #[test]
     fn test_parse_coil_response_quantity_zero() {
-        assert_eq!(
-            parse_coil_response(&[0x01, 0xFF], 0),
-            Vec::<bool>::new()
-        );
+        assert_eq!(parse_coil_response(&[0x01, 0xFF], 0), Vec::<bool>::new());
     }
 
     // ---- Frame-log ring buffer eviction (gap #5)
@@ -1404,7 +1460,7 @@ mod tests {
         // The oldest retained entry should not be the very first one
         // appended (evidence that eviction actually fired).
         assert!(
-            log.first().is_some(),
+            !log.is_empty(),
             "retained log must not be empty after eviction"
         );
     }

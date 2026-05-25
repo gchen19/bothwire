@@ -9,7 +9,7 @@
 //! - Exact file size truncation (no SUB stripping ambiguity)
 
 use super::crc::crc16_xmodem;
-use super::xmodem::{SOH, STX, EOT, ACK, NAK, CAN, CRC_INIT, SUB, BLOCK_SIZE, LARGE_BLOCK_SIZE};
+use super::xmodem::{ACK, BLOCK_SIZE, CAN, CRC_INIT, EOT, LARGE_BLOCK_SIZE, NAK, SOH, STX, SUB};
 
 const MAX_RETRIES: usize = 10;
 
@@ -174,7 +174,7 @@ where
     // Step 2: Send Block 0 (metadata)
     let block0_data = build_block0(file_name, data.len());
     let block0_packet = build_packet(&block0_data, 0x00, false);
-    send_fn(&block0_packet).map_err(|e| YmodemError::SendFailed(e))?;
+    send_fn(&block0_packet).map_err(YmodemError::SendFailed)?;
 
     // Wait for ACK
     match recv_fn(1, std::time::Duration::from_secs(10)) {
@@ -197,15 +197,21 @@ where
         let mut retries = 0;
         while retries < MAX_RETRIES {
             let packet = build_packet(block, seq, *is_large);
-            send_fn(&packet).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&packet).map_err(YmodemError::SendFailed)?;
 
             if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
                 if !resp.is_empty() {
                     match resp[0] {
                         ACK => break,
-                        NAK => { retries += 1; continue; }
+                        NAK => {
+                            retries += 1;
+                            continue;
+                        }
                         CAN => return Err(YmodemError::CancelledByRemote),
-                        _ => { retries += 1; continue; }
+                        _ => {
+                            retries += 1;
+                            continue;
+                        }
                     }
                 }
             }
@@ -219,10 +225,10 @@ where
     }
 
     // Step 4: Dual-EOT handshake
-    send_fn(&[EOT]).map_err(|e| YmodemError::SendFailed(e))?;
+    send_fn(&[EOT]).map_err(YmodemError::SendFailed)?;
     if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
         if !resp.is_empty() && resp[0] == NAK {
-            send_fn(&[EOT]).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&[EOT]).map_err(YmodemError::SendFailed)?;
             let _ = recv_fn(1, std::time::Duration::from_secs(10)); // wait for ACK
         }
     }
@@ -232,7 +238,7 @@ where
         if !resp.is_empty() && resp[0] == CRC_INIT {
             let null_block0 = vec![0x00u8; BLOCK_SIZE];
             let null_packet = build_packet(&null_block0, 0x00, false);
-            send_fn(&null_packet).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&null_packet).map_err(YmodemError::SendFailed)?;
             let _ = recv_fn(1, std::time::Duration::from_secs(10)); // wait for ACK
         }
     }
@@ -254,7 +260,7 @@ where
     P: FnMut(u32, u32),
 {
     // Send 'C' to request CRC mode
-    send_fn(&[CRC_INIT]).map_err(|e| YmodemError::SendFailed(e))?;
+    send_fn(&[CRC_INIT]).map_err(YmodemError::SendFailed)?;
 
     // Receive Block 0
     let header0 = match recv_fn(1, std::time::Duration::from_secs(60)) {
@@ -286,14 +292,14 @@ where
 
     // Validate
     if seq0 != 0x00 || seq0.wrapping_add(seq_comp0) != 0xFF {
-        send_fn(&[NAK]).map_err(|e| YmodemError::SendFailed(e))?;
+        send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
         return Err(YmodemError::SequenceError);
     }
 
     let expected_crc0 = crc16_xmodem(block0_data);
     let received_crc0 = ((crc_hi0 as u16) << 8) | (crc_lo0 as u16);
     if expected_crc0 != received_crc0 {
-        send_fn(&[NAK]).map_err(|e| YmodemError::SendFailed(e))?;
+        send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
         return Err(YmodemError::CrcError);
     }
 
@@ -302,13 +308,13 @@ where
         Some(meta) => meta,
         None => {
             // Null block = end of batch
-            send_fn(&[ACK]).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
             return Ok((Vec::new(), String::new(), 0));
         }
     };
 
     // ACK Block 0 + send 'C' to start data transfer
-    send_fn(&[ACK, CRC_INIT]).map_err(|e| YmodemError::SendFailed(e))?;
+    send_fn(&[ACK, CRC_INIT]).map_err(YmodemError::SendFailed)?;
 
     // Receive data blocks
     let mut file_data = Vec::new();
@@ -323,10 +329,10 @@ where
 
         if header == EOT {
             // Dual-EOT: NAK the first, wait for second
-            send_fn(&[NAK]).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
             match recv_fn(1, std::time::Duration::from_secs(10)) {
                 Some(bytes) if !bytes.is_empty() && bytes[0] == EOT => {
-                    send_fn(&[ACK]).map_err(|e| YmodemError::SendFailed(e))?;
+                    send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
                 }
                 _ => {} // Accept anyway
             }
@@ -338,9 +344,13 @@ where
         }
 
         let is_large = header == STX;
-        let block_size = if is_large { LARGE_BLOCK_SIZE } else { BLOCK_SIZE };
+        let block_size = if is_large {
+            LARGE_BLOCK_SIZE
+        } else {
+            BLOCK_SIZE
+        };
         if header != SOH && header != STX {
-            send_fn(&[NAK]).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
             continue;
         }
 
@@ -348,7 +358,7 @@ where
         let block_raw = match recv_fn(read_size, std::time::Duration::from_secs(10)) {
             Some(bytes) if bytes.len() == read_size => bytes,
             _ => {
-                send_fn(&[NAK]).map_err(|e| YmodemError::SendFailed(e))?;
+                send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
                 continue;
             }
         };
@@ -361,7 +371,7 @@ where
 
         // Validate sequence
         if seq != expected_seq || seq.wrapping_add(seq_comp) != 0xFF {
-            send_fn(&[NAK]).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
             continue;
         }
 
@@ -369,12 +379,12 @@ where
         let expected_crc = crc16_xmodem(payload);
         let received_crc = ((crc_hi as u16) << 8) | (crc_lo as u16);
         if expected_crc != received_crc {
-            send_fn(&[NAK]).map_err(|e| YmodemError::SendFailed(e))?;
+            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
             continue;
         }
 
         file_data.extend_from_slice(payload);
-        send_fn(&[ACK]).map_err(|e| YmodemError::SendFailed(e))?;
+        send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
 
         expected_seq = expected_seq.wrapping_add(1);
         block_count += 1;
@@ -382,7 +392,7 @@ where
     }
 
     // Send 'C' for next file, expect null Block 0
-    send_fn(&[CRC_INIT]).map_err(|e| YmodemError::SendFailed(e))?;
+    send_fn(&[CRC_INIT]).map_err(YmodemError::SendFailed)?;
     if let Some(next_header) = recv_fn(1, std::time::Duration::from_secs(10)) {
         if !next_header.is_empty() && next_header[0] == SOH {
             if let Some(null_block) = recv_fn(132, std::time::Duration::from_secs(10)) {
@@ -422,17 +432,13 @@ mod tests {
         assert_eq!(name, "test.bin");
 
         let size_start = name_end + 1;
-        let size_end = block[size_start..]
-            .iter()
-            .position(|&b| b == 0x00)
-            .unwrap()
-            + size_start;
+        let size_end = block[size_start..].iter().position(|&b| b == 0x00).unwrap() + size_start;
         let size_str = std::str::from_utf8(&block[size_start..size_end]).unwrap();
         assert_eq!(size_str, "1234");
 
         // Rest should be 0x00 padding
-        for i in (size_end + 1)..128 {
-            assert_eq!(block[i], 0x00, "Byte {} should be 0x00 padding", i);
+        for (i, &b) in block.iter().enumerate().take(128).skip(size_end + 1) {
+            assert_eq!(b, 0x00, "Byte {} should be 0x00 padding", i);
         }
     }
 

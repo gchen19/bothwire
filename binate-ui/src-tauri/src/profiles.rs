@@ -22,6 +22,12 @@ pub struct ProfileStore {
     file_path: PathBuf,
 }
 
+impl Default for ProfileStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProfileStore {
     /// Create an empty store (for testing).
     pub fn new() -> Self {
@@ -67,9 +73,9 @@ impl ProfileStore {
         sorted.sort_by(|a, b| {
             match (&a.last_used, &b.last_used) {
                 (Some(a_ts), Some(b_ts)) => b_ts.cmp(a_ts), // Most recent first
-                (Some(_), None) => std::cmp::Ordering::Less,  // a has timestamp, sorts before b
+                (Some(_), None) => std::cmp::Ordering::Less, // a has timestamp, sorts before b
                 (None, Some(_)) => std::cmp::Ordering::Greater, // b has timestamp, sorts before a
-                (None, None) => a.name.cmp(&b.name),          // Both unused, alphabetical
+                (None, None) => a.name.cmp(&b.name),        // Both unused, alphabetical
             }
         });
         sorted
@@ -119,7 +125,8 @@ mod tests {
     use super::*;
 
     fn temp_path() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("binate-profile-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("binate-profile-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("profiles.json")
     }

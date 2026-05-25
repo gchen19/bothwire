@@ -17,7 +17,11 @@ pub struct DecoderRule {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "hexPattern")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "hexPattern"
+    )]
     pub hex_pattern: Option<String>,
     pub color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,9 +235,7 @@ impl ProtocolDecoder for JSONPluginDecoder {
                 // Regex match first — consistent with Swift ordering
                 if let Some(re) = regex {
                     if re.is_match(&line) {
-                        messages.push(build_regex_message(
-                            &self.name, rule, &line, direction,
-                        ));
+                        messages.push(build_regex_message(&self.name, rule, &line, direction));
                         break;
                     }
                 }
@@ -241,9 +243,7 @@ impl ProtocolDecoder for JSONPluginDecoder {
                 // Hex pattern
                 if let Some(hex) = &rule.hex_pattern {
                     if Self::matches_hex_pattern(line.as_bytes(), hex) {
-                        messages.push(build_hex_message(
-                            &self.name, rule, hex, &line, direction,
-                        ));
+                        messages.push(build_hex_message(&self.name, rule, hex, &line, direction));
                         break;
                     }
                 }
@@ -484,7 +484,11 @@ mod tests {
         let decoder = JSONPluginDecoder::new(d);
         let out = decoder.colorize(b"OK\r\n", Direction::Rx).unwrap();
         let s = std::str::from_utf8(&out).unwrap();
-        assert!(s.contains("\x1b[32m"), "expected green SGR code, got {:?}", s);
+        assert!(
+            s.contains("\x1b[32m"),
+            "expected green SGR code, got {:?}",
+            s
+        );
     }
 
     #[test]
@@ -562,7 +566,8 @@ mod tests {
         let plugin_a = r#"{"name":"A","rules":[{"label":"ping","pattern":"PING","color":"cyan"}]}"#;
         fs::write(dir.join("a.json"), plugin_a).unwrap();
 
-        let plugin_b = r#"{"name":"B","rules":[{"label":"pong","pattern":"PONG","color":"green"}]}"#;
+        let plugin_b =
+            r#"{"name":"B","rules":[{"label":"pong","pattern":"PONG","color":"green"}]}"#;
         fs::write(dir.join("b.json"), plugin_b).unwrap();
 
         // Non-JSON files must be ignored.
@@ -573,7 +578,11 @@ mod tests {
 
         let defs = scan_plugins_dir(&dir);
         let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, vec!["A", "B"], "sorted by filename, bad JSON skipped");
+        assert_eq!(
+            names,
+            vec!["A", "B"],
+            "sorted by filename, bad JSON skipped"
+        );
 
         fs::remove_dir_all(&dir).ok();
     }
@@ -583,7 +592,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("binate-plugins-paths-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
 
-        let plugin = r#"{"id":"abc-123","name":"P","rules":[{"label":"x","pattern":"X","color":"cyan"}]}"#;
+        let plugin =
+            r#"{"id":"abc-123","name":"P","rules":[{"label":"x","pattern":"X","color":"cyan"}]}"#;
         let path = dir.join("p.json");
         fs::write(&path, plugin).unwrap();
 

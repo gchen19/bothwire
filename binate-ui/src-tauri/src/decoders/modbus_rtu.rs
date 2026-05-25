@@ -6,6 +6,12 @@ pub struct ModbusRTUDecoder {
     buffer: Vec<u8>,
 }
 
+impl Default for ModbusRTUDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ModbusRTUDecoder {
     pub fn new() -> Self {
         Self { buffer: Vec::new() }
@@ -21,8 +27,7 @@ impl ModbusRTUDecoder {
         let unit_id = data[0];
         let function_code = data[1];
         let frame_without_crc = &data[..data.len() - 2];
-        let received_crc =
-            data[data.len() - 2] as u16 | (data[data.len() - 1] as u16) << 8;
+        let received_crc = data[data.len() - 2] as u16 | (data[data.len() - 1] as u16) << 8;
         let computed_crc = modbus_pdu::crc16(frame_without_crc);
 
         let crc_valid = computed_crc == received_crc;
@@ -41,25 +46,13 @@ impl ModbusRTUDecoder {
         };
 
         let (summary, color) = if !crc_valid {
-            (
-                format!("[RTU] {} — CRC ERROR", fc_name),
-                MessageColor::Red,
-            )
+            (format!("[RTU] {} — CRC ERROR", fc_name), MessageColor::Red)
         } else if is_exception {
-            (
-                format!("[RTU] {} {}", fc_name, role),
-                MessageColor::Yellow,
-            )
+            (format!("[RTU] {} {}", fc_name, role), MessageColor::Yellow)
         } else if is_response {
-            (
-                format!("[RTU] {} {}", fc_name, role),
-                MessageColor::Green,
-            )
+            (format!("[RTU] {} {}", fc_name, role), MessageColor::Green)
         } else {
-            (
-                format!("[RTU] {} {}", fc_name, role),
-                MessageColor::Cyan,
-            )
+            (format!("[RTU] {} {}", fc_name, role), MessageColor::Cyan)
         };
 
         let fields = modbus_pdu::parse_pdu_fields(unit_id, function_code, pdu_data, is_response);
@@ -207,8 +200,14 @@ mod tests {
     #[test]
     fn test_fc_name_lookup() {
         assert_eq!(modbus_pdu::function_code_name(0x01), "Read Coils");
-        assert_eq!(modbus_pdu::function_code_name(0x03), "Read Holding Registers");
+        assert_eq!(
+            modbus_pdu::function_code_name(0x03),
+            "Read Holding Registers"
+        );
         assert_eq!(modbus_pdu::function_code_name(0x05), "Write Single Coil");
-        assert_eq!(modbus_pdu::function_code_name(0x10), "Write Multiple Registers");
+        assert_eq!(
+            modbus_pdu::function_code_name(0x10),
+            "Write Multiple Registers"
+        );
     }
 }

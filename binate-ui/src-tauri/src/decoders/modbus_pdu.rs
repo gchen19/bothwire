@@ -77,7 +77,7 @@ pub fn is_likely_response(function_code: u8, pdu_data: &[u8]) -> bool {
 
     let base_fc = function_code & 0x7F;
     match base_fc {
-        0x01 | 0x02 | 0x03 | 0x04 => {
+        0x01..=0x04 => {
             if pdu_data.len() == 4 {
                 return false; // request
             }
@@ -197,11 +197,7 @@ fn parse_read_coils_fields(pdu_data: &[u8], is_response: bool, fields: &mut Vec<
     }
 }
 
-fn parse_read_registers_fields(
-    pdu_data: &[u8],
-    is_response: bool,
-    fields: &mut Vec<DecodedField>,
-) {
+fn parse_read_registers_fields(pdu_data: &[u8], is_response: bool, fields: &mut Vec<DecodedField>) {
     if !is_response && pdu_data.len() >= 4 {
         let start_addr = (pdu_data[0] as u16) << 8 | pdu_data[1] as u16;
         let quantity = (pdu_data[2] as u16) << 8 | pdu_data[3] as u16;

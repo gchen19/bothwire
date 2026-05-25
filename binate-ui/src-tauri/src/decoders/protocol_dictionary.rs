@@ -9,7 +9,9 @@
 //! - L3+ (future): sequential binary decoding, startEnd/byteFlag/lengthField
 //!   framing, XOR + COBS byte stuffing, regex field extraction.
 
-use crate::decoders::{now_millis, DecodedField, DecodedMessage, Direction, MessageColor, ProtocolDecoder};
+use crate::decoders::{
+    now_millis, DecodedField, DecodedMessage, Direction, MessageColor, ProtocolDecoder,
+};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -45,11 +47,7 @@ pub struct ProtocolDictionaryDefinition {
     pub framing: Option<FramingDef>,
     /// Renamed from Swift's `protocol` (reserved-adjacent in Rust). Wire
     /// format preserves the `protocol` key.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "protocol"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "protocol")]
     pub protocol_settings: Option<ProtocolSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub categories: Option<BTreeMap<String, CategoryDef>>,
@@ -300,11 +298,7 @@ pub fn scan_protocol_dictionary_files(
                     }
                     out.push((path, def));
                 }
-                Err(e) => log::warn!(
-                    "Skipping protocol dictionary {}: {}",
-                    path.display(),
-                    e
-                ),
+                Err(e) => log::warn!("Skipping protocol dictionary {}: {}", path.display(), e),
             }
         }
     }
@@ -338,10 +332,7 @@ impl ProtocolDictionaryDefinition {
         match kind {
             "at-dictionary" => Self::from_legacy_at_dictionary(&data),
             "protocol-dictionary" => serde_json::from_slice(&data).map_err(|e| e.to_string()),
-            other => Err(format!(
-                "Not a protocol-dictionary file (type = {})",
-                other
-            )),
+            other => Err(format!("Not a protocol-dictionary file (type = {})", other)),
         }
     }
 
@@ -382,9 +373,7 @@ impl ProtocolDictionaryDefinition {
                         quote_char: None,
                         pattern: None,
                     }),
-                    fields: Some(
-                        write_fields.into_iter().map(field_from_legacy).collect(),
-                    ),
+                    fields: Some(write_fields.into_iter().map(field_from_legacy).collect()),
                 });
             }
 
@@ -424,9 +413,7 @@ impl ProtocolDictionaryDefinition {
                         quote_char: None,
                         pattern: None,
                     }),
-                    fields: Some(
-                        response_fields.into_iter().map(field_from_legacy).collect(),
-                    ),
+                    fields: Some(response_fields.into_iter().map(field_from_legacy).collect()),
                 });
             }
         }
@@ -542,21 +529,19 @@ impl ProtocolDictionaryDefinition {
                 quote_char: Some("\"".into()),
                 case_sensitive: Some(false),
             }),
-            categories: legacy
-                .categories
-                .map(|m| {
-                    m.into_iter()
-                        .map(|(k, v)| {
-                            (
-                                k,
-                                CategoryDef {
-                                    label: v.label,
-                                    color: v.color,
-                                },
-                            )
-                        })
-                        .collect()
-                }),
+            categories: legacy.categories.map(|m| {
+                m.into_iter()
+                    .map(|(k, v)| {
+                        (
+                            k,
+                            CategoryDef {
+                                label: v.label,
+                                color: v.color,
+                            },
+                        )
+                    })
+                    .collect()
+            }),
             message_types,
             errors: legacy.errors,
         })
@@ -833,7 +818,7 @@ impl ProtocolDictionaryDecoder {
         }
 
         if last_consumed > 0 {
-            let remainder = text[last_consumed..].as_bytes().to_vec();
+            let remainder = text.as_bytes()[last_consumed..].to_vec();
             *buf = remainder;
         }
         messages
@@ -863,7 +848,7 @@ impl ProtocolDictionaryDecoder {
             last_end = m.end();
         }
         if last_end > 0 {
-            let remainder = text[last_end..].as_bytes().to_vec();
+            let remainder = text.as_bytes()[last_end..].to_vec();
             *buf = remainder;
         }
         messages
@@ -889,8 +874,11 @@ impl ProtocolDictionaryDecoder {
         // If the buffer starts with non-flag bytes, that's the tail of a
         // frame whose opening flag was consumed on a previous call. Start
         // "inside" the frame at index 0 so the next flag closes it.
-        let mut frame_start: Option<usize> =
-            if !buf.is_empty() && buf[0] != flag { Some(0) } else { None };
+        let mut frame_start: Option<usize> = if !buf.is_empty() && buf[0] != flag {
+            Some(0)
+        } else {
+            None
+        };
         let mut last_consumed = 0usize;
 
         let mut i = 0usize;
@@ -936,7 +924,11 @@ impl ProtocolDictionaryDecoder {
 
         let mut messages = Vec::new();
         let mut consumed = 0usize;
-        let encoding = cfg.length_encoding.as_deref().unwrap_or("uint8").to_string();
+        let encoding = cfg
+            .length_encoding
+            .as_deref()
+            .unwrap_or("uint8")
+            .to_string();
 
         loop {
             let available = &buf[consumed..];
@@ -1710,7 +1702,12 @@ fn extract_sequential(text: &str, fields: &[FieldDef]) -> Vec<ExtractedField> {
                     .iter()
                     .map(|b| format!("{:02X}", b))
                     .collect();
-                let display = format!("tag=0x{:02X} len={} value={}", tag, length, hex_value.join(" "));
+                let display = format!(
+                    "tag=0x{:02X} len={} value={}",
+                    tag,
+                    length,
+                    hex_value.join(" ")
+                );
                 out.push(ExtractedField {
                     name: fd.name.clone(),
                     label: fd.label.clone(),
@@ -1931,9 +1928,8 @@ mod tests {
                 "CME": { "10": "SIM not inserted" }
             }
         }"#;
-        let def =
-            ProtocolDictionaryDefinition::from_legacy_at_dictionary(legacy_json.as_bytes())
-                .unwrap();
+        let def = ProtocolDictionaryDefinition::from_legacy_at_dictionary(legacy_json.as_bytes())
+            .unwrap();
 
         assert_eq!(def.kind, "protocol-dictionary");
         assert_eq!(def.name, "Legacy Modem");
@@ -1984,7 +1980,11 @@ mod tests {
         let def =
             ProtocolDictionaryDefinition::from_legacy_at_dictionary(legacy.as_bytes()).unwrap();
         let ids: Vec<_> = def.message_types.iter().map(|m| m.id.as_str()).collect();
-        assert!(ids.contains(&"tx-write-+FOO"), "tx-write expected; got {:?}", ids);
+        assert!(
+            ids.contains(&"tx-write-+FOO"),
+            "tx-write expected; got {:?}",
+            ids
+        );
         assert!(ids.contains(&"tx-exec-+FOO"));
         assert!(ids.contains(&"rx-resp-+FOO"));
         // Standard tail appended to every migration.
@@ -1996,8 +1996,8 @@ mod tests {
     #[test]
     fn test_legacy_rejects_non_at_dictionary_type() {
         let bad = r#"{"type":"protocol-dictionary","name":"x","commands":{}}"#;
-        let err = ProtocolDictionaryDefinition::from_legacy_at_dictionary(bad.as_bytes())
-            .unwrap_err();
+        let err =
+            ProtocolDictionaryDefinition::from_legacy_at_dictionary(bad.as_bytes()).unwrap_err();
         assert!(err.contains("at-dictionary"));
     }
 
@@ -2095,7 +2095,11 @@ mod tests {
                     pattern: None,
                 }),
                 Some(vec![
-                    field_with_values("RSSI", 0, &[("0", "≤ -113 dBm"), ("31", "≥ -51 dBm"), ("99", "Unknown")]),
+                    field_with_values(
+                        "RSSI",
+                        0,
+                        &[("0", "≤ -113 dBm"), ("31", "≥ -51 dBm"), ("99", "Unknown")],
+                    ),
                     field_with_values("BER", 1, &[("99", "Unknown")]),
                 ]),
                 Some("Signal: {RSSI} dBm"),
@@ -2492,21 +2496,14 @@ mod tests {
     fn test_nmea_gprmc_value_map() {
         let mut decoder = ProtocolDictionaryDecoder::new(nmea_definition());
         let msgs = decoder.process(b"$GPRMC,123519,A,4807.038,N\r\n", Direction::Rx);
-        let status = msgs[0]
-            .fields
-            .iter()
-            .find(|f| f.name == "Status")
-            .unwrap();
+        let status = msgs[0].fields.iter().find(|f| f.name == "Status").unwrap();
         assert_eq!(status.value, "A (Active)");
     }
 
     #[test]
     fn test_hl7_msh_pipe_delimiter() {
         let mut decoder = ProtocolDictionaryDecoder::new(hl7_definition());
-        let msgs = decoder.process(
-            b"MSH|^~\\&|ADT1|MCM|LABADT|MCM|...\r\n",
-            Direction::Rx,
-        );
+        let msgs = decoder.process(b"MSH|^~\\&|ADT1|MCM|LABADT|MCM|...\r\n", Direction::Rx);
         assert_eq!(msgs.len(), 1);
         let sending_app = msgs[0]
             .fields
@@ -2536,11 +2533,7 @@ mod tests {
         let mut decoder = make_at_decoder();
         let msgs = decoder.process(b"+CPIN: READY\r\n", Direction::Rx);
         assert_eq!(msgs.len(), 1);
-        let status = msgs[0]
-            .fields
-            .iter()
-            .find(|f| f.name == "Status")
-            .unwrap();
+        let status = msgs[0].fields.iter().find(|f| f.name == "Status").unwrap();
         assert_eq!(status.value, "READY (SIM ready)");
     }
 
@@ -2579,7 +2572,7 @@ mod tests {
         let mut decoder = make_at_decoder();
         let _ = decoder.process(b"AT+", Direction::Tx); // TX partial
         let _ = decoder.process(b"O", Direction::Rx); // RX partial
-        // Completing TX shouldn't drain RX.
+                                                      // Completing TX shouldn't drain RX.
         let tx_done = decoder.process(b"CSQ\r\n", Direction::Tx);
         assert_eq!(tx_done.len(), 1);
         let rx_done = decoder.process(b"K\r\n", Direction::Rx);
@@ -2706,7 +2699,14 @@ mod tests {
     // needing L4's byteFlag framer in place yet.
     // ============================================================
 
-    fn bitfield_field(name: &str, label: &str, index: usize, offset: u32, length: u32, values: &[(&str, &str)]) -> FieldDef {
+    fn bitfield_field(
+        name: &str,
+        label: &str,
+        index: usize,
+        offset: u32,
+        length: u32,
+        values: &[(&str, &str)],
+    ) -> FieldDef {
         let mut fd = simple_field(name, index);
         fd.label = Some(label.into());
         fd.bits = Some(BitsDef { offset, length });
@@ -2720,7 +2720,11 @@ mod tests {
         fd
     }
 
-    fn make_hex_newline_def(mt_id: &str, extraction_method: &str, fields: Vec<FieldDef>) -> ProtocolDictionaryDefinition {
+    fn make_hex_newline_def(
+        mt_id: &str,
+        extraction_method: &str,
+        fields: Vec<FieldDef>,
+    ) -> ProtocolDictionaryDefinition {
         ProtocolDictionaryDefinition {
             id: new_uuid_string(),
             kind: "protocol-dictionary".into(),
@@ -2768,13 +2772,24 @@ mod tests {
         let def = make_hex_newline_def(
             "msg",
             "delimiter",
-            vec![bitfield_field("hi", "High Nibble", 1, 4, 4, &[("1", "Request"), ("2", "Response")])],
+            vec![bitfield_field(
+                "hi",
+                "High Nibble",
+                1,
+                4,
+                4,
+                &[("1", "Request"), ("2", "Response")],
+            )],
         );
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         // Byte 1 = 0x2F, high nibble = 0x2 → "Response"
         let msgs = decoder.process(b"01 2F\r\n", Direction::Rx);
         assert_eq!(msgs.len(), 1);
-        let hi = msgs[0].fields.iter().find(|f| f.name == "High Nibble").unwrap();
+        let hi = msgs[0]
+            .fields
+            .iter()
+            .find(|f| f.name == "High Nibble")
+            .unwrap();
         assert_eq!(hi.value, "2 (Response)");
     }
 
@@ -2787,7 +2802,11 @@ mod tests {
         );
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         let msgs = decoder.process(b"01 AB\r\n", Direction::Rx);
-        let lo = msgs[0].fields.iter().find(|f| f.name == "Low Nibble").unwrap();
+        let lo = msgs[0]
+            .fields
+            .iter()
+            .find(|f| f.name == "Low Nibble")
+            .unwrap();
         assert_eq!(lo.value, "11"); // 0xB
     }
 
@@ -2796,7 +2815,14 @@ mod tests {
         let def = make_hex_newline_def(
             "msg",
             "delimiter",
-            vec![bitfield_field("flag", "Flag", 1, 2, 1, &[("0", "Off"), ("1", "On")])],
+            vec![bitfield_field(
+                "flag",
+                "Flag",
+                1,
+                2,
+                1,
+                &[("0", "Off"), ("1", "On")],
+            )],
         );
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         // byte 1 = 0x04 = bit 2 set
@@ -2817,7 +2843,12 @@ mod tests {
         assert_eq!(v.value, "0xFF");
     }
 
-    fn encoding_field(name: &str, encoding: &str, label: Option<&str>, byte_count: Option<usize>) -> FieldDef {
+    fn encoding_field(
+        name: &str,
+        encoding: &str,
+        label: Option<&str>,
+        byte_count: Option<usize>,
+    ) -> FieldDef {
         FieldDef {
             name: name.into(),
             label: label.map(String::from),
@@ -2848,7 +2879,11 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         let tag = msgs[0].fields.iter().find(|f| f.name == "tag1").unwrap();
         assert_eq!(tag.value, "8");
-        let temp = msgs[0].fields.iter().find(|f| f.name == "Temperature").unwrap();
+        let temp = msgs[0]
+            .fields
+            .iter()
+            .find(|f| f.name == "Temperature")
+            .unwrap();
         assert_eq!(temp.value, "150");
     }
 
@@ -2862,7 +2897,11 @@ mod tests {
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         // zigzag(varint=3) → (3 >> 1) ^ -(3 & 1) = 1 ^ -1 = -2
         let msgs = decoder.process(b"03\r\n", Direction::Rx);
-        let v = msgs[0].fields.iter().find(|f| f.name == "Signed Value").unwrap();
+        let v = msgs[0]
+            .fields
+            .iter()
+            .find(|f| f.name == "Signed Value")
+            .unwrap();
         assert_eq!(v.value, "-2");
     }
 
@@ -2903,7 +2942,10 @@ mod tests {
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         // 42.0f32 IEEE 754 LE → 0x00 0x00 0x28 0x42
         let bytes = 42.0f32.to_le_bytes();
-        let hex = format!("{:02X} {:02X} {:02X} {:02X}\r\n", bytes[0], bytes[1], bytes[2], bytes[3]);
+        let hex = format!(
+            "{:02X} {:02X} {:02X} {:02X}\r\n",
+            bytes[0], bytes[1], bytes[2], bytes[3]
+        );
         let msgs = decoder.process(hex.as_bytes(), Direction::Rx);
         assert_eq!(msgs[0].fields[0].value, "42.00");
     }
@@ -3519,12 +3561,7 @@ mod tests {
         map.insert("0".into(), "OK".into());
         map.insert("1".into(), "FAIL".into());
         fd.values = Some(map);
-        let def = make_regex_def(
-            "s",
-            r"^STATUS",
-            r"STATUS=(?P<code>\d+)",
-            vec![fd],
-        );
+        let def = make_regex_def("s", r"^STATUS", r"STATUS=(?P<code>\d+)", vec![fd]);
         let mut decoder = ProtocolDictionaryDecoder::new(def);
         let msgs = decoder.process(b"STATUS=1\r\n", Direction::Rx);
         let code = msgs[0].fields.iter().find(|f| f.name == "code").unwrap();

@@ -31,7 +31,9 @@ pub const ZCRCQ: u8 = 0x6A; // 'j' -- streaming, ZACK requested
 pub const SUBPACKET_SIZE: usize = 1024;
 
 // Bytes that must be ZDLE-escaped
-const MUST_ESCAPE: &[u8] = &[0x00, 0x10, 0x11, 0x13, 0x0D, 0x18, 0x80, 0x8D, 0x90, 0x91, 0x93];
+const MUST_ESCAPE: &[u8] = &[
+    0x00, 0x10, 0x11, 0x13, 0x0D, 0x18, 0x80, 0x8D, 0x90, 0x91, 0x93,
+];
 
 fn must_escape(byte: u8) -> bool {
     MUST_ESCAPE.contains(&byte)
@@ -512,10 +514,7 @@ where
 
 /// Read a data subpacket from the stream.
 /// Returns (decoded data, terminator) or None on error.
-fn read_subpacket<R>(
-    recv_fn: &mut R,
-    timeout: std::time::Duration,
-) -> Option<(Vec<u8>, u8)>
+fn read_subpacket<R>(recv_fn: &mut R, timeout: std::time::Duration) -> Option<(Vec<u8>, u8)>
 where
     R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
 {
@@ -603,9 +602,9 @@ where
     P: FnMut(u64, u64), // (bytes_transferred, total_bytes)
 {
     // Step 1: Send "rz\r" + ZRQINIT
-    send_fn(b"rz\r").map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(b"rz\r").map_err(ZmodemError::SendFailed)?;
     let zrqinit = ZHeader::new(ZFrameType::ZRQINIT);
-    send_fn(&zrqinit.to_hex()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zrqinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 2: Wait for ZRINIT
     let rinit = read_header(&mut recv_fn, std::time::Duration::from_secs(60))
@@ -616,10 +615,10 @@ where
 
     // Step 3: Send ZFILE + file info subpacket
     let zfile = ZHeader::new(ZFrameType::ZFILE);
-    send_fn(&zfile.to_binary32()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zfile.to_binary32()).map_err(ZmodemError::SendFailed)?;
     let file_info = build_file_info(file_name, data.len());
     let file_info_subpacket = build_subpacket(&file_info, ZCRCW);
-    send_fn(&file_info_subpacket).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&file_info_subpacket).map_err(ZmodemError::SendFailed)?;
 
     // Step 4: Wait for ZRPOS
     let rpos = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
@@ -632,7 +631,7 @@ where
 
     // Step 5: Send ZDATA + streaming data subpackets
     let zdata = ZHeader::with_position(ZFrameType::ZDATA, offset as u32);
-    send_fn(&zdata.to_binary32()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zdata.to_binary32()).map_err(ZmodemError::SendFailed)?;
 
     while offset < data.len() {
         let chunk_end = std::cmp::min(offset + SUBPACKET_SIZE, data.len());
@@ -641,7 +640,7 @@ where
 
         let terminator = if is_last { ZCRCE } else { ZCRCG };
         let subpacket = build_subpacket(chunk, terminator);
-        send_fn(&subpacket).map_err(|e| ZmodemError::SendFailed(e))?;
+        send_fn(&subpacket).map_err(ZmodemError::SendFailed)?;
 
         offset = chunk_end;
         progress_fn(offset as u64, data.len() as u64);
@@ -649,18 +648,20 @@ where
 
     // Step 6: Send ZEOF
     let zeof = ZHeader::with_position(ZFrameType::ZEOF, data.len() as u32);
-    send_fn(&zeof.to_binary32()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zeof.to_binary32()).map_err(ZmodemError::SendFailed)?;
 
     // Wait for ZRINIT
     let rinit2 = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
         .ok_or_else(|| ZmodemError::Timeout("No ZRINIT after ZEOF".into()))?;
     if rinit2.frame_type != ZFrameType::ZRINIT {
-        return Err(ZmodemError::ProtocolError("Expected ZRINIT after ZEOF".into()));
+        return Err(ZmodemError::ProtocolError(
+            "Expected ZRINIT after ZEOF".into(),
+        ));
     }
 
     // Step 7: Send ZFIN
     let zfin = ZHeader::new(ZFrameType::ZFIN);
-    send_fn(&zfin.to_hex()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zfin.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Wait for ZFIN response
     if let Some(fin_resp) = read_header(&mut recv_fn, std::time::Duration::from_secs(10)) {
@@ -700,7 +701,7 @@ where
         p2: 0,
         p3: 0x23, // CANFDX | CANOVIO | CANFC32
     };
-    send_fn(&zrinit.to_hex()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 3: Wait for ZFILE
     let zfile = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
@@ -718,7 +719,7 @@ where
 
     // Step 4: Send ZRPOS(0)
     let zrpos = ZHeader::with_position(ZFrameType::ZRPOS, 0);
-    send_fn(&zrpos.to_hex()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zrpos.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 5: Wait for ZDATA
     let zdata = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
@@ -729,11 +730,7 @@ where
 
     // Step 6: Receive streaming data subpackets
     let mut file_data = Vec::new();
-    let total = if file_size > 0 {
-        file_size as u64
-    } else {
-        0
-    };
+    let total = if file_size > 0 { file_size as u64 } else { 0 };
 
     loop {
         let (subpacket_data, terminator) =
@@ -746,9 +743,8 @@ where
         match terminator {
             ZCRCG => continue, // streaming
             ZCRCQ => {
-                let zack =
-                    ZHeader::with_position(ZFrameType::ZACK, file_data.len() as u32);
-                send_fn(&zack.to_hex()).map_err(|e| ZmodemError::SendFailed(e))?;
+                let zack = ZHeader::with_position(ZFrameType::ZACK, file_data.len() as u32);
+                send_fn(&zack.to_hex()).map_err(ZmodemError::SendFailed)?;
             }
             ZCRCE | ZCRCW => break, // end of data
             _ => break,
@@ -763,7 +759,7 @@ where
     }
 
     // Send ZRINIT
-    send_fn(&zrinit.to_hex()).map_err(|e| ZmodemError::SendFailed(e))?;
+    send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 8: Wait for ZFIN
     if let Some(fin) = read_header(&mut recv_fn, std::time::Duration::from_secs(10)) {

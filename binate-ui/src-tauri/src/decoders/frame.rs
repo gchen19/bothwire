@@ -40,6 +40,12 @@ pub struct FrameDecoder {
     buffer: Vec<u8>,
 }
 
+impl Default for FrameDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FrameDecoder {
     pub fn new() -> Self {
         Self {
@@ -76,7 +82,11 @@ impl FrameDecoder {
         }
     }
 
-    fn try_parse_frame(&self, data: &[u8], direction: Direction) -> Option<(DecodedMessage, usize)> {
+    fn try_parse_frame(
+        &self,
+        data: &[u8],
+        direction: Direction,
+    ) -> Option<(DecodedMessage, usize)> {
         let fmt = &self.format;
 
         // Find start bytes
@@ -204,14 +214,9 @@ impl ProtocolDecoder for FrameDecoder {
         self.buffer.extend_from_slice(data);
         let mut messages = Vec::new();
 
-        loop {
-            match self.try_parse_frame(&self.buffer.clone(), direction) {
-                Some((msg, consumed)) => {
-                    self.buffer.drain(..consumed);
-                    messages.push(msg);
-                }
-                None => break,
-            }
+        while let Some((msg, consumed)) = self.try_parse_frame(&self.buffer.clone(), direction) {
+            self.buffer.drain(..consumed);
+            messages.push(msg);
         }
 
         // If buffer is too large without finding start bytes, trim garbage

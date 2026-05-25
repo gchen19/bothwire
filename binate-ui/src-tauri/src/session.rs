@@ -2,8 +2,8 @@
 //! with all its associated subsystems (hex store, decoder engine, logger, scripting).
 
 use crate::decoders::{
-    json_plugin::JSONDecoderDefinition,
-    protocol_dictionary::ProtocolDictionaryDefinition, DecoderEngine,
+    json_plugin::JSONDecoderDefinition, protocol_dictionary::ProtocolDictionaryDefinition,
+    DecoderEngine,
 };
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
@@ -225,13 +225,13 @@ mod tests {
     #[test]
     fn test_active_session_switch() {
         let mut sessions: HashMap<String, (String, u32)> = HashMap::new();
-        let mut active_id: Option<String> = None;
 
         let id1 = "session-1".to_string();
         let id2 = "session-2".to_string();
 
         sessions.insert(id1.clone(), ("/dev/ttyUSB0".to_string(), 9600));
-        active_id = Some(id1.clone());
+        let mut active_id = Some(id1.clone());
+        assert_eq!(active_id.as_deref(), Some("session-1"));
 
         sessions.insert(id2.clone(), ("/dev/ttyUSB1".to_string(), 115200));
 
@@ -250,8 +250,10 @@ mod tests {
         let mut hex1 = HexStore::new();
         let mut hex2 = HexStore::new();
 
-        hex1.append_rx(&[0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
-                         0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50]);
+        hex1.append_rx(&[
+            0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E,
+            0x4F, 0x50,
+        ]);
         hex2.append_tx(&[0x01, 0x02]);
 
         assert_eq!(hex1.rx_bytes(), 16);
@@ -350,12 +352,8 @@ mod tests {
             let config = SerialConfig::default();
             let session = SerialSession::open(&slave_path, &config).unwrap();
 
-            let entry = SessionEntry::new(
-                "test-id".to_string(),
-                slave_path.clone(),
-                115200,
-                session,
-            );
+            let entry =
+                SessionEntry::new("test-id".to_string(), slave_path.clone(), 115200, session);
 
             assert_eq!(entry.id, "test-id");
             assert_eq!(entry.name, slave_path);
@@ -374,12 +372,8 @@ mod tests {
             let config = SerialConfig::default();
             let session = SerialSession::open(&slave_path, &config).unwrap();
 
-            let mut entry = SessionEntry::new(
-                "test-shutdown".to_string(),
-                slave_path,
-                115200,
-                session,
-            );
+            let mut entry =
+                SessionEntry::new("test-shutdown".to_string(), slave_path, 115200, session);
 
             assert!(entry.is_connected());
             entry.shutdown();

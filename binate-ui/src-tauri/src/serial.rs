@@ -401,7 +401,11 @@ mod tests {
     fn test_port_enumeration() {
         // available_ports() should succeed (even if the list is empty on CI)
         let result = available_ports();
-        assert!(result.is_ok(), "available_ports() failed: {:?}", result.err());
+        assert!(
+            result.is_ok(),
+            "available_ports() failed: {:?}",
+            result.err()
+        );
         // The returned list is a Vec — may be empty on machines without serial hardware
         let ports = result.unwrap();
         // List may be empty on CI, but the call should succeed
@@ -414,11 +418,7 @@ mod tests {
         let result = SerialSession::open("/dev/ttyNONEXISTENT_99", &config);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(
-            err.contains("Failed to open"),
-            "Unexpected error: {}",
-            err
-        );
+        assert!(err.contains("Failed to open"), "Unexpected error: {}", err);
     }
 
     #[test]
@@ -433,8 +433,10 @@ mod tests {
 
     #[test]
     fn test_invalid_data_bits() {
-        let mut config = SerialConfig::default();
-        config.data_bits = 3;
+        let config = SerialConfig {
+            data_bits: 3,
+            ..Default::default()
+        };
         let result = SerialSession::open("/dev/null", &config);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Invalid data bits"));
@@ -442,8 +444,10 @@ mod tests {
 
     #[test]
     fn test_invalid_stop_bits() {
-        let mut config = SerialConfig::default();
-        config.stop_bits = 3;
+        let config = SerialConfig {
+            stop_bits: 3,
+            ..Default::default()
+        };
         let result = SerialSession::open("/dev/null", &config);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Invalid stop bits"));
@@ -451,8 +455,10 @@ mod tests {
 
     #[test]
     fn test_invalid_parity() {
-        let mut config = SerialConfig::default();
-        config.parity = "invalid".into();
+        let config = SerialConfig {
+            parity: "invalid".into(),
+            ..Default::default()
+        };
         let result = SerialSession::open("/dev/null", &config);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Invalid parity"));
@@ -460,8 +466,10 @@ mod tests {
 
     #[test]
     fn test_invalid_flow_control() {
-        let mut config = SerialConfig::default();
-        config.flow_control = "invalid".into();
+        let config = SerialConfig {
+            flow_control: "invalid".into(),
+            ..Default::default()
+        };
         let result = SerialSession::open("/dev/null", &config);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Invalid flow control"));
@@ -517,7 +525,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod pty_tests {
         use super::*;
-        use std::os::fd::{FromRawFd, AsRawFd};
+        use std::os::fd::{AsRawFd, FromRawFd};
 
         /// Create a PTY pair and return (master_fd, slave_path)
         fn create_pty_pair() -> (std::fs::File, String) {

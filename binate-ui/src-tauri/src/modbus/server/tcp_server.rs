@@ -164,10 +164,12 @@ fn handle_connection(
         match stream.read(&mut tmp) {
             Ok(0) => return, // client closed
             Ok(n) => buffer.extend_from_slice(&tmp[..n]),
-            Err(ref e) if matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ) => {
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
                 continue;
             }
             Err(_) => return,
@@ -361,8 +363,7 @@ mod tests {
         // After stop, attempting to connect should fail. Give the OS a
         // moment to actually tear down the listener.
         thread::sleep(Duration::from_millis(100));
-        let attempt =
-            TcpStream::connect_timeout(&addr, Duration::from_millis(200));
+        let attempt = TcpStream::connect_timeout(&addr, Duration::from_millis(200));
         assert!(attempt.is_err(), "connect to stopped server should fail");
     }
 

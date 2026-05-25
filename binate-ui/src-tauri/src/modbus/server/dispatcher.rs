@@ -60,7 +60,7 @@ where
     }
     match read(start, count) {
         Some(bits) => {
-            let byte_count = (count as usize + 7) / 8;
+            let byte_count = (count as usize).div_ceil(8);
             let mut response = Vec::with_capacity(2 + byte_count);
             response.push(fc);
             response.push(byte_count as u8);
@@ -158,7 +158,7 @@ fn handle_write_multiple_coils(fc: u8, data: &[u8], table: &DataTable) -> Vec<u8
     let byte_count = data[4] as usize;
 
     // Spec limits: 1..=1968 coils per request.
-    let expected_byte_count = (quantity as usize + 7) / 8;
+    let expected_byte_count = (quantity as usize).div_ceil(8);
     if quantity == 0
         || quantity > 1968
         || byte_count != expected_byte_count
@@ -176,13 +176,7 @@ fn handle_write_multiple_coils(fc: u8, data: &[u8], table: &DataTable) -> Vec<u8
         return exception_response(fc, EXC_ILLEGAL_DATA_ADDRESS);
     }
     // Response is `[fc][start_hi][start_lo][qty_hi][qty_lo]`.
-    vec![
-        fc,
-        data[0],
-        data[1],
-        data[2],
-        data[3],
-    ]
+    vec![fc, data[0], data[1], data[2], data[3]]
 }
 
 // ── FC10 — write multiple registers ─────────────────────────────────────────
@@ -236,10 +230,7 @@ mod tests {
         // Request: fc=03, start=0x0064, qty=0x0003
         let req = vec![0x03, 0x00, 0x64, 0x00, 0x03];
         let resp = dispatch_pdu(&t, &req);
-        assert_eq!(
-            resp,
-            vec![0x03, 0x06, 0x12, 0x34, 0x56, 0x78, 0xAA, 0xBB]
-        );
+        assert_eq!(resp, vec![0x03, 0x06, 0x12, 0x34, 0x56, 0x78, 0xAA, 0xBB]);
     }
 
     #[test]
@@ -284,10 +275,7 @@ mod tests {
         t.write_holding(0, &[77, 88, 99]); // different values
         let req = vec![0x04, 0x00, 0x00, 0x00, 0x03];
         let resp = dispatch_pdu(&t, &req);
-        assert_eq!(
-            resp,
-            vec![0x04, 0x06, 0x00, 0x0B, 0x00, 0x16, 0x00, 0x21]
-        );
+        assert_eq!(resp, vec![0x04, 0x06, 0x00, 0x0B, 0x00, 0x16, 0x00, 0x21]);
     }
 
     // ─── FC01 Read Coils ────────────────────────────────────────────────────
@@ -365,9 +353,7 @@ mod tests {
         let t = DataTable::new();
         // Write 10 coils at address 0x0020 with pattern [T F T F T F T F T F]
         // Byte 0 (lsb=coil 0): 0b01010101 = 0x55. Byte 1: 0b00000001 = 0x01
-        let req = vec![
-            0x0F, 0x00, 0x20, 0x00, 0x0A, 0x02, 0x55, 0x01,
-        ];
+        let req = vec![0x0F, 0x00, 0x20, 0x00, 0x0A, 0x02, 0x55, 0x01];
         let resp = dispatch_pdu(&t, &req);
         // Response echoes fc + start + quantity.
         assert_eq!(resp, vec![0x0F, 0x00, 0x20, 0x00, 0x0A]);
@@ -391,9 +377,7 @@ mod tests {
     #[test]
     fn fc10_writes_registers_and_echoes_start_plus_quantity() {
         let t = DataTable::new();
-        let req = vec![
-            0x10, 0x00, 0x00, 0x00, 0x02, 0x04, 0x00, 0x01, 0x00, 0x02,
-        ];
+        let req = vec![0x10, 0x00, 0x00, 0x00, 0x02, 0x04, 0x00, 0x01, 0x00, 0x02];
         let resp = dispatch_pdu(&t, &req);
         assert_eq!(resp, vec![0x10, 0x00, 0x00, 0x00, 0x02]);
         assert_eq!(t.read_holding(0, 2).unwrap(), vec![0x0001, 0x0002]);
@@ -403,9 +387,7 @@ mod tests {
     fn fc10_out_of_range_returns_illegal_address() {
         let t = DataTable::new();
         // Write 2 registers starting at 0xFFFF → 0xFFFF + 2 overflows.
-        let req = vec![
-            0x10, 0xFF, 0xFF, 0x00, 0x02, 0x04, 0x00, 0x01, 0x00, 0x02,
-        ];
+        let req = vec![0x10, 0xFF, 0xFF, 0x00, 0x02, 0x04, 0x00, 0x01, 0x00, 0x02];
         let resp = dispatch_pdu(&t, &req);
         assert_eq!(resp, vec![0x90, EXC_ILLEGAL_DATA_ADDRESS]);
     }
