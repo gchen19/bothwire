@@ -53,11 +53,19 @@ jobs:
         working-directory: binate-ui/src-tauri
         run: cargo fmt --check
 
-      - name: Dependency audit (report-only — cargo + npm advisories)
-        continue-on-error: true
+      - name: Dependency audit (gating on prod npm deps + cargo vulnerabilities)
         run: |
-          echo "== cargo audit =="; (cd src-tauri && cargo audit) || true
-          echo "== npm audit =="; npm audit || true
+          # Gates on production npm deps and cargo *vulnerabilities*. The residual
+          # advisories aren't actionable: the wdio/mocha dev test runner pulls a
+          # serialize-javascript DoS (dev-only, already at the max 6.x patch; the
+          # only npm "fix" is a breaking wdio v7 downgrade), and cargo reports
+          # "unmaintained" warnings for Tauri's upstream GTK3 bindings (no fix).
+          echo "== npm audit (production deps — gating) =="
+          npm audit --omit=dev
+          echo "== cargo audit (vulnerabilities — gating) =="
+          (cd src-tauri && cargo audit)
+          echo "== npm audit (full incl. dev — report only) =="
+          npm audit || true
 
       - name: Rust tests
         working-directory: binate-ui/src-tauri
