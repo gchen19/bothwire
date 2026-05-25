@@ -6,14 +6,9 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      run_macos:
-        description: 'Also run the macOS build/test jobs (GitHub-hosted, paid 10x minutes)'
-        type: boolean
-        default: false
 
-# Cancel a superseded run for the same ref: the single self-hosted runner can't
-# run them in parallel anyway, so don't let pushes pile up behind each other.
+# Cancel a superseded run for the same ref so pushes don't pile up behind each
+# other on the self-hosted runners (one Linux 'binate', one macOS 'binate-mac').
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -137,19 +132,22 @@ jobs:
         run: npm run e2e
 
   # ── Swift (macOS) ──
+  # Runs on the self-hosted 'binate-mac' runner (Apple Silicon). The GitHub-hosted
+  # setup steps (Xcode pin, brew xcodegen) are skipped there — the box already has
+  # Xcode + xcodegen installed and uses its default xcode-select toolchain.
   macos-build:
     name: macOS Build
-    runs-on: macos-15
-    # Opt-in only: GitHub-hosted macOS minutes are billed at 10x. Run via the
-    # Actions "Run workflow" button with "run_macos" checked.
-    if: github.event_name == 'workflow_dispatch' && inputs.run_macos
+    runs-on: [self-hosted, binate-mac]
+    timeout-minutes: 40  # backstop: never let a hung build wedge the single macOS runner
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode 16
+        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' uses its default xcode-select
         run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
 
       - name: Install xcodegen
+        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' has xcodegen pre-installed
         run: brew install xcodegen
 
       - name: Generate Xcode project
@@ -163,16 +161,18 @@ jobs:
 
   macos-test:
     name: macOS Tests
-    runs-on: macos-15
+    runs-on: [self-hosted, binate-mac]
     needs: macos-build
-    if: github.event_name == 'workflow_dispatch' && inputs.run_macos
+    timeout-minutes: 40  # backstop against a hung test wedging the macOS runner
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode 16
+        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' uses its default xcode-select
         run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
 
       - name: Install xcodegen
+        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' has xcodegen pre-installed
         run: brew install xcodegen
 
       - name: Generate Xcode project

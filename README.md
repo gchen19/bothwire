@@ -270,14 +270,14 @@ CI/CD runs on a **self-hosted GitHub Actions runner** — the default push/PR pa
 
 ### CI — `build.yml`
 
-Runs on every push and pull request to `main`. A `concurrency` group cancels a superseded run so they don't stack on the single runner.
+Runs on every push and pull request to `main`. A `concurrency` group cancels a superseded run so they don't stack on the self-hosted runners.
 
 | Job | Runs on | What it does |
 |-----|---------|--------------|
 | **Tauri (Rust + TypeScript)** | `[self-hosted, binate]` | `cargo clippy -D warnings`, `cargo fmt --check`, dependency audit (gates on prod npm deps + cargo vulnerabilities), `cargo test`, `vitest`, `tauri build` |
 | **Linux Swift CLI** | `[self-hosted, binate]` | `swift build` + `swift test` |
 | **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`binate-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
-| **macOS Build / Tests** | `macos-15` (GitHub-hosted) | **Opt-in only** — run via *Actions → Run workflow* with `run_macos` checked. These consume paid 10× minutes, so they never run on push/PR |
+| **macOS Build / Tests** | `[self-hosted, binate-mac]` | `xcodegen generate`, `xcodebuild build` for the `Binate` app + `BinateCLI`, then `xcodebuild test` for `BinateCLITests` and the `Binate` app suite. Runs on the self-hosted Apple Silicon runner on every push/PR |
 
 Clippy, rustfmt, the dependency audit, unit tests, and the E2E suite are all gating. (The audit gates on *production* npm deps and cargo *vulnerabilities*; dev-only test-runner advisories and Tauri's upstream "unmaintained" GTK3 warnings are reported but not gated, as they're not actionable.)
 
@@ -296,7 +296,9 @@ git push origin v0.1.0   # → builds artifacts and publishes the release
 
 ### Setting up a self-hosted runner
 
-Runners are registered per-repo, one directory each. To add one (Linux):
+Runners are registered per-repo, one directory each. There are two: a **Linux** runner labelled `binate` (Tauri / Linux Swift / E2E) and a **macOS** runner labelled `binate-mac` (the Swift app + CLI build/test).
+
+**Linux runner** (`binate`):
 
 ```bash
 # 1. Download + extract the runner into a per-repo directory
@@ -314,9 +316,30 @@ sudo ./svc.sh install
 sudo ./svc.sh start
 ```
 
-Workflows target the runner with `runs-on: [self-hosted, binate]`.
+**macOS runner** (`binate-mac`) — register on the Mac in its own directory so it
+doesn't collide with any other repo's runner. The package is `osx-arm64` on Apple
+Silicon (`osx-x64` on Intel), and `svc.sh` installs a per-user LaunchAgent, so **no
+`sudo`** is needed:
 
-**Runner prerequisites** — the workflows assume these are pre-installed on the box (the `apt` install step is skipped on self-hosted runners):
+```bash
+# 1. Download + extract the macOS (Apple Silicon) runner
+mkdir ~/actions-runner-binate && cd ~/actions-runner-binate
+curl -O -L https://github.com/actions/runner/releases/download/v2.334.0/actions-runner-osx-arm64-2.334.0.tar.gz
+tar xzf actions-runner-osx-arm64-2.334.0.tar.gz
+
+# 2. Register with the `binate-mac` label
+TOKEN=$(gh api -X POST repos/<owner>/Binate/actions/runners/registration-token --jq .token)
+./config.sh --url https://github.com/<owner>/Binate --token "$TOKEN" \
+  --name "$(hostname -s)-binate-mac" --labels binate-mac --unattended --replace
+
+# 3. Install + start as a LaunchAgent (survives reboot; no sudo)
+./svc.sh install
+./svc.sh start
+```
+
+The macOS jobs target `runs-on: [self-hosted, binate-mac]`; the Linux jobs target `runs-on: [self-hosted, binate]`. The labels are kept distinct so a Linux job never lands on the Mac (and vice versa).
+
+**Linux runner prerequisites** — the workflows assume these are pre-installed on the box (the `apt` install step is skipped on self-hosted runners):
 
 - **Rust** (stable) + `cargo install cargo-audit`
 - **Node 22** (the workflow also pins it via `setup-node`)
@@ -324,7 +347,13 @@ Workflows target the runner with `runs-on: [self-hosted, binate]`.
 - **GTK/WebKit dev libraries:** `libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libpango1.0-dev libudev-dev`
 - **E2E tools:** `cargo install tauri-driver`, `sudo apt install webkit2gtk-driver xvfb`
 
-> **Note:** a GitHub account-level billing block (failed payment or spending limit) pauses **all** Actions dispatch — even to free self-hosted runners. Keeping the paid macOS jobs opt-in avoids tripping the limit.
+**macOS runner prerequisites** — pre-installed on the Mac (the Xcode-select + `brew install xcodegen` steps are skipped on self-hosted, where the runner uses its default `xcode-select` toolchain):
+
+- **Xcode 16+** (with command-line tools)
+- **xcodegen** (`brew install xcodegen`)
+- **Metal Toolchain** — on Xcode 26+ the Metal compiler is no longer bundled and must be installed once with `xcodebuild -downloadComponent MetalToolchain`. SwiftTerm compiles a `.metal` shader, so the build fails without it (`cannot execute tool 'metal' due to missing Metal Toolchain`).
+
+> **Note:** a GitHub account-level billing block (failed payment or spending limit) pauses **all** Actions dispatch — even to free self-hosted runners.
 
 ## License
 
