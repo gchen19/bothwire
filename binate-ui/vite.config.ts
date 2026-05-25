@@ -8,6 +8,12 @@ export default defineConfig({
   server: {
     port: 1421,
     strictPort: true,
+    // Don't watch the Rust build output — src-tauri/target has thousands of
+    // files and exhausts the inotify watch limit (ENOSPC), crashing the dev
+    // server. Matches Tauri's default vite template.
+    watch: {
+      ignored: ["**/src-tauri/**"],
+    },
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {

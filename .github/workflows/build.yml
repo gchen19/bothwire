@@ -82,6 +82,32 @@ jobs:
           fi
           echo "All $PASSED tests passed"
 
+  # ── E2E (WebdriverIO drives the real app via tauri-driver + Xvfb) ──
+  e2e:
+    name: E2E (WebdriverIO)
+    runs-on: [self-hosted, binate]
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: binate-ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install npm deps
+        run: npm install
+
+      # Runs only the smoke spec for now. tauri-driver, WebKitWebDriver and xvfb
+      # are pre-installed on the self-hosted 'binate' runner (see scripts/e2e.sh).
+      # The script-debug specs (batch/interactive/scripting) are excluded until
+      # the missing [data-testid="script-toggle"] flow is fixed — see TODO below.
+      - name: E2E smoke (headless)
+        run: npm run e2e -- --spec e2e/specs/smoke.e2e.ts
+
   # ── Swift (macOS) ──
   macos-build:
     name: macOS Build
