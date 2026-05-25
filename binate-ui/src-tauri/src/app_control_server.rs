@@ -695,9 +695,18 @@ mod tests {
         }
     }
 
+    /// Serializes PTY creation across parallel tests. serialport's exclusive
+    /// open (TIOCEXCL) on freshly-allocated ptys contends under `cargo test`
+    /// parallelism on many-core machines, causing flaky "Unable to acquire
+    /// exclusive lock" failures. Holding this lock across openpty + open()
+    /// (and the master cleanup) eliminates the race.
+    static PTY_OPEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Build a SessionEntry without opening a real serial port — tests only
     /// read the metadata fields.
     fn make_fake_session_entry(id: &str, name: &str, baud: u32) -> SessionEntry {
+        let _pty_guard = PTY_OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
         // Open an in-process PTY pair to satisfy SerialSession's open() which
         // the SessionEntry constructor requires.
         let (master_fd, slave_fd) = unsafe {
@@ -727,13 +736,19 @@ mod tests {
             parity: "none".into(),
             flow_control: "none".into(),
         };
+        // Close our slave fd *before* opening the port: SerialSession::open
+        // re-opens the slave path and acquires an exclusive lock (TIOCEXCL),
+        // which races/fails when another fd to the same tty is still open —
+        // the cause of the flaky "Unable to acquire exclusive lock" failures
+        // under parallel `cargo test`. Keep the master open so the pty pair
+        // stays alive for the session's lifetime (reclaimed at process exit).
+        unsafe {
+            libc::close(slave_fd);
+        }
+        let _ = master_fd; // intentionally left open to hold the pty pair alive
+
         let serial = SerialSession::open(&slave_name, &cfg)
             .unwrap_or_else(|e| panic!("open pty failed: {}", e));
-
-        // Clean up the master fd — we don't use it.
-        unsafe {
-            libc::close(master_fd);
-        }
 
         let mut entry = SessionEntry::new(id.to_string(), name.to_string(), baud, serial);
         // Override session_type since SessionEntry::new defaults it; we want
