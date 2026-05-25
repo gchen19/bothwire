@@ -131,12 +131,16 @@ jobs:
       - name: E2E (headless, all specs)
         run: npm run e2e
 
-  # ── Swift (macOS) ──
-  # Runs on the self-hosted 'binate-mac' runner (Apple Silicon). The GitHub-hosted
-  # setup steps (Xcode pin, brew xcodegen) are skipped there — the box already has
-  # Xcode + xcodegen installed and uses its default xcode-select toolchain.
+  # ── Swift CLI (macOS) ──
+  # Runs on the self-hosted 'binate-mac' runner (Apple Silicon). CLI-only: the
+  # SwiftUI Binate app is being sunset in favour of the cross-platform Tauri UI,
+  # so macOS CI builds/tests only the BinateCLI target. Its BinateCLITests are
+  # headless (TEST_HOST="") so nothing launches an app window on the runner —
+  # unlike the app-hosted BinateTests, which would open Binate.app.
+  # The GitHub-hosted setup steps (Xcode pin, brew xcodegen) are skipped on the
+  # self-hosted box, which has Xcode + xcodegen and uses its default xcode-select.
   macos-build:
-    name: macOS Build
+    name: macOS CLI Build
     runs-on: [self-hosted, binate-mac]
     timeout-minutes: 40  # backstop: never let a hung build wedge the single macOS runner
     steps:
@@ -153,14 +157,11 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build Binate app
-        run: xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build
-
       - name: Build BinateCLI
         run: xcodebuild -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS' build
 
   macos-test:
-    name: macOS Tests
+    name: macOS CLI Tests
     runs-on: [self-hosted, binate-mac]
     needs: macos-build
     timeout-minutes: 40  # backstop against a hung test wedging the macOS runner
@@ -180,6 +181,3 @@ jobs:
 
       - name: Test BinateCLI
         run: xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
-
-      - name: Test Binate app
-        run: xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' -skip-testing:BinateTests/AppControlServerTests -skip-testing:BinateTests/ScriptEngineTests

@@ -277,7 +277,7 @@ Runs on every push and pull request to `main`. A `concurrency` group cancels a s
 | **Tauri (Rust + TypeScript)** | `[self-hosted, binate]` | `cargo clippy -D warnings`, `cargo fmt --check`, dependency audit (gates on prod npm deps + cargo vulnerabilities), `cargo test`, `vitest`, `tauri build` |
 | **Linux Swift CLI** | `[self-hosted, binate]` | `swift build` + `swift test` |
 | **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`binate-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
-| **macOS Build / Tests** | `[self-hosted, binate-mac]` | `xcodegen generate`, `xcodebuild build` for the `Binate` app + `BinateCLI`, then `xcodebuild test` for `BinateCLITests` and the `Binate` app suite. Runs on the self-hosted Apple Silicon runner on every push/PR |
+| **macOS CLI Build / Tests** | `[self-hosted, binate-mac]` | `xcodegen generate`, then `xcodebuild build` + `xcodebuild test` for the **`BinateCLI`** target only. Runs on the self-hosted Apple Silicon runner on every push/PR. The SwiftUI `Binate` app is excluded — it's being sunset for the Tauri UI, and its app-hosted `BinateTests` would launch a window on the runner |
 
 Clippy, rustfmt, the dependency audit, unit tests, and the E2E suite are all gating. (The audit gates on *production* npm deps and cargo *vulnerabilities*; dev-only test-runner advisories and Tauri's upstream "unmaintained" GTK3 warnings are reported but not gated, as they're not actionable.)
 
