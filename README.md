@@ -264,6 +264,68 @@ Serial I/O uses POSIX `termios` APIs directly. SSH uses the system `/usr/bin/ssh
    ```
 5. Submit a pull request
 
+## Continuous Integration & Deployment
+
+CI/CD runs on a **self-hosted GitHub Actions runner** — the default push/PR path uses no GitHub-hosted minutes. Two workflows live in `.github/workflows/`.
+
+### CI — `build.yml`
+
+Runs on every push and pull request to `main`. A `concurrency` group cancels a superseded run so they don't stack on the single runner.
+
+| Job | Runs on | What it does |
+|-----|---------|--------------|
+| **Tauri (Rust + TypeScript)** | `[self-hosted, binate]` | `cargo clippy -D warnings`, `cargo fmt --check`, dependency audit (gates on prod npm deps + cargo vulnerabilities), `cargo test`, `vitest`, `tauri build` |
+| **Linux Swift CLI** | `[self-hosted, binate]` | `swift build` + `swift test` |
+| **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`binate-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
+| **macOS Build / Tests** | `macos-15` (GitHub-hosted) | **Opt-in only** — run via *Actions → Run workflow* with `run_macos` checked. These consume paid 10× minutes, so they never run on push/PR |
+
+Clippy, rustfmt, the dependency audit, unit tests, and the E2E suite are all gating. (The audit gates on *production* npm deps and cargo *vulnerabilities*; dev-only test-runner advisories and Tauri's upstream "unmaintained" GTK3 warnings are reported but not gated, as they're not actionable.)
+
+### CD — `release.yml`
+
+Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds the Linux artifacts on the self-hosted runner and publishes a GitHub Release:
+
+- `Binate_<version>_amd64.deb` — Tauri `.deb` bundle
+- `binate-ui-linux-x86_64` — Tauri app binary
+- `binate-linux-x86_64` — Swift CLI binary
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0   # → builds artifacts and publishes the release
+```
+
+### Setting up a self-hosted runner
+
+Runners are registered per-repo, one directory each. To add one (Linux):
+
+```bash
+# 1. Download + extract the runner into a per-repo directory
+mkdir ~/actions-runner-binate && cd ~/actions-runner-binate
+curl -O -L https://github.com/actions/runner/releases/download/v2.334.0/actions-runner-linux-x64-2.334.0.tar.gz
+tar xzf actions-runner-linux-x64-2.334.0.tar.gz
+
+# 2. Register against the repo with the `binate` label. Get a token from
+#    Settings → Actions → Runners → New self-hosted runner, or via gh:
+#    gh api -X POST repos/<owner>/Binate/actions/runners/registration-token --jq .token
+./config.sh --url https://github.com/<owner>/Binate --token <TOKEN> --labels binate --unattended
+
+# 3. Install + start as a service (survives reboot)
+sudo ./svc.sh install
+sudo ./svc.sh start
+```
+
+Workflows target the runner with `runs-on: [self-hosted, binate]`.
+
+**Runner prerequisites** — the workflows assume these are pre-installed on the box (the `apt` install step is skipped on self-hosted runners):
+
+- **Rust** (stable) + `cargo install cargo-audit`
+- **Node 22** (the workflow also pins it via `setup-node`)
+- **Swift 6.0.3**
+- **GTK/WebKit dev libraries:** `libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libpango1.0-dev libudev-dev`
+- **E2E tools:** `cargo install tauri-driver`, `sudo apt install webkit2gtk-driver xvfb`
+
+> **Note:** a GitHub account-level billing block (failed payment or spending limit) pauses **all** Actions dispatch — even to free self-hosted runners. Keeping the paid macOS jobs opt-in avoids tripping the limit.
+
 ## License
 
 Proprietary. All rights reserved.
