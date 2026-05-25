@@ -12,6 +12,12 @@ on:
         type: boolean
         default: false
 
+# Cancel a superseded run for the same ref: the single self-hosted runner can't
+# run them in parallel anyway, so don't let pushes pile up behind each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # ── Tauri (Rust + TypeScript) ──
   tauri:
@@ -38,6 +44,21 @@ jobs:
 
       - name: Install npm deps
         run: npm install
+
+      - name: Rust lint (clippy — fails on errors, surfaces warnings)
+        working-directory: binate-ui/src-tauri
+        run: cargo clippy --all-targets
+
+      - name: Rust format check (report-only until a fmt cleanup pass)
+        continue-on-error: true
+        working-directory: binate-ui/src-tauri
+        run: cargo fmt --check
+
+      - name: Dependency audit (report-only — cargo + npm advisories)
+        continue-on-error: true
+        run: |
+          echo "== cargo audit =="; (cd src-tauri && cargo audit) || true
+          echo "== npm audit =="; npm audit || true
 
       - name: Rust tests
         working-directory: binate-ui/src-tauri
