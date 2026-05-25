@@ -1,6 +1,19 @@
 # Binate
 
-A native macOS USB/Serial terminal application — the macOS equivalent of TeraTerm. A cross-platform Tauri UI (Rust + TypeScript) lives in `binate-ui/`.
+A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices over serial.
+
+> **⚠️ Status — the native SwiftUI macOS app is being sunset.** The cross-platform
+> **Tauri UI (Rust + TypeScript) in [`binate-ui/`](binate-ui/) is now the primary,
+> actively-developed product** — new features and bug fixes belong there. The Swift code
+> is in maintenance only:
+> - **`Binate/`** — the legacy SwiftUI macOS app. Still builds and runs locally, but is
+>   **no longer built or tested in CI** (its app-hosted tests launch the GUI). Avoid
+>   adding new features here.
+> - **`BinateCLI/`** — the `binate` CLI. Still maintained; shares `Binate/Models/` and is
+>   the only Swift target macOS CI builds + tests. The shared model code is additionally
+>   covered on Linux via `swift test` (see [Testing](#testing)).
+>
+> See [docs/TauriMigration.md](docs/TauriMigration.md) for the migration plan.
 
 ## Tauri UI Notes (`binate-ui/`)
 
@@ -39,6 +52,10 @@ git branch -D <branch-name>   # if branch is no longer needed
 
 ## Build & Run
 
+> **Legacy SwiftUI app.** The steps below build the macOS app that's being sunset —
+> useful for local maintenance only. For the actively-developed UI, build the Tauri app
+> in `binate-ui/`. To build only the maintained CLI, see [CLI (`binate`)](#cli-binate).
+
 ```bash
 # Prerequisites: Xcode 16+, xcodegen (brew install xcodegen)
 
@@ -65,20 +82,39 @@ cp -R ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/Binate
 
 ## Testing
 
-### Unit Tests
+> **What runs in CI now that the SwiftUI app is sunset:**
+> - **macOS CI** (`binate-mac` self-hosted runner) builds + tests **only `BinateCLI`** —
+>   the `BinateCLITests` suite, which is headless (`TEST_HOST=""`) and opens no window.
+> - **Linux CI** (`swift test`, SwiftPM) runs the **`BinateTests`** suite against the
+>   shared `Binate/Models/` code, excluding the GUI-only tests (see `Package.swift`
+>   `testExcludes`). So the model/decoder coverage still gates every push — just on
+>   Linux, not through the macOS app host.
+> - The app-hosted `xcodebuild test -scheme Binate` (the full `BinateTests` incl. GUI
+>   tests) is **local-only** now — it launches the legacy app, so CI no longer runs it.
+>
+> **Where new tests go:** shared model/decoder tests → `BinateTests/` (covered by Linux
+> `swift test` + locally on macOS). CLI-specific tests → `BinateCLITests/` (covered by
+> macOS CI).
 
-All unit tests live in `BinateTests/`. The test target auto-discovers every `.swift` file in that directory.
+### Unit Tests (`BinateTests/` — shared models + legacy app)
 
-**Running tests:**
+All shared-model and SwiftUI-app unit tests live in `BinateTests/`. The test target auto-discovers every `.swift` file in that directory.
+
+**Running headless — shared-model tests only, as Linux CI does (works on macOS too):**
+```bash
+swift test
+```
+
+**Running the full suite locally — incl. GUI tests; launches the legacy app:**
 ```bash
 xcodegen generate
 xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'
 ```
 
-**After implementing a feature, always:**
+**When adding shared-model or decoder coverage:**
 1. Add unit tests in `BinateTests/` — create a new `<Feature>Tests.swift` file or add to an existing one
 2. Run `xcodegen generate` (required if you added/removed any `.swift` files)
-3. Run the full test suite with the `xcodebuild test` command above and verify 0 failures
+3. Verify `swift test` passes with 0 failures (this is what Linux CI gates on); if the change touches GUI code, also run the `xcodebuild test` suite locally
 
 **Writing tests — patterns used in this codebase:**
 - Import with `@testable import Binate` to access internal types
