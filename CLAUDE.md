@@ -361,6 +361,10 @@ All app-connected commands support `--session <id>` (defaults to active session)
 
 The CLI target shares `Binate/Models/` via `project.yml` source entries. Two files are excluded (`FocusedValues.swift`, `TerminalAppearance.swift`) because they depend on AppKit/SwiftUI singletons. SwiftUI-only code in shared files is guarded with `#if BINATE_GUI`.
 
+**Entry point — Xcode vs SwiftPM.** The two build systems package the CLI differently, so `BinateCLI/EntryPoint.swift` (the `@main`) guards its `import Binate` with `#if BINATE_CLI_SPM`:
+- **SwiftPM** (`Package.swift`, used by Linux CI): a `Binate` *library* holds Models + all of `BinateCLI/` except `EntryPoint.swift`; the `binate-cli` executable is just `EntryPoint.swift` and `import Binate`s the library. The `binate-cli` target defines `BINATE_CLI_SPM`, so the import is active.
+- **Xcode** (`project.yml`): the `BinateCLI` *tool* target compiles `EntryPoint.swift` in the **same module** as the rest of `BinateCLI/` + `Binate/Models`, so there is no `Binate` module to import — `BINATE_CLI_SPM` is undefined and the import is skipped. (Without the guard, the Xcode CLI build only linked by accident against a stale `Binate.swiftmodule` left in DerivedData by an app build, and broke on a clean runner.)
+
 ### Adding a New CLI Command
 
 1. Create `BinateCLI/Commands/<Name>Command.swift`

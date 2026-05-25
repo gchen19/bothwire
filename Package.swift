@@ -54,12 +54,16 @@ let package = Package(
             ]
         ),
 
-        // CLI binary — just the @main entry point, depends on Binate library
+        // CLI binary — just the @main entry point, depends on Binate library.
+        // BINATE_CLI_SPM gates EntryPoint.swift's `import Binate`: it's needed
+        // here (separate executable module) but not in the Xcode tool target,
+        // where EntryPoint.swift compiles in the same module as the rest of the CLI.
         .executableTarget(
             name: "binate-cli",
             dependencies: ["Binate"],
             path: "BinateCLI",
-            sources: ["EntryPoint.swift"]
+            sources: ["EntryPoint.swift"],
+            swiftSettings: [.define("BINATE_CLI_SPM")]
         ),
 
         // Tests — @testable import Binate gives access to all internal types
