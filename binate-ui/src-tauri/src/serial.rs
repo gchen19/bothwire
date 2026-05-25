@@ -338,7 +338,7 @@ impl Drop for SerialSession {
 pub fn available_ports() -> Result<Vec<PortInfo>, String> {
     let ports = serialport::available_ports().map_err(|e| format!("Port scan error: {}", e))?;
 
-    Ok(ports
+    let mut result: Vec<PortInfo> = ports
         .into_iter()
         .map(|p| {
             let (description, manufacturer, vendor_id, product_id, serial_number, port_type) =
@@ -371,7 +371,26 @@ pub fn available_ports() -> Result<Vec<PortInfo>, String> {
                 port_type,
             }
         })
-        .collect())
+        .collect();
+
+    // Test hook: BINATE_EXTRA_PORTS (comma-separated paths) lets E2E tests
+    // expose a virtual serial port (e.g. a pty created by the harness) in the
+    // port list so a session can be opened headlessly. Unset in production.
+    if let Ok(extra) = std::env::var("BINATE_EXTRA_PORTS") {
+        for path in extra.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            result.push(PortInfo {
+                path: path.to_string(),
+                description: Some("virtual test port".to_string()),
+                manufacturer: None,
+                vendor_id: None,
+                product_id: None,
+                serial_number: None,
+                port_type: "virtual".to_string(),
+            });
+        }
+    }
+
+    Ok(result)
 }
 
 #[cfg(test)]

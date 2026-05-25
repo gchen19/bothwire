@@ -49,6 +49,7 @@ prekill() {
   pkill -u "$USER" -f 'WebKitWebDriver' 2>/dev/null || true
   pkill -u "$USER" -f 'vite .*--port 1421' 2>/dev/null || true
   pkill -u "$USER" -f 'src-tauri/target/debug/binate-ui$' 2>/dev/null || true
+  pkill -u "$USER" -f 'e2e/virtual-serial.py' 2>/dev/null || true
   sleep 1
 }
 prekill
@@ -56,6 +57,26 @@ prekill
 # script is Ctrl-C'd, tauri-driver/WKWD/vite/app would otherwise orphan and
 # block the next run.
 trap prekill EXIT INT TERM
+
+# Create a POOL of virtual serial ports (pty pairs) so each spec that opens a
+# session gets its own. The app opens the port exclusively and configures
+# termios; reusing one shared port across back-to-back specs leaves state that
+# breaks the next spec's connect. A distinct port per spec keeps each isolated
+# (behaves like a solo run). Exporting BINATE_EXTRA_PORTS makes them appear in
+# the app's port list (see available_ports); specs pick one via BINATE_E2E_PORTS.
+VPORTS=""
+for i in 0 1 2 3; do
+  p="/tmp/binate-e2e-tty-$i"
+  python3 e2e/virtual-serial.py "$p" &
+  for _ in $(seq 1 50); do [[ -e "$p" ]] && break; sleep 0.1; done
+  if [[ ! -e "$p" ]]; then
+    echo "virtual serial port $p did not appear" >&2
+    exit 1
+  fi
+  VPORTS="${VPORTS:+$VPORTS,}$p"
+done
+export BINATE_EXTRA_PORTS="$VPORTS"
+export BINATE_E2E_PORTS="$VPORTS"
 
 if [[ "$HEADED" -eq 1 ]]; then
   "${RUNNER[@]}"

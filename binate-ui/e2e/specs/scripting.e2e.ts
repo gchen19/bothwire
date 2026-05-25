@@ -22,6 +22,16 @@ async function connectFirstSerial(): Promise<boolean> {
   await newConn.click();
   await browser.pause(300);
 
+  // Select this spec's dedicated virtual serial port (distinct per spec to
+  // avoid shared-port state across back-to-back specs; set by scripts/e2e.sh).
+  const e2ePorts = (process.env.BINATE_E2E_PORTS || "").split(",").filter(Boolean);
+  const e2ePort = e2ePorts[2];
+  if (e2ePort) {
+    const portSel = await $('[data-testid="serial-port-select"]');
+    await portSel.waitForExist({ timeout: 5_000 });
+    await portSel.selectByAttribute("value", e2ePort);
+  }
+
   // The Serial tab is the default tab in the ConnectionDialog; defaults are
   // fine — Binate just opens the tty, doesn't transmit anything.
   // button=Connect does an exact text match, which fails if the button

@@ -122,6 +122,17 @@ async function connectFirstSerial() {
   await newConn.waitForExist({ timeout: 10_000 });
   await newConn.click();
   await browser.pause(300);
+
+  // Select this spec's dedicated virtual serial port (distinct per spec to
+  // avoid shared-port state across back-to-back specs; set by scripts/e2e.sh).
+  const e2ePorts = (process.env.BINATE_E2E_PORTS || "").split(",").filter(Boolean);
+  const e2ePort = e2ePorts[1];
+  if (e2ePort) {
+    const portSel = await $('[data-testid="serial-port-select"]');
+    await portSel.waitForExist({ timeout: 5_000 });
+    await portSel.selectByAttribute("value", e2ePort);
+  }
+
   const connectBtn = await $(
     "//button[contains(., 'Connect') and not(contains(., 'New'))]",
   );

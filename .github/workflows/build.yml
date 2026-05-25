@@ -101,12 +101,12 @@ jobs:
       - name: Install npm deps
         run: npm install
 
-      # Runs only the smoke spec for now. tauri-driver, WebKitWebDriver and xvfb
-      # are pre-installed on the self-hosted 'binate' runner (see scripts/e2e.sh).
-      # The script-debug specs (batch/interactive/scripting) are excluded until
-      # the missing [data-testid="script-toggle"] flow is fixed — see TODO below.
-      - name: E2E smoke (headless)
-        run: npm run e2e -- --spec e2e/specs/smoke.e2e.ts
+      # Drives the real app via tauri-driver + WebKitWebDriver under Xvfb.
+      # tauri-driver/WebKitWebDriver/xvfb are pre-installed on the self-hosted
+      # 'binate' runner. The harness (scripts/e2e.sh) creates per-spec virtual
+      # serial ports so the script-panel specs can open a real session headlessly.
+      - name: E2E (headless, all specs)
+        run: npm run e2e
 
   # ── Swift (macOS) ──
   macos-build:

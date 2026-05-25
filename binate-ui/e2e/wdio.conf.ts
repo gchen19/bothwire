@@ -84,6 +84,11 @@ export const config: Options.Testrunner = {
   tsConfigPath: resolve(__dirname, "tsconfig.json"),
   specs: [resolve(__dirname, "specs/**/*.e2e.ts")],
   maxInstances: 1,
+  // Specs that open the shared virtual serial port can transiently fail if the
+  // previous spec's app hasn't released the exclusive port lock yet. Retry once;
+  // retried specs are deferred to the end of the queue (default), by which point
+  // the port is free.
+  specFileRetries: 1,
   capabilities: [
     {
       "tauri:options": {

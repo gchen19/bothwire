@@ -327,6 +327,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
                     value={selectedPort}
                     onChange={(e) => setSelectedPort(e.target.value)}
                     className="form-select port-select"
+                    data-testid="serial-port-select"
                   >
                     <option value="">Select port...</option>
                     {ports.map((p) => (
