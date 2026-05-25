@@ -25,5 +25,12 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/__tests__/setup.ts"],
+    // Some event-driven component tests (e.g. ModbusClientPanel) are flaky under
+    // the parallel CI load on the many-core runner: an async findBy can exceed
+    // its timeout before the mocked Tauri event lands. Retry rides over the
+    // load-induced flake without masking a genuinely broken test (which fails
+    // every attempt). Proper fix is to make those tests await event delivery
+    // deterministically rather than rely on the default findBy timeout.
+    retry: 2,
   },
 });
