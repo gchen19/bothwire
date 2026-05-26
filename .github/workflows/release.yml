@@ -1,7 +1,9 @@
 name: Release
 
-# Tag-triggered CD: build the Linux release artifacts (Tauri bundle + Swift CLI)
-# on the self-hosted runner and publish them to a GitHub Release.
+# Tag-triggered CD: build the release artifacts on the self-hosted runners and
+# publish them to a GitHub Release with a SHA256SUMS checksum file.
+#   - Linux  (runner 'binate'):     Tauri .deb + Tauri binary + Swift CLI
+#   - macOS  (runner 'binate-mac'): Swift CLI (Apple Silicon)
 # Push a tag like `v0.1.0`, or run manually via "Run workflow" with a tag.
 on:
   push:
@@ -20,16 +22,28 @@ concurrency:
   cancel-in-progress: false # never interrupt a release mid-publish
 
 jobs:
+  # Create the Release shell once so the parallel build jobs can upload to it
+  # without racing on "create".
+  create-release:
+    name: Create GitHub Release
+    runs-on: [self-hosted, binate]
+    steps:
+      - name: Create release if absent
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+                 --generate-notes --title "Binate $TAG"
+
   release-linux:
     name: Release (Linux artifacts)
+    needs: create-release
     runs-on: [self-hosted, binate]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
-      - name: Resolve tag
-        id: tag
-        run: echo "tag=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
 
       - name: Install system deps
         if: runner.environment == 'github-hosted' # self-hosted 'binate' runner has these pre-installed
@@ -53,23 +67,63 @@ jobs:
       - name: Build Swift CLI (release)
         run: swift build -c release
 
-      - name: Stage release artifacts
-        run: |
-          mkdir -p dist
-          # Tauri .deb (and the raw app binary as a portable fallback)
-          find binate-ui/src-tauri/target/release/bundle -type f -name '*.deb' -exec cp {} dist/ \; || true
-          cp binate-ui/src-tauri/target/release/binate-ui dist/binate-ui-linux-x86_64 || true
-          # Swift CLI binary, named as it installs
-          cp "$(swift build -c release --show-bin-path)/binate-cli" dist/binate-linux-x86_64
-          ls -la dist
-
-      - name: Publish GitHub Release
+      - name: Upload Linux artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --generate-notes --title "Binate $TAG"
-          fi
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          mkdir -p dist
+          find binate-ui/src-tauri/target/release/bundle -type f -name '*.deb' -exec cp {} dist/ \; || true
+          cp binate-ui/src-tauri/target/release/binate-ui dist/binate-ui-linux-x86_64 || true
+          cp "$(swift build -c release --show-bin-path)/binate-cli" dist/binate-linux-x86_64
+          ls -la dist
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  release-macos:
+    name: Release (macOS CLI)
+    needs: create-release
+    runs-on: [self-hosted, binate-mac]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        if: runner.environment == 'github-hosted' # self-hosted 'binate-mac' uses its default xcode-select
+        run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+
+      - name: Install xcodegen
+        if: runner.environment == 'github-hosted' # self-hosted 'binate-mac' has xcodegen pre-installed
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build BinateCLI (Release)
+        run: xcodebuild -project Binate.xcodeproj -scheme BinateCLI -configuration Release -destination 'platform=macOS' -derivedDataPath DerivedData build
+
+      - name: Upload macOS CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          mkdir -p dist
+          cp DerivedData/Build/Products/Release/binate dist/binate-macos-arm64
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  checksums:
+    name: Checksums (SHA256SUMS)
+    needs: [release-linux, release-macos]
+    runs-on: [self-hosted, binate]
+    steps:
+      - name: Generate and attach SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          rm -rf sums && mkdir sums && cd sums
+          # Download every published asset, drop any prior checksum file, then hash.
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f SHA256SUMS
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
