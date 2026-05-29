@@ -408,7 +408,10 @@ mod tests {
 
     #[test]
     fn resolve_script_path_absolute_passthrough() {
-        let abs = PathBuf::from("/tmp/x.py");
+        // Use a path absolute on the current platform — "/tmp/x.py" is not
+        // absolute on Windows (absolute paths there carry a drive letter).
+        let abs = std::env::temp_dir().join("binate-abs-x.py");
+        assert!(abs.is_absolute());
         assert_eq!(resolve_script_path(&abs).unwrap(), abs);
     }
 
@@ -467,6 +470,10 @@ mod tests {
         }
     }
 
+    // These tests spawn a real `python3` interpreter. Windows lacks `python3`
+    // (and Python isn't a build dependency); porting the script runner to the
+    // Windows `py`/`python` launcher is a separate task. Unix-only for now.
+    #[cfg(unix)]
     #[test]
     fn execute_script_captures_stdout_and_exit_code() {
         let tmp = std::env::temp_dir().join(format!("mt-script-{}.py", std::process::id()));
@@ -490,6 +497,7 @@ mod tests {
         assert!(got.iter().any(|l| l == "err:err"), "got: {:?}", got);
     }
 
+    #[cfg(unix)]
     #[test]
     fn execute_script_propagates_nonzero_exit_code() {
         let tmp = std::env::temp_dir().join(format!("mt-script-fail-{}.py", std::process::id()));
@@ -499,6 +507,7 @@ mod tests {
         assert_eq!(exit_code, 3);
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_batch_stops_on_first_failure() {
         let dir = std::env::temp_dir();
@@ -541,6 +550,7 @@ mod tests {
         assert_eq!(evs, vec!["started:0".to_string(), "started:1".to_string()]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_batch_continues_on_failure_when_flag_off() {
         let dir = std::env::temp_dir();
@@ -587,6 +597,7 @@ mod tests {
         assert_eq!(results[0].exit_code, 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_batch_cancel_stops_before_next_script() {
         let dir = std::env::temp_dir();

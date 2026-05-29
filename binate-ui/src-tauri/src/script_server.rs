@@ -10,9 +10,9 @@ use crate::hex_store::{HexEntry, HexStore};
 use crate::logger::{LogFormat, SessionLogger};
 use crate::serial::{SerialConfig, SerialSession};
 
+use crate::ipc::{self, LocalListener, LocalStream, LocalWriter};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -406,7 +406,7 @@ impl ScriptServer {
     /// Create a new ScriptServer (does NOT start listening yet).
     pub fn new(session_id: &str) -> Self {
         Self {
-            socket_path: format!("/tmp/binate-{}.sock", session_id),
+            socket_path: ipc::session_socket_path(session_id),
             listener_handle: None,
             running: Arc::new(AtomicBool::new(false)),
         }
@@ -441,7 +441,7 @@ impl ScriptServer {
         // Clean up stale socket
         let _ = std::fs::remove_file(&self.socket_path);
 
-        let listener = match UnixListener::bind(&self.socket_path) {
+        let listener = match LocalListener::bind(&self.socket_path) {
             Ok(l) => l,
             Err(e) => {
                 log::error!("ScriptServer: failed to bind {}: {}", self.socket_path, e);
@@ -463,7 +463,7 @@ impl ScriptServer {
 
             while running.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok(stream) => {
                         log::info!("ScriptServer: client connected");
                         // Set blocking mode for the client stream
                         stream.set_nonblocking(false).ok();
@@ -521,16 +521,19 @@ struct ClientSubscriptions {
 }
 
 /// Handle a single connected client — read lines, dispatch commands, write responses.
-fn handle_client(stream: UnixStream, deps: &Arc<ScriptDeps>, running: &Arc<AtomicBool>) {
+fn handle_client(stream: LocalStream, deps: &Arc<ScriptDeps>, running: &Arc<AtomicBool>) {
     // Set a read timeout so we periodically check if we should stop
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .ok();
 
-    let reader = BufReader::new(stream.try_clone().expect("stream clone"));
+    // Split into reader / writer halves (try_clone on Unix, named-pipe split on
+    // Windows). The read timeout set above is shared with the reader on Unix.
+    let (reader_half, writer_half) = stream.into_split().expect("stream split");
+    let reader = BufReader::new(reader_half);
     // Shared writer — response thread (this thread) and observer callbacks
     // (called from the serial reader thread) both write through this mutex.
-    let writer = Arc::new(Mutex::new(stream));
+    let writer = Arc::new(Mutex::new(writer_half));
     let subs: Arc<Mutex<ClientSubscriptions>> =
         Arc::new(Mutex::new(ClientSubscriptions::default()));
 
@@ -593,7 +596,7 @@ fn handle_client(stream: UnixStream, deps: &Arc<ScriptDeps>, running: &Arc<Atomi
 }
 
 /// Write a newline-terminated response to the client.
-fn write_line(writer: &Arc<Mutex<UnixStream>>, line: &str) -> std::io::Result<()> {
+fn write_line(writer: &Arc<Mutex<LocalWriter>>, line: &str) -> std::io::Result<()> {
     let mut w = writer.lock().unwrap();
     w.write_all(line.as_bytes())?;
     w.write_all(b"\n")?;
@@ -603,7 +606,7 @@ fn write_line(writer: &Arc<Mutex<UnixStream>>, line: &str) -> std::io::Result<()
 
 /// Write a raw line (assumed already newline-terminated) to the client —
 /// used by observer callbacks to push events.
-fn write_raw(writer: &Arc<Mutex<UnixStream>>, line: &str) {
+fn write_raw(writer: &Arc<Mutex<LocalWriter>>, line: &str) {
     if let Ok(mut w) = writer.lock() {
         let _ = w.write_all(line.as_bytes());
         let _ = w.flush();
@@ -684,7 +687,7 @@ fn iso8601_from_millis(ms_since_epoch: u64) -> String {
     format!("{}.{:03}Z", dt.format("%Y-%m-%dT%H:%M:%S"), ms)
 }
 
-fn push_hex_event(writer: &Arc<Mutex<UnixStream>>, entry: &HexEntry) {
+fn push_hex_event(writer: &Arc<Mutex<LocalWriter>>, entry: &HexEntry) {
     let event = serde_json::json!({
         "event": "hex",
         "data": {
@@ -700,7 +703,7 @@ fn push_hex_event(writer: &Arc<Mutex<UnixStream>>, entry: &HexEntry) {
     write_raw(writer, &s);
 }
 
-fn push_decoder_event(writer: &Arc<Mutex<UnixStream>>, msg: &DecodedMessage) {
+fn push_decoder_event(writer: &Arc<Mutex<LocalWriter>>, msg: &DecodedMessage) {
     let fields: Vec<serde_json::Value> = msg
         .fields
         .iter()
@@ -725,7 +728,7 @@ fn push_decoder_event(writer: &Arc<Mutex<UnixStream>>, msg: &DecodedMessage) {
     write_raw(writer, &s);
 }
 
-fn push_rx_event(writer: &Arc<Mutex<UnixStream>>, data: &[u8]) {
+fn push_rx_event(writer: &Arc<Mutex<LocalWriter>>, data: &[u8]) {
     let hex_str: String = data.iter().map(|b| format!("{:02X}", b)).collect();
     let text = String::from_utf8_lossy(data).to_string();
     let event = serde_json::json!({
@@ -745,7 +748,7 @@ fn push_rx_event(writer: &Arc<Mutex<UnixStream>>, data: &[u8]) {
 fn handle_subscribe(
     parsed: &serde_json::Value,
     deps: &Arc<ScriptDeps>,
-    writer: &Arc<Mutex<UnixStream>>,
+    writer: &Arc<Mutex<LocalWriter>>,
     subs: &Arc<Mutex<ClientSubscriptions>>,
 ) -> String {
     let channels_val = match parsed.get("channels") {
@@ -1427,7 +1430,6 @@ fn error_response(message: &str) -> String {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
 
     // ── ReceiveBuffer Tests ───────────────────────────────────────────
 
@@ -1515,11 +1517,11 @@ mod tests {
 
     #[test]
     fn test_server_socket_lifecycle() {
-        let socket_path = format!("/tmp/binate-test-lifecycle-{}.sock", std::process::id());
+        let socket_path = ipc::socket_path(&format!("test-lifecycle-{}", std::process::id()));
         let mut server = ScriptServer::with_path(&socket_path);
 
         assert!(!server.is_running());
-        assert!(!std::path::Path::new(&socket_path).exists());
+        assert!(!ipc::socket_available(&socket_path));
 
         let deps = Arc::new(ScriptDeps {
             session: Arc::new(Mutex::new(None)),
@@ -1536,15 +1538,15 @@ mod tests {
 
         server.start(deps);
         assert!(server.is_running());
-        // Socket file should exist
+        // Socket should be reachable
         std::thread::sleep(Duration::from_millis(200));
-        assert!(std::path::Path::new(&socket_path).exists());
+        assert!(ipc::socket_available(&socket_path));
 
         server.stop();
         assert!(!server.is_running());
-        // Socket file should be cleaned up
+        // Socket should be gone
         std::thread::sleep(Duration::from_millis(200));
-        assert!(!std::path::Path::new(&socket_path).exists());
+        assert!(!ipc::socket_available(&socket_path));
     }
 
     // ── Command Dispatch Tests ────────────────────────────────────────
@@ -2143,7 +2145,9 @@ mod tests {
             .to_string_lossy()
             .to_string();
 
-        let cmd = format!(r#"{{"cmd": "log_start", "path": "{}"}}"#, log_path);
+        // Build via serde_json so the path is correctly escaped — Windows temp
+        // paths contain backslashes that would break a hand-built JSON string.
+        let cmd = serde_json::json!({"cmd": "log_start", "path": log_path}).to_string();
         let resp = dispatch_command(&cmd, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
@@ -2178,10 +2182,8 @@ mod tests {
             .to_string_lossy()
             .to_string();
 
-        let cmd = format!(
-            r#"{{"cmd": "log_start", "path": "{}", "timestamped": true}}"#,
-            log_path
-        );
+        let cmd = serde_json::json!({"cmd": "log_start", "path": log_path, "timestamped": true})
+            .to_string();
         let resp = dispatch_command(&cmd, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
@@ -2227,7 +2229,7 @@ mod tests {
 
     #[test]
     fn test_python_client_compatibility() {
-        let socket_path = format!("/tmp/binate-test-compat-{}.sock", std::process::id());
+        let socket_path = ipc::socket_path(&format!("test-compat-{}", std::process::id()));
         let mut server = ScriptServer::with_path(&socket_path);
 
         let receive_buffer = Arc::new(ReceiveBuffer::new());
@@ -2250,16 +2252,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
 
         // Connect like the Python client does
-        let mut stream = UnixStream::connect(&socket_path).expect("connect to socket");
+        let stream = LocalStream::connect(&socket_path).expect("connect to socket");
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
+        let (reader_half, mut writer) = stream.into_split().expect("split");
+        let mut reader = BufReader::new(reader_half);
 
         // Test session_info — the most common first command
         let cmd = r#"{"cmd": "session_info"}"#;
-        stream.write_all(format!("{}\n", cmd).as_bytes()).unwrap();
+        writer.write_all(format!("{}\n", cmd).as_bytes()).unwrap();
 
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut response = String::new();
         reader.read_line(&mut response).unwrap();
 
@@ -2272,7 +2275,7 @@ mod tests {
 
         // Test get_buffer — verify Python client expected format
         let cmd2 = r#"{"cmd": "get_buffer", "clear": false}"#;
-        stream.write_all(format!("{}\n", cmd2).as_bytes()).unwrap();
+        writer.write_all(format!("{}\n", cmd2).as_bytes()).unwrap();
 
         let mut response2 = String::new();
         reader.read_line(&mut response2).unwrap();
@@ -2283,7 +2286,7 @@ mod tests {
 
         // Test log command
         let cmd3 = r#"{"cmd": "log", "message": "test", "level": "info"}"#;
-        stream.write_all(format!("{}\n", cmd3).as_bytes()).unwrap();
+        writer.write_all(format!("{}\n", cmd3).as_bytes()).unwrap();
 
         let mut response3 = String::new();
         reader.read_line(&mut response3).unwrap();
@@ -2291,8 +2294,12 @@ mod tests {
         let v3: serde_json::Value = serde_json::from_str(response3.trim()).unwrap();
         assert_eq!(v3["ok"], true);
 
-        // Clean up
+        // Clean up — disconnect the client (both halves) before stopping so
+        // the server's inline reader returns. Windows named pipes have no read
+        // timeout to poll the stop flag, so an open client would otherwise wedge
+        // server.stop() on the listener-thread join.
         drop(reader);
+        drop(writer);
         server.stop();
     }
 
@@ -2313,10 +2320,14 @@ mod tests {
         })
     }
 
-    /// Connect a pair of UnixStreams (client_side, server_side) for in-process
-    /// testing of subscribe handlers without needing a full ScriptServer.
-    fn unix_pair() -> (UnixStream, UnixStream) {
-        UnixStream::pair().expect("UnixStream::pair")
+    /// Connect a local-socket pair for in-process testing of subscribe
+    /// handlers without needing a full ScriptServer. Returns the full-duplex
+    /// client end (readable, supports `set_read_timeout`) and the server's
+    /// write half (the type the handlers expect).
+    fn unix_pair() -> (LocalStream, LocalWriter) {
+        let (client, server) = LocalStream::pair().expect("LocalStream::pair");
+        let (_server_reader, server_writer) = server.into_split().expect("split");
+        (client, server_writer)
     }
 
     #[test]
@@ -2573,19 +2584,19 @@ mod tests {
 
     #[test]
     fn test_subscribe_via_live_socket() {
-        let socket_path = format!("/tmp/binate-test-subscribe-{}.sock", std::process::id());
+        let socket_path = ipc::socket_path(&format!("test-subscribe-{}", std::process::id()));
         let mut server = ScriptServer::with_path(&socket_path);
         let deps = make_arc_deps();
         let deps_clone = deps.clone();
         server.start(deps_clone);
         std::thread::sleep(Duration::from_millis(200));
 
-        let stream = UnixStream::connect(&socket_path).expect("connect");
+        let stream = LocalStream::connect(&socket_path).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        let mut writer = stream.try_clone().unwrap();
-        let mut reader = BufReader::new(stream);
+        let (reader_half, mut writer) = stream.into_split().expect("split");
+        let mut reader = BufReader::new(reader_half);
 
         // Send subscribe
         writer
@@ -2622,6 +2633,10 @@ mod tests {
             0
         );
 
+        // Disconnect the client before stopping — see note in
+        // test_python_client_compatibility (Windows has no socket read timeout).
+        drop(writer);
+        drop(reader);
         server.stop();
     }
 }

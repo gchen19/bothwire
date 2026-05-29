@@ -34,9 +34,16 @@ impl std::fmt::Debug for PtySession {
 }
 
 impl PtySession {
-    /// Open a local shell session using the user's default shell ($SHELL or /bin/bash).
+    /// Open a local shell session using the user's default shell
+    /// ($SHELL, else `/bin/bash` on Unix / `%COMSPEC%` (cmd.exe) on Windows).
     pub fn open_shell() -> Result<Self, String> {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| {
+            if cfg!(windows) {
+                std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string())
+            } else {
+                "/bin/bash".to_string()
+            }
+        });
 
         let pty_system = native_pty_system();
         let pair = pty_system

@@ -23,7 +23,7 @@ jobs:
       run:
         working-directory: binate-ui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install system deps
         if: runner.environment == 'github-hosted'  # self-hosted 'binate' runner has these pre-installed
@@ -78,7 +78,7 @@ jobs:
     runs-on: [self-hosted, binate]
     timeout-minutes: 30  # backstop against a hung test wedging the self-hosted runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Swift
         if: runner.environment == 'github-hosted'  # self-hosted 'binate' runner has Swift 6.0.3 pre-installed
@@ -114,7 +114,7 @@ jobs:
       run:
         working-directory: binate-ui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -144,7 +144,7 @@ jobs:
     runs-on: [self-hosted, binate-mac]
     timeout-minutes: 40  # backstop: never let a hung build wedge the single macOS runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select Xcode 16
         if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' uses its default xcode-select
@@ -166,7 +166,7 @@ jobs:
     needs: macos-build
     timeout-minutes: 40  # backstop against a hung test wedging the macOS runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select Xcode 16
         if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' uses its default xcode-select
@@ -181,3 +181,71 @@ jobs:
 
       - name: Test BinateCLI
         run: xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
+
+  # ── Tauri on Windows (Rust + TypeScript) ──
+  # Runs on the self-hosted 'binate-win' runner (a Windows 11 box). Mirrors the
+  # Linux `tauri` job, but its real value is exercising the Windows-only local
+  # IPC backend — named pipes via the `interprocess` crate in
+  # binate-ui/src-tauri/src/ipc.rs. That code is behind `#[cfg(windows)]`, so
+  # the Linux/macOS clippy + test jobs never compile it; only this job does.
+  windows:
+    name: Tauri (Windows)
+    runs-on: [self-hosted, windows, binate-win]
+    timeout-minutes: 45  # backstop: never let a hung build/test wedge the single Windows runner
+    # rustup is installed per-user, but the runner service account doesn't load
+    # the interactive user profile (so $USERPROFILE isn't reliable). Point cargo
+    # and rustup at the known install on this self-hosted box explicitly.
+    env:
+      CARGO_HOME: C:\Users\user\.cargo
+      RUSTUP_HOME: C:\Users\user\.rustup
+    defaults:
+      run:
+        # Bypass execution policy: this self-hosted runner defaults to Restricted,
+        # which blocks the temp step scripts (PSSecurityException). GitHub-hosted
+        # runners pre-relax this; we do it per-invocation so no machine change is
+        # needed. Mirrors GitHub's default powershell shell, plus -ExecutionPolicy.
+        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
+        working-directory: binate-ui
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Rust (rustup + the stable-msvc toolchain) is pre-installed on the
+      # self-hosted runner, like Swift/Xcode on the macOS runner. We don't use
+      # dtolnay/rust-toolchain here because it executes via bash, which isn't on
+      # this runner's PATH. Just put the pre-installed cargo on PATH; rustc
+      # locates the MSVC linker via vswhere automatically.
+      - name: Put Rust on PATH
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
+          & "$env:CARGO_HOME\bin\cargo.exe" --version
+
+      - name: Install npm deps
+        run: npm install
+
+      # clippy on Windows is the only gate that lints the named-pipe IPC backend.
+      - name: Rust lint (clippy — gating, warnings are errors)
+        working-directory: binate-ui/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust tests
+        working-directory: binate-ui/src-tauri
+        run: cargo test
+
+      # NOTE: the vitest TypeScript unit tests are intentionally NOT run here.
+      # They're platform-agnostic (React components; nothing Windows-specific)
+      # and run on the Linux `tauri` job. This self-hosted Windows runner is too
+      # slow to boot a vitest worker within vitest's hardcoded 60s start budget
+      # ("Timeout waiting for worker to respond"), which isn't configurable. The
+      # frontend is still type-checked + built below via `tauri build` (tsc +
+      # vite), which uses no worker pool. This job's Windows-specific value is
+      # clippy + cargo test on the named-pipe IPC backend, plus the app build.
+
+      # --no-bundle: build the .exe but skip the WiX/NSIS installer toolchains
+      # (not needed to prove the app compiles + links on Windows).
+      - name: Tauri build (debug, no bundle)
+        run: npx tauri build --debug --no-bundle

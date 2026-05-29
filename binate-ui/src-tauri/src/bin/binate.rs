@@ -9,12 +9,12 @@ use app_lib::logger::SessionLogger;
 use app_lib::script_server::{ReceiveBuffer, RxObservers, ScriptServer};
 use app_lib::serial::{self, SerialConfig, SerialSession};
 
+use app_lib::ipc::{self, LocalStream, LocalWriter};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use crossterm::terminal;
 use serde_json::json;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -83,7 +83,7 @@ fn send_socket_command(
     cmd: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let mut stream =
-        UnixStream::connect(socket_path).map_err(|e| format!("Socket connect error: {}", e))?;
+        LocalStream::connect(socket_path).map_err(|e| format!("Socket connect error: {}", e))?;
     stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
 
     let mut msg = serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
@@ -114,24 +114,25 @@ fn send_socket_command(
     serde_json::from_str(line).map_err(|e| format!("JSON parse error: {}", e))
 }
 
-/// Path of the app-level control socket (`/tmp/binate-app.sock`).
-const APP_SOCKET_PATH: &str = "/tmp/binate-app.sock";
+/// Address of the app-level control socket (Unix domain socket on Unix, named
+/// pipe on Windows). See [`app_lib::ipc`].
+fn app_socket_path() -> String {
+    ipc::app_socket_path()
+}
 
 /// Send a JSON command to the app-level control socket.
 fn send_app_command(cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
-    if !std::path::Path::new(APP_SOCKET_PATH).exists() {
-        return Err(format!(
-            "Binate app is not running ({} not found)",
-            APP_SOCKET_PATH
-        ));
+    let path = app_socket_path();
+    if !ipc::socket_available(&path) {
+        return Err(format!("Binate app is not running ({} not found)", path));
     }
-    send_socket_command(APP_SOCKET_PATH, cmd)
+    send_socket_command(&path, cmd)
 }
 
 /// True if the app control socket exists — callers can choose to fall
 /// back to headless discovery when this returns false.
 fn app_socket_available() -> bool {
-    std::path::Path::new(APP_SOCKET_PATH).exists()
+    ipc::socket_available(&app_socket_path())
 }
 
 // ─── Streaming socket client ─────────────────────────────────────────────────
@@ -150,7 +151,7 @@ struct StreamingSocketClient {
     socket_path: String,
     /// Writer side. Stays Some while connected; taken on disconnect so
     /// subsequent `send` calls are no-ops.
-    writer: Arc<Mutex<Option<UnixStream>>>,
+    writer: Arc<Mutex<Option<LocalWriter>>>,
     reader_handle: Option<std::thread::JoinHandle<()>>,
     running: Arc<AtomicBool>,
 }
@@ -173,18 +174,23 @@ impl StreamingSocketClient {
         on_response: EventCb,
         on_disconnect: DisconnectCb,
     ) -> Result<(), String> {
-        let stream = UnixStream::connect(&self.socket_path)
+        let stream = LocalStream::connect(&self.socket_path)
             .map_err(|e| format!("Socket connect error: {}", e))?;
 
         // Use a read timeout so the reader thread can check `running` periodically.
         stream
             .set_read_timeout(Some(Duration::from_millis(250)))
             .ok();
+        // Windows named pipes have no read timeout; poll in nonblocking mode
+        // instead so the reader thread observes `running` and disconnect() can
+        // join it. Safe here because the loop uses raw reads (not BufReader).
+        #[cfg(windows)]
+        stream.set_nonblocking(true).ok();
 
-        let reader_stream = stream
-            .try_clone()
-            .map_err(|e| format!("Socket clone error: {}", e))?;
-        *self.writer.lock().unwrap() = Some(stream);
+        let (reader_stream, writer_half) = stream
+            .into_split()
+            .map_err(|e| format!("Socket split error: {}", e))?;
+        *self.writer.lock().unwrap() = Some(writer_half);
         self.running.store(true, Ordering::SeqCst);
         let running = self.running.clone();
 
@@ -197,7 +203,18 @@ impl StreamingSocketClient {
                     break;
                 }
                 match reader.read(&mut buf) {
-                    Ok(0) => break, // EOF
+                    // On Windows the reader runs nonblocking (PIPE_NOWAIT), where a
+                    // no-data read returns Ok(0) and a real disconnect returns an
+                    // Err (broken pipe). On Unix (blocking) Ok(0) is genuine EOF.
+                    Ok(0) => {
+                        #[cfg(windows)]
+                        {
+                            std::thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
+                        #[cfg(not(windows))]
+                        break;
+                    }
                     Ok(n) => {
                         line_buf.extend_from_slice(&buf[..n]);
                         // Process complete lines
@@ -225,6 +242,9 @@ impl StreamingSocketClient {
                         if e.kind() == io::ErrorKind::WouldBlock
                             || e.kind() == io::ErrorKind::TimedOut =>
                     {
+                        // Nonblocking poll (Windows) would hot-spin without this;
+                        // negligible added latency on Unix's blocking 250ms read.
+                        std::thread::sleep(Duration::from_millis(20));
                         continue;
                     }
                     Err(_) => break,
@@ -261,7 +281,7 @@ impl StreamingSocketClient {
         self.running.store(false, Ordering::SeqCst);
         // Close the writer to unblock the reader thread.
         if let Some(w) = self.writer.lock().unwrap().take() {
-            let _ = w.shutdown(std::net::Shutdown::Both);
+            let _ = w.shutdown();
         }
         if let Some(h) = self.reader_handle.take() {
             let _ = h.join();
@@ -272,23 +292,21 @@ impl StreamingSocketClient {
 /// Discover the socket path for a session (by ID or default to first available).
 fn find_session_socket(session_id: Option<&str>) -> Result<String, String> {
     if let Some(id) = session_id {
-        let path = format!("/tmp/binate-{}.sock", id);
-        if std::path::Path::new(&path).exists() {
+        let path = ipc::session_socket_path(id);
+        if ipc::socket_available(&path) {
             return Ok(path);
         }
         return Err(format!("Session socket not found: {}", path));
     }
 
-    // Auto-discover: find first binate-*.sock
-    let read_dir = std::fs::read_dir("/tmp").map_err(|e| format!("Cannot read /tmp: {}", e))?;
-    for entry in read_dir.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with("binate-") && name.ends_with(".sock") && name != "binate-app.sock" {
-            return Ok(entry.path().to_string_lossy().to_string());
-        }
+    // Auto-discover: first active session socket.
+    match ipc::list_session_ids().into_iter().next() {
+        Some(id) => Ok(ipc::session_socket_path(&id)),
+        None => Err(
+            "No active binate session found. Start one with 'binate direct <port>' or run the Binate app."
+                .into(),
+        ),
     }
-
-    Err("No active binate session found. Start one with 'binate direct <port>' or run the Binate app.".into())
 }
 
 // ─── Clap definitions ────────────────────────────────────────────────────────
@@ -1443,7 +1461,7 @@ fn run_direct(args: &DirectArgs) {
     let session_holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(Some(session)));
 
     let session_id = uuid::Uuid::new_v4().to_string();
-    let socket_path = format!("/tmp/binate-{}.sock", session_id);
+    let socket_path = ipc::session_socket_path(&session_id);
 
     // Set up hex store and decoder engine (shared state)
     let hex_store = Arc::new(Mutex::new(HexStore::new()));
@@ -2467,21 +2485,11 @@ fn run_status(args: &StatusArgs) {
     // Discover all active session sockets
     let mut sessions: Vec<(String, serde_json::Value)> = Vec::new();
 
-    if let Ok(read_dir) = std::fs::read_dir("/tmp") {
-        for entry in read_dir.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("binate-") && name.ends_with(".sock") && name != "binate-app.sock" {
-                let sock_path = entry.path().to_string_lossy().to_string();
-                let session_id = name
-                    .strip_prefix("binate-")
-                    .and_then(|s| s.strip_suffix(".sock"))
-                    .unwrap_or("?")
-                    .to_string();
-                let cmd = json!({ "cmd": "session_info" });
-                if let Ok(resp) = send_socket_command(&sock_path, &cmd) {
-                    sessions.push((session_id, resp));
-                }
-            }
+    for session_id in ipc::list_session_ids() {
+        let sock_path = ipc::session_socket_path(&session_id);
+        let cmd = json!({ "cmd": "session_info" });
+        if let Ok(resp) = send_socket_command(&sock_path, &cmd) {
+            sessions.push((session_id, resp));
         }
     }
 
@@ -2744,13 +2752,13 @@ fn run_router(args: &RouterArgs) {
         }
         RouterAction::Status(status_args) => {
             // Try to get router status from the GUI app socket
-            let app_socket = "/tmp/binate-app.sock";
-            if !std::path::Path::new(app_socket).exists() {
+            let app_socket = ipc::app_socket_path();
+            if !ipc::socket_available(&app_socket) {
                 eprintln!("Binate app is not running (no app socket found).");
                 std::process::exit(1);
             }
             let cmd = json!({ "cmd": "router_status" });
-            match send_socket_command(app_socket, &cmd) {
+            match send_socket_command(&app_socket, &cmd) {
                 Ok(resp) => {
                     if status_args.json {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
@@ -2791,13 +2799,13 @@ fn run_router(args: &RouterArgs) {
         }
         RouterAction::Traffic(traffic_args) => {
             // Try to get router traffic from the GUI app socket
-            let app_socket = "/tmp/binate-app.sock";
-            if !std::path::Path::new(app_socket).exists() {
+            let app_socket = ipc::app_socket_path();
+            if !ipc::socket_available(&app_socket) {
                 eprintln!("Binate app is not running (no app socket found).");
                 std::process::exit(1);
             }
             let cmd = json!({ "cmd": "router_traffic" });
-            match send_socket_command(app_socket, &cmd) {
+            match send_socket_command(&app_socket, &cmd) {
                 Ok(resp) => {
                     if traffic_args.json {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
@@ -2854,8 +2862,8 @@ fn run_router(args: &RouterArgs) {
             }
         }
         RouterAction::Clear => {
-            let app_socket = "/tmp/binate-app.sock";
-            if !std::path::Path::new(app_socket).exists() {
+            let app_socket = ipc::app_socket_path();
+            if !ipc::socket_available(&app_socket) {
                 let msg = "Binate app is not running (no app socket found).";
                 if args.json {
                     let out = json!({ "ok": false, "error": msg });
@@ -2866,7 +2874,7 @@ fn run_router(args: &RouterArgs) {
                 std::process::exit(1);
             }
             let cmd = json!({ "cmd": "router_clear" });
-            match send_socket_command(app_socket, &cmd) {
+            match send_socket_command(&app_socket, &cmd) {
                 Ok(resp) => {
                     if args.json {
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
@@ -3438,7 +3446,10 @@ fn run_sessions(args: &SessionsArgs) {
 /// with code 1 on failure.
 fn app_socket_write_op(cmd: serde_json::Value, json: bool, success_msg: &str) {
     if !app_socket_available() {
-        let msg = "Binate GUI app is not running (socket /tmp/binate-app.sock missing)";
+        let msg = format!(
+            "Binate GUI app is not running (socket {} missing)",
+            ipc::app_socket_path()
+        );
         if json {
             let out = json!({ "ok": false, "error": msg });
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -3595,21 +3606,8 @@ fn run_sessions_list(json: bool) {
         }
     }
 
-    // Headless discovery fallback — enumerate /tmp/binate-*.sock files.
-    let mut sessions: Vec<String> = Vec::new();
-    if let Ok(read_dir) = std::fs::read_dir("/tmp") {
-        for entry in read_dir.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("binate-") && name.ends_with(".sock") && name != "binate-app.sock" {
-                let id = name
-                    .strip_prefix("binate-")
-                    .and_then(|s| s.strip_suffix(".sock"))
-                    .unwrap_or("?")
-                    .to_string();
-                sessions.push(id);
-            }
-        }
-    }
+    // Headless discovery fallback — enumerate active session sockets.
+    let sessions: Vec<String> = ipc::list_session_ids();
 
     if json {
         let arr: Vec<serde_json::Value> = sessions
@@ -3618,7 +3616,7 @@ fn run_sessions_list(json: bool) {
                 json!({
                     "id": id,
                     "type": "headless",
-                    "socket_path": format!("/tmp/binate-{}.sock", id),
+                    "socket_path": ipc::session_socket_path(id),
                 })
             })
             .collect();
@@ -3690,7 +3688,10 @@ fn run_profiles(args: &ProfilesArgs) {
 /// Exits with code 1 if the GUI isn't running or no match is found.
 fn resolve_profile_id(id_or_name: &str, json: bool) -> String {
     if !app_socket_available() {
-        let msg = "Binate GUI app is not running (socket /tmp/binate-app.sock missing)";
+        let msg = format!(
+            "Binate GUI app is not running (socket {} missing)",
+            ipc::app_socket_path()
+        );
         if json {
             println!(
                 "{}",
@@ -5113,7 +5114,7 @@ mod tests {
 
     #[test]
     fn test_streaming_client_connect_nonexistent_path() {
-        let mut client = StreamingSocketClient::new("/tmp/binate-no-such-socket-xyz.sock");
+        let mut client = StreamingSocketClient::new(&ipc::socket_path("no-such-socket-xyz"));
         let result = client.connect(Box::new(|_| {}), Box::new(|_| {}), Box::new(|| {}));
         assert!(result.is_err());
     }
@@ -5132,7 +5133,7 @@ mod tests {
         };
 
         let session_id = format!("stream-client-{}", std::process::id());
-        let socket_path = format!("/tmp/binate-{}.sock", session_id);
+        let socket_path = ipc::session_socket_path(&session_id);
         let hex_store = Arc::new(Mutex::new(HexStore::new()));
         let deps = Arc::new(ScriptDeps {
             session: Arc::new(Mutex::new(None)),
@@ -5379,7 +5380,8 @@ mod tests {
 
     #[test]
     fn test_app_socket_path_constant() {
-        assert_eq!(APP_SOCKET_PATH, "/tmp/binate-app.sock");
+        assert_eq!(app_socket_path(), ipc::app_socket_path());
+        assert!(app_socket_path().contains("binate-app"));
     }
 
     // ── Completions command parsing ───────────────────────────────────────

@@ -43,7 +43,7 @@ jobs:
     runs-on: [self-hosted, binate]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install system deps
         if: runner.environment == 'github-hosted' # self-hosted 'binate' runner has these pre-installed
@@ -85,7 +85,7 @@ jobs:
     runs-on: [self-hosted, binate-mac]
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select Xcode 16
         if: runner.environment == 'github-hosted' # self-hosted 'binate-mac' uses its default xcode-select

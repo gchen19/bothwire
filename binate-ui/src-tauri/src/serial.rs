@@ -129,6 +129,22 @@ impl SerialSession {
         })
     }
 
+    /// Test-only: construct a disconnected session (no real port opened).
+    /// Cross-platform — lets session-management tests build a `SessionEntry`
+    /// without a serial device or PTY (PTYs don't exist on Windows).
+    #[cfg(test)]
+    pub(crate) fn disconnected_for_test(port_path: &str, config: &SerialConfig) -> Self {
+        Self {
+            port: Mutex::new(None),
+            port_path: port_path.to_string(),
+            config: Mutex::new(config.clone()),
+            running: Arc::new(AtomicBool::new(false)),
+            bytes_sent: Arc::new(AtomicU64::new(0)),
+            bytes_received: Arc::new(AtomicU64::new(0)),
+            read_thread: Mutex::new(None),
+        }
+    }
+
     /// Get a clone of the current serial configuration.
     pub fn config(&self) -> SerialConfig {
         self.config.lock().unwrap().clone()

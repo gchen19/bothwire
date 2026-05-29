@@ -6,6 +6,7 @@
 // running; this binary just translates MCP tool calls into JSON over
 // `/tmp/binate-app.sock` and `/tmp/binate-{session-id}.sock`.
 
+use app_lib::ipc::{self, LocalStream};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{Implementation, ServerCapabilities, ServerInfo},
@@ -17,29 +18,29 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 // ── Socket helpers ──────────────────────────────────────────────────────────
 
-const APP_SOCKET: &str = "/tmp/binate-app.sock";
+fn app_socket() -> String {
+    ipc::app_socket_path()
+}
 
-fn session_socket(session_id: &str) -> PathBuf {
-    PathBuf::from(format!("/tmp/binate-{}.sock", session_id))
+fn session_socket(session_id: &str) -> String {
+    ipc::session_socket_path(session_id)
 }
 
 /// Connect, write one JSON command line, read one JSON response line.
 /// 10 second overall timeout (matches `binate` CLI's behavior).
-fn send_socket_command(socket_path: &Path, cmd: Value) -> Result<Value, String> {
-    if !socket_path.exists() {
+fn send_socket_command(socket_path: &str, cmd: Value) -> Result<Value, String> {
+    if !ipc::socket_available(socket_path) {
         return Err(format!(
             "Socket not found at {}. Is Binate running?",
-            socket_path.display()
+            socket_path
         ));
     }
-    let mut stream = UnixStream::connect(socket_path)
-        .map_err(|e| format!("Connect {}: {}", socket_path.display(), e))?;
+    let mut stream =
+        LocalStream::connect(socket_path).map_err(|e| format!("Connect {}: {}", socket_path, e))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| format!("set_read_timeout: {}", e))?;
@@ -68,7 +69,7 @@ fn send_socket_command(socket_path: &Path, cmd: Value) -> Result<Value, String> 
 }
 
 fn send_app_cmd(cmd: Value) -> Result<Value, String> {
-    send_socket_command(Path::new(APP_SOCKET), cmd)
+    send_socket_command(&app_socket(), cmd)
 }
 
 fn send_session_cmd(session_id: &str, cmd: Value) -> Result<Value, String> {
@@ -437,25 +438,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
-    /// Spawn a fake Unix socket server that reads one JSON command and
-    /// responds with a pre-set JSON response. Returns the socket path and
+    /// Spawn a fake local-socket server that reads one JSON command and
+    /// responds with a pre-set JSON response. Returns the socket address and
     /// a handle that records the received command.
-    fn spawn_fake_server(response: Value) -> (PathBuf, Arc<Mutex<Option<Value>>>) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fake.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+    fn spawn_fake_server(response: Value) -> (String, Arc<Mutex<Option<Value>>>) {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let path = ipc::socket_path(&format!(
+            "mcp-fake-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let listener = ipc::LocalListener::bind(&path).unwrap();
         let captured: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
         let captured_for_thread = captured.clone();
         std::thread::spawn(move || {
-            let _keep = dir;
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Ok(stream) = listener.accept() {
+                let (mut reader, mut writer) = stream.into_split().unwrap();
                 let mut buf = Vec::with_capacity(1024);
                 let mut scratch = [0u8; 256];
                 loop {
-                    let n = stream.read(&mut scratch).unwrap_or(0);
+                    let n = reader.read(&mut scratch).unwrap_or(0);
                     if n == 0 {
                         break;
                     }
@@ -470,7 +475,7 @@ mod tests {
                 *captured_for_thread.lock().unwrap() = Some(parsed);
                 let mut line = response.to_string();
                 line.push('\n');
-                let _ = stream.write_all(line.as_bytes());
+                let _ = writer.write_all(line.as_bytes());
             }
         });
         std::thread::sleep(Duration::from_millis(30));
@@ -489,8 +494,8 @@ mod tests {
 
     #[test]
     fn test_send_socket_command_missing_socket() {
-        let err =
-            send_socket_command(Path::new("/tmp/definitely-not-a-socket"), json!({})).unwrap_err();
+        let err = send_socket_command(&ipc::socket_path("definitely-not-a-socket"), json!({}))
+            .unwrap_err();
         assert!(err.contains("Socket not found"), "got: {}", err);
     }
 
@@ -508,7 +513,8 @@ mod tests {
     #[test]
     fn test_session_socket_path() {
         let p = session_socket("abc-123");
-        assert_eq!(p.to_str().unwrap(), "/tmp/binate-abc-123.sock");
+        assert_eq!(p, ipc::session_socket_path("abc-123"));
+        assert!(p.contains("binate-abc-123"));
     }
 
     #[test]

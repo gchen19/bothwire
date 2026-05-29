@@ -17,9 +17,9 @@ use crate::profiles::{ConnectionProfile, ProfileStore};
 use crate::serial::{available_ports, PortInfo};
 use crate::session::SessionEntry;
 
+use crate::ipc::{self, LocalListener, LocalStream};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -59,8 +59,11 @@ impl Default for CreateSerialParams {
     }
 }
 
-/// Default socket path for the app control server.
-pub const DEFAULT_APP_SOCKET_PATH: &str = "/tmp/binate-app.sock";
+/// Default socket address for the app control server (Unix domain socket on
+/// Unix, named pipe on Windows). See [`crate::ipc`].
+pub fn default_app_socket_path() -> String {
+    ipc::app_socket_path()
+}
 
 /// Dependencies the app control server needs to access — Arc clones of
 /// shared `AppState` fields plus injected creation callbacks for sessions
@@ -124,7 +127,7 @@ impl Default for AppControlServer {
 impl AppControlServer {
     /// Create a new server bound to the default socket path.
     pub fn new() -> Self {
-        Self::with_path(DEFAULT_APP_SOCKET_PATH)
+        Self::with_path(&default_app_socket_path())
     }
 
     /// Create a new server bound to a custom path (used in tests).
@@ -154,7 +157,7 @@ impl AppControlServer {
         // Clean up stale socket file
         let _ = std::fs::remove_file(&self.socket_path);
 
-        let listener = match UnixListener::bind(&self.socket_path) {
+        let listener = match LocalListener::bind(&self.socket_path) {
             Ok(l) => l,
             Err(e) => {
                 log::error!(
@@ -179,7 +182,7 @@ impl AppControlServer {
 
             while running.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok(stream) => {
                         log::debug!("AppControlServer: client connected");
                         stream.set_nonblocking(false).ok();
 
@@ -231,17 +234,16 @@ impl Drop for AppControlServer {
 }
 
 /// Per-client read loop: read newline-delimited JSON, dispatch, write responses.
-fn handle_client(
-    stream: std::os::unix::net::UnixStream,
-    deps: &Arc<AppControlDeps>,
-    running: &Arc<AtomicBool>,
-) {
+fn handle_client(stream: LocalStream, deps: &Arc<AppControlDeps>, running: &Arc<AtomicBool>) {
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .ok();
 
-    let reader = BufReader::new(stream.try_clone().expect("stream clone"));
-    let mut writer = stream;
+    // Split into independent reader/writer halves (try_clone on Unix, a
+    // named-pipe half-split on Windows). The read timeout set above is a
+    // socket option shared across the split on Unix.
+    let (reader_half, mut writer) = stream.into_split().expect("stream split");
+    let reader = BufReader::new(reader_half);
 
     for line_result in reader.lines() {
         if !running.load(Ordering::Relaxed) {
@@ -336,7 +338,7 @@ fn handle_list_sessions(deps: &AppControlDeps) -> String {
                 "baud": e.baud,
                 "connected": e.is_connected(),
                 "selected": selected,
-                "socket_path": format!("/tmp/binate-{}.sock", e.id),
+                "socket_path": ipc::session_socket_path(&e.id),
             })
         })
         .collect();
@@ -365,7 +367,7 @@ fn handle_active_session(deps: &AppControlDeps) -> String {
                         "baud": entry.baud,
                         "connected": entry.is_connected(),
                         "selected": true,
-                        "socket_path": format!("/tmp/binate-{}.sock", entry.id),
+                        "socket_path": ipc::session_socket_path(&entry.id),
                     }
                 })
                 .to_string()
@@ -629,7 +631,6 @@ mod tests {
     use crate::serial::SerialSession;
     use crate::session::SessionEntry;
     use std::io::Read;
-    use std::os::unix::net::UnixStream;
 
     fn make_deps() -> AppControlDeps {
         AppControlDeps::read_only(
@@ -695,40 +696,10 @@ mod tests {
         }
     }
 
-    /// Serializes PTY creation across parallel tests. serialport's exclusive
-    /// open (TIOCEXCL) on freshly-allocated ptys contends under `cargo test`
-    /// parallelism on many-core machines, causing flaky "Unable to acquire
-    /// exclusive lock" failures. Holding this lock across openpty + open()
-    /// (and the master cleanup) eliminates the race.
-    static PTY_OPEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// Build a SessionEntry without opening a real serial port — tests only
-    /// read the metadata fields.
+    /// read the metadata fields. Uses a disconnected `SerialSession` so this
+    /// works cross-platform (no PTY, which Windows lacks).
     fn make_fake_session_entry(id: &str, name: &str, baud: u32) -> SessionEntry {
-        let _pty_guard = PTY_OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-        // Open an in-process PTY pair to satisfy SerialSession's open() which
-        // the SessionEntry constructor requires.
-        let (master_fd, slave_fd) = unsafe {
-            let mut master: libc::c_int = 0;
-            let mut slave: libc::c_int = 0;
-            let r = libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            assert_eq!(r, 0, "openpty failed");
-            (master, slave)
-        };
-
-        let slave_name = unsafe {
-            let p = libc::ttyname(slave_fd);
-            assert!(!p.is_null());
-            std::ffi::CStr::from_ptr(p).to_string_lossy().to_string()
-        };
-
         let cfg = crate::serial::SerialConfig {
             baud_rate: baud,
             data_bits: 8,
@@ -736,19 +707,7 @@ mod tests {
             parity: "none".into(),
             flow_control: "none".into(),
         };
-        // Close our slave fd *before* opening the port: SerialSession::open
-        // re-opens the slave path and acquires an exclusive lock (TIOCEXCL),
-        // which races/fails when another fd to the same tty is still open —
-        // the cause of the flaky "Unable to acquire exclusive lock" failures
-        // under parallel `cargo test`. Keep the master open so the pty pair
-        // stays alive for the session's lifetime (reclaimed at process exit).
-        unsafe {
-            libc::close(slave_fd);
-        }
-        let _ = master_fd; // intentionally left open to hold the pty pair alive
-
-        let serial = SerialSession::open(&slave_name, &cfg)
-            .unwrap_or_else(|e| panic!("open pty failed: {}", e));
+        let serial = SerialSession::disconnected_for_test(name, &cfg);
 
         let mut entry = SessionEntry::new(id.to_string(), name.to_string(), baud, serial);
         // Override session_type since SessionEntry::new defaults it; we want
@@ -851,7 +810,7 @@ mod tests {
         assert_eq!(s["name"], "Port A");
         assert_eq!(s["baud"], 9600);
         assert_eq!(s["selected"], true);
-        assert_eq!(s["socket_path"], "/tmp/binate-sess-1.sock");
+        assert_eq!(s["socket_path"], ipc::session_socket_path("sess-1"));
     }
 
     // ── active_session ────────────────────────────────────────────────────
@@ -1213,7 +1172,7 @@ mod tests {
 
     #[test]
     fn test_server_lifecycle_and_socket_roundtrip() {
-        let socket_path = format!("/tmp/binate-test-app-ctrl-{}.sock", std::process::id());
+        let socket_path = ipc::socket_path(&format!("test-app-ctrl-{}", std::process::id()));
         let mut server = AppControlServer::with_path(&socket_path);
         assert!(!server.is_running());
 
@@ -1228,10 +1187,10 @@ mod tests {
 
         // Give the listener a beat to bind.
         std::thread::sleep(Duration::from_millis(200));
-        assert!(std::path::Path::new(&socket_path).exists());
+        assert!(ipc::socket_available(&socket_path));
 
         // Connect and speak the protocol.
-        let mut stream = UnixStream::connect(&socket_path).expect("connect");
+        let mut stream = LocalStream::connect(&socket_path).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -1255,10 +1214,14 @@ mod tests {
         assert_eq!(v["running"], true);
         assert_eq!(v["profile_count"], 1);
 
+        // Disconnect the client so the per-client handler releases its pipe
+        // instance — otherwise the named pipe stays "available" after stop().
+        drop(stream);
+
         server.stop();
         assert!(!server.is_running());
 
         std::thread::sleep(Duration::from_millis(200));
-        assert!(!std::path::Path::new(&socket_path).exists());
+        assert!(!ipc::socket_available(&socket_path));
     }
 }
