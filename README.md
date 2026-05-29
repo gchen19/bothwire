@@ -284,11 +284,13 @@ Clippy, rustfmt, the dependency audit, unit tests, and the E2E suite are all gat
 
 ### CD — `release.yml`
 
-Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds the Linux artifacts on the self-hosted runner and publishes a GitHub Release:
+Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds artifacts across all three self-hosted runners (Linux, macOS, Windows) and publishes a GitHub Release with an attached `SHA256SUMS`:
 
-- `Binate_<version>_amd64.deb` — Tauri `.deb` bundle
-- `binate-ui-linux-x86_64` — Tauri app binary
-- `binate-linux-x86_64` — Swift CLI binary
+| Platform | Artifacts |
+|----------|-----------|
+| Linux | `Binate_<version>_amd64.deb` (Tauri `.deb` bundle) · `binate-ui-linux-x86_64` (Tauri app binary) · `binate-linux-x86_64` (Swift CLI binary) |
+| macOS | `binate-macos-arm64` (Swift CLI, Apple Silicon) |
+| Windows | `Binate_<version>_x64-setup.exe` (NSIS installer) · `Binate_<version>_x64_en-US.msi` (MSI installer) · `binate-ui-windows-x86_64.exe` (portable Tauri app) · `binate-windows-x86_64.exe` (Rust `binate` CLI) |
 
 ```bash
 git tag v0.1.0

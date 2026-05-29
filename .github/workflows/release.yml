@@ -2,8 +2,9 @@ name: Release
 
 # Tag-triggered CD: build the release artifacts on the self-hosted runners and
 # publish them to a GitHub Release with a SHA256SUMS checksum file.
-#   - Linux  (runner 'binate'):     Tauri .deb + Tauri binary + Swift CLI
-#   - macOS  (runner 'binate-mac'): Swift CLI (Apple Silicon)
+#   - Linux   (runner 'binate'):     Tauri .deb + Tauri binary + Swift CLI
+#   - macOS   (runner 'binate-mac'): Swift CLI (Apple Silicon)
+#   - Windows (runner 'binate-win'): Tauri NSIS + MSI installers + portable .exe + Rust CLI
 # Push a tag like `v0.1.0`, or run manually via "Run workflow" with a tag.
 on:
   push:
@@ -110,9 +111,72 @@ jobs:
           cp DerivedData/Build/Products/Release/binate dist/binate-macos-arm64
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
+  release-windows:
+    name: Release (Windows artifacts)
+    needs: create-release
+    runs-on: [self-hosted, windows, binate-win]
+    timeout-minutes: 60
+    # Same runner-environment shape as the Tauri (Windows) CI job — see the
+    # comments on the `windows` job in build.yml for the rationale.
+    env:
+      CARGO_HOME: C:\Users\user\.cargo
+      RUSTUP_HOME: C:\Users\user\.rustup
+    defaults:
+      run:
+        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Put Rust + gh on PATH
+        # rustup is per-user, gh is installed under Program Files — neither is
+        # on the runner service's default PATH. Surface both for later steps.
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\GitHub CLI"
+          & "$env:CARGO_HOME\bin\cargo.exe" --version
+          & "C:\Program Files\GitHub CLI\gh.exe" --version | Select-Object -First 1
+
+      - name: Build Tauri release bundle (NSIS + MSI)
+        working-directory: binate-ui
+        # `bundle.targets = "all"` in tauri.conf.json — on Windows that's NSIS
+        # (.exe installer) + WiX MSI. Tauri downloads the NSIS and WiX toolchains
+        # on first use and caches them under %LOCALAPPDATA%\tauri.
+        run: |
+          npm install
+          npx tauri build
+
+      - name: Build binate CLI (release)
+        working-directory: binate-ui/src-tauri
+        # `tauri build` only builds the default-run binary (binate-ui). The
+        # `binate` CLI is a separate [[bin]] target — build it explicitly.
+        run: cargo build --release --bin binate
+
+      - name: Upload Windows artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: binate-ui
+        run: |
+          $TAG = "${{ github.event.inputs.tag || github.ref_name }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          # Installers (keep Tauri's default version-suffixed names)
+          Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe -ErrorAction SilentlyContinue | Copy-Item -Destination dist
+          Get-ChildItem src-tauri/target/release/bundle/msi/*.msi -ErrorAction SilentlyContinue | Copy-Item -Destination dist
+          # Portable app + CLI binaries, renamed to match the Linux/macOS naming scheme
+          Copy-Item src-tauri/target/release/binate-ui.exe -Destination dist/binate-ui-windows-x86_64.exe
+          Copy-Item src-tauri/target/release/binate.exe    -Destination dist/binate-windows-x86_64.exe
+          Get-ChildItem dist
+          # gh expects file paths as positional args — splat the array.
+          $files = (Get-ChildItem dist).FullName
+          & gh release upload "$TAG" @files --repo "$env:GITHUB_REPOSITORY" --clobber
+
   checksums:
     name: Checksums (SHA256SUMS)
-    needs: [release-linux, release-macos]
+    needs: [release-linux, release-macos, release-windows]
     runs-on: [self-hosted, binate]
     steps:
       - name: Generate and attach SHA256SUMS
