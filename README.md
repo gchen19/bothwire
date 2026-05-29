@@ -275,6 +275,7 @@ Runs on every push and pull request to `main`. A `concurrency` group cancels a s
 | Job | Runs on | What it does |
 |-----|---------|--------------|
 | **Tauri (Rust + TypeScript)** | `[self-hosted, binate]` | `cargo clippy -D warnings`, `cargo fmt --check`, dependency audit (gates on prod npm deps + cargo vulnerabilities), `cargo test`, `vitest`, `tauri build` |
+| **Tauri (Windows)** | `[self-hosted, windows, binate-win]` | `npm install`, `cargo clippy -D warnings`, `cargo test`, `tauri build --debug --no-bundle`. Its specific value is compiling + testing the Windows-only named-pipe IPC backend (`src/ipc.rs`), which no other job builds. vitest is intentionally skipped (the slow runner can't boot a worker inside vitest's hardcoded 60s budget; the TS tests are platform-agnostic and covered by the Linux job). See [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md) |
 | **Linux Swift CLI** | `[self-hosted, binate]` | `swift build` + `swift test` |
 | **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`binate-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
 | **macOS CLI Build / Tests** | `[self-hosted, binate-mac]` | `xcodegen generate`, then `xcodebuild build` + `xcodebuild test` for the **`BinateCLI`** target only. Runs on the self-hosted Apple Silicon runner on every push/PR. The SwiftUI `Binate` app is excluded — it's being sunset for the Tauri UI, and its app-hosted `BinateTests` would launch a window on the runner |
@@ -296,7 +297,7 @@ git push origin v0.1.0   # → builds artifacts and publishes the release
 
 ### Setting up a self-hosted runner
 
-Runners are registered per-repo, one directory each. There are two: a **Linux** runner labelled `binate` (Tauri / Linux Swift / E2E) and a **macOS** runner labelled `binate-mac` (the Swift app + CLI build/test).
+Runners are registered per-repo, one directory each. There are three: a **Linux** runner labelled `binate` (Tauri / Linux Swift / E2E), a **macOS** runner labelled `binate-mac` (the Swift app + CLI build/test), and a **Windows** runner labelled `binate-win` (the Tauri Windows build/test).
 
 **Linux runner** (`binate`):
 
@@ -337,7 +338,38 @@ TOKEN=$(gh api -X POST repos/<owner>/Binate/actions/runners/registration-token -
 ./svc.sh start
 ```
 
-The macOS jobs target `runs-on: [self-hosted, binate-mac]`; the Linux jobs target `runs-on: [self-hosted, binate]`. The labels are kept distinct so a Linux job never lands on the Mac (and vice versa).
+**Windows runner** (`binate-win`) — register on the Windows box in its own
+directory. Install the build toolchain first (MSVC C++ Build Tools, Rust
+`stable-x86_64-pc-windows-msvc` via rustup, Node 22 — see
+[docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)). Run these in an
+**elevated PowerShell** so the runner can install itself as a service:
+
+```powershell
+# 1. Download + extract the Windows (x64) runner
+mkdir C:\actions-runner; cd C:\actions-runner
+Invoke-WebRequest -Uri https://github.com/actions/runner/releases/download/v2.334.0/actions-runner-win-x64-2.334.0.zip -OutFile runner.zip
+Expand-Archive -Path runner.zip -DestinationPath .
+
+# 2. Register with the binate-win label. Get a token from
+#    Settings -> Actions -> Runners -> New self-hosted runner, or via gh:
+#    gh api -X POST repos/<owner>/Binate/actions/runners/registration-token --jq .token
+# 3. --runasservice installs an auto-start Windows service. The service runs as
+#    the named account, so it must be one with the toolchain on PATH; supply its
+#    password with --windowslogonpassword.
+.\config.cmd --url https://github.com/<owner>/Binate --token <TOKEN> `
+  --name windows-runner-2 --labels windows,binate-win --replace --unattended `
+  --runasservice --windowslogonaccount "$env:COMPUTERNAME\$env:USERNAME" --windowslogonpassword <PASSWORD>
+```
+
+> The runner *service* account does not load the interactive user's profile, so
+> `%USERPROFILE%` (and thus the default rustup/cargo location) isn't reliable.
+> The Windows CI job works around this by setting `CARGO_HOME`/`RUSTUP_HOME`
+> explicitly and putting cargo on `PATH` itself — see the job's YAML comments.
+
+The macOS jobs target `runs-on: [self-hosted, binate-mac]`, the Windows job
+targets `runs-on: [self-hosted, windows, binate-win]`, and the Linux jobs target
+`runs-on: [self-hosted, binate]`. The labels are kept distinct so a job only
+ever lands on the OS it's built for.
 
 **Linux runner prerequisites** — the workflows assume these are pre-installed on the box (the `apt` install step is skipped on self-hosted runners):
 

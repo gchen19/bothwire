@@ -1,28 +1,29 @@
-# Windows Build Setup
+# Windows Build
 
-Companion to `.claude/commands/build-win.md` (the `/build-win` slash command). This doc covers one-time VM setup, known code-level blockers, and the tasks needed to reach a green Windows build.
+**Status — Windows is a supported build target.** The Tauri app (`binate-ui/`)
+builds, tests, and runs on Windows, and a `Tauri (Windows)` CI job gates it on
+every push/PR (see [§6](#6-ci)). This doc is the native-Windows build guide; it
+supersedes the earlier UTM-VM-over-SSH plan.
 
-See also: [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md), [CrossPlatformDevOps.md](CrossPlatformDevOps.md), [TauriMigration.md](TauriMigration.md).
+See also: [TauriMigration.md](TauriMigration.md), [CrossPlatformDevOps.md](CrossPlatformDevOps.md), [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md).
 
 ## 1. Scope
 
-**Windows-buildable:** `binate-ui/` only — the Tauri app (Rust backend + React frontend) and the two Rust binaries (`binate`, `binate-mcp`).
+**Windows-buildable:** `binate-ui/` only — the Tauri app (Rust backend + React
+frontend) and the two extra Rust binaries (`binate` CLI, `binate-mcp`).
 
-**Not Windows-buildable:** `Binate.xcodeproj` / Swift CLI. AppKit, SwiftUI, SwiftTerm, and `xcodebuild` are macOS-only. On Windows we ship the Tauri app; the Swift target is not part of the Windows build matrix.
+**Not Windows-buildable:** `Binate.xcodeproj` / the Swift CLI. AppKit, SwiftUI,
+SwiftTerm, and `xcodebuild` are macOS-only. On Windows we ship the Tauri app
+only.
 
-## 2. Current VM State
+## 2. Prerequisites
 
-- UTM Windows 11 VM, reachable as `windows-vm` via SSH (`~/.ssh/config`: host `192.0.2.2`, user `user`, key `~/.ssh/windows-vm_id_ed25519`).
-- Mac repo root mounted as `Z:\` on the VM. `Z:\MacTerm\binate-ui\src-tauri\Cargo.toml` is visible.
-- Only .NET 8 SDK is installed (leftover from the other-project build setup). No Rust, no Node.js, no MSVC C++ Build Tools.
+Install in this order. The first three are required to build.
 
-## 3. Prerequisites to Install
+### 2.1 Visual Studio 2022 Build Tools (≈6–8 GB)
 
-Install in the following order. All three are required before `/build-win` can do anything.
-
-### 3.1 Visual Studio 2022 Build Tools (≈6–8 GB)
-
-Rust on Windows links via `link.exe` from MSVC. Install the Build Tools with the C++ workload:
+Rust on Windows links via MSVC's `link.exe`. Install the Build Tools with the
+**C++ workload** (the bare installer skips it — name the component explicitly):
 
 ```powershell
 winget install --id Microsoft.VisualStudio.2022.BuildTools `
@@ -30,166 +31,125 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools `
               --add Microsoft.VisualStudio.Component.Windows11SDK.22621"
 ```
 
-After install, reboot the VM (MSVC installers register env vars that don't propagate to existing SSH sessions otherwise).
+Verify with `cl.exe` — it should print its banner, not "not recognized".
+`rustc` locates this linker automatically via `vswhere`.
 
-### 3.2 Rust (stable, MSVC toolchain, ≈300 MB)
-
-Use `rustup` so you can update the toolchain later:
+### 2.2 Rust (stable, MSVC toolchain)
 
 ```powershell
 winget install --id Rustlang.Rustup
-# After install, start a new PowerShell (to pick up PATH):
+# new shell to pick up PATH:
 rustup default stable-x86_64-pc-windows-msvc
-rustup update
 ```
 
-### 3.3 Node.js 20 LTS + npm
+This repo is verified on Rust **1.96** (`stable-x86_64-pc-windows-msvc`).
+
+### 2.3 Node.js 22
 
 ```powershell
-winget install --id OpenJS.NodeJS.LTS
+winget install --id OpenJS.NodeJS.LTS   # or a portable node-v22.x-win-x64
 ```
 
-### 3.4 WebView2 Runtime
+### 2.4 WebView2 Runtime (runtime-only, not needed to compile)
 
-Required at runtime (not build time). Win11 ships with it preinstalled — only install if a `tauri build` run later complains that it's missing:
+Windows 11 ships WebView2 preinstalled. Only install if the app complains at
+launch:
 
 ```powershell
 winget install --id Microsoft.EdgeWebView2Runtime
 ```
 
-## 4. Verification
+## 3. Cross-platform local IPC (`src/ipc.rs`)
 
-From the Mac, after install + reboot:
+Binate's CLI, MCP server, and per-session script bridge talk to the app over a
+local socket. On Unix that's a filesystem Unix-domain socket
+(`/tmp/binate-*.sock`); Windows has no such thing, so the socket layer is
+abstracted behind [`binate-ui/src-tauri/src/ipc.rs`](../binate-ui/src-tauri/src/ipc.rs):
 
-```bash
-ssh windows-vm "cargo --version; rustc --version; node --version; npm --version; cl.exe 2>&1 | Select-Object -First 1"
+| | Unix | Windows |
+|---|------|---------|
+| Backend | `std::os::unix::net` (no extra dep) | named pipes via the [`interprocess`](https://crates.io/crates/interprocess) crate (`2.x`, pulled in only under `[target.'cfg(windows)'.dependencies]`) |
+| Address | `/tmp/binate-{name}.sock` | `\\.\pipe\binate-{name}` |
+| Split | `UnixStream::try_clone()` | `Stream::split()` → `(RecvHalf, SendHalf)` |
+
+`ipc.rs` exposes platform-agnostic `LocalListener` / `LocalStream` /
+`LocalReader` / `LocalWriter` plus the address helpers `socket_path`,
+`app_socket_path`, `session_socket_path`, `socket_available`, and
+`list_session_ids`. Every former direct use of `std::os::unix::net` in
+`app_control_server.rs`, `script_server.rs`, `bin/binate.rs`, and
+`bin/binate_mcp.rs` now goes through these wrappers, so the rest of the codebase
+is socket-agnostic.
+
+## 4. Windows-specific gotchas (already handled — read before touching this code)
+
+These bit us during the port; the fixes are in the tree, but the reasoning
+isn't obvious from the diff:
+
+- **Named pipes have no per-read timeout.** `interprocess` returns
+  `Unsupported` for `set_read_timeout`/`set_timeout` on a pipe, so the Windows
+  `LocalStream::set_read_timeout` is a no-op. Blocking readers that relied on a
+  timeout to poll a stop-flag instead use **`set_nonblocking(true)` + a poll
+  loop**. In particular, the CLI's `StreamingSocketClient` reader treats
+  `Ok(0)` from a `PIPE_NOWAIT` no-data read as "nothing yet → sleep 20ms and
+  retry" on Windows (on Unix `Ok(0)` is EOF and breaks the loop). A real
+  disconnect surfaces as `Err`, not `Ok(0)`.
+- **Half-shutdown is a no-op.** Named-pipe halves close on drop; there's no
+  `shutdown(Both)`. `LocalWriter::shutdown` returns `Ok(())` on Windows. Tests
+  that need to unblock a peer's read drop the writer/reader before stopping the
+  server.
+- **Shell sessions default to `cmd.exe`.** `pty_session.rs` opens
+  `%COMSPEC%`/`cmd.exe` on Windows where Unix uses `/bin/bash`.
+- **`python3`-dependent tests are `#[cfg(unix)]`-gated** in `scripts.rs` — the
+  Windows runner has no `python3` on PATH and these exercise the Unix script
+  launcher path.
+- **vitest does not run in Windows CI.** The self-hosted Windows runner is too
+  slow to boot a vitest worker within vitest's hardcoded, non-configurable 60s
+  worker-start budget. The TS unit tests are platform-agnostic (React
+  components) and run on the Linux `tauri` job; Windows still type-checks +
+  builds the frontend via `tauri build` (tsc + vite, no worker pool). See the
+  note in [`.github/workflows/build.yml`](../.github/workflows/build.yml).
+
+## 5. Build & test runbook
+
+From `binate-ui/`:
+
+```powershell
+npm install                     # frontend deps (first run pulls a lot)
+
+# Rust — run from binate-ui/src-tauri:
+cargo clippy --all-targets -- -D warnings   # lints the named-pipe IPC backend
+cargo test                                   # full Rust suite (cfg(unix) tests skipped)
+
+# Build the app .exe (skip the WiX/NSIS installer toolchains):
+npx tauri build --debug --no-bundle          # binate-ui.exe under src-tauri/target/debug/
 ```
 
-All four version lines should print, and `cl.exe` (MSVC compiler) should report its banner rather than "not recognized". Once this passes, `/build-win` is unblocked at the tooling layer — but the code itself still has blockers (§5).
+`clippy` on Windows is the only gate that lints the `#[cfg(windows)]` IPC code —
+the Linux/macOS jobs never compile it.
 
-## 5. Known Code-Level Blockers
+For a full installer (`.msi` / `.exe`), drop `--no-bundle`; Tauri downloads the
+WiX and NSIS toolchains on first use.
 
-The Tauri app uses POSIX Unix domain sockets directly, unconditionally. These imports do not resolve on Windows and will produce `error[E0432]: unresolved import std::os::unix`:
+## 6. CI
 
-| File | Lines | Use |
-|------|-------|-----|
-| `src/app_control_server.rs` | 22, 230, 648, 1265 | `/tmp/binate-app.sock` — app-level control server |
-| `src/script_server.rs` | 15, 1420 (tests) | `/tmp/binate-{session-id}.sock` — per-session script/CLI bridge |
-| `src/bin/binate.rs` | 17 | CLI client connecting to the above |
-| `src/bin/binate_mcp.rs` | 20, 415 (tests) | MCP server connecting to the app-level socket |
+The `Tauri (Windows)` job in
+[`.github/workflows/build.yml`](../.github/workflows/build.yml) runs on a
+self-hosted Windows runner (labels `windows`, `binate-win`) and mirrors the
+runbook above: `npm install` → clippy → `cargo test` → `tauri build --debug
+--no-bundle`. Its specific value is exercising the Windows-only named-pipe IPC
+backend, which no other job compiles.
 
-Hard-coded socket paths (`/tmp/binate-*.sock`) also appear in:
+Runner-environment notes baked into the job (see the YAML comments for the why):
 
-- `src/app_control_server.rs:64` — `DEFAULT_APP_SOCKET_PATH`
-- `src/app_control_server.rs:334, 363` — per-session paths returned in JSON to CLI clients
-- Test files — hardcoded `/tmp/binate-test-*` paths
+- **`shell:` is `powershell -ExecutionPolicy Bypass`** — the runner defaults to
+  `Restricted`, which otherwise blocks the per-step temp scripts.
+- **Rust is put on `PATH` manually** rather than via `dtolnay/rust-toolchain`
+  (that action runs through bash, which isn't on this runner's PATH). The
+  toolchain is pre-installed on the box.
+- **`CARGO_HOME`/`RUSTUP_HOME` are set explicitly** in the job `env` — rustup is
+  per-user, but the runner *service* account doesn't load the interactive
+  user's profile, so `%USERPROFILE%` isn't reliable.
 
-Secondary concerns (not blockers, but worth verifying once the Unix-socket refactor is in):
-
-- `src/scripts.rs:105` has a `#[cfg(unix)]` block — check what the Windows branch should do.
-- `src/lib.rs:1638` has a `#[cfg(unix)]` block — same check.
-- `#[cfg(target_os = "linux")]` blocks in `session.rs`, `router.rs`, `serial.rs`, `modbus/ascii_transport.rs`, `modbus/transport.rs` — confirm the Windows branch is covered (usually via the `serialport` crate, but verify).
-- Python scripting bridge (`python/binate/`) — the client also uses Unix sockets. Separate cross-platform task.
-
-## 6. Tasks to a Green Windows Build
-
-Ordered. Each task has a concrete acceptance criterion.
-
-### Task W1 — Cross-platform IPC abstraction
-
-**Goal:** introduce a platform-agnostic local-socket type so the four files in §5 stop importing `std::os::unix::net` directly.
-
-**Approach:** add the [`interprocess`](https://crates.io/crates/interprocess) crate (battle-tested, used by many Tauri projects). Its `local_socket::LocalSocketStream` / `LocalSocketListener` maps to Unix domain sockets on Unix and Windows Named Pipes on Windows.
-
-**Steps:**
-1. Add `interprocess = "2"` to `binate-ui/src-tauri/Cargo.toml`.
-2. Introduce a small module `src/ipc.rs` with two public types: `LocalListener` and `LocalStream`, each re-exporting or wrapping the `interprocess` equivalents. Centralise `Read`/`Write`/`try_clone`/`set_nonblocking` so the rest of the code is socket-agnostic.
-3. Replace every `UnixListener` / `UnixStream` in `app_control_server.rs`, `script_server.rs`, `bin/binate.rs`, `bin/binate_mcp.rs` with the new abstraction. Match semantics exactly — `try_clone`, `shutdown`, timeouts.
-4. Replace hard-coded `/tmp/binate-*.sock` strings with a helper `ipc::default_socket_path(kind: SocketKind) -> String` that returns:
-   - Unix: `/tmp/binate-{id}.sock` (unchanged)
-   - Windows: `\\.\pipe\binate-{id}`
-
-**Acceptance:** `cd binate-ui/src-tauri && cargo check --bins --tests` passes on macOS, Linux, and Windows (the VM). No behaviour change on macOS (existing tests green: `cargo test`).
-
-### Task W2 — Audit `#[cfg(unix)]` blocks
-
-**Goal:** decide the Windows branch for each existing `cfg(unix)` site.
-
-**Steps:**
-1. For `src/scripts.rs:105` and `src/lib.rs:1638`, inspect what the Unix branch does and write the Windows equivalent (or a no-op + log if the feature genuinely doesn't apply).
-2. For `#[cfg(target_os = "linux")]` sites, verify they have macOS/Windows fallbacks or are behind runtime feature flags.
-
-**Acceptance:** `cargo check --target x86_64-pc-windows-msvc` on the VM produces zero `unresolved import` or `missing item` errors in these files.
-
-### Task W3 — Tauri app compiles on Windows
-
-**Goal:** `cargo check` passes on the VM.
-
-**Steps:**
-1. Complete W1 and W2.
-2. Run `/build-win` (default mode = `cargo check`).
-3. Work through any remaining compile errors. Likely suspects:
-   - `portable-pty`'s `ConPty` backend on Windows — should just work but may need an explicit feature flag.
-   - `serialport` crate — expect a newer Windows-specific dependency (e.g. `winapi` or `windows-sys`). Should build cleanly.
-   - Path-separator assumptions in `profiles.rs`, `settings.rs`, `logger.rs` — audit for any hard-coded `/`.
-   - `chrono` timezone support — verify the VM's system locale doesn't break parsing.
-
-**Acceptance:** `/build-win` (check mode) reports `Finished dev [unoptimized + debuginfo] target(s)` with 0 errors.
-
-### Task W4 — Tauri app runs on Windows (debug)
-
-**Goal:** `/build-win debug` produces `binate-ui.exe` and it launches.
-
-**Steps:**
-1. Run `/build-win debug`. Fix any codegen- or link-time errors surfaced by the full build (distinct from `cargo check`).
-2. On the VM, launch `C:\Users\user\Binate\binate-ui\src-tauri\target\debug\binate-ui.exe` interactively; confirm the window comes up.
-
-**Acceptance:** App window renders; no panic on startup; `app_control_server` successfully binds to its Named Pipe (log line `AppControlServer: listening on \\.\pipe\binate-app`).
-
-### Task W5 — Rust tests pass on Windows
-
-**Goal:** `cargo test` produces the same green status on Windows as on macOS.
-
-**Steps:**
-1. `/build-win test` (add this mode to the skill if needed).
-2. Expect failures in tests that hardcode `/tmp/...` paths, assume fork semantics, or use POSIX-only PTY flags — fix each.
-
-**Acceptance:** `cargo test` on the VM has the same pass count as on macOS, modulo tests explicitly gated `#[cfg(unix)]`.
-
-### Task W6 — Release bundle
-
-**Goal:** `/build-win release` produces `.msi` and `.exe` installers.
-
-**Steps:**
-1. Run `/build-win release`. Expect `wix` (MSI) and `nsis` (exe) toolchains to be invoked by Tauri; these are downloaded on demand the first time.
-2. Install the MSI on a clean Windows session; verify the app launches from the Start menu.
-
-**Acceptance:** Installer produces a working Start-menu shortcut; app launches and a serial session can be opened against a test USB adapter passed through to the VM.
-
-### Task W7 — CI for Windows
-
-**Goal:** add a Windows build job to `.github/workflows/build.yml` so regressions are caught automatically.
-
-**Steps:**
-1. Add a `windows-latest` matrix entry that installs rustup + Node, runs `cargo check` against the Tauri workspace, runs `npm run build`, and runs `cargo test`.
-2. Cache `~/.cargo` and `target/` between runs.
-
-**Acceptance:** PRs to `main` show a green Windows build check.
-
-## 7. Runbook Once Setup Is Done
-
-After §3 is complete and Tasks W1–W3 have landed:
-
-```bash
-# From the Mac, repo root:
-/build-win              # cargo check only — fastest
-/build-win debug        # tauri build --debug --no-bundle
-/build-win release      # full installer build
-/build-win clean        # cargo clean + remove node_modules + rebuild (cargo check)
-```
-
-Rebuild times on a healthy VM (8 GB RAM / 4 vCPU):
-- `cargo check` clean: 5–10 min (downloads ~600 crates)
-- `cargo check` incremental: <30 s
-- `tauri build --debug`: 8–15 min clean, ~1 min incremental
-- `tauri build` (release + installers): 15–25 min clean
+For registering the Windows self-hosted runner as a service, see the
+**"Setting up a self-hosted runner → Windows runner"** section of the
+[root README](../README.md#setting-up-a-self-hosted-runner).

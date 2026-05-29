@@ -22,6 +22,7 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols
 - **Line endings:** Configurable (Raw / CR→CRLF / CR→LF / LF→CRLF) — default CR→CRLF for most embedded devices
 - **Layout reference:** see `screenshots/Binate_swift.png` — terminal on left, hex+decoder side-by-side on right, script panel spanning bottom
+- **Cross-platform:** builds on macOS, Linux, and **Windows**. Local IPC is abstracted in `src-tauri/src/ipc.rs` (Unix-domain sockets on Unix, named pipes via the `interprocess` crate on Windows) — never import `std::os::unix::net` directly. Windows build/test guide + gotchas: [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)
 - See [docs/TauriMigration.md](docs/TauriMigration.md) for full migration plan
 
 ## Parallel Work — Git Worktree
