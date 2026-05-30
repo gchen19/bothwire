@@ -379,14 +379,14 @@ Expand-Archive -Path runner.zip -DestinationPath .
 #    to run.cmd). Prompts once for your Windows password. After it finishes,
 #    open a *regular* (non-elevated) PowerShell and run C:\actions-runner\run.cmd
 #    to start the runner immediately — or reboot and AutoLogon launches it.
-& C:\Users\<user>\tools\set-runner-interactive.ps1
+& <repo>\scripts\set-runner-interactive.ps1
 
 # 4. Harden the box for unattended use: disables hibernate, USB selective
 #    suspend, network-adapter power management, and replaces the Startup
 #    shortcut with a restart-loop wrapper so the runner auto-recovers if
 #    run.cmd ever exits (interactive runners don't get the SCM's failure-
 #    recovery actions that the service mode provided).
-& C:\Users\<user>\tools\harden-runner.ps1
+& <repo>\scripts\harden-runner.ps1
 ```
 
 > The Windows CI job sets `CARGO_HOME`/`RUSTUP_HOME` explicitly and adds

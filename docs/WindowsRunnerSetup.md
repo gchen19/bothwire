@@ -180,25 +180,21 @@ WebView2, which can't initialize in session 0 (services don't have a
 desktop). The standard fix is to run the runner as a console process in a
 logged-in user session with AutoLogon.
 
-The session that originally set up the `binate-win` runner shipped two
-helper scripts in the user's tools directory. Copy them over from the
-existing runner, or recreate them with the same content:
+Two helper scripts live in the repo at [`scripts/`](../scripts/). They're
+pure PowerShell and prompt for the Windows password interactively — the
+password never leaves the box.
 
-- `C:\Users\user\tools\set-runner-interactive.ps1`
-- `C:\Users\user\tools\harden-runner.ps1`
-
-Both scripts are pure PowerShell and prompt for the Windows password
-interactively. They are intentionally not in the repo (per-box, secret-
-adjacent).
+- [`scripts/set-runner-interactive.ps1`](../scripts/set-runner-interactive.ps1)
+- [`scripts/harden-runner.ps1`](../scripts/harden-runner.ps1) (used in §5)
 
 ```powershell
-# Elevated PowerShell
+# Elevated PowerShell, from a checkout of the repo
 Set-ExecutionPolicy Bypass -Scope Process -Force
 
 # 4a. Configures AutoLogon (Sysinternals Autologon64.exe, encrypted in
 #     registry) and adds a Startup-folder shortcut to run.cmd.
 #     Prompts once for your Windows password.
-& C:\Users\user\tools\set-runner-interactive.ps1
+& <repo>\scripts\set-runner-interactive.ps1
 ```
 
 **What this changes:** the box will sign in as `user` automatically on
@@ -215,7 +211,7 @@ desktop session.
 # Disables hibernate, USB selective suspend (AC+DC), NIC power management,
 # and installs a restart-loop wrapper so run.cmd auto-relaunches if it ever
 # exits (interactive mode loses the SCM's failure-recovery actions).
-& C:\Users\user\tools\harden-runner.ps1
+& <repo>\scripts\harden-runner.ps1
 ```
 
 ---

@@ -197,14 +197,15 @@ one (msedgedriver fails with *"session not created: DevToolsActivePort file
 doesn't exist"*). The standard Windows + GUI CI pattern is AutoLogon + a
 Startup-folder shortcut to `run.cmd` in the user's session.
 
-Two one-shot setup scripts live in `C:\Users\<user>\tools\` (not in the repo
-— they're per-box and prompt for the user's password). Both are idempotent.
+Two one-shot setup scripts live in [`scripts/`](../scripts/). Both are
+idempotent and prompt for the Windows password interactively when needed —
+the password never leaves the box.
 
-- **`set-runner-interactive.ps1`** — uninstalls the runner service via
+- [**`scripts/set-runner-interactive.ps1`**](../scripts/set-runner-interactive.ps1) — uninstalls the runner service via
   `sc.exe delete` (keeping the runner *registered* against the repo), enables
   Windows AutoLogon via Sysinternals `Autologon64.exe` (encrypted in registry,
   not the plaintext registry knobs), and creates a Startup-folder shortcut.
-- **`harden-runner.ps1`** — applied after the interactive switch. Does four
+- [**`scripts/harden-runner.ps1`**](../scripts/harden-runner.ps1) — applied after the interactive switch. Does four
   things: disables hibernate (`powercfg /hibernate off`); disables USB
   selective suspend on both AC and DC (`SUB_USB USBSELECTIVESUSPEND 0`)
   because waking USB serial devices mid-test is worse than the idle savings;
