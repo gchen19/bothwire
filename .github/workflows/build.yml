@@ -208,6 +208,13 @@ jobs:
         working-directory: binate-ui
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Persistent self-hosted runner: skip the default `git clean -ffdx` so
+          # the Cargo target/ dir and node_modules survive between runs. That
+          # makes clippy / cargo test / tauri build incremental instead of a cold
+          # rebuild every time. `git reset --hard` still runs, so tracked source
+          # is always correct; only git-ignored build artifacts are preserved.
+          clean: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -274,6 +281,13 @@ jobs:
         working-directory: binate-ui
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Persistent self-hosted runner: skip the default `git clean -ffdx` so
+          # the previously-built src-tauri/target/debug/binate-ui.exe survives.
+          # wdio.conf.ts (needsRebuild) then skips the cold tauri rebuild when the
+          # binary is newer than the sources. `git reset --hard` still runs, so a
+          # real source change correctly retriggers the rebuild via mtime.
+          clean: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
