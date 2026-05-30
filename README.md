@@ -276,6 +276,7 @@ Runs on every push and pull request to `main`. A `concurrency` group cancels a s
 |-----|---------|--------------|
 | **Tauri (Rust + TypeScript)** | `[self-hosted, binate]` | `cargo clippy -D warnings`, `cargo fmt --check`, dependency audit (gates on prod npm deps + cargo vulnerabilities), `cargo test`, `vitest`, `tauri build` |
 | **Tauri (Windows)** | `[self-hosted, windows, binate-win]` | `npm install`, `cargo clippy -D warnings`, `cargo test`, `tauri build --debug --no-bundle`. Its specific value is compiling + testing the Windows-only named-pipe IPC backend (`src/ipc.rs`), which no other job builds. vitest is intentionally skipped (the slow runner can't boot a worker inside vitest's hardcoded 60s budget; the TS tests are platform-agnostic and covered by the Linux job). See [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md) |
+| **E2E (Windows)** | `[self-hosted, windows, binate-win]` | Drives the real app via `tauri-driver` + `msedgedriver` + WebView2; runs the `smoke.e2e.ts` spec (the other specs need the pty-backed virtual-serial harness, which is POSIX-only). Catches Windows-specific runtime regressions — WebView2 init, named-pipe IPC at runtime, the React app actually mounting — that compile + unit tests can't |
 | **Linux Swift CLI** | `[self-hosted, binate]` | `swift build` + `swift test` |
 | **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`binate-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
 | **macOS CLI Build / Tests** | `[self-hosted, binate-mac]` | `xcodegen generate`, then `xcodebuild build` + `xcodebuild test` for the **`BinateCLI`** target only. Runs on the self-hosted Apple Silicon runner on every push/PR. The SwiftUI `Binate` app is excluded — it's being sunset for the Tauri UI, and its app-hosted `BinateTests` would launch a window on the runner |
@@ -343,8 +344,12 @@ TOKEN=$(gh api -X POST repos/<owner>/Binate/actions/runners/registration-token -
 **Windows runner** (`binate-win`) — register on the Windows box in its own
 directory. Install the build toolchain first (MSVC C++ Build Tools, Rust
 `stable-x86_64-pc-windows-msvc` via rustup, Node 22 — see
-[docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)). Run these in an
-**elevated PowerShell** so the runner can install itself as a service:
+[docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)). For the E2E job
+additionally install **`tauri-driver`** (`cargo install tauri-driver`) and a
+**`msedgedriver`** matching the box's Edge version (download
+`edgedriver_win64.zip` from `msedgedriver.microsoft.com/<version>/` and extract
+to `C:\Users\<user>\tools\msedgedriver\`). Then run these in an **elevated
+PowerShell** so the runner can install itself as a service:
 
 ```powershell
 # 1. Download + extract the Windows (x64) runner

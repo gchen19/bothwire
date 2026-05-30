@@ -3,13 +3,18 @@ import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { browser } from "@wdio/globals";
 import type { Options } from "@wdio/types";
 
 const uiRoot = resolve(__dirname, "..");
 const tauriRoot = resolve(uiRoot, "src-tauri");
+const isWin = process.platform === "win32";
+// Cargo emits `binate-ui.exe` on Windows, `binate-ui` everywhere else.
 const tauriBinary = resolve(
   uiRoot,
-  "src-tauri/target/debug/binate-ui",
+  isWin
+    ? "src-tauri/target/debug/binate-ui.exe"
+    : "src-tauri/target/debug/binate-ui",
 );
 const screenshotsDir = resolve(__dirname, "screenshots");
 
@@ -64,7 +69,13 @@ let viteDev: ChildProcess | undefined;
 
 function portOpen(port: number): Promise<boolean> {
   return new Promise((r) => {
-    const s = createConnection({ host: "127.0.0.1", port });
+    // Use 'localhost' (not '127.0.0.1') so the OS resolver picks whichever
+    // family the server bound to. On Windows + Node 22, vite ends up on ::1
+    // only (Node's verbatim DNS keeps Win11's IPv6-first hosts ordering);
+    // probing 127.0.0.1 directly would hang waiting on a port vite never
+    // opened. The Tauri webview reaches devUrl via localhost too, so this
+    // matches what the app actually does.
+    const s = createConnection({ host: "localhost", port });
     s.once("connect", () => { s.destroy(); r(true); });
     s.once("error", () => r(false));
   });
@@ -95,11 +106,13 @@ export const config: Options.Testrunner = {
         application: tauriBinary,
       },
       browserName: "wry",
-      // WebKitWebDriver (Linux backend for tauri-driver) does not implement
-      // WebDriver BiDi. Without this opt-out, wdio v9 injects
+      // WebKitWebDriver (the Linux backend for tauri-driver) does not implement
+      // WebDriver BiDi: without this opt-out, wdio v9 injects
       // "webSocketUrl: true" which the driver rejects with
-      // "Failed to match capabilities".
-      "wdio:enforceWebDriverClassic": true,
+      // "Failed to match capabilities". msedgedriver (the Windows backend) does
+      // implement BiDi, so the opt-out is unnecessary — and adding it on
+      // Windows would just narrow capabilities for no reason.
+      ...(isWin ? {} : { "wdio:enforceWebDriverClassic": true }),
     } as WebdriverIO.Capabilities,
   ],
   logLevel: "info",
@@ -131,9 +144,20 @@ export const config: Options.Testrunner = {
       console.log(`[wdio] skipping cargo build (${check.reason})`);
     }
     if (!(await portOpen(VITE_PORT))) {
-      viteDev = spawn("npm", ["run", "dev", "--", "--port", String(VITE_PORT), "--strictPort"], {
+      // On Windows, `npm` resolves to npm.cmd. Node 20+ rejects spawning
+      // .cmd/.bat without shell:true (CVE-2024-27980 mitigation) — we get
+      // `Error: spawn EINVAL`. Shell out only on Windows; args here are all
+      // constants, so the shell-injection risk doesn't apply.
+      //
+      // --host 127.0.0.1: pin vite to IPv4. On Win11 + Node 22, vite defaults
+      // to binding "localhost" → ::1 only; WebView2/Edge resolves localhost
+      // IPv4-first for devUrl, so the Tauri window sees ECONNREFUSED and
+      // shows a blank page. Forcing 127.0.0.1 makes vite, the readiness
+      // probe, and the WebView2 navigation all use the same address.
+      viteDev = spawn("npm", ["run", "dev", "--", "--port", String(VITE_PORT), "--strictPort", "--host", "127.0.0.1"], {
         cwd: uiRoot,
         stdio: [null, process.stdout, process.stderr],
+        shell: isWin,
       });
       await waitForVite();
     }
@@ -142,6 +166,17 @@ export const config: Options.Testrunner = {
         stdio: [null, process.stdout, process.stderr],
       });
       await delay(1500);
+    }
+  },
+
+  // On Windows, tauri-driver + msedgedriver attach the WebDriver session
+  // *before* Tauri navigates to devUrl, so the WebView2 context starts on
+  // about:blank and never moves. Force the navigation explicitly. On Linux
+  // (WebKitWebDriver), the initial navigation happens normally — skip this so
+  // we don't double-load.
+  before: async () => {
+    if (isWin) {
+      await browser.url(`http://127.0.0.1:${VITE_PORT}`);
     }
   },
 

@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "test": "vitest run",
     "e2e": "bash scripts/e2e.sh",
+    "e2e:win": "wdio run e2e/wdio.conf.ts --spec e2e/specs/smoke.e2e.ts",
     "tauri": "tauri"
   },
   "keywords": [],

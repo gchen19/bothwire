@@ -108,6 +108,20 @@ isn't obvious from the diff:
   components) and run on the Linux `tauri` job; Windows still type-checks +
   builds the frontend via `tauri build` (tsc + vite, no worker pool). See the
   note in [`.github/workflows/build.yml`](../.github/workflows/build.yml).
+- **E2E quirks (`e2e/wdio.conf.ts`).** Three Windows-only fixups vs the Linux
+  setup, all gated on `process.platform === "win32"`:
+  - **npm spawn:** `spawn("npm", …)` resolves to `npm.cmd`, which Node 20+
+    refuses to launch without `shell: true` (CVE-2024-27980 mitigation —
+    surfaces as `Error: spawn EINVAL`).
+  - **Vite host pinning:** vite on Win11 + Node 22 binds `::1` only by default
+    (verbatim DNS keeps the hosts file's IPv6-first ordering). The readiness
+    probe must use `localhost` (not `127.0.0.1`), and the spawn now passes
+    `--host 127.0.0.1` so probe, devUrl, and WebView2 all hit the same address.
+  - **Explicit `before` navigation:** on Linux, WebKitWebDriver auto-loads
+    `devUrl` when the Tauri session starts. On Windows, msedgedriver attaches
+    the WebDriver session before Tauri navigates, so the WebView2 context
+    starts on `about:blank` and never moves. A `before` hook calls
+    `browser.url(devUrl)` explicitly to force the navigation.
 
 ## 5. Build & test runbook
 
@@ -122,6 +136,12 @@ cargo test                                   # full Rust suite (cfg(unix) tests 
 
 # Build the app .exe (skip the WiX/NSIS installer toolchains):
 npx tauri build --debug --no-bundle          # binate-ui.exe under src-tauri/target/debug/
+
+# Drive the running app via WebDriver (Tauri + WebView2). Runs the smoke spec
+# only — the other specs need the POSIX pty-backed virtual-serial harness.
+# Prereqs (one-time, see §6): `cargo install tauri-driver` and a matching
+# msedgedriver on PATH.
+npm run e2e:win
 ```
 
 `clippy` on Windows is the only gate that lints the `#[cfg(windows)]` IPC code —
@@ -132,12 +152,25 @@ WiX and NSIS toolchains on first use.
 
 ## 6. CI
 
-The `Tauri (Windows)` job in
-[`.github/workflows/build.yml`](../.github/workflows/build.yml) runs on a
-self-hosted Windows runner (labels `windows`, `binate-win`) and mirrors the
-runbook above: `npm install` → clippy → `cargo test` → `tauri build --debug
---no-bundle`. Its specific value is exercising the Windows-only named-pipe IPC
-backend, which no other job compiles.
+Two jobs in [`.github/workflows/build.yml`](../.github/workflows/build.yml) run
+on the self-hosted Windows runner (labels `windows`, `binate-win`):
+
+- **`Tauri (Windows)`** mirrors the build runbook above: `npm install` → clippy
+  → `cargo test` → `tauri build --debug --no-bundle`. Its specific value is
+  compiling + testing the Windows-only named-pipe IPC backend, which no other
+  job builds.
+- **`E2E (Windows)`** runs after the build job and drives the real `.exe` via
+  `tauri-driver` + `msedgedriver` + WebView2, executing the `smoke.e2e.ts`
+  spec. Catches Windows-specific *runtime* regressions — WebView2 init,
+  named-pipe IPC at runtime, the React app actually mounting — that compile +
+  unit tests can't.
+
+**Additional runner prereqs (one-time install on the box):**
+
+- `cargo install tauri-driver` → puts `tauri-driver.exe` in `%CARGO_HOME%\bin`.
+- A `msedgedriver.exe` whose version matches the box's installed Edge. The job
+  expects it at `C:\Users\user\tools\msedgedriver\msedgedriver.exe`. Download
+  the matching build from `https://msedgedriver.microsoft.com/<version>/edgedriver_win64.zip`.
 
 Runner-environment notes baked into the job (see the YAML comments for the why):
 

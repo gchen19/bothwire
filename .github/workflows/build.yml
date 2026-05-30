@@ -249,3 +249,47 @@ jobs:
       # (not needed to prove the app compiles + links on Windows).
       - name: Tauri build (debug, no bundle)
         run: npx tauri build --debug --no-bundle
+
+  # ── E2E on Windows (drives the real .exe via tauri-driver + msedgedriver) ──
+  # Runs ONLY the smoke spec — it renders the main window and clicks "New
+  # Connection", which exercises the Tauri app process, the named-pipe IPC
+  # backend at runtime, and WebView2/msedgedriver. The other specs in
+  # e2e/specs/ (batch-debug, interactive-debug, scripting) need the pty-backed
+  # virtual-serial.py harness from scripts/e2e.sh, which is POSIX-only.
+  #
+  # Prereqs on this runner (installed once, like Rust/Node):
+  #   - `cargo install tauri-driver`           → %CARGO_HOME%\bin
+  #   - msedgedriver matching the box's Edge   → C:\Users\user\tools\msedgedriver
+  windows-e2e:
+    name: E2E (Windows)
+    runs-on: [self-hosted, windows, binate-win]
+    needs: windows  # gate on clippy+cargo test; no point E2E'ing a broken build
+    timeout-minutes: 45
+    env:
+      CARGO_HOME: C:\Users\user\.cargo
+      RUSTUP_HOME: C:\Users\user\.rustup
+    defaults:
+      run:
+        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
+        working-directory: binate-ui
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Put Rust + tauri-driver + msedgedriver on PATH
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Users\user\tools\msedgedriver"
+          & "$env:CARGO_HOME\bin\cargo.exe" --version
+          & "$env:CARGO_HOME\bin\tauri-driver.exe" --help 2>&1 | Select-Object -First 1
+          & "C:\Users\user\tools\msedgedriver\msedgedriver.exe" --version
+
+      - name: Install npm deps
+        run: npm install
+
+      - name: Run smoke E2E
+        run: npm run e2e:win
