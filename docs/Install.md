@@ -10,7 +10,7 @@ This guide builds and installs all three Binate artifacts from one source tree (
 
 The CLI and MCP server speak the same Unix-domain socket protocol as the app (`/tmp/binate-app.sock`, `/tmp/binate-{session-id}.sock`). All three share one Cargo workspace, so a single `cargo build --release` produces all three binaries.
 
-> Reference: [TauriMigration.md](TauriMigration.md) for architecture, [MCP-Server.md](MCP-Server.md) for the full MCP tool list, [WindowsBuildSetup.md](WindowsBuildSetup.md) for Windows VM setup.
+> Reference: [TauriMigration.md](TauriMigration.md) for architecture, [MCP-Server.md](MCP-Server.md) for the full MCP tool list, [WindowsBuildSetup.md](WindowsBuildSetup.md) for the Windows native-build guide (toolchain, IPC abstraction, gotchas, CI).
 
 ## 1. Prerequisites
 
@@ -38,7 +38,7 @@ sudo apt install -y nodejs
 
 ### Windows
 
-See [WindowsBuildSetup.md](WindowsBuildSetup.md) for the full VM setup. Short version: install **Visual Studio 2022 Build Tools (C++ workload)**, **Rust (MSVC toolchain) via rustup**, and **Node.js LTS**, then reboot.
+See [WindowsBuildSetup.md](WindowsBuildSetup.md) for the full native-build guide (toolchain, IPC backend, gotchas, CI). Short version: install **Visual Studio 2022 Build Tools (C++ workload)**, **Rust (MSVC toolchain) via rustup**, and **Node.js 22**.
 
 ## 2. Build everything
 

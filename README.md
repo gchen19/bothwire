@@ -1,11 +1,13 @@
 # Binate
 
-A native macOS USB/Serial terminal application — the macOS equivalent of [TeraTerm](https://teratermproject.github.io/).
+A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices over serial. Cross-platform: **macOS, Linux, and Windows**.
 
-Built with SwiftUI and [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm).
+The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](binate-ui/) (Rust backend + React/TypeScript frontend). A legacy SwiftUI macOS app and the `binate` CLI also live in this repo — the SwiftUI app is in maintenance only ([details](CLAUDE.md)).
 
-![macOS](https://img.shields.io/badge/macOS-14.0%2B-blue)
-![Swift](https://img.shields.io/badge/Swift-5.9-orange)
+![macOS](https://img.shields.io/badge/macOS-supported-blue)
+![Linux](https://img.shields.io/badge/Linux-supported-orange)
+![Windows](https://img.shields.io/badge/Windows-supported-blue)
+![Tauri](https://img.shields.io/badge/Tauri-2.x-24c8db)
 
 ## Features
 

@@ -1,12 +1,12 @@
 # Cross-Platform Roadmap — Binate on Linux & Windows
 
-> **Last updated:** 2026-04-11
+> **Last updated:** 2026-05-29
 
 ## 1. Executive Summary
 
 Binate is a USB/serial terminal application. The original macOS version is built with SwiftUI, AppKit, and direct POSIX I/O. Cross-platform support is now achieved via a **Tauri migration** (Rust backend + React/TypeScript frontend) that produces native apps for Linux, Windows, and macOS from a single codebase.
 
-The Tauri migration is **essentially complete** as of April 2026. All major features have been ported from Swift to Rust + TypeScript. The Swift CLI also compiles and runs on Linux. What remains is UI polish, Modbus active client, and Windows testing.
+The Tauri migration is **complete** across all three platforms as of May 2026: macOS, Linux, and Windows all build, test, and run; CI gates every platform on every push/PR; CD publishes release artifacts for all three. The Swift CLI also compiles and runs on Linux. Remaining work is UI polish, the Modbus active client, and hardware-in-the-loop testing on Windows with a real USB serial adapter.
 
 This document lays out the phasing, key decisions, and trade-offs.
 
@@ -180,38 +180,42 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] `.deb` and `.AppImage` packaging via Tauri build
 - [ ] Homebrew formula for CLI: `brew install binate-cli` (Linuxbrew)
 
-### Phase 2: Windows Support (IN PROGRESS)
-**Goal:** Tauri app builds and runs on Windows. Testing needed.
+### Phase 2: Windows Support (COMPLETE — except hardware-in-the-loop testing)
+**Goal:** Tauri app builds, tests, and runs on Windows.
 
-#### 2a. Tauri Build for Windows — BUILDS, UNTESTED
+#### 2a. Tauri Build for Windows — BUILDS + TESTED IN CI
 - [x] Tauri app compiles for Windows (produces `.msi` and `.exe`)
 - [x] Rust `serialport` crate handles Win32 serial abstraction (no manual Win32 code needed)
-- [ ] End-to-end testing with real serial hardware on Windows
-- [ ] Verify COM port enumeration and connection
-- [ ] Verify modem signal control
+- [x] Cross-platform local IPC: named pipes on Windows via the `interprocess` crate (see [`binate-ui/src-tauri/src/ipc.rs`](../binate-ui/src-tauri/src/ipc.rs))
+- [x] `Tauri (Windows)` CI job: clippy + `cargo test` + `tauri build` on every push/PR
+- [x] `E2E (Windows)` CI job: drives the real `.exe` via tauri-driver + msedgedriver + WebView2 (smoke spec)
+- [ ] Hardware-in-the-loop testing with a real USB serial adapter on Windows
+- [ ] Verify COM port enumeration + modem signal control with real hardware
 - [ ] Test SSH/Shell sessions (OpenSSH bundled since Win10 1809)
-- [ ] Test Python scripting bridge (named pipes or AF_UNIX)
+- [ ] Test Python scripting bridge end-to-end on named pipes
 
 #### 2b. GUI for Windows — COMPLETE (same Tauri app)
 - [x] Same Tauri + React + xterm.js app — already done in Phase 1b
 - [x] WebView2 (Chromium-based) included in Windows 10/11
+- [x] WebView2 launch validated under `tauri-driver` + `msedgedriver` in CI
 
 #### 2c. System Integration
-- [ ] Adjust paths: `%TEMP%` instead of `/tmp/`, `%USERPROFILE%` instead of `~`
+- [x] `.msi` + NSIS `.exe` installer packaging via Tauri build (released as CD artifacts)
+- [x] Path handling: Tauri uses `dirs` crate; the IPC layer abstracts the `/tmp/*.sock` vs `\\.\pipe\*` split
 - [ ] SSH: rely on OpenSSH for Windows (bundled since Win10 1809)
-- [x] `.msi` installer packaging via Tauri build
 - [ ] winget / Scoop / Chocolatey manifests
 
 ### Phase 3: CI/CD & Release Pipeline (COMPLETE)
 **Goal:** Automated builds, tests, and releases for all three platforms.
 
-- [x] GitHub Actions with 4 jobs: Tauri Rust+TS, Linux Swift, macOS Build, macOS Tests
-- [x] Tauri job builds Rust backend and runs ~300+ Rust tests + ~100+ TypeScript tests
+- [x] GitHub Actions with 6 jobs: Tauri (Linux), Linux Swift CLI, E2E (Linux), macOS Build, macOS Tests, **Tauri (Windows)**, **E2E (Windows)**
+- [x] Tauri (Linux) job runs `cargo clippy`, `cargo test`, vitest, `tauri build`
+- [x] Tauri (Windows) job runs `cargo clippy`, `cargo test`, `tauri build` (vitest skipped — slow runner can't meet vitest's hardcoded 60s worker-start budget; TS tests are platform-agnostic and covered by the Linux job)
+- [x] E2E (Windows) job drives the real `.exe` via tauri-driver + msedgedriver + WebView2
 - [x] Linux Swift job runs `swift build` + `swift test` (743 tests)
 - [x] macOS jobs run xcodebuild for native app + CLI
-- [ ] Windows CI runner (Tauri builds for Windows but no CI job yet)
+- [x] **Release CD** (`release.yml`) publishes artifacts for all three platforms: Linux `.deb` + binaries, macOS Swift CLI, Windows NSIS + MSI installers + portable `.exe` + Rust `binate.exe` CLI, plus a unified `SHA256SUMS`
 - [ ] Platform-specific code signing (macOS notarization, Windows Authenticode)
-- [ ] Automated release artifact publishing
 
 ### Phase 4: Feature Parity & Polish (IN PROGRESS)
 **Goal:** All platforms reach functional parity and feel native.
@@ -219,7 +223,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 **Remaining work:**
 - [ ] UI polish (styling, resizable panels, keyboard shortcuts, context menus)
 - [ ] Modbus active client (polling — passive decoding is done)
-- [ ] Windows end-to-end testing with real serial hardware
+- [ ] Windows hardware-in-the-loop testing with a real USB serial adapter (CI runtime path is green; physical-device verification remains)
 - [ ] Keyboard shortcut customization (per-platform defaults)
 - [ ] Native file dialogs and drag-and-drop
 - [ ] System tray / menu bar integration
@@ -234,11 +238,11 @@ CLI (COMPLETE) ──→ XP Phase 0: PAL + Package.swift (COMPLETE)
                         │
                    ──→ XP Phase 1: Linux — CLI + Tauri GUI (COMPLETE)
                         │
-                   ──→ XP Phase 2: Windows — Tauri builds, needs testing (IN PROGRESS)
+                   ──→ XP Phase 2: Windows — Tauri builds + CI green (COMPLETE; hardware HIL remains)
                         │
-                   ──→ XP Phase 3: CI/CD — 4-job pipeline (COMPLETE)
+                   ──→ XP Phase 3: CI/CD — 7-job pipeline + 3-platform CD (COMPLETE)
                         │
-                   ──→ XP Phase 4: Polish — UI, Modbus client, Windows testing (IN PROGRESS)
+                   ──→ XP Phase 4: Polish — UI, Modbus client, Windows hardware HIL (IN PROGRESS)
 ```
 
 ---
@@ -257,9 +261,9 @@ All 5 CLI phases are done (17 commands, headless mode, streaming, shell completi
 | XP Phase 1a — Linux CLI | termios port + device scanning + CLI compilation | Small–Medium | **COMPLETE** |
 | XP Phase 1b — Linux GUI (Tauri) | Rust backend + React frontend | Large | **COMPLETE** |
 | XP Phase 1c — Linux System | Packaging, paths, udev rules | Small | **MOSTLY COMPLETE** |
-| XP Phase 2 — Windows | Tauri builds, needs end-to-end testing | Medium | **IN PROGRESS** |
-| XP Phase 3 — CI/CD | 4-job GitHub Actions pipeline | Medium | **COMPLETE** |
-| XP Phase 4 — Polish | UI styling, Modbus client, Windows testing | Large | **IN PROGRESS** |
+| XP Phase 2 — Windows | Tauri builds + CI + E2E green; HIL with real serial hardware remains | Medium | **COMPLETE** (HIL pending) |
+| XP Phase 3 — CI/CD | 7-job GitHub Actions pipeline + 3-platform release CD | Medium | **COMPLETE** |
+| XP Phase 4 — Polish | UI styling, Modbus client, Windows HIL testing | Large | **IN PROGRESS** |
 
 **Validated:** The Tauri approach delivered. The Rust backend has ~300+ tests, the React frontend has ~100+ tests, and the Swift CLI on Linux has 743 tests. All major features are ported.
 

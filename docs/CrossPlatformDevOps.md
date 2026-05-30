@@ -127,10 +127,9 @@ jobs:
 
 ### Branch protection
 
-- PRs to `main` require all 4 CI jobs to pass
-- macOS CI and Tauri CI are mandatory
-- Linux Swift CI is mandatory
-- Windows CI job not yet added (Tauri builds for Windows but untested)
+- PRs to `main` require all CI jobs to pass: Tauri (Linux), Tauri (Windows), E2E (Linux), E2E (Windows), Linux Swift CLI, macOS CLI Build, macOS CLI Tests
+- All seven are mandatory; the Tauri (Windows) job exclusively exercises the `#[cfg(windows)]` named-pipe IPC backend (no other job compiles it)
+- See [`WindowsBuildSetup.md`](WindowsBuildSetup.md) for the Windows-specific runner setup (interactive mode, hardening, tauri-driver + msedgedriver prereqs)
 
 ---
 
@@ -196,12 +195,20 @@ sudo usermod -a -G dialout $USER
 
 ### Windows development
 
-The Tauri app builds for Windows but has not been tested with real hardware:
+The Tauri app builds, tests, and ships on Windows. CI gates clippy + `cargo test` + `tauri build` + E2E (smoke) on every push/PR; release CD publishes NSIS, MSI, portable `.exe`, and the Rust `binate.exe` CLI. See [`WindowsBuildSetup.md`](WindowsBuildSetup.md) for full prerequisites and the named-pipe IPC backend in `src/ipc.rs`.
 
 ```powershell
 cd binate-ui
-cargo tauri build    # Produces .msi and .exe
+npm install
+cargo clippy --all-targets -- -D warnings   # lints the Windows-only IPC code
+cargo test                                   # full Rust suite
+npx tauri build --debug --no-bundle          # or drop --no-bundle for MSI + NSIS
+
+# E2E (smoke) via tauri-driver + msedgedriver:
+npm run e2e:win
 ```
+
+The one outstanding gap is hardware-in-the-loop testing with a real USB serial adapter on Windows — the runtime path is covered by E2E on a synthetic launch, but the COM-port enumeration + modem-signal paths haven't been validated against physical hardware yet.
 
 ---
 
@@ -395,34 +402,40 @@ swift build -c release
 sudo cp .build/release/binate /usr/local/bin/
 ```
 
-### Windows (future)
+### Windows (shipping)
 
-| Format | Tool | Distribution | Priority |
-|--------|------|-------------|----------|
-| Portable `.exe` | `swift build -c release` | Manual | First |
-| `.msi` | WiX Toolset | Traditional installer | Second |
-| winget | manifest | `winget install binate` | Later |
-| Scoop | JSON manifest | `scoop install binate` | Later |
+Built and published by the `release-windows` job in `.github/workflows/release.yml` on every `v*` tag push. Tauri produces NSIS + MSI from `bundle.targets = "all"`; the `binate.exe` CLI is built separately via `cargo build --release --bin binate`.
+
+| Format | Tool | Distribution | Status |
+|--------|------|-------------|--------|
+| NSIS installer (`.exe`) | Tauri bundle (NSIS) | Traditional installer, web-friendly | **Shipping** as `Binate_<version>_x64-setup.exe` |
+| MSI installer (`.msi`) | Tauri bundle (WiX) | Enterprise/MDM-friendly | **Shipping** as `Binate_<version>_x64_en-US.msi` |
+| Portable `.exe` (app) | `tauri build` | Manual / extract | **Shipping** as `binate-ui-windows-x86_64.exe` |
+| Portable `.exe` (CLI) | `cargo build --release` | Manual / extract | **Shipping** as `binate-windows-x86_64.exe` |
+| winget | manifest | `winget install binate` | Future |
+| Scoop | JSON manifest | `scoop install binate` | Future |
+| Authenticode signing | Code-signing cert | Avoid SmartScreen warning | Future |
 
 ---
 
 ## 8. Current Status & Next Steps
 
-### Completed (April 2026)
+### Completed (through May 2026)
 
 1. ~~**Tauri migration**~~ — All major features ported from Swift to Rust + TypeScript
 2. ~~**Rust backend**~~ — serial.rs, decoders/, hex_store.rs, logger.rs, transfer/, macros.rs, script_server.rs, profiles.rs, settings.rs, router.rs (~300+ tests)
 3. ~~**React frontend**~~ — 13 components covering all major views (~100+ tests)
 4. ~~**Rust CLI**~~ — 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
 5. ~~**Swift CLI on Linux**~~ — 19 subcommands, 743 tests pass on Ubuntu 24.04 / Swift 6.0.3
-6. ~~**FTDI FT232R hardware verified**~~ — loopback, port discovery via sysfs, modem signals
-7. ~~**CI pipeline**~~ — 4 GitHub Actions jobs (Tauri Rust+TS, Linux Swift, macOS Build, macOS Tests)
+6. ~~**FTDI FT232R hardware verified**~~ — loopback, port discovery via sysfs, modem signals (Linux)
+7. ~~**Windows support**~~ — Tauri app builds, tests, and ships on Windows. Cross-platform IPC abstraction (`src/ipc.rs`) routes through `interprocess` named pipes on Windows, std Unix sockets on Unix. See [`WindowsBuildSetup.md`](WindowsBuildSetup.md).
+8. ~~**CI pipeline**~~ — 7 GitHub Actions jobs: Tauri (Linux), Tauri (Windows), E2E (Linux), E2E (Windows), Linux Swift CLI, macOS CLI Build, macOS CLI Tests
+9. ~~**Release CD**~~ — Tag-triggered publishing for all three platforms (Linux `.deb` + binaries, macOS Swift CLI, Windows NSIS + MSI + portable .exe + Rust CLI) with unified `SHA256SUMS`
 
 ### Next Steps
 
 1. **UI polish** — styling, resizable panels, keyboard shortcuts, context menus
 2. **Modbus active client** — polling mode (passive decoding is complete in both Swift and Rust)
-3. **Windows testing** — Tauri builds for Windows but needs end-to-end testing with real serial hardware
-4. **Windows CI job** — add a Windows runner to the GitHub Actions pipeline
-5. **Package manifests** — winget, Scoop, Homebrew for Tauri builds
-6. **Code signing** — macOS notarization, Windows Authenticode
+3. **Windows hardware-in-the-loop** — CI runtime path is green; physical USB serial adapter verification (COM enumeration, modem signals) is still TODO
+4. **Package manifests** — winget, Scoop, Homebrew for Tauri builds
+5. **Code signing** — macOS notarization, Windows Authenticode
