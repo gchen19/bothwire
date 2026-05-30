@@ -343,14 +343,16 @@ TOKEN=$(gh api -X POST repos/<owner>/Binate/actions/runners/registration-token -
 ./svc.sh start
 ```
 
-**Windows runner** (`binate-win`) — register on the Windows box in its own
-directory. Install the build toolchain first (MSVC C++ Build Tools, Rust
-`stable-x86_64-pc-windows-msvc` via rustup, Node 22 — see
-[docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)). For the E2E job
-additionally install **`tauri-driver`** (`cargo install tauri-driver`) and a
-**`msedgedriver`** matching the box's Edge version (download
-`edgedriver_win64.zip` from `msedgedriver.microsoft.com/<version>/` and extract
-to `C:\Users\<user>\tools\msedgedriver\`).
+**Windows runner** (`binate-win`) — full step-by-step procedure for a fresh
+box is in [docs/WindowsRunnerSetup.md](docs/WindowsRunnerSetup.md). Summary:
+register on the Windows box in its own directory; install the build toolchain
+(MSVC C++ Build Tools, Rust `stable-x86_64-pc-windows-msvc` via rustup,
+Node 22 — see [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)); for
+the E2E job additionally install **`tauri-driver`**
+(`cargo install tauri-driver`) and a **`msedgedriver`** matching the box's
+Edge version (download `edgedriver_win64.zip` from
+`msedgedriver.microsoft.com/<version>/` and extract to
+`C:\Users\<user>\tools\msedgedriver\`).
 
 > **Why interactive, not a service.** The `E2E (Windows)` job drives the real
 > `.exe` via `tauri-driver` + `msedgedriver` + WebView2. WebView2 needs a

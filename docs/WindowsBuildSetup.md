@@ -185,6 +185,11 @@ Runner-environment notes baked into the job (see the YAML comments for the why):
 
 ## 7. Runner mode + reliability hardening
 
+> **Setting up a new runner from scratch?** See
+> [WindowsRunnerSetup.md](WindowsRunnerSetup.md) — that's the step-by-step
+> procedure with concrete commands. This section explains *why* the runner is
+> configured the way it is.
+
 The `binate-win` runner is registered against the repo but **runs as a regular
 console process in a logged-in user session — not a Windows service**. WebView2
 needs a desktop context to initialize, and services in session 0 don't have
