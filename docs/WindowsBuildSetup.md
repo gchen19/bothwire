@@ -180,9 +180,35 @@ Runner-environment notes baked into the job (see the YAML comments for the why):
   (that action runs through bash, which isn't on this runner's PATH). The
   toolchain is pre-installed on the box.
 - **`CARGO_HOME`/`RUSTUP_HOME` are set explicitly** in the job `env` — rustup is
-  per-user, but the runner *service* account doesn't load the interactive
-  user's profile, so `%USERPROFILE%` isn't reliable.
+  per-user, and the runner user's interactive profile isn't always loaded
+  (e.g. when the runner was a service), so `%USERPROFILE%` isn't reliable.
 
-For registering the Windows self-hosted runner as a service, see the
-**"Setting up a self-hosted runner → Windows runner"** section of the
-[root README](../README.md#setting-up-a-self-hosted-runner).
+## 7. Runner mode + reliability hardening
+
+The `binate-win` runner is registered against the repo but **runs as a regular
+console process in a logged-in user session — not a Windows service**. WebView2
+needs a desktop context to initialize, and services in session 0 don't have
+one (msedgedriver fails with *"session not created: DevToolsActivePort file
+doesn't exist"*). The standard Windows + GUI CI pattern is AutoLogon + a
+Startup-folder shortcut to `run.cmd` in the user's session.
+
+Two one-shot setup scripts live in `C:\Users\<user>\tools\` (not in the repo
+— they're per-box and prompt for the user's password). Both are idempotent.
+
+- **`set-runner-interactive.ps1`** — uninstalls the runner service via
+  `sc.exe delete` (keeping the runner *registered* against the repo), enables
+  Windows AutoLogon via Sysinternals `Autologon64.exe` (encrypted in registry,
+  not the plaintext registry knobs), and creates a Startup-folder shortcut.
+- **`harden-runner.ps1`** — applied after the interactive switch. Does four
+  things: disables hibernate (`powercfg /hibernate off`); disables USB
+  selective suspend on both AC and DC (`SUB_USB USBSELECTIVESUSPEND 0`)
+  because waking USB serial devices mid-test is worse than the idle savings;
+  disables *"allow computer to turn off this device to save power"* on every
+  active network adapter via `Set-NetAdapterPowerManagement`; and **replaces
+  the Startup-folder shortcut with a restart-loop wrapper** (`run-loop.cmd`)
+  so the runner auto-relaunches if `run.cmd` ever exits — restoring the
+  service's failure-recovery behaviour the interactive mode gave up.
+
+See the **"Setting up a self-hosted runner → Windows runner"** section of the
+[root README](../README.md#setting-up-a-self-hosted-runner) for the end-to-end
+sequence (download → register → set-runner-interactive → harden-runner).

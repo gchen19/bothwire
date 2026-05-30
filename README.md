@@ -348,30 +348,47 @@ directory. Install the build toolchain first (MSVC C++ Build Tools, Rust
 additionally install **`tauri-driver`** (`cargo install tauri-driver`) and a
 **`msedgedriver`** matching the box's Edge version (download
 `edgedriver_win64.zip` from `msedgedriver.microsoft.com/<version>/` and extract
-to `C:\Users\<user>\tools\msedgedriver\`). Then run these in an **elevated
-PowerShell** so the runner can install itself as a service:
+to `C:\Users\<user>\tools\msedgedriver\`).
+
+> **Why interactive, not a service.** The `E2E (Windows)` job drives the real
+> `.exe` via `tauri-driver` + `msedgedriver` + WebView2. WebView2 needs a
+> desktop context to initialize — services in Windows session 0 don't have
+> one, and msedgedriver returns *"session not created: DevToolsActivePort
+> file doesn't exist"*. The standard fix on Windows + GUI CI is to run the
+> runner as a regular console process in a logged-in user session.
+
+Register the runner once, then switch it to interactive + harden the box:
 
 ```powershell
-# 1. Download + extract the Windows (x64) runner
+# 1. Download + extract the Windows (x64) runner in an elevated PowerShell
 mkdir C:\actions-runner; cd C:\actions-runner
 Invoke-WebRequest -Uri https://github.com/actions/runner/releases/download/v2.334.0/actions-runner-win-x64-2.334.0.zip -OutFile runner.zip
 Expand-Archive -Path runner.zip -DestinationPath .
 
-# 2. Register with the binate-win label. Get a token from
-#    Settings -> Actions -> Runners -> New self-hosted runner, or via gh:
+# 2. Register against the repo with the binate-win label. Token via:
+#    Settings -> Actions -> Runners -> New self-hosted runner, or
 #    gh api -X POST repos/<owner>/Binate/actions/runners/registration-token --jq .token
-# 3. --runasservice installs an auto-start Windows service. The service runs as
-#    the named account, so it must be one with the toolchain on PATH; supply its
-#    password with --windowslogonpassword.
 .\config.cmd --url https://github.com/<owner>/Binate --token <TOKEN> `
-  --name windows-runner-2 --labels windows,binate-win --replace --unattended `
-  --runasservice --windowslogonaccount "$env:COMPUTERNAME\$env:USERNAME" --windowslogonpassword <PASSWORD>
+  --name windows-runner-2 --labels windows,binate-win --replace --unattended
+
+# 3. Configure interactive mode (sets up AutoLogon + a Startup-folder shortcut
+#    to run.cmd). Prompts once for your Windows password. After it finishes,
+#    open a *regular* (non-elevated) PowerShell and run C:\actions-runner\run.cmd
+#    to start the runner immediately — or reboot and AutoLogon launches it.
+& C:\Users\<user>\tools\set-runner-interactive.ps1
+
+# 4. Harden the box for unattended use: disables hibernate, USB selective
+#    suspend, network-adapter power management, and replaces the Startup
+#    shortcut with a restart-loop wrapper so the runner auto-recovers if
+#    run.cmd ever exits (interactive runners don't get the SCM's failure-
+#    recovery actions that the service mode provided).
+& C:\Users\<user>\tools\harden-runner.ps1
 ```
 
-> The runner *service* account does not load the interactive user's profile, so
-> `%USERPROFILE%` (and thus the default rustup/cargo location) isn't reliable.
-> The Windows CI job works around this by setting `CARGO_HOME`/`RUSTUP_HOME`
-> explicitly and putting cargo on `PATH` itself — see the job's YAML comments.
+> The Windows CI job sets `CARGO_HOME`/`RUSTUP_HOME` explicitly and adds
+> cargo/gh/msedgedriver to `PATH` itself rather than relying on the runner
+> user's interactive profile being loaded — see the YAML comments on the
+> `windows` and `windows-e2e` jobs for the per-step rationale.
 
 The macOS jobs target `runs-on: [self-hosted, binate-mac]`, the Windows job
 targets `runs-on: [self-hosted, windows, binate-win]`, and the Linux jobs target
