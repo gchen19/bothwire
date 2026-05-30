@@ -29,10 +29,24 @@ Write-Host '  hibernate disabled (hiberfil.sys removed)'
 
 Write-Host ''
 Write-Host '== 2. Disabling USB selective suspend (AC + DC) ==' -ForegroundColor Cyan
-& powercfg /setacvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVESUSPEND 0
-& powercfg /setdcvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVESUSPEND 0
+# Use GUIDs, not the SUB_USB/USBSELECTIVESUSPEND aliases: on some boxes the
+# alias is unregistered (the setting is hidden by default), so the alias form
+# returns "Invalid Parameters" and silently no-ops -- native powercfg failures
+# do NOT trip $ErrorActionPreference='Stop', so the step would falsely report
+# success while leaving USB selective suspend enabled. GUIDs always resolve.
+$SUB_USB = '2a737441-1930-4402-8d77-b2bebba308a3'  # USB settings subgroup
+$USBSEL  = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'  # USB selective suspend setting
+& powercfg /setacvalueindex SCHEME_CURRENT $SUB_USB $USBSEL 0
+& powercfg /setdcvalueindex SCHEME_CURRENT $SUB_USB $USBSEL 0
 & powercfg /setactive SCHEME_CURRENT
-Write-Host '  USB selective suspend disabled on the active scheme'
+$idxLines = & powercfg /query SCHEME_CURRENT $SUB_USB $USBSEL | Select-String 'Power Setting Index'
+$stillOn = $idxLines | Where-Object { $_ -notmatch '0x00000000' }
+if (-not $stillOn) {
+    Write-Host '  USB selective suspend disabled on the active scheme (AC + DC)'
+} else {
+    Write-Host '  WARNING: USB selective suspend may not be fully disabled:'
+    $idxLines | ForEach-Object { Write-Host "    $($_.ToString().Trim())" }
+}
 
 Write-Host ''
 Write-Host '== 3. Disabling power management on active network adapters ==' -ForegroundColor Cyan
