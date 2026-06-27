@@ -1,14 +1,30 @@
 # Tauri Migration — Rust + TypeScript Cross-Platform Rewrite
 
-> **Last updated:** 2026-04-18
+> **Last updated:** 2026-06-27
 >
-> **Status:** Migration is **essentially complete**. All major features have been ported from Swift to Rust + TypeScript. Since the 2026-04-11 status update, a 7-phase Router UI polish pass has landed (see §3.5). What remains: Modbus active client, JSON-plugin + Protocol Dictionary decoders in Rust, Windows E2E testing, a few CLI subcommands, and keyboard-shortcut customization.
+> **Status:** Migration is **feature-complete** for the core product. All major features
+> have been ported from Swift to Rust + TypeScript, and several items previously listed as
+> outstanding have since landed and been verified against the code:
+> - JSON-plugin **and** Protocol Dictionary decoders — **done** in Rust, wired into the UI, tested
+> - Modbus **active client** (FC01–07, FC0F, FC10; register interpretation; polling; RTU/ASCII/TCP/TCP-tunnel) — **done**
+> - Rust CLI — **21 subcommands** (full Swift parity + `router`/`modbus`), shell completions, and `--json` output
+> - Windows — now a **first-class platform**: named-pipe IPC implemented + tested, Windows CI (build + unit test) and a smoke E2E job
+>
+> **What remains** (tracked as GitHub issues — see §6): Modbus **server/simulator** UI
+> exposure ([#24](https://github.com/gchen19/Binate/issues/24)), keyboard-shortcut
+> customization ([#25](https://github.com/gchen19/Binate/issues/25)), full Windows E2E
+> (serial + scripting specs) ([#26](https://github.com/gchen19/Binate/issues/26)), MCP
+> server v2 ([#27](https://github.com/gchen19/Binate/issues/27)), and a Phase 6 polish
+> backlog ([#28](https://github.com/gchen19/Binate/issues/28)–[#33](https://github.com/gchen19/Binate/issues/33)).
 >
 > **Goal:** Replace the Swift CLI backend + macOS-only SwiftUI frontend with a fully cross-platform Rust + TypeScript stack via Tauri. One codebase produces native apps for Linux, Windows, and macOS.
 
 ## 1. Architecture
 
-### Current (Swift-dependent)
+### Original (Swift-dependent) — superseded
+
+> This was the starting point. The relay was removed in Phase 1; the app now runs the
+> **Target** architecture below (native Rust backend, no Swift dependency).
 
 ```
 ┌─────────────────────────────┐
@@ -181,8 +197,8 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 - [x] Modbus RTU decoder (CRC16 validation)
 - [x] Modbus ASCII decoder (LRC validation)
 - [x] Binary frame decoder (configurable start bytes, length field, checksum)
-- [ ] JSON plugin decoder (user-defined regex/hex patterns) — lower priority
-- [ ] Protocol dictionary decoder (JSON schema-driven) — lower priority
+- [x] JSON plugin decoder (user-defined regex/hex patterns) — `decoders/json_plugin.rs`, import/delete UI in `SettingsPanel.tsx`, tested
+- [x] Protocol dictionary decoder (JSON schema-driven) — `decoders/protocol_dictionary.rs` (multi-framing, bitfields, sequential extraction, legacy-AT migration), import UI, tested
 - [x] Decoder pane UI — DecoderPane component
   - [x] Expandable message list
   - [x] Field breakdown
@@ -236,7 +252,7 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 - [x] Script panel UI — ScriptPanel component (output log with pass/fail, state indicator)
 - [x] Batch script runner
 - [x] Pause/resume/step execution control
-- [ ] Named pipes for Windows (untested)
+- [x] Named pipes for Windows — implemented in `ipc.rs` (via the `interprocess` crate, `\\.\pipe\binate-{name}`, `cfg(windows)`-gated) and tested; the Python bridge runs unchanged on Windows. Known constraint: Windows named pipes have no read timeout, so clients must disconnect before `server.stop()` joins the listener thread.
 
 ### Phase 9: Advanced Features (MOSTLY DONE)
 
@@ -246,17 +262,20 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
   - [x] Router traffic log view
   - [x] Bidirectional forwarding
   - [x] Throttling, emergency stop
-- [ ] Modbus active client (polling mode — passive decoding is done)
-  - [ ] FC01-FC07, FC0F, FC10
-  - [ ] Register data interpretation
-  - [ ] Polling mode
+- [x] Modbus active client (polling mode) — `modbus/client.rs` + `ModbusClientPanel.tsx`
+  - [x] FC01-FC07, FC0F, FC10
+  - [x] Register data interpretation (UInt16/Int16/hex/binary/Int32/UInt32/Float32, word order)
+  - [x] Polling mode (`start_polling`/`stop_polling`)
+  - [x] Transports: Serial RTU, Serial ASCII, Modbus TCP (MBAP), RTU-over-TCP tunnel
+  - [x] Annotated frame log; address-notation toggle (zero-based vs 4xxxx)
+  - [ ] Server/simulator mode — backend exists (`modbus/server/`) but **not exposed to the UI/CLI** ([#24](https://github.com/gchen19/Binate/issues/24))
 - [x] SSH support via `portable-pty` crate — `pty_session.rs`
 - [x] Local shell sessions via `portable-pty` crate
 - [x] Macro editor and runner — `macros.rs` + MacroEditor/MacroList components
 - [x] Settings/preferences panel — `settings.rs` + SettingsPanel component
   - [x] Font, colors, terminal size
   - [x] Scrollback size
-  - [ ] Keyboard shortcut customization
+  - [ ] Keyboard shortcut customization — design doc only (`docs/keyboard-shortcut-customization.md`), not yet implemented ([#25](https://github.com/gchen19/Binate/issues/25))
 
 ### Phase 3.5: Router UI Polish (DONE, 2026-04-12 → 2026-04-15)
 
@@ -275,21 +294,15 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 **Goal:** Replace Swift CLI with Rust CLI using `clap`.
 
-- [x] `clap` command structure — 8 subcommands implemented in `bin/binate.rs`
+- [x] `clap` command structure — **21 subcommands** in `bin/binate.rs`
 - [x] Shares Rust backend library (serial, decoders, hex, transfers)
 - [x] `binate direct <port>` headless mode
-- [x] `binate ports` — list available serial ports
-- [x] `binate send` — send data to active session
-- [x] `binate hex` — hex dump
-- [x] `binate decoders` — decoder control
-- [x] `binate settings` — CLI configuration
-- [x] `binate info` — session info
-- [x] `binate status` — app status
-- [ ] Shell completions via `clap_complete`
-- [ ] JSON output mode (`--json`) for all commands
-- [ ] Remaining subcommands to match Swift CLI's 19 (receive, buffer, modem, break, log, config, follow, profiles, sessions, script)
+- [x] All Swift CLI commands ported: ports, send, hex, decoders, config, settings, info, status, buffer, break, modem, receive, log, script, follow, sessions, profiles
+- [x] Plus extras beyond the Swift CLI: `router` (bridge/sniff) and `modbus` (client/server)
+- [x] Shell completions via `clap_complete` (`binate completions <shell>` — bash/zsh/fish/PowerShell/elvish)
+- [x] JSON output mode (`--json`, per-command flag honored across commands)
 
-**Note:** The Rust CLI covers the most-used commands. The Swift CLI continues to work independently on macOS and Linux with the full 19-command set.
+**Note:** The Rust CLI now matches the Swift CLI's full command set (and adds `router`/`modbus`). The Swift CLI continues to work independently on macOS and Linux.
 
 ---
 
@@ -334,9 +347,9 @@ cargo tauri build              # Release build for current platform
 | Windows | `.msi`, `.exe` (portable) |
 | macOS | `.dmg`, `.app` |
 
-### CI (GitHub Actions) — 4-Job Pipeline
+### CI (GitHub Actions)
 
-The CI pipeline currently runs 4 jobs:
+The CI pipeline runs (across hosted + self-hosted runners):
 
 | Job | What | Tests |
 |-----|------|-------|
@@ -344,8 +357,14 @@ The CI pipeline currently runs 4 jobs:
 | Linux Swift | `swift build` + `swift test` | 743 Swift |
 | macOS Build | `xcodebuild build` | Build verification |
 | macOS Tests | `xcodebuild test` | Full Swift suite |
+| Tauri (Windows) | `cargo clippy -D warnings` + `cargo test` + `tauri build --debug` | Rust unit tests (incl. named-pipe IPC) |
+| E2E (Windows) | drives the `.exe` via `tauri-driver` + `msedgedriver` + WebView2 | **smoke spec only** |
 
-**Not yet added:** Windows CI runner (Tauri builds for Windows but no automated testing).
+**Windows E2E gap:** only the smoke spec (render window + click "New Connection") runs on
+Windows. The `batch-debug`, `interactive-debug`, and `scripting` specs need the POSIX-only
+pty `virtual-serial.py` harness from `scripts/e2e.sh` ported to Windows
+([#26](https://github.com/gchen19/Binate/issues/26)). See `docs/WindowsBuildSetup.md` and
+`docs/WindowsRunnerSetup.md`.
 
 ---
 
@@ -357,20 +376,21 @@ The CI pipeline currently runs 4 jobs:
 | Phase 1 — Rust serial I/O | Replace Swift relay with `serialport` crate | **DONE** |
 | Phase 2 — Connection UI | Dialog, sidebar, profiles | **DONE** |
 | Phase 3 — Terminal + status | xterm.js polish, toolbar, status bar | **DONE** |
-| Phase 4 — Decoders | AT, NMEA, Modbus RTU/ASCII, Frame + UI | **DONE** (JSON/Dictionary decoders TBD) |
+| Phase 4 — Decoders | AT, NMEA, Modbus RTU/ASCII, Frame, JSON-plugin, Dictionary + UI | **DONE** |
 | Phase 5 — Hex view | Hex store + UI | **DONE** |
 | Phase 6 — Logging | Logger + companion | **DONE** |
 | Phase 7 — Transfers | XMODEM/YMODEM/ZMODEM + CRC | **DONE** |
-| Phase 8 — Scripting | Socket server + Python bridge | **DONE** |
-| Phase 9 — Advanced | Router, SSH, shell, macros, settings | **DONE** (Modbus client TBD) |
-| Phase 10 — Rust CLI | 8 clap subcommands | **DONE** (11 more to match Swift) |
+| Phase 8 — Scripting | Socket server (incl. Windows named pipes) + Python bridge | **DONE** |
+| Phase 9 — Advanced | Router, SSH, shell, macros, settings, Modbus client | **DONE** (Modbus server-sim UI + keybindings TBD) |
+| Phase 10 — Rust CLI | 21 clap subcommands | **DONE** (full Swift parity + router/modbus) |
 
-**Remaining work:**
-- UI polish (styling, resizable panels, keyboard shortcuts, context menus)
-- Modbus active client (polling mode)
-- Windows end-to-end testing with real serial hardware
-- JSON plugin decoder and Protocol Dictionary decoder in Rust
-- Remaining Rust CLI subcommands to match Swift CLI's 19
+**Remaining work** (each tracked as a GitHub issue):
+- Modbus server/simulator UI exposure — [#24](https://github.com/gchen19/Binate/issues/24)
+- Keyboard shortcut customization — [#25](https://github.com/gchen19/Binate/issues/25)
+- Full Windows E2E (serial + scripting specs) — [#26](https://github.com/gchen19/Binate/issues/26)
+- MCP server v2 (streaming tools, router tools, `direct_connect`) — [#27](https://github.com/gchen19/Binate/issues/27)
+- Multi-protocol buses (SPI/I²C/SDIO via FTDI MPSSE) epic — [#28](https://github.com/gchen19/Binate/issues/28)
+- Phase 6 polish: tabbed UI [#29](https://github.com/gchen19/Binate/issues/29), echo TX as gray [#30](https://github.com/gchen19/Binate/issues/30), custom hex coloring [#31](https://github.com/gchen19/Binate/issues/31), display latency [#32](https://github.com/gchen19/Binate/issues/32), localization [#33](https://github.com/gchen19/Binate/issues/33)
 
 ---
 
@@ -388,7 +408,10 @@ The CI pipeline currently runs 4 jobs:
 
 - **SSH/Shell:** `portable-pty` crate (cross-platform PTY support)
 
+### Decided (Windows)
+
+- **Windows IPC:** named pipes (via the `interprocess` crate), `cfg(windows)`-gated in `ipc.rs`. Implemented and tested; the Python scripting bridge runs unchanged.
+
 ### Open
 
 - **macOS native app:** Keep indefinitely or sunset after UI polish — decide later
-- **Windows IPC:** AF_UNIX sockets vs named pipes for scripting bridge — decide during Windows testing
