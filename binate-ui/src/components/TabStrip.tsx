@@ -1,0 +1,174 @@
+import { useState, useCallback, useRef, useEffect } from "react";
+import { PlugsConnected, Plus, X, Swap } from "@phosphor-icons/react";
+import type { Icon } from "@phosphor-icons/react";
+import ContextMenu from "./ContextMenu";
+import type { SessionInfo } from "./Sidebar";
+
+interface TabStripProps {
+  sessions: SessionInfo[];
+  selectedSessionId: string | null;
+  onSelectSession: (id: string) => void;
+  onCloseSession: (id: string) => void;
+  onNewConnection: () => void;
+  onRenameSession?: (id: string, name: string) => void;
+  onSaveProfile?: (id: string) => void;
+  getSessionIcon?: (type: string) => Icon;
+}
+
+function getDefaultIcon(type: string): Icon {
+  if (type === "router") return Swap;
+  return PlugsConnected;
+}
+
+function TabStrip({
+  sessions,
+  selectedSessionId,
+  onSelectSession,
+  onCloseSession,
+  onNewConnection,
+  onRenameSession,
+  onSaveProfile,
+  getSessionIcon,
+}: TabStripProps) {
+  const [contextMenu, setContextMenu] = useState<{
+    sessionId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent, sessionId: string) => {
+      e.preventDefault();
+      setContextMenu({ sessionId, x: e.clientX, y: e.clientY });
+    },
+    []
+  );
+
+  const startRename = useCallback(
+    (session: SessionInfo) => {
+      setRenamingId(session.id);
+      setRenameValue(session.customName || session.portName);
+    },
+    []
+  );
+
+  const commitRename = useCallback(() => {
+    if (renamingId !== null) {
+      const trimmed = renameValue.trim();
+      if (trimmed.length > 0 && onRenameSession) {
+        onRenameSession(renamingId, trimmed);
+      }
+    }
+    setRenamingId(null);
+    setRenameValue("");
+  }, [renamingId, renameValue, onRenameSession]);
+
+  const cancelRename = useCallback(() => {
+    setRenamingId(null);
+    setRenameValue("");
+  }, []);
+
+  useEffect(() => {
+    if (renamingId !== null) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renamingId]);
+
+  return (
+    <div className="tab-strip" data-testid="tab-strip">
+      <div className="tab-strip-tabs">
+        {sessions.map((session) => {
+          const IconComponent = getSessionIcon
+            ? getSessionIcon(session.sessionType || "serial")
+            : getDefaultIcon(session.sessionType || "serial");
+          const label = session.customName || session.portName;
+          const isRenaming = renamingId === session.id;
+
+          return (
+            <div
+              key={session.id}
+              className={`tab ${session.id === selectedSessionId ? "selected" : ""}`}
+              onClick={() => onSelectSession(session.id)}
+              onContextMenu={(e) => handleContextMenu(e, session.id)}
+              onDoubleClick={() => onRenameSession && startRename(session)}
+              title={label}
+              data-testid={`tab-${session.id}`}
+            >
+              <IconComponent
+                size={14}
+                className={`session-icon ${session.connected ? "connected" : ""}`}
+              />
+              {isRenaming ? (
+                <input
+                  ref={renameInputRef}
+                  className="tab-rename-input"
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  onBlur={commitRename}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitRename();
+                    else if (e.key === "Escape") cancelRename();
+                  }}
+                  data-testid={`tab-rename-input-${session.id}`}
+                />
+              ) : (
+                <span className="tab-label">{label}</span>
+              )}
+              <button
+                className="tab-close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseSession(session.id);
+                }}
+                title="Close session"
+                data-testid={`tab-close-${session.id}`}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      <button
+        className="tab-new"
+        onClick={onNewConnection}
+        title="New Connection"
+        data-testid="tab-new-connection"
+      >
+        <Plus size={16} weight="bold" />
+      </button>
+
+      {contextMenu && (
+        <ContextMenu
+          position={{ x: contextMenu.x, y: contextMenu.y }}
+          onClose={() => setContextMenu(null)}
+          items={[
+            ...(onRenameSession
+              ? [
+                  {
+                    label: "Rename",
+                    onClick: () => {
+                      const s = sessions.find((x) => x.id === contextMenu.sessionId);
+                      if (s) startRename(s);
+                    },
+                  },
+                ]
+              : []),
+            ...(onSaveProfile
+              ? [{ label: "Save as Profile", onClick: () => onSaveProfile(contextMenu.sessionId) }]
+              : []),
+            { label: "Close", onClick: () => onCloseSession(contextMenu.sessionId) },
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
+export default TabStrip;

@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           scrollback: 10000,
           theme: "dark",
           show_sidebar: true,
+          layout: "sidebar",
           show_hex_view: false,
           show_decoder: false,
           show_script: false,
@@ -150,6 +151,33 @@ describe("SettingsPanel", () => {
       expect(onSettingsChanged).toHaveBeenCalledWith(
         expect.objectContaining({ echo_tx_gray: true })
       )
+    );
+  });
+
+  it("renders the session layout dropdown defaulting to sidebar", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const select = (await screen.findByTestId("settings-layout")) as HTMLSelectElement;
+    expect(select).toBeInTheDocument();
+    expect(select.value).toBe("sidebar");
+  });
+
+  it("persists a layout change and notifies the parent", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const user = userEvent.setup();
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const select = (await screen.findByTestId("settings-layout")) as HTMLSelectElement;
+    await user.selectOptions(select, "tabs");
+    expect(invoke).toHaveBeenCalledWith(
+      "update_settings",
+      expect.objectContaining({ settings: expect.objectContaining({ layout: "tabs" }) })
+    );
+    expect(onSettingsChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ layout: "tabs" })
     );
   });
 });

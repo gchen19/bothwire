@@ -27,6 +27,7 @@ export interface AppSettings {
   scrollback: number;
   theme: string;
   show_sidebar: boolean;
+  layout: string;
   show_hex_view: boolean;
   show_decoder: boolean;
   show_script: boolean;
@@ -211,6 +212,19 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
               >
                 <option value="dark">Dark</option>
                 <option value="light">Light</option>
+              </select>
+            </div>
+
+            <div className="settings-row">
+              <label>Session Layout</label>
+              <select
+                className="form-select"
+                value={settings.layout}
+                onChange={(e) => save({ ...settings, layout: e.target.value })}
+                data-testid="settings-layout"
+              >
+                <option value="sidebar">Sidebar</option>
+                <option value="tabs">Tabs</option>
               </select>
             </div>
           </div>

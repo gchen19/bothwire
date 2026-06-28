@@ -32,6 +32,7 @@ import {
 import "@xterm/xterm/css/xterm.css";
 
 import Sidebar, { SessionInfo } from "./components/Sidebar";
+import TabStrip from "./components/TabStrip";
 import StatusBar from "./components/StatusBar";
 import ConnectionDialog, {
   ConnectionConfig,
@@ -93,6 +94,28 @@ function App() {
   const [routerShowDecoder, setRouterShowDecoder] = useState(false);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [layout, setLayout] = useState<string>("sidebar");
+
+  // Load persisted settings once on mount (layout is the only one read here;
+  // panel toggles are managed by usePanelVisibility).
+  useEffect(() => {
+    invoke<AppSettings>("get_settings")
+      .then((s) => {
+        if (s && typeof s.layout === "string") setLayout(s.layout);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSettingsChanged = useCallback((s: AppSettings) => {
+    if (s && typeof s.layout === "string") setLayout(s.layout);
+    echoTxGrayRef.current = s.echo_tx_gray;
+  }, []);
+
+  const handleRenameSession = useCallback((id: string, name: string) => {
+    setSessions((prev) =>
+      prev.map((sess) => (sess.id === id ? { ...sess, customName: name } : sess))
+    );
+  }, []);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
   const selectedSessionRef = useRef<string | null>(null);
 
@@ -447,7 +470,7 @@ function App() {
 
   return (
     <div className="app">
-      {showSidebar && (
+      {layout === "sidebar" && showSidebar && (
         <Sidebar
           sessions={sessions}
           selectedSessionId={selectedSession}
@@ -459,18 +482,31 @@ function App() {
       )}
 
       <div className="main-panel">
+        {layout === "tabs" && (
+          <TabStrip
+            sessions={sessions}
+            selectedSessionId={selectedSession}
+            onSelectSession={handleSelectSession}
+            onCloseSession={handleCloseSession}
+            onNewConnection={() => setShowDialog(true)}
+            onRenameSession={handleRenameSession}
+            getSessionIcon={getSessionIcon}
+          />
+        )}
         {/* Toolbar: session-type-specific, matching Swift architecture.
             Router has its own toolbar in RouterView. Empty state shows minimal bar. */}
         {sessions.length > 0 && (
         <div className="toolbar">
-          {/* Sidebar toggle — always available */}
-          <button
-            className={`toolbar-btn ${showSidebar ? "active" : ""}`}
-            onClick={() => setShowSidebar(!showSidebar)}
-            title="Toggle Sidebar"
-          >
-            <List size={14} />
-          </button>
+          {/* Sidebar toggle — only relevant in sidebar layout */}
+          {layout === "sidebar" && (
+            <button
+              className={`toolbar-btn ${showSidebar ? "active" : ""}`}
+              onClick={() => setShowSidebar(!showSidebar)}
+              title="Toggle Sidebar"
+            >
+              <List size={14} />
+            </button>
+          )}
 
           {/* Settings — always available */}
           <button
@@ -945,9 +981,7 @@ function App() {
       <SettingsPanel
         open={showSettings}
         onClose={() => setShowSettings(false)}
-        onSettingsChanged={(s) => {
-          echoTxGrayRef.current = s.echo_tx_gray;
-        }}
+        onSettingsChanged={handleSettingsChanged}
       />
     </div>
   );

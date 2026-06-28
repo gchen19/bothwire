@@ -9,6 +9,8 @@ export interface SessionInfo {
   portName: string;
   baudRate: number;
   connected: boolean;
+  /** Optional user-supplied display name (set via rename). Falls back to portName. */
+  customName?: string;
 }
 
 interface SidebarProps {
@@ -94,7 +96,7 @@ function Sidebar({
                 className={`session-icon ${session.connected ? "connected" : ""}`}
               />
               <div className="session-info">
-                <span className="session-port">{session.portName}</span>
+                <span className="session-port">{session.customName || session.portName}</span>
                 <span className="session-baud">{subtitle}</span>
               </div>
               <button

@@ -500,7 +500,7 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)
-- [ ] Tab-based UI option (alternative to sidebar)
+- [x] Tab-based UI option (alternative to sidebar) — `layout` setting (sidebar/tabs) in AppSettings + SettingsPanel; horizontal `TabStrip` component reusing the session model + ContextMenu (switch/close/rename); rename via double-click or context menu (client-side `customName`)
 - [x] Option to echo serial tx as gray-colored text (Tauri: `echo_tx_gray` setting; terminal-only ANSI gray echo, does not touch hex/logger)
 - [ ] Localization support
 - [ ] Enable user custom font size, coloring support for each viewer.

@@ -23,6 +23,9 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default = "default_true")]
     pub show_sidebar: bool,
+    /// Session list layout: "sidebar" (vertical list) or "tabs" (horizontal tab strip).
+    #[serde(default = "default_layout")]
+    pub layout: String,
     #[serde(default)]
     pub show_hex_view: bool,
     #[serde(default)]
@@ -83,6 +86,9 @@ fn default_parity() -> String {
 fn default_flow_control() -> String {
     "none".into()
 }
+fn default_layout() -> String {
+    "sidebar".into()
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -95,6 +101,7 @@ impl Default for AppSettings {
             scrollback: default_scrollback(),
             theme: default_theme(),
             show_sidebar: default_true(),
+            layout: default_layout(),
             show_hex_view: false,
             show_decoder: false,
             show_script: false,
@@ -196,6 +203,7 @@ mod tests {
         assert_eq!(s.scrollback, 10000);
         assert_eq!(s.theme, "dark");
         assert!(s.show_sidebar);
+        assert_eq!(s.layout, "sidebar");
         assert!(!s.show_hex_view);
         assert!(!s.show_decoder);
         assert!(!s.show_script);
@@ -243,6 +251,34 @@ mod tests {
         assert_eq!(s.batch_folder_path, None);
         assert!(s.batch_stop_on_failure);
         assert_eq!(s.batch_delay_sec, 0);
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_layout_roundtrip() {
+        let path = temp_path("layout-roundtrip");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        store.settings.layout = "tabs".into();
+        store.save().unwrap();
+
+        let store2 = SettingsStore::load(path.clone());
+        assert_eq!(store2.get().layout, "tabs");
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_layout_defaults_when_missing_from_json() {
+        let path = temp_path("layout-partial");
+        cleanup(&path);
+        // Legacy settings file written before the layout field existed.
+        std::fs::write(&path, r#"{"font_size": 14}"#).unwrap();
+
+        let store = SettingsStore::load(path.clone());
+        assert_eq!(store.get().layout, "sidebar");
 
         cleanup(&path);
     }
