@@ -493,10 +493,10 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 - [x] Session management: `sessions_list`, `session_select`, `modem_status`, `modem_set`, `send_break`
 - [x] App-level status: `app_status`
 - [x] Claude Desktop / Claude Code integration config (mcp_servers entry pointing to the binary)
-- [x] Documentation: setup guide + manual test plan with 7 sections covering discovery, data I/O, modem signals, hex, decoders, error paths, workflow composability
-- [ ] **(v2)** Router tools — requires extending `app_control_server.rs` with a router command set first
-- [ ] **(v2)** Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` — MCP streaming notifications; needs a persistent subscribe-socket reader per tool call
-- [ ] **(v2)** Headless session tool: `direct_connect` — shell out to `binate direct`; needs PID tracking
+- [x] Documentation: setup guide + manual test plan with 8 sections covering discovery, data I/O, modem signals, hex, decoders, error paths, workflow composability, headless sessions
+- [x] **(v2)** Headless session tools: `direct_connect` (shell out to `binate direct --background` with PID tracking) + `direct_disconnect` — 20 tools total now
+- [ ] **(v2)** Router tools — requires extending `app_control_server.rs` with a router command set first (design notes in `docs/MCP-Server.md`)
+- [ ] **(v2)** Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` — MCP streaming notifications; needs a persistent subscribe-socket reader per tool call (design notes in `docs/MCP-Server.md`)
 
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)

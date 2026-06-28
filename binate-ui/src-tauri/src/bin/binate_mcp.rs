@@ -17,7 +17,12 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 // ── Socket helpers ──────────────────────────────────────────────────────────
@@ -110,6 +115,178 @@ fn json_tool_result(v: Result<Value, String>) -> String {
     }
 }
 
+// ── Headless (`binate direct`) session management ────────────────────────────
+
+/// How long to wait for `binate direct --background` to print its session line
+/// before giving up and killing the child.
+const DIRECT_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Tracks headless `binate direct` child processes spawned by `direct_connect`,
+/// keyed by the session id the child reports on stdout. Held behind an `Arc` so
+/// every clone of the tool handler shares one registry — the child must outlive
+/// the tool call that created it, and `direct_disconnect` (a later, separate
+/// call) needs to find and kill it.
+#[derive(Default)]
+struct DirectRegistry {
+    children: Mutex<HashMap<String, Child>>,
+}
+
+/// Locate the `binate` CLI binary to shell out to.
+///
+/// Order: `BINATE_BIN` env override → sibling of this executable (the MCP and
+/// CLI binaries are built into the same target dir) → bare `binate` on `PATH`.
+fn resolve_binate_binary() -> PathBuf {
+    if let Ok(p) = std::env::var("BINATE_BIN") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let name = if cfg!(windows) { "binate.exe" } else { "binate" };
+            let cand = dir.join(name);
+            if cand.exists() {
+                return cand;
+            }
+        }
+    }
+    PathBuf::from("binate")
+}
+
+/// Parse the `Session: <id>` line that `binate direct --background` prints on
+/// startup. Returns the trimmed session id, or `None` for any other line.
+fn parse_direct_session_id(line: &str) -> Option<String> {
+    line.strip_prefix("Session:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Read the child's stdout on a worker thread until it reports a session id,
+/// bounded by `timeout`. Returns the id, or an error describing why startup
+/// failed (EOF without a session line, or timeout).
+fn read_session_id(stdout: std::process::ChildStdout, timeout: Duration) -> Result<String, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            match line {
+                Ok(l) => {
+                    if let Some(id) = parse_direct_session_id(&l) {
+                        let _ = tx.send(Ok(id));
+                        return;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(Err(
+            "binate direct exited before reporting a session id".to_string(),
+        ));
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(_) => Err(format!(
+            "Timed out after {}s waiting for binate direct to start",
+            timeout.as_secs()
+        )),
+    }
+}
+
+/// Spawn `binate direct <port> --baud <baud> --background [--reconnect]`,
+/// capture the reported session id, and record the child in `registry`.
+fn spawn_direct_session(
+    registry: &DirectRegistry,
+    binary: &Path,
+    port: &str,
+    baud: u32,
+    reconnect: bool,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let mut cmd = Command::new(binary);
+    cmd.arg("direct")
+        .arg(port)
+        .arg("--baud")
+        .arg(baud.to_string())
+        .arg("--background")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if reconnect {
+        cmd.arg("--reconnect");
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch {}: {}", binary.display(), e))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Could not capture binate direct stdout".to_string())?;
+
+    match read_session_id(stdout, timeout) {
+        Ok(session_id) => {
+            let pid = child.id();
+            registry
+                .children
+                .lock()
+                .unwrap()
+                .insert(session_id.clone(), child);
+            Ok(json!({
+                "ok": true,
+                "session_id": session_id,
+                "pid": pid,
+                "socket": session_socket(&session_id),
+                "port": port,
+                "baud": baud,
+            }))
+        }
+        Err(startup_err) => {
+            // Startup failed — reap the child and surface any stderr it wrote
+            // (e.g. "Error: <port> open failed").
+            let _ = child.kill();
+            let mut stderr_text = String::new();
+            if let Some(mut err) = child.stderr.take() {
+                let _ = err.read_to_string(&mut stderr_text);
+            }
+            let _ = child.wait();
+            let stderr_text = stderr_text.trim();
+            if stderr_text.is_empty() {
+                Err(startup_err)
+            } else {
+                Err(format!("{}: {}", startup_err, stderr_text))
+            }
+        }
+    }
+}
+
+/// Kill and reap a headless session previously started by `direct_connect`.
+fn stop_direct_session(registry: &DirectRegistry, session_id: &str) -> Result<Value, String> {
+    let mut child = registry
+        .children
+        .lock()
+        .unwrap()
+        .remove(session_id)
+        .ok_or_else(|| {
+            format!(
+                "No headless session '{}' is tracked by this MCP server",
+                session_id
+            )
+        })?;
+    let pid = child.id();
+    child
+        .kill()
+        .map_err(|e| format!("Failed to stop session {}: {}", session_id, e))?;
+    let _ = child.wait();
+    Ok(json!({
+        "ok": true,
+        "session_id": session_id,
+        "pid": pid,
+        "stopped": true,
+    }))
+}
+
 // ── Tool parameter structs ──────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -185,17 +362,39 @@ struct DecoderIdArgs {
     session_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DirectConnectArgs {
+    /// Serial port path (e.g., `/dev/ttyUSB0`).
+    port: String,
+    /// Baud rate. Defaults to 115200 if omitted.
+    #[serde(default)]
+    baud: Option<u32>,
+    /// When true, pass `--reconnect` so the headless session re-opens the port
+    /// on USB re-enumeration.
+    #[serde(default)]
+    reconnect: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DirectDisconnectArgs {
+    /// Session id returned by `direct_connect`.
+    session_id: String,
+}
+
 // ── Tool handler ────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 struct BinateTools {
     tool_router: ToolRouter<Self>,
+    /// Shared registry of headless `binate direct` children (see `direct_connect`).
+    direct_registry: Arc<DirectRegistry>,
 }
 
 impl BinateTools {
     fn new() -> Self {
         Self {
             tool_router: Self::tool_router(),
+            direct_registry: Arc::new(DirectRegistry::default()),
         }
     }
 }
@@ -408,6 +607,38 @@ impl BinateTools {
         json_tool_result(send_session_cmd(&id, json!({"cmd": "decoder_messages"})))
     }
 
+    // ── Headless sessions (no GUI required) ─────────────────────────────
+
+    #[tool(
+        description = "Start a standalone headless serial session by shelling out to `binate direct \
+                          --background` (no Binate GUI needed). The session runs as a child process \
+                          tracked by this MCP server. Returns `session_id` (usable with the other \
+                          tools) and `pid`. Stop it with `direct_disconnect`."
+    )]
+    async fn direct_connect(&self, Parameters(args): Parameters<DirectConnectArgs>) -> String {
+        let baud = args.baud.unwrap_or(115200);
+        let binary = resolve_binate_binary();
+        json_tool_result(spawn_direct_session(
+            &self.direct_registry,
+            &binary,
+            &args.port,
+            baud,
+            args.reconnect,
+            DIRECT_STARTUP_TIMEOUT,
+        ))
+    }
+
+    #[tool(
+        description = "Stop a headless session previously started with `direct_connect`, killing its \
+                          `binate direct` child process. Args: `session_id`."
+    )]
+    async fn direct_disconnect(
+        &self,
+        Parameters(args): Parameters<DirectDisconnectArgs>,
+    ) -> String {
+        json_tool_result(stop_direct_session(&self.direct_registry, &args.session_id))
+    }
+
     #[tool(
         description = "App-level status: whether Binate is running, version, session/profile counts."
     )]
@@ -537,5 +768,124 @@ mod tests {
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "socket missing");
+    }
+
+    // ── direct_connect / direct_disconnect ───────────────────────────────
+
+    #[test]
+    fn test_parse_direct_session_id() {
+        assert_eq!(
+            parse_direct_session_id("Session: abc-123"),
+            Some("abc-123".to_string())
+        );
+        // Trims surrounding whitespace.
+        assert_eq!(
+            parse_direct_session_id("Session:   xyz  "),
+            Some("xyz".to_string())
+        );
+        // Non-session lines are ignored.
+        assert_eq!(parse_direct_session_id("Socket: /tmp/x.sock"), None);
+        assert_eq!(parse_direct_session_id("Port: /dev/x @ 9600 baud"), None);
+        // Empty id is rejected.
+        assert_eq!(parse_direct_session_id("Session:   "), None);
+    }
+
+    #[test]
+    fn test_resolve_binate_binary_env_override() {
+        // SAFETY: single-threaded test scope; no other test reads BINATE_BIN.
+        std::env::set_var("BINATE_BIN", "/custom/path/to/binate");
+        assert_eq!(
+            resolve_binate_binary(),
+            PathBuf::from("/custom/path/to/binate")
+        );
+        std::env::remove_var("BINATE_BIN");
+    }
+
+    /// Write an executable script to a temp path. Used as a stand-in for the
+    /// real `binate` binary so the spawn path is exercised without hardware.
+    #[cfg(unix)]
+    fn write_fake_binate(body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        static N: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "fake-binate-{}-{}.sh",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, body).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_spawn_and_stop_direct_session() {
+        // A fake binary that mimics `binate direct --background`: prints the
+        // session line then blocks until killed.
+        let fake = write_fake_binate(
+            "#!/bin/sh\n\
+             echo \"Session: fake-sess-42\"\n\
+             echo \"Socket: /tmp/binate-fake-sess-42.sock\"\n\
+             while true; do sleep 1; done\n",
+        );
+        let registry = DirectRegistry::default();
+        let resp = spawn_direct_session(
+            &registry,
+            &fake,
+            "/dev/fake",
+            115200,
+            false,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["session_id"], "fake-sess-42");
+        assert_eq!(resp["port"], "/dev/fake");
+        assert_eq!(resp["baud"], 115200);
+        assert!(resp["pid"].as_u64().unwrap() > 0);
+        assert_eq!(registry.children.lock().unwrap().len(), 1);
+
+        // Stopping it removes it from the registry and reports the pid.
+        let stop = stop_direct_session(&registry, "fake-sess-42").unwrap();
+        assert_eq!(stop["ok"], true);
+        assert_eq!(stop["stopped"], true);
+        assert!(registry.children.lock().unwrap().is_empty());
+
+        // Stopping an unknown session errors.
+        let err = stop_direct_session(&registry, "nope").unwrap_err();
+        assert!(err.contains("No headless session"), "got: {}", err);
+
+        let _ = std::fs::remove_file(&fake);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_spawn_direct_session_startup_failure() {
+        // A fake binary that exits immediately with an error on stderr (mimics
+        // a port-open failure) and never prints a session line.
+        let fake = write_fake_binate(
+            "#!/bin/sh\n\
+             echo \"Error: /dev/nope open failed\" >&2\n\
+             exit 1\n",
+        );
+        let registry = DirectRegistry::default();
+        let err = spawn_direct_session(
+            &registry,
+            &fake,
+            "/dev/nope",
+            9600,
+            false,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+
+        assert!(err.contains("before reporting a session id"), "got: {}", err);
+        assert!(err.contains("open failed"), "got: {}", err);
+        assert!(registry.children.lock().unwrap().is_empty());
+
+        let _ = std::fs::remove_file(&fake);
     }
 }

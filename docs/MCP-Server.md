@@ -51,7 +51,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS 
 
 Restart Claude Desktop.
 
-## Tools reference (v1 — 18 tools)
+## Tools reference (20 tools)
 
 Every tool returns a JSON string. On success: the underlying socket response (shape documented in `app_control_server.rs` / `script_server.rs`). On failure: `{"ok": false, "error": "..."}`.
 
@@ -87,21 +87,97 @@ Every tool returns a JSON string. On success: the underlying socket response (sh
 | `decoder_disable` | Disable a decoder. |
 | `decoder_messages` | Return the session's most recent decoded messages. |
 
+### Headless sessions (2)
+
+These do **not** require the Binate GUI — they shell out to the `binate direct`
+CLI and manage the child process inside the MCP server.
+
+| Tool | Description |
+|---|---|
+| `direct_connect` | Start a standalone headless serial session via `binate direct --background`. Args: `port`, optional `baud` (default 115200), optional `reconnect` (bool). Returns `{ok, session_id, pid, socket, port, baud}`. The reported `session_id` works with every other per-session tool. |
+| `direct_disconnect` | Kill a session started by `direct_connect`. Args: `session_id`. Returns `{ok, session_id, pid, stopped}`. Errors if the id isn't tracked by this server. |
+
+`direct_connect` locates the `binate` binary via `BINATE_BIN` (env override) →
+sibling of the `binate-mcp` executable (both land in the same `target/` dir) →
+bare `binate` on `PATH`. Children are tracked in an in-process registry keyed by
+session id, so `direct_disconnect` can find and reap them. Sessions are also torn
+down when the MCP server process exits.
+
 ### App-level (1)
 
 | Tool | Description |
 |---|---|
 | `app_status` | Whether Binate is running, version, session/profile counts. |
 
-## Deferred to v2
+## Implemented in v2
 
-The following roadmap items are **not** included in this first cut — they need more design work and/or test rigs:
+- **`direct_connect` / `direct_disconnect`** — done (see *Headless sessions*
+  above). The MCP server can now bring up a serial session with no GUI running.
 
-| Item | Why deferred |
-|---|---|
-| **Router tools** (`router_start`/`_stop`/`_pause`/`_resume`/`_status`/`_traffic`/`_clear`) | Router is a GUI-only feature at present; there's no Unix-socket protocol for it yet. Adding those commands means extending `app_control_server.rs` first. |
-| **Streaming tools** (`follow_hex`/`follow_decoder`/`follow_traffic`) | MCP notifications/streaming is still stabilizing and would require a persistent socket-reader loop per tool call. Defer until the v2 design is clearer. |
-| **`direct_connect`** (headless serial from MCP) | Shell-out pattern is easy but needs PID tracking + clean shutdown. Low priority since the user can start a headless session externally and use the other tools against it. |
+## Still deferred
+
+The following roadmap items remain unimplemented — they need more design work
+and/or protocol changes:
+
+| Item | Why deferred | Concrete plan |
+|---|---|---|
+| **Streaming tools** (`follow_hex`/`follow_decoder`/`follow_traffic`) | Need a persistent subscribe-socket reader per tool call; MCP push semantics decision. | See *Design notes — streaming tools* below. |
+| **Router tools** (`router_start`/`_stop`/`_pause`/`_resume`/`_status`/`_traffic`/`_clear`) | No router command set on the app control socket yet. | See *Design notes — router tools* below. |
+
+### Design notes — streaming tools (`follow_hex` / `follow_decoder` / `follow_traffic`)
+
+The wire protocol already exists: the per-session socket accepts a `subscribe`
+command and then pushes newline-delimited JSON *events* (`{"event": ...}`)
+interleaved with normal `{"ok": ...}` responses, until `unsubscribe`/disconnect.
+This is exactly what the Swift/Rust CLI's `StreamingSocketClient` consumes for
+`binate follow`.
+
+The open question is **how to expose a continuous stream over MCP**, since a tool
+call is request/response. Two options, in order of preference:
+
+1. **Bounded "collect window" tool (recommended first cut).** Each `follow_*`
+   tool takes `duration_sec` (and/or `max_events`) and a `session_id`. It opens
+   a second connection to the session socket, sends `subscribe` with the right
+   channel (`hex` / `decoder` / `traffic`), reads events with a line-buffered
+   loop (mirror `read_session_id`'s thread+`mpsc::recv_timeout` pattern, but loop
+   until the deadline or cap), sends `unsubscribe`, and returns the collected
+   events as a JSON array. Fully synchronous-friendly, no new MCP surface, and
+   composes with the agent loop (call again to keep tailing).
+   - Touch-points: new `follow_*` tools + a `collect_events(socket, channel,
+     deadline, cap)` helper in `binate_mcp.rs`; reuse `session_socket()` /
+     `resolve_session()`. Confirm the exact `subscribe` channel argument names in
+     `script_server.rs` / `app_control_server.rs` (`hex`, `decoder`, `traffic`).
+2. **True MCP streaming notifications.** rmcp can emit progress/notification
+   messages mid-call. A `follow_*` tool would spawn a tokio task holding the
+   subscribe socket and forward each event as an MCP notification keyed by a
+   `subscription_id`, with a separate `follow_stop` tool. Heavier: needs a
+   subscription registry (parallel to `DirectRegistry`), lifecycle/cancellation,
+   and care around rmcp's notification API stability. Defer until option 1 is in
+   and the rmcp streaming API is pinned.
+
+### Design notes — router tools
+
+Router/sniffer today is a Tauri-command + GUI feature (`src-tauri/src/router.rs`,
+`RouterEngine`); there is **no app-control-socket command set** for it, so the
+MCP server has nothing to call. Prerequisite work, in order:
+
+1. **Extend `app_control_server.rs`** with a router command family that wraps the
+   existing `RouterEngine`: `router_start` (args: `port_a`, `port_b`, serial
+   configs, `auto_start`), `router_stop`, `router_pause`, `router_resume`,
+   `router_status` (state + byte counters + config-mismatch alerts),
+   `router_traffic` (recent `RouterTrafficStore` entries, hex+ASCII+direction),
+   and `router_clear`. These mirror the methods already on `RouterEngine` /
+   `RouterTrafficStore`, so the handler is mostly marshalling.
+2. **Add matching MCP tools** in `binate_mcp.rs` that forward to those app-socket
+   commands via `send_app_cmd` (router is app-level, not per-session) — a thin
+   layer like the existing session-management tools.
+3. **Stream router traffic** through the streaming mechanism above
+   (`follow_traffic` already targets the router's `traffic` channel).
+
+Touch-points: `src-tauri/src/app_control_server.rs` (new command arm + router
+handle access), `src-tauri/src/router.rs` (expose start/stop/status if not
+already reachable from the control server), `src-tauri/src/bin/binate_mcp.rs`
+(new tools), and the `binate` CLI for parity (`bin/binate.rs`).
 
 ## Test plan
 
@@ -183,6 +259,19 @@ These verify the agent can chain tool calls to accomplish a task.
 | 2 | "Enable every decoder this session supports, send `AT+CSQ\r\n`, then show me any decoded responses." | `decoder_list` → `decoder_enable` (per id) → `serial_send` → `decoder_messages` |
 | 3 | "Write a summary of what's on port X: list open sessions, pick the one connected to X, and report its byte counters and modem state." | `sessions_list` → `session_info` → `modem_status` |
 
+### Section 8 — Headless sessions (no GUI)
+
+These work with **no Binate app running** — `direct_connect` shells out to the
+`binate` CLI. Needs a loopback or USB-serial port (or a `socat` pty pair).
+
+| # | Agent prompt | Tool(s) used | Pass criteria |
+|---|---|---|---|
+| 1 | "Open a headless serial session on `/dev/pts/4` at 9600 baud." | `direct_connect` | `{"ok": true, "session_id": "...", "pid": N, "socket": "..."}`. A `binate` process is now running. |
+| 2 | "Send `AT\r\n` to that session and show me what comes back." | `serial_send` → `serial_receive` (with the returned `session_id`) | Per-session tools work against the headless session id. |
+| 3 | "Open a headless session on a port that doesn't exist." | `direct_connect` | `{"ok": false, "error": "binate direct exited before reporting a session id: Error: ..."}` (child reaped, nothing tracked). |
+| 4 | "Stop the headless session." | `direct_disconnect` | `{"ok": true, "stopped": true}`. The `binate` child process is gone. |
+| 5 | "Stop session 'bogus'." | `direct_disconnect` | `{"ok": false, "error": "No headless session 'bogus' is tracked by this MCP server"}`. |
+
 ### Known limitations / expected failures
 
 - **Router tools** (not implemented in v1): the agent should fall back to saying "not available" rather than silently hanging.
@@ -191,8 +280,9 @@ These verify the agent can chain tool calls to accomplish a task.
 
 ## Implementation notes
 
-- Binary: `binate-ui/src-tauri/src/bin/binate_mcp.rs` (single file, ~450 lines including tests).
+- Binary: `binate-ui/src-tauri/src/bin/binate_mcp.rs` (single file, including tests).
 - Uses `rmcp 1.5` with `#[tool_router]` + `#[tool]` macros, `stdio` transport, tokio multi-thread runtime.
 - Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/binate.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
-- Unit tests (`src/bin/binate_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Binate app.
-- Does **not** modify the app or existing CLI — purely additive.
+- Unit tests (`src/bin/binate_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Binate app. The headless-session tests use a tiny throwaway shell script as a stand-in for the `binate` binary (`BINATE_BIN` override), so they exercise the spawn/parse/kill path without serial hardware.
+- `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc<Mutex<HashMap<session_id, Child>>>` shared across handler clones). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced.
+- Otherwise does **not** modify the app or existing CLI — purely additive.
