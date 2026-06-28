@@ -30,6 +30,11 @@ vi.mock("@tauri-apps/api/core", () => ({
           default_stop_bits: 1,
           default_parity: "none",
           default_flow_control: "none",
+          keybindings: {
+            toggle_hex: "Cmd+Shift+H",
+            send_break: "Cmd+B",
+            run_macro_1: "Ctrl+1",
+          },
         });
       case "json_plugins_list":
       case "protocol_dictionaries_list":
@@ -69,6 +74,37 @@ describe("SettingsPanel", () => {
     expect(screen.getByText("Default Serial Config")).toBeInTheDocument();
     expect(screen.getByText("Decoder Plugins")).toBeInTheDocument();
     expect(screen.getByText("Protocol Dictionaries")).toBeInTheDocument();
+    expect(screen.getByText("Keyboard Shortcuts")).toBeInTheDocument();
+  });
+
+  it("renders keyboard shortcut rows with current bindings", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const toggleHex = await screen.findByTestId("keybinding-button-toggle_hex");
+    expect(toggleHex).toHaveTextContent("Cmd+Shift+H");
+    // An action that ships unbound should render "Unbound".
+    expect(screen.getByTestId("keybinding-button-send_file")).toHaveTextContent(
+      "Unbound"
+    );
+  });
+
+  it("records a new shortcut on key press", async () => {
+    const { fireEvent } = await import("@testing-library/react");
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const btn = await screen.findByTestId("keybinding-button-toggle_hex");
+    fireEvent.click(btn);
+    expect(btn).toHaveTextContent("Press keys…");
+    fireEvent.keyDown(btn, { key: "j", metaKey: true, altKey: true });
+
+    const { invoke } = await import("@tauri-apps/api/core");
+    const calls = (invoke as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const updateCall = calls.find((c) => c[0] === "update_settings");
+    expect(updateCall).toBeTruthy();
+    const settingsArg = (updateCall as any[])[1].settings;
+    expect(settingsArg.keybindings.toggle_hex).toBe("Cmd+Alt+J");
   });
 
   it("shows empty state when no decoder plugins are loaded", async () => {

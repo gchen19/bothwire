@@ -2,8 +2,17 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
-import { ArrowCounterClockwise, Plus, Trash, X } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Plus, Trash, X, Warning } from "@phosphor-icons/react";
 import { SUPPORTED_LOCALES, setLanguage } from "../i18n";
+import {
+  KEY_ACTIONS,
+  KEY_CATEGORIES,
+  DEFAULT_KEYBINDINGS,
+  resolveKeybindings,
+  eventToShortcut,
+  detectConflicts,
+  warningsFor,
+} from "../keybindings";
 
 interface JSONPluginInfo {
   id: string;
@@ -52,6 +61,7 @@ export interface AppSettings {
   default_parity: string;
   default_flow_control: string;
   hex_color_rules: HexColorRule[];
+  keybindings?: Record<string, string>;
 }
 
 /** Clamp a number into the valid byte range 0..=255 (NaN → 0). */
@@ -87,6 +97,8 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   const [pluginError, setPluginError] = useState<string | null>(null);
   const [dictionaries, setDictionaries] = useState<ProtocolDictInfo[]>([]);
   const [dictError, setDictError] = useState<string | null>(null);
+  // action id currently being recorded ("Press keys…"), or null.
+  const [recording, setRecording] = useState<string | null>(null);
 
   const refreshPlugins = useCallback(() => {
     invoke<JSONPluginInfo[]>("json_plugins_list")
@@ -215,6 +227,35 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   };
 
   if (!open || !settings) return null;
+
+  const keybindings = resolveKeybindings(settings.keybindings);
+  const conflicts = detectConflicts(keybindings);
+
+  const updateBinding = (actionId: string, shortcut: string) => {
+    const next = { ...resolveKeybindings(settings.keybindings), [actionId]: shortcut };
+    save({ ...settings, keybindings: next });
+  };
+
+  const resetBinding = (actionId: string) =>
+    updateBinding(actionId, DEFAULT_KEYBINDINGS[actionId] ?? "");
+
+  const handleRecordKey = (actionId: string, e: React.KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      setRecording(null);
+      return;
+    }
+    if (e.key === "Backspace" || e.key === "Delete") {
+      updateBinding(actionId, "");
+      setRecording(null);
+      return;
+    }
+    const shortcut = eventToShortcut(e);
+    if (!shortcut) return; // bare modifier — keep waiting
+    updateBinding(actionId, shortcut);
+    setRecording(null);
+  };
 
   return (
     <div className="dialog-overlay" onClick={onClose} data-testid="settings-overlay">
@@ -616,6 +657,78 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                 ))}
               </ul>
             )}
+          </div>
+
+          {/* -- Keyboard Shortcuts -- */}
+          <div className="settings-section" data-testid="keybindings-section">
+            <h3 className="settings-section-title">Keyboard Shortcuts</h3>
+            <p className="settings-hint">
+              Click a shortcut and press the new key combination. Press Escape to
+              cancel, or Backspace to clear. Cmd&#8209;based shortcuts are safest on macOS.
+            </p>
+            {KEY_CATEGORIES.map((category) => (
+              <div key={category} className="keybindings-group">
+                <div className="keybindings-group-title">{category}</div>
+                {KEY_ACTIONS.filter((a) => a.category === category).map((action) => {
+                  const shortcut = keybindings[action.id] ?? "";
+                  const isRecording = recording === action.id;
+                  const conflicting =
+                    shortcut !== "" && (conflicts[shortcut]?.length ?? 0) > 1;
+                  const warnings = warningsFor(shortcut);
+                  const isDefault =
+                    shortcut === (DEFAULT_KEYBINDINGS[action.id] ?? "");
+                  return (
+                    <div
+                      key={action.id}
+                      className="settings-row keybinding-row"
+                      data-testid={`keybinding-row-${action.id}`}
+                    >
+                      <label>{action.label}</label>
+                      <div className="keybinding-controls">
+                        <button
+                          type="button"
+                          className={`keybinding-key ${isRecording ? "recording" : ""} ${
+                            conflicting ? "conflict" : ""
+                          }`}
+                          onClick={() => setRecording(action.id)}
+                          onKeyDown={(e) =>
+                            isRecording ? handleRecordKey(action.id, e) : undefined
+                          }
+                          title={
+                            conflicting
+                              ? "Conflicts with another action"
+                              : warnings.join("; ") || "Click to rebind"
+                          }
+                          data-testid={`keybinding-button-${action.id}`}
+                        >
+                          {isRecording
+                            ? "Press keys…"
+                            : shortcut || <span className="keybinding-unbound">Unbound</span>}
+                        </button>
+                        {(conflicting || warnings.length > 0) && (
+                          <Warning
+                            size={14}
+                            weight="fill"
+                            className="keybinding-warning-icon"
+                            data-testid={`keybinding-warning-${action.id}`}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => resetBinding(action.id)}
+                          disabled={isDefault}
+                          title="Reset to default"
+                          data-testid={`keybinding-reset-${action.id}`}
+                        >
+                          <ArrowCounterClockwise size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         </div>
 

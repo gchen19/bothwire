@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// A user-configurable hex-byte coloring rule.
@@ -113,6 +114,62 @@ pub struct AppSettings {
     /// palette (printable=cyan, control=red, high=yellow).
     #[serde(default)]
     pub hex_color_rules: Vec<HexColorRule>,
+    /// User-customizable keyboard shortcuts: action id -> canonical shortcut
+    /// string (e.g. "Cmd+Shift+H"). An empty value means the action is unbound.
+    /// Missing actions fall back to [`default_keybindings`] on the frontend.
+    #[serde(default = "default_keybindings")]
+    pub keybindings: BTreeMap<String, String>,
+}
+
+/// The default action -> shortcut table. Action ids are stable identifiers
+/// shared with the frontend (`src/keybindings.ts`); the canonical shortcut
+/// string format is modifiers in fixed order (Cmd, Ctrl, Alt, Shift) joined by
+/// "+" followed by the key, e.g. "Cmd+Shift+H", "Ctrl+1", "Cmd+]".
+///
+/// Defaults are derived from `docs/keyboard-shortcut-customization.md`, which
+/// favours the safest macOS modifier ranges (Cmd+Shift+letter) and reserves
+/// Ctrl+digit for macro slots. An empty string marks an action that ships
+/// unbound but is still remappable.
+pub const DEFAULT_KEYBINDINGS: &[(&str, &str)] = &[
+    // Connection management
+    ("new_connection", "Cmd+Shift+N"),
+    ("close_session", "Cmd+W"),
+    ("reconnect", "Cmd+Shift+R"),
+    ("next_session", "Cmd+]"),
+    ("prev_session", "Cmd+["),
+    // Terminal & data
+    ("send_break", "Cmd+B"),
+    ("clear_terminal", "Cmd+Shift+X"),
+    ("send_file", ""),
+    ("cycle_line_ending", "Cmd+Shift+E"),
+    ("toggle_dtr", "Cmd+Shift+T"),
+    ("toggle_rts", "Cmd+Shift+Y"),
+    // View panels
+    ("toggle_hex", "Cmd+Shift+H"),
+    ("toggle_decoder", "Cmd+Shift+D"),
+    ("toggle_script", "Cmd+Shift+P"),
+    ("toggle_sidebar", "Cmd+Shift+S"),
+    ("open_settings", "Cmd+,"),
+    // Logging
+    ("toggle_logging", "Cmd+Shift+L"),
+    // Macros
+    ("open_macro_list", "Cmd+Shift+M"),
+    ("run_macro_1", "Ctrl+1"),
+    ("run_macro_2", "Ctrl+2"),
+    ("run_macro_3", "Ctrl+3"),
+    ("run_macro_4", "Ctrl+4"),
+    ("run_macro_5", "Ctrl+5"),
+    ("run_macro_6", "Ctrl+6"),
+    ("run_macro_7", "Ctrl+7"),
+    ("run_macro_8", "Ctrl+8"),
+    ("run_macro_9", "Ctrl+9"),
+];
+
+fn default_keybindings() -> BTreeMap<String, String> {
+    DEFAULT_KEYBINDINGS
+        .iter()
+        .map(|(id, sc)| (id.to_string(), sc.to_string()))
+        .collect()
 }
 
 fn default_font_size() -> u32 {
@@ -180,6 +237,7 @@ impl Default for AppSettings {
             batch_stop_on_failure: true,
             batch_delay_sec: 0,
             hex_color_rules: Vec::new(),
+            keybindings: default_keybindings(),
         }
     }
 }
@@ -284,6 +342,12 @@ mod tests {
         assert!(s.batch_stop_on_failure);
         assert_eq!(s.batch_delay_sec, 0);
         assert!(s.hex_color_rules.is_empty());
+        // Keybindings populate from the default table.
+        assert_eq!(s.keybindings.get("toggle_hex").map(String::as_str), Some("Cmd+Shift+H"));
+        assert_eq!(s.keybindings.get("send_break").map(String::as_str), Some("Cmd+B"));
+        assert_eq!(s.keybindings.get("run_macro_1").map(String::as_str), Some("Ctrl+1"));
+        // Unbound-by-default actions are present with an empty value.
+        assert_eq!(s.keybindings.get("send_file").map(String::as_str), Some(""));
     }
 
     fn rule(start: u8, end: u8, color: &str) -> HexColorRule {
@@ -293,6 +357,61 @@ mod tests {
             color: color.into(),
             label: String::new(),
         }
+    }
+
+    #[test]
+    fn test_default_keybindings_has_no_duplicate_bindings() {
+        // No two distinct actions should share the same (non-empty) shortcut.
+        let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        for (id, sc) in DEFAULT_KEYBINDINGS {
+            if sc.is_empty() {
+                continue;
+            }
+            if let Some(prev) = seen.insert(sc, id) {
+                panic!("Default shortcut {sc} bound to both {prev} and {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_keybindings_roundtrip() {
+        let path = temp_path("keybindings-roundtrip");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        store
+            .settings
+            .keybindings
+            .insert("toggle_hex".into(), "Cmd+Option+H".into());
+        store
+            .settings
+            .keybindings
+            .insert("custom_action".into(), "Cmd+Shift+Z".into());
+        store.save().unwrap();
+
+        let store2 = SettingsStore::load(path.clone());
+        let kb = store2.get().keybindings;
+        assert_eq!(kb.get("toggle_hex").map(String::as_str), Some("Cmd+Option+H"));
+        assert_eq!(kb.get("custom_action").map(String::as_str), Some("Cmd+Shift+Z"));
+        // Untouched defaults survive the round-trip.
+        assert_eq!(kb.get("send_break").map(String::as_str), Some("Cmd+B"));
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_keybindings_default_when_missing_from_json() {
+        let path = temp_path("keybindings-partial");
+        cleanup(&path);
+        // Legacy settings file written before keybindings existed.
+        std::fs::write(&path, r#"{"font_size": 14}"#).unwrap();
+
+        let store = SettingsStore::load(path.clone());
+        let s = store.get();
+        assert_eq!(s.keybindings.get("toggle_hex").map(String::as_str), Some("Cmd+Shift+H"));
+        assert_eq!(s.keybindings, default_keybindings());
+
+        cleanup(&path);
     }
 
     #[test]

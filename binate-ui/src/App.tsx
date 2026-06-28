@@ -50,6 +50,10 @@ import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
 import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
+import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
+import { DEFAULT_KEYBINDINGS, resolveKeybindings } from "./keybindings";
+
+const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
 
 function App() {
   const { t } = useTranslation();
@@ -98,6 +102,7 @@ function App() {
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [layout, setLayout] = useState<string>("sidebar");
+  const [keybindings, setKeybindings] = useState<Record<string, string>>(DEFAULT_KEYBINDINGS);
 
   // Load persisted settings once on mount (layout is the only one read here;
   // panel toggles are managed by usePanelVisibility).
@@ -132,6 +137,13 @@ function App() {
   useEffect(() => {
     invoke<{ language?: string }>("get_settings")
       .then((s) => setLanguage(s.language))
+      .catch(() => {});
+  }, []);
+
+  // Load persisted keyboard shortcuts on mount.
+  useEffect(() => {
+    invoke<{ keybindings?: Record<string, string> }>("get_settings")
+      .then((s) => setKeybindings(resolveKeybindings(s?.keybindings)))
       .catch(() => {});
   }, []);
 
@@ -462,6 +474,79 @@ function App() {
   const handleClear = () => {
     terminalRef.current?.clear();
   };
+
+  // Cycle through the open sessions (for next/prev shortcuts).
+  const cycleSession = useCallback(
+    (dir: 1 | -1) => {
+      if (sessions.length < 2 || !selectedSession) return;
+      const idx = sessions.findIndex((s) => s.id === selectedSession);
+      if (idx === -1) return;
+      const next = sessions[(idx + dir + sessions.length) % sessions.length];
+      handleSelectSession(next.id);
+    },
+    [sessions, selectedSession, handleSelectSession]
+  );
+
+  // Run the macro assigned to a given Ctrl+N slot, if any.
+  const runMacroSlot = useCallback(async (slot: number) => {
+    try {
+      const list = await invoke<{ id: string; shortcut_number: number | null }[]>(
+        "macro_list"
+      );
+      const m = list.find((x) => x.shortcut_number === slot);
+      if (m) await invoke("macro_run", { id: m.id });
+    } catch {
+      // Ignore — no macro bound or backend unavailable.
+    }
+  }, []);
+
+  // Map action ids -> handlers for the global shortcut listener.
+  const shortcutHandlers: Record<string, () => void> = {
+    new_connection: () => setShowDialog(true),
+    close_session: () => {
+      if (selectedSession) handleCloseSession(selectedSession);
+    },
+    next_session: () => cycleSession(1),
+    prev_session: () => cycleSession(-1),
+    send_break: () => {
+      if (connected && isSerialSession) handleBreak();
+    },
+    clear_terminal: handleClear,
+    send_file: () => {
+      if (connected && isSerialSession && !sendingFile) handleSendFile();
+    },
+    cycle_line_ending: () => {
+      const idx = LINE_ENDING_CYCLE.indexOf(lineEnding);
+      const next = LINE_ENDING_CYCLE[(idx + 1) % LINE_ENDING_CYCLE.length];
+      handleLineEndingChange(next);
+    },
+    toggle_dtr: () => {
+      if (connected && isSerialSession) handleToggleDtr();
+    },
+    toggle_rts: () => {
+      if (connected && isSerialSession) handleToggleRts();
+    },
+    toggle_hex: toggleHexView,
+    toggle_decoder: toggleDecoder,
+    toggle_script: toggleScript,
+    toggle_sidebar: () => setShowSidebar(!showSidebar),
+    open_settings: () => setShowSettings(true),
+    toggle_logging: () => {
+      if (connected && (isSerialSession || isRouterSession)) handleLogToggle();
+    },
+    open_macro_list: toggleMacroList,
+    run_macro_1: () => runMacroSlot(1),
+    run_macro_2: () => runMacroSlot(2),
+    run_macro_3: () => runMacroSlot(3),
+    run_macro_4: () => runMacroSlot(4),
+    run_macro_5: () => runMacroSlot(5),
+    run_macro_6: () => runMacroSlot(6),
+    run_macro_7: () => runMacroSlot(7),
+    run_macro_8: () => runMacroSlot(8),
+    run_macro_9: () => runMacroSlot(9),
+  };
+
+  useKeyboardShortcuts(keybindings, shortcutHandlers);
 
   /** Get the icon for a session type */
   const getSessionIcon = (type: string) => {
@@ -992,7 +1077,10 @@ function App() {
       <SettingsPanel
         open={showSettings}
         onClose={() => setShowSettings(false)}
-        onSettingsChanged={handleSettingsChanged}
+        onSettingsChanged={(s) => {
+          handleSettingsChanged(s);
+          setKeybindings(resolveKeybindings(s.keybindings));
+        }}
       />
     </div>
   );
