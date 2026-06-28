@@ -18,6 +18,18 @@ interface ProtocolDictInfo {
   message_type_count: number;
 }
 
+/** A user-configurable hex-byte coloring rule (mirrors Rust `HexColorRule`). */
+export interface HexColorRule {
+  /** Inclusive lower bound (0..=255). For a single value, start === end. */
+  start: number;
+  /** Inclusive upper bound (0..=255). */
+  end: number;
+  /** CSS hex color, e.g. "#FF8800". */
+  color: string;
+  /** Optional human-readable label (e.g. "STX"). */
+  label: string;
+}
+
 export interface AppSettings {
   font_size: number;
   font_family: string;
@@ -36,6 +48,18 @@ export interface AppSettings {
   default_stop_bits: number;
   default_parity: string;
   default_flow_control: string;
+  hex_color_rules: HexColorRule[];
+}
+
+/** Clamp a number into the valid byte range 0..=255 (NaN → 0). */
+function clampByte(n: number): number {
+  if (isNaN(n)) return 0;
+  return Math.max(0, Math.min(255, Math.trunc(n)));
+}
+
+/** Two-digit uppercase hex for a byte, e.g. 2 → "02". */
+function toHex2(n: number): string {
+  return clampByte(n).toString(16).toUpperCase().padStart(2, "0");
 }
 
 interface SettingsPanelProps {
@@ -143,6 +167,37 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
     },
     [onSettingsChanged]
   );
+
+  const updateColorRules = useCallback(
+    (rules: HexColorRule[]) => {
+      if (!settings) return;
+      save({ ...settings, hex_color_rules: rules });
+    },
+    [settings, save]
+  );
+
+  const handleAddColorRule = () => {
+    if (!settings) return;
+    const rules = settings.hex_color_rules ?? [];
+    updateColorRules([
+      ...rules,
+      { start: 2, end: 2, color: "#FF8800", label: "" },
+    ]);
+  };
+
+  const handleUpdateColorRule = (index: number, patch: Partial<HexColorRule>) => {
+    if (!settings) return;
+    const rules = (settings.hex_color_rules ?? []).map((r, i) =>
+      i === index ? { ...r, ...patch } : r
+    );
+    updateColorRules(rules);
+  };
+
+  const handleDeleteColorRule = (index: number) => {
+    if (!settings) return;
+    const rules = (settings.hex_color_rules ?? []).filter((_, i) => i !== index);
+    updateColorRules(rules);
+  };
 
   const handleReset = async () => {
     try {
@@ -363,6 +418,83 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                 <option value="software">Software (XON/XOFF)</option>
               </select>
             </div>
+          </div>
+
+          {/* -- Hex View Colors -- */}
+          <div className="settings-section">
+            <div className="settings-section-header">
+              <h3 className="settings-section-title">Hex View Colors</h3>
+              <button
+                className="btn btn-small"
+                onClick={handleAddColorRule}
+                data-testid="hex-color-add"
+                title="Add a hex coloring rule"
+              >
+                <Plus size={14} />
+                Add Rule
+              </button>
+            </div>
+            <p className="settings-hint">
+              Color specific byte values or ranges in the hex view (e.g. STX/ETX/ACK/NAK).
+              The narrowest matching rule wins; bytes with no rule fall back to the default
+              palette (printable=cyan, control=red, high=yellow).
+            </p>
+            {(settings.hex_color_rules ?? []).length === 0 ? (
+              <p className="settings-empty">No coloring rules — using the default palette.</p>
+            ) : (
+              <ul className="settings-plugin-list" data-testid="hex-color-list">
+                {(settings.hex_color_rules ?? []).map((rule, idx) => (
+                  <li key={idx} className="settings-hex-rule" data-testid={`hex-color-rule-${idx}`}>
+                    <input
+                      type="text"
+                      className="form-input hex-rule-label"
+                      placeholder="Label"
+                      value={rule.label}
+                      onChange={(e) => handleUpdateColorRule(idx, { label: e.target.value })}
+                      data-testid={`hex-color-label-${idx}`}
+                    />
+                    <span className="hex-rule-range">
+                      <label>0x</label>
+                      <input
+                        type="text"
+                        className="form-input hex-rule-byte"
+                        value={toHex2(rule.start)}
+                        onChange={(e) =>
+                          handleUpdateColorRule(idx, { start: clampByte(parseInt(e.target.value, 16)) })
+                        }
+                        data-testid={`hex-color-start-${idx}`}
+                      />
+                      <span className="hex-rule-dash">–</span>
+                      <label>0x</label>
+                      <input
+                        type="text"
+                        className="form-input hex-rule-byte"
+                        value={toHex2(rule.end)}
+                        onChange={(e) =>
+                          handleUpdateColorRule(idx, { end: clampByte(parseInt(e.target.value, 16)) })
+                        }
+                        data-testid={`hex-color-end-${idx}`}
+                      />
+                    </span>
+                    <input
+                      type="color"
+                      className="hex-rule-color"
+                      value={rule.color}
+                      onChange={(e) => handleUpdateColorRule(idx, { color: e.target.value })}
+                      data-testid={`hex-color-swatch-${idx}`}
+                    />
+                    <button
+                      className="icon-button"
+                      onClick={() => handleDeleteColorRule(idx)}
+                      data-testid={`hex-color-delete-${idx}`}
+                      title="Remove rule"
+                    >
+                      <Trash size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
 
           {/* -- Decoder Plugins -- */}

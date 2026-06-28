@@ -2770,6 +2770,51 @@ select.form-select {
   border-radius: 4px;
 }
 
+.settings-hex-rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+}
+
+.settings-hex-rule .hex-rule-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-hex-rule .hex-rule-range {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #9a9a9a;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.settings-hex-rule .hex-rule-byte {
+  width: 3.5em;
+  text-align: center;
+  font-family: var(--mono-font, monospace);
+  text-transform: uppercase;
+}
+
+.settings-hex-rule .hex-rule-dash {
+  color: #777;
+}
+
+.settings-hex-rule .hex-rule-color {
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+  background: #1e1e1e;
+  cursor: pointer;
+}
+
 .settings-plugin-info {
   display: flex;
   flex-direction: column;

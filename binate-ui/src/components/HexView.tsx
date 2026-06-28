@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, Trash } from "@phosphor-icons/react";
+import type { AppSettings, HexColorRule } from "./SettingsPanel";
 
 interface HexEntryJson {
   direction: string;
@@ -40,10 +41,38 @@ const ROW_HEIGHT = 20;
 /** Extra rows rendered above/below the viewport to avoid blank edges on scroll. */
 const OVERSCAN = 20;
 
-/** Per-byte color classification matching Swift LogPalette.byteColor() */
-function byteColor(hexPair: string): string {
+/**
+ * Resolve a custom coloring rule for a byte value.
+ * The narrowest matching rule wins (single-value rules beat ranges); ties break
+ * to the earliest rule in the list — mirrors the Rust `resolve_hex_color`.
+ * Returns null when no rule matches so the caller falls back to the palette.
+ */
+function resolveColorRule(val: number, rules: HexColorRule[]): string | null {
+  let best: HexColorRule | null = null;
+  let bestWidth = Infinity;
+  for (const r of rules) {
+    const lo = Math.min(r.start, r.end);
+    const hi = Math.max(r.start, r.end);
+    if (val >= lo && val <= hi) {
+      const width = hi - lo;
+      if (width < bestWidth) {
+        best = r;
+        bestWidth = width;
+      }
+    }
+  }
+  return best ? best.color : null;
+}
+
+/**
+ * Per-byte color: a matching user rule first, otherwise the default palette
+ * (matching Swift LogPalette.byteColor()).
+ */
+function byteColor(hexPair: string, rules: HexColorRule[]): string {
   const val = parseInt(hexPair, 16);
   if (isNaN(val)) return "#f0f0f0";
+  const custom = resolveColorRule(val, rules);
+  if (custom) return custom;
   if (val >= 0x20 && val <= 0x7e) return "#55D4FF"; // printable → cyan
   if (val < 0x20 || val === 0x7f) return "#FF5555"; // control → red
   return "#FFFF55"; // high bytes → yellow
@@ -55,8 +84,17 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
   const [byteCounts, setByteCounts] = useState({ rx: 0, tx: 0 });
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(0);
+  const [colorRules, setColorRules] = useState<HexColorRule[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fetchIndexRef = useRef(0);
+
+  // Load user-configurable byte coloring rules whenever the view becomes visible.
+  useEffect(() => {
+    if (!visible) return;
+    invoke<AppSettings>("get_settings")
+      .then((s) => setColorRules(s?.hex_color_rules ?? []))
+      .catch(() => {});
+  }, [visible]);
 
   // Poll for new hex data
   useEffect(() => {
@@ -199,7 +237,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
                   </span>
                   <span className="hex-bytes" data-testid="hex-bytes">
                     {hexPairs.map((pair, i) => (
-                      <span key={i} style={{ color: byteColor(pair) }}>{pair} </span>
+                      <span key={i} style={{ color: byteColor(pair, colorRules) }}>{pair} </span>
                     ))}
                     {padCount > 0 && <span style={{ visibility: "hidden" }}>{"   ".repeat(padCount)}</span>}
                   </span>

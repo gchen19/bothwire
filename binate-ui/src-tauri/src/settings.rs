@@ -1,6 +1,61 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// A user-configurable hex-byte coloring rule.
+///
+/// Covers both per-value and per-range coloring with a single model: a single
+/// byte value is just a range where `start == end`. Bounds are inclusive and
+/// order-independent (`start` may be greater than `end`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct HexColorRule {
+    /// Inclusive lower bound of the byte range (0..=255).
+    pub start: u8,
+    /// Inclusive upper bound of the byte range (0..=255).
+    pub end: u8,
+    /// CSS hex color string applied to matching bytes, e.g. "#FF8800".
+    pub color: String,
+    /// Optional human-readable label (e.g. "STX", "ACK").
+    #[serde(default)]
+    pub label: String,
+}
+
+impl HexColorRule {
+    /// Normalized inclusive bounds `(lo, hi)` regardless of the stored order.
+    fn bounds(&self) -> (u8, u8) {
+        if self.start <= self.end {
+            (self.start, self.end)
+        } else {
+            (self.end, self.start)
+        }
+    }
+
+    /// Whether `byte` falls within this rule's inclusive range.
+    pub fn matches(&self, byte: u8) -> bool {
+        let (lo, hi) = self.bounds();
+        byte >= lo && byte <= hi
+    }
+
+    /// Range width (0 for a single-value rule). Narrower rules are more specific.
+    pub fn width(&self) -> u16 {
+        let (lo, hi) = self.bounds();
+        (hi - lo) as u16
+    }
+}
+
+/// Resolve the color for `byte` against an ordered set of rules.
+///
+/// The narrowest matching rule wins, so an exact single-value rule takes
+/// precedence over a broader range covering the same byte. Ties (equal width)
+/// are broken by the earliest rule in the list. Returns `None` when no rule
+/// matches, so callers fall back to the default palette.
+pub fn resolve_hex_color(rules: &[HexColorRule], byte: u8) -> Option<&str> {
+    rules
+        .iter()
+        .filter(|r| r.matches(byte))
+        .min_by_key(|r| r.width())
+        .map(|r| r.color.as_str())
+}
+
 /// Persistent application settings saved to ~/.config/binate/settings.json
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
@@ -51,6 +106,10 @@ pub struct AppSettings {
     /// Batch default: inter-script delay in whole seconds.
     #[serde(default)]
     pub batch_delay_sec: u32,
+    /// User-configurable hex-view byte coloring rules. Empty = use the default
+    /// palette (printable=cyan, control=red, high=yellow).
+    #[serde(default)]
+    pub hex_color_rules: Vec<HexColorRule>,
 }
 
 fn default_font_size() -> u32 {
@@ -113,6 +172,7 @@ impl Default for AppSettings {
             batch_folder_path: None,
             batch_stop_on_failure: true,
             batch_delay_sec: 0,
+            hex_color_rules: Vec::new(),
         }
     }
 }
@@ -215,6 +275,109 @@ mod tests {
         assert_eq!(s.batch_folder_path, None);
         assert!(s.batch_stop_on_failure);
         assert_eq!(s.batch_delay_sec, 0);
+        assert!(s.hex_color_rules.is_empty());
+    }
+
+    fn rule(start: u8, end: u8, color: &str) -> HexColorRule {
+        HexColorRule {
+            start,
+            end,
+            color: color.into(),
+            label: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_resolve_no_rules_returns_none() {
+        assert_eq!(resolve_hex_color(&[], 0x02), None);
+    }
+
+    #[test]
+    fn test_resolve_single_value_match() {
+        let rules = vec![rule(0x02, 0x02, "#FF0000")];
+        assert_eq!(resolve_hex_color(&rules, 0x02), Some("#FF0000"));
+        assert_eq!(resolve_hex_color(&rules, 0x03), None);
+    }
+
+    #[test]
+    fn test_resolve_range_match_inclusive() {
+        let rules = vec![rule(0x10, 0x1F, "#00FF00")];
+        assert_eq!(resolve_hex_color(&rules, 0x10), Some("#00FF00")); // lower bound
+        assert_eq!(resolve_hex_color(&rules, 0x1F), Some("#00FF00")); // upper bound
+        assert_eq!(resolve_hex_color(&rules, 0x18), Some("#00FF00")); // inside
+        assert_eq!(resolve_hex_color(&rules, 0x20), None); // just outside
+    }
+
+    #[test]
+    fn test_resolve_value_takes_precedence_over_range() {
+        // A broad range plus an exact single-value rule overlapping it.
+        // Order intentionally puts the range first to prove width (not order) wins.
+        let rules = vec![rule(0x00, 0xFF, "#RANGE0"), rule(0x06, 0x06, "#ACK000")];
+        assert_eq!(resolve_hex_color(&rules, 0x06), Some("#ACK000")); // narrower wins
+        assert_eq!(resolve_hex_color(&rules, 0x07), Some("#RANGE0")); // falls to range
+    }
+
+    #[test]
+    fn test_resolve_narrower_range_wins() {
+        let rules = vec![rule(0x00, 0x7F, "#WIDE00"), rule(0x20, 0x2F, "#NARROW")];
+        assert_eq!(resolve_hex_color(&rules, 0x25), Some("#NARROW"));
+        assert_eq!(resolve_hex_color(&rules, 0x10), Some("#WIDE00"));
+    }
+
+    #[test]
+    fn test_resolve_equal_width_tie_breaks_to_first() {
+        let rules = vec![rule(0x02, 0x02, "#FIRST0"), rule(0x02, 0x02, "#SECOND")];
+        assert_eq!(resolve_hex_color(&rules, 0x02), Some("#FIRST0"));
+    }
+
+    #[test]
+    fn test_resolve_reversed_bounds_normalized() {
+        // start > end should still match the inclusive range.
+        let rules = vec![rule(0x1F, 0x10, "#REV000")];
+        assert_eq!(resolve_hex_color(&rules, 0x18), Some("#REV000"));
+        assert_eq!(resolve_hex_color(&rules, 0x10), Some("#REV000"));
+        assert_eq!(resolve_hex_color(&rules, 0x1F), Some("#REV000"));
+    }
+
+    #[test]
+    fn test_hex_color_rules_roundtrip() {
+        let path = temp_path("hex-color-roundtrip");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        store.settings.hex_color_rules = vec![
+            HexColorRule {
+                start: 0x02,
+                end: 0x02,
+                color: "#FF8800".into(),
+                label: "STX".into(),
+            },
+            rule(0x80, 0xFF, "#8888FF"),
+        ];
+        store.save().unwrap();
+
+        let store2 = SettingsStore::load(path.clone());
+        let rules = store2.get().hex_color_rules;
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].start, 0x02);
+        assert_eq!(rules[0].label, "STX");
+        assert_eq!(rules[0].color, "#FF8800");
+        assert_eq!(rules[1].start, 0x80);
+        assert_eq!(rules[1].end, 0xFF);
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_hex_color_rules_default_when_missing_from_json() {
+        let path = temp_path("hex-color-partial");
+        cleanup(&path);
+        std::fs::write(&path, r#"{"font_size": 14}"#).unwrap();
+
+        let store = SettingsStore::load(path.clone());
+        assert!(store.get().hex_color_rules.is_empty());
+
+        cleanup(&path);
     }
 
     #[test]

@@ -172,4 +172,89 @@ describe("HexView", () => {
     render(<HexView visible={true} />);
     expect(screen.getByText("No data yet")).toBeInTheDocument();
   });
+
+  it("applies custom color rules, with value rules winning over ranges", async () => {
+    // Rules: a broad range covering all control bytes, plus an exact single-value
+    // rule for 0x02 (STX). The narrower value rule must win for 0x02.
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") {
+        return {
+          hex_color_rules: [
+            { start: 0x00, end: 0x1f, color: "#112233", label: "control range" },
+            { start: 0x02, end: 0x02, color: "#ff8800", label: "STX" },
+          ],
+        };
+      }
+      // hex_dump / router_hex_dump
+      return {
+        entries: [
+          {
+            direction: "RX",
+            offset: 0,
+            hex: "02 03 41",
+            ascii: "|..A|",
+            timestamp: 0,
+          },
+        ],
+        total_entries: 1,
+        rx_bytes: 3,
+        tx_bytes: 0,
+      };
+    });
+
+    render(<HexView visible={true} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    const bytesCol = screen.getAllByTestId("hex-bytes")[0];
+    const spans = Array.from(bytesCol.querySelectorAll("span"));
+    const byText = (t: string) =>
+      spans.find((s) => s.textContent?.trim() === t) as HTMLElement;
+
+    // 0x02 → exact value rule (#ff8800) beats the overlapping range
+    expect(byText("02").style.color).toBe("rgb(255, 136, 0)");
+    // 0x03 → only the range matches (#112233)
+    expect(byText("03").style.color).toBe("rgb(17, 34, 51)");
+    // 0x41 → no rule; falls back to default palette (printable cyan #55D4FF)
+    expect(byText("41").style.color).toBe("rgb(85, 212, 255)");
+  });
+
+  it("falls back to the default palette when no rules are configured", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") {
+        return { hex_color_rules: [] };
+      }
+      return {
+        entries: [
+          {
+            direction: "RX",
+            offset: 0,
+            hex: "0D FF 41",
+            ascii: "|..A|",
+            timestamp: 0,
+          },
+        ],
+        total_entries: 1,
+        rx_bytes: 3,
+        tx_bytes: 0,
+      };
+    });
+
+    render(<HexView visible={true} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    const bytesCol = screen.getAllByTestId("hex-bytes")[0];
+    const spans = Array.from(bytesCol.querySelectorAll("span"));
+    const byText = (t: string) =>
+      spans.find((s) => s.textContent?.trim() === t) as HTMLElement;
+
+    expect(byText("0D").style.color).toBe("rgb(255, 85, 85)"); // control → red
+    expect(byText("FF").style.color).toBe("rgb(255, 255, 85)"); // high → yellow
+    expect(byText("41").style.color).toBe("rgb(85, 212, 255)"); // printable → cyan
+  });
 });
