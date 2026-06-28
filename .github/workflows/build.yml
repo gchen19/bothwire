@@ -183,14 +183,22 @@ jobs:
         run: xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
 
   # ── Tauri on Windows (Rust + TypeScript) ──
-  # Runs on the self-hosted 'binate-win' runner (a Windows 11 box). Mirrors the
-  # Linux `tauri` job, but its real value is exercising the Windows-only local
-  # IPC backend — named pipes via the `interprocess` crate in
+  # Runs on the self-hosted 'binate-win-e2e' runner (a Windows 11 x64 box).
+  # Mirrors the Linux `tauri` job, but its real value is exercising the
+  # Windows-only local IPC backend — named pipes via the `interprocess` crate in
   # binate-ui/src-tauri/src/ipc.rs. That code is behind `#[cfg(windows)]`, so
   # the Linux/macOS clippy + test jobs never compile it; only this job does.
+  #
+  # Label note: build + E2E share the dedicated `binate-win-e2e` label (not the
+  # broader `binate-win`) so they always land on the SAME fully-provisioned box.
+  # That keeps two things working: (1) the E2E job reuses this job's prebuilt
+  # binate-ui.exe (clean:false + wdio mtime-skip) instead of a cold rebuild, and
+  # (2) com0com / Python / driver prereqs only need to exist on the E2E box.
+  # Add the `binate-win-e2e` label to a second box only after provisioning it
+  # identically (see binate-ui/scripts/provision-e2e.ps1).
   windows:
     name: Tauri (Windows)
-    runs-on: [self-hosted, windows, binate-win]
+    runs-on: [self-hosted, windows, binate-win-e2e]
     timeout-minutes: 45  # backstop: never let a hung build/test wedge the single Windows runner
     # rustup is installed per-user, but the runner service account doesn't load
     # the interactive user profile (so $USERPROFILE isn't reliable). Point cargo
@@ -258,18 +266,29 @@ jobs:
         run: npx tauri build --debug --no-bundle
 
   # ── E2E on Windows (drives the real .exe via tauri-driver + msedgedriver) ──
-  # Runs ONLY the smoke spec — it renders the main window and clicks "New
-  # Connection", which exercises the Tauri app process, the named-pipe IPC
-  # backend at runtime, and WebView2/msedgedriver. The other specs in
-  # e2e/specs/ (batch-debug, interactive-debug, scripting) need the pty-backed
-  # virtual-serial.py harness from scripts/e2e.sh, which is POSIX-only.
+  # Runs the spec suite over real serial: smoke + scripting (which opens a live
+  # session). Serial needs a virtual port; the POSIX pty harness
+  # (virtual-serial.py) doesn't exist on Windows, so scripts/e2e.ps1 provisions
+  # com0com null-modem COM pairs instead and drains the B side of each
+  # (virtual-serial-win.ps1) — the Windows equivalent of the pty pool in
+  # scripts/e2e.sh. It exports BINATE_EXTRA_PORTS / BINATE_E2E_PORTS the same way
+  # so the specs open a real session headlessly.
   #
-  # Prereqs on this runner (installed once, like Rust/Node):
+  # The batch-debug + interactive-debug specs are EXCLUDED on Windows (see
+  # wdio.conf.ts): they drive a real Python script over the script bridge, which
+  # is POSIX-only today (gh #46 — python3 launcher + AF_UNIX client). Serial
+  # itself works; re-enable those two once #46 lands.
+  #
+  # Prereqs on this runner (installed once, like Rust/Node) — provision them all
+  # idempotently with binate-ui/scripts/provision-e2e.ps1 (run elevated):
   #   - `cargo install tauri-driver`           → %CARGO_HOME%\bin
   #   - msedgedriver matching the box's Edge   → C:\Users\user\tools\msedgedriver
+  #   - com0com null-modem driver + COM pairs  → see docs/WindowsRunnerSetup.md §2.5
+  #     (default pairs: COM91/COM92 COM93/COM94 COM95/COM96 COM97/COM98)
+  #   - Python 3 on PATH                       → for the `scripting` spec
   windows-e2e:
     name: E2E (Windows)
-    runs-on: [self-hosted, windows, binate-win]
+    runs-on: [self-hosted, windows, binate-win-e2e]
     needs: windows  # gate on clippy+cargo test; no point E2E'ing a broken build
     timeout-minutes: 45
     env:
@@ -305,5 +324,7 @@ jobs:
       - name: Install npm deps
         run: npm install
 
-      - name: Run smoke E2E
-        run: npm run e2e:win
+      # Full E2E suite via the com0com-backed PowerShell orchestrator. Runs all
+      # specs in e2e/specs/ (smoke + the three serial/scripting specs).
+      - name: Run full E2E (com0com virtual serial)
+        run: npm run e2e:win:full

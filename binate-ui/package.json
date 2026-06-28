@@ -9,6 +9,7 @@
     "test": "vitest run",
     "e2e": "bash scripts/e2e.sh",
     "e2e:win": "wdio run e2e/wdio.conf.ts --spec e2e/specs/smoke.e2e.ts",
+    "e2e:win:full": "powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1",
     "tauri": "tauri"
   },
   "keywords": [],

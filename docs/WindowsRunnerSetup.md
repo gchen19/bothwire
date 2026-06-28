@@ -144,6 +144,86 @@ Expand-Archive -Force edgedriver_win64.zip -DestinationPath .
 
 ---
 
+## 2.5. Install com0com + provision virtual COM pairs (full E2E)
+
+The `E2E (Windows)` job runs the **full** spec suite, including the serial /
+scripting specs (`batch-debug`, `interactive-debug`, `scripting`). Those open a
+real serial session, so they need a virtual serial port. POSIX uses a pty pair
+(`e2e/virtual-serial.py`); Windows has no ptys, so we use **com0com** — a
+signed, open-source null-modem driver that creates pairs of cross-wired,
+kernel-emulated COM ports the app can open like real hardware. The orchestrator
+([`binate-ui/scripts/e2e.ps1`](../binate-ui/scripts/e2e.ps1)) attaches a drainer
+to the B side of each pair ([`binate-ui/e2e/virtual-serial-win.ps1`](../binate-ui/e2e/virtual-serial-win.ps1))
+— the Windows analogue of the pty master drain.
+
+Provisioning installs a kernel driver and needs Administrator, so it's a
+**one-time** setup step (the pairs persist across reboots), not a per-run action.
+
+```powershell
+# Elevated PowerShell.
+
+# 2.5a. Install com0com. The official build is on SourceForge; the signed
+# (com0com-3.0.0.0-i386-and-x64-signed) package is required so Windows loads
+# the driver without test-signing mode. winget has it on most channels:
+winget install --id com0com.com0com
+# If winget can't find it, download the *signed* installer from
+# https://sourceforge.net/projects/com0com/files/com0com/ and run it. During
+# setup, DON'T rely on the default CNCA0/CNCB0 pair — we name ours explicitly
+# below so the serialport crate sees them as COMxx.
+
+# 2.5b. setupc.exe is the com0com CLI; it lands in the install dir.
+$com0com = "C:\Program Files (x86)\com0com"
+Set-Location $com0com
+
+# 2.5c. Create the four pairs the harness expects (A side -> app, B side ->
+# drainer). Naming them COM91..COM98 keeps them clear of any real hardware.
+.\setupc.exe install PortName=COM91 PortName=COM92
+.\setupc.exe install PortName=COM93 PortName=COM94
+.\setupc.exe install PortName=COM95 PortName=COM96
+.\setupc.exe install PortName=COM97 PortName=COM98
+
+# 2.5d. Verify the ports are present.
+[System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object
+# Expect COM91..COM98 to appear.
+
+# 2.5e. (Recommended) put setupc.exe on PATH so e2e.ps1 can self-provision a
+# missing pair as a fallback, and so future maintenance is one command.
+[Environment]::SetEnvironmentVariable(
+  "Path", "$([Environment]::GetEnvironmentVariable('Path','Machine'));$com0com", "Machine")
+```
+
+The A-side port names the harness uses are configurable via the
+`BINATE_E2E_COM_PAIRS` env var (`"A=B;A=B;..."`); the default matches the four
+pairs above. The serial specs index `BINATE_E2E_PORTS` 0..2, so at least three
+pairs are required.
+
+---
+
+## 2.6. One-shot provisioning (recommended)
+
+Rather than doing §2.4 (msedgedriver), §2.5 (com0com) and the Python check by
+hand, run the idempotent provisioner, which installs/verifies all of them and
+prints a readiness report. Run it **elevated** (com0com installs a driver):
+
+```powershell
+# Elevated PowerShell, from a checkout of the repo:
+.\binate-ui\scripts\provision-e2e.ps1
+# add Python too (off by default):
+.\binate-ui\scripts\provision-e2e.ps1 -InstallPython
+```
+
+It ensures: the four com0com pairs (COM91..COM98), `tauri-driver` (via
+`cargo install`), an `msedgedriver` matching the box's Edge major version
+(auto-downloaded if missing/outdated), Python 3 on PATH, and WebView2. It exits
+non-zero with a `NOT READY` summary if anything is still blocking. Re-run it
+after an Edge update to refresh msedgedriver. It does **not** install the base
+build toolchain (Rust/Node/VS Build Tools) — that's §1.
+
+> Authored on macOS alongside the harness (PR #39) and **unverified on Windows**;
+> expect to iterate on the first real run.
+
+---
+
 ## 3. Register the GitHub Actions runner
 
 ```powershell
@@ -162,14 +242,24 @@ $token = (& gh api -X POST repos/gchen19/Binate/actions/runners/registration-tok
 # 3c. Register (no --runasservice — we'll set up interactive mode in §4).
 #     Pick a unique --name; this is how the runner appears in the repo UI.
 .\config.cmd --url https://github.com/gchen19/Binate --token $token `
-  --name "$env:COMPUTERNAME" --labels windows,binate-win `
+  --name "$env:COMPUTERNAME" --labels windows,binate-win,binate-win-e2e `
   --replace --unattended
 ```
 
-`--labels windows,binate-win` matches the workflow's `runs-on: [self-hosted,
-windows, binate-win]` — both labels must be present on every runner that
-should pick up these jobs. If the original `binate-win` runner is still
-registered, GitHub will distribute jobs across whichever is idle.
+**Labels — and why E2E uses a dedicated one.** Both Windows jobs (`Tauri
+(Windows)` and `E2E (Windows)`) target `runs-on: [self-hosted, windows,
+binate-win-e2e]`. The dedicated `binate-win-e2e` label (rather than the broad
+`binate-win`) pins build + E2E to the **same** fully-provisioned box, which (1)
+lets the E2E job reuse the build job's prebuilt `binate-ui.exe` instead of a
+cold rebuild, and (2) means the com0com / msedgedriver / Python prereqs only
+have to exist where E2E actually runs.
+
+Give `binate-win-e2e` to **exactly one box at first** — and only add it to a
+second box after that box has been provisioned identically (run
+`binate-ui/scripts/provision-e2e.ps1` on it; see §2.6). A box that carries the
+label but lacks com0com/Python will fail E2E whenever GitHub happens to pick it.
+Keeping plain `binate-win` on the other box lets it serve as a build-only/spare
+runner without being eligible for E2E.
 
 ---
 

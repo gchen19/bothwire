@@ -137,11 +137,11 @@ cargo test                                   # full Rust suite (cfg(unix) tests 
 # Build the app .exe (skip the WiX/NSIS installer toolchains):
 npx tauri build --debug --no-bundle          # binate-ui.exe under src-tauri/target/debug/
 
-# Drive the running app via WebDriver (Tauri + WebView2). Runs the smoke spec
-# only — the other specs need the POSIX pty-backed virtual-serial harness.
+# Drive the running app via WebDriver (Tauri + WebView2).
 # Prereqs (one-time, see §6): `cargo install tauri-driver` and a matching
 # msedgedriver on PATH.
-npm run e2e:win
+npm run e2e:win        # smoke spec only — no virtual serial needed
+npm run e2e:win:full   # full suite — needs com0com pairs (see §6 / WindowsRunnerSetup §2.5)
 ```
 
 `clippy` on Windows is the only gate that lints the `#[cfg(windows)]` IPC code —
@@ -160,9 +160,11 @@ on the self-hosted Windows runner (labels `windows`, `binate-win`):
   compiling + testing the Windows-only named-pipe IPC backend, which no other
   job builds.
 - **`E2E (Windows)`** runs after the build job and drives the real `.exe` via
-  `tauri-driver` + `msedgedriver` + WebView2, executing the `smoke.e2e.ts`
-  spec. Catches Windows-specific *runtime* regressions — WebView2 init,
-  named-pipe IPC at runtime, the React app actually mounting — that compile +
+  `tauri-driver` + `msedgedriver` + WebView2, executing the **full** spec suite
+  (`smoke` + `batch-debug` + `interactive-debug` + `scripting`) through the
+  com0com-backed orchestrator `npm run e2e:win:full`. Catches Windows-specific
+  *runtime* regressions — WebView2 init, named-pipe IPC at runtime, the React
+  app actually mounting, and opening a real serial session — that compile +
   unit tests can't.
 
 **Additional runner prereqs (one-time install on the box):**
@@ -171,6 +173,19 @@ on the self-hosted Windows runner (labels `windows`, `binate-win`):
 - A `msedgedriver.exe` whose version matches the box's installed Edge. The job
   expects it at `C:\Users\user\tools\msedgedriver\msedgedriver.exe`. Download
   the matching build from `https://msedgedriver.microsoft.com/<version>/edgedriver_win64.zip`.
+- **com0com** null-modem driver + virtual COM pairs for the full E2E serial
+  specs — one-time provisioning in [WindowsRunnerSetup.md §2.5](WindowsRunnerSetup.md#25-install-com0com--provision-virtual-com-pairs-full-e2e).
+
+> **Windows scripting-bridge caveat (tracked in issue #26).** The serial specs
+> pass on Windows because they tolerate a script that does nothing (they only
+> capture events / screenshots and don't hard-assert on script *success*). For
+> the Python scripting bridge to actually *run* a script on Windows end-to-end,
+> two POSIX-only assumptions still need lifting: `scripts.rs` launches the
+> interpreter as `python3` (Windows ships `py` / `python`), and the Python
+> client (`python/binate/client.py`) connects via `AF_UNIX` (Windows uses the
+> `\\.\pipe\binate-*` named pipe from `ipc.rs`). Until both land, the serial
+> specs validate the *app + serial + WebDriver* path on Windows, not the full
+> Python round-trip.
 
 Runner-environment notes baked into the job (see the YAML comments for the why):
 

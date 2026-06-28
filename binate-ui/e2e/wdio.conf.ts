@@ -94,6 +94,19 @@ export const config: Options.Testrunner = {
   runner: "local",
   tsConfigPath: resolve(__dirname, "tsconfig.json"),
   specs: [resolve(__dirname, "specs/**/*.e2e.ts")],
+  // On Windows the Python script bridge doesn't work yet (gh #46: scripts.rs
+  // launches `python3` and python/binate/client.py connects via AF_UNIX instead
+  // of the `\\.\pipe\binate-*` named pipe the server exposes). The batch-debug
+  // and interactive-debug specs drive a real script over that bridge, so they
+  // hang (invoke times out) on Windows even though serial-over-com0com itself
+  // works (smoke + scripting specs pass, and the latter opens a real session).
+  // Skip just those two on Windows until #46 lands; re-enable then.
+  exclude: isWin
+    ? [
+        resolve(__dirname, "specs/batch-debug.e2e.ts"),
+        resolve(__dirname, "specs/interactive-debug.e2e.ts"),
+      ]
+    : [],
   maxInstances: 1,
   // Specs that open the shared virtual serial port can transiently fail if the
   // previous spec's app hasn't released the exclusive port lock yet. Retry once;

@@ -10,8 +10,12 @@ import { resolve } from "node:path";
 import { browser, $ } from "@wdio/globals";
 
 const screenshotsDir = resolve(__dirname, "..", "screenshots");
+// Resolve the example script relative to the repo checkout so it works on any
+// runner / OS (the spec lives at <repo>/binate-ui/e2e/specs/). Overridable via
+// BINATE_E2E_INTERACTIVE_SCRIPT for non-standard layouts.
 const SCRIPT_PATH =
-  "/home/user/Binate/python/examples/interactive_debug.py";
+  process.env.BINATE_E2E_INTERACTIVE_SCRIPT ||
+  resolve(__dirname, "..", "..", "..", "python", "examples", "interactive_debug.py");
 
 async function snap(name: string) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
