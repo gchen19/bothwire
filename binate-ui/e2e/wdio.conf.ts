@@ -94,6 +94,23 @@ export const config: Options.Testrunner = {
   runner: "local",
   tsConfigPath: resolve(__dirname, "tsconfig.json"),
   specs: [resolve(__dirname, "specs/**/*.e2e.ts")],
+  // The batch-debug and interactive-debug specs inject their own Tauri event
+  // listeners (and call commands like list_sessions) from the WebDriver-evaluated
+  // context. On Windows the harness runs the bare debug binary and force-navigates
+  // the webview to the raw http dev URL (a Win11/Node22 IPv6 workaround, see
+  // onPrepare/before below); the bare binary has no dev-server awareness, so Tauri
+  // treats that http origin as *remote* and the default capability denies
+  // `event.listen`/invoke there (allowed on URL: local only). The injection only
+  // succeeds when it wins a race against the forced navigation, so these two specs
+  // are inherently flaky on Windows. Skip them there until the harness is fixed to
+  // run the app on a local origin (see gh #52). scripting.e2e.ts still exercises
+  // the named-pipe bridge end-to-end on Windows, and Linux runs all four specs.
+  exclude: isWin
+    ? [
+        resolve(__dirname, "specs/batch-debug.e2e.ts"),
+        resolve(__dirname, "specs/interactive-debug.e2e.ts"),
+      ]
+    : [],
   maxInstances: 1,
   // Specs that open the shared virtual serial port can transiently fail if the
   // previous spec's app hasn't released the exclusive port lock yet. Retry once;
