@@ -35,6 +35,13 @@ interface DecoderPaneProps {
   routerMode?: boolean;
 }
 
+/**
+ * Cap retained decoded messages in the UI so a long high-baud session can't grow
+ * the array (and DOM) without bound. Older messages scroll off; the backend
+ * engine and any session log keep the full history.
+ */
+const MAX_DECODER_MESSAGES = 10_000;
+
 export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const [messages, setMessages] = useState<DecodedMessage[]>([]);
   const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
@@ -82,7 +89,12 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           limit: 200,
         });
         if (msgs.length > 0) {
-          setMessages((prev) => [...prev, ...msgs]);
+          setMessages((prev) => {
+            const next = [...prev, ...msgs];
+            return next.length > MAX_DECODER_MESSAGES
+              ? next.slice(next.length - MAX_DECODER_MESSAGES)
+              : next;
+          });
           fetchTimestampRef.current = msgs[msgs.length - 1].timestamp + 1;
         }
       } catch {

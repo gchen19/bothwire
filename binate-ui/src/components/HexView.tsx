@@ -23,6 +23,23 @@ interface HexViewProps {
   routerMode?: boolean;
 }
 
+/**
+ * Maximum hex rows retained in the frontend. The backend ring buffer caps at
+ * 50k; we mirror that so a long high-baud session can't grow the UI array (and
+ * memory) without bound. Older rows scroll off — the log file keeps everything.
+ */
+const MAX_HEX_ROWS = 50_000;
+
+/**
+ * Fixed pixel height of one `.hex-row` (kept in sync with the `.hex-row` rule in
+ * styles.css). Used to window the list so only on-screen rows are mounted in the
+ * DOM regardless of how many thousands of rows exist.
+ */
+const ROW_HEIGHT = 20;
+
+/** Extra rows rendered above/below the viewport to avoid blank edges on scroll. */
+const OVERSCAN = 20;
+
 /** Per-byte color classification matching Swift LogPalette.byteColor() */
 function byteColor(hexPair: string): string {
   const val = parseInt(hexPair, 16);
@@ -35,6 +52,9 @@ function byteColor(hexPair: string): string {
 export default function HexView({ visible, routerMode }: HexViewProps) {
   const [entries, setEntries] = useState<HexEntryJson[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [byteCounts, setByteCounts] = useState({ rx: 0, tx: 0 });
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fetchIndexRef = useRef(0);
 
@@ -48,8 +68,17 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
         const resp = await invoke<HexDumpResponse>(cmd, {
           sinceIndex: fetchIndexRef.current,
         });
+        // Byte totals come straight from the backend counters (O(1)) instead of
+        // re-scanning the whole row array on every render.
+        setByteCounts({ rx: resp.rx_bytes, tx: resp.tx_bytes });
         if (resp.entries.length > 0) {
-          setEntries((prev) => [...prev, ...resp.entries]);
+          setEntries((prev) => {
+            const next = [...prev, ...resp.entries];
+            // Cap retained rows so a long session can't grow without bound.
+            return next.length > MAX_HEX_ROWS
+              ? next.slice(next.length - MAX_HEX_ROWS)
+              : next;
+          });
           fetchIndexRef.current = resp.total_entries;
         }
       } catch {
@@ -63,6 +92,17 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
     return () => clearInterval(interval);
   }, [visible, routerMode]);
 
+  // Track the scroll viewport height so we can window the row list.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setViewportH(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [visible]);
+
   // Auto-scroll to bottom
   useEffect(() => {
     if (autoScroll && scrollRef.current) {
@@ -74,6 +114,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
     try {
       await invoke("hex_clear");
       setEntries([]);
+      setByteCounts({ rx: 0, tx: 0 });
       fetchIndexRef.current = 0;
     } catch {
       // ignore
@@ -81,6 +122,21 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
   }, []);
 
   if (!visible) return null;
+
+  // Windowing: only mount the rows visible in the viewport (plus overscan).
+  // When the viewport height is unknown (0 — e.g. before layout, or under
+  // jsdom in tests), fall back to rendering every row so behavior is unchanged.
+  const total = entries.length;
+  const virtualize = viewportH > 0;
+  const startIdx = virtualize
+    ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
+    : 0;
+  const endIdx = virtualize
+    ? Math.min(total, Math.ceil((scrollTop + viewportH) / ROW_HEIGHT) + OVERSCAN)
+    : total;
+  const visibleEntries = virtualize ? entries.slice(startIdx, endIdx) : entries;
+  const padTop = startIdx * ROW_HEIGHT;
+  const padBottom = (total - endIdx) * ROW_HEIGHT;
 
   return (
     <div className="hex-view" data-testid="hex-view">
@@ -110,47 +166,57 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
           </button>
         </div>
       </div>
-      <div className="hex-view-content" ref={scrollRef} data-testid="hex-view-content">
+      <div
+        className="hex-view-content"
+        ref={scrollRef}
+        data-testid="hex-view-content"
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      >
         {entries.length === 0 ? (
           <div className="hex-view-empty">No data yet</div>
         ) : (
-          entries.map((entry, idx) => {
-            const hexPairs = entry.hex.split(" ").filter(Boolean);
-            // Pad ASCII to 16 chars
-            const asciiPadded = entry.ascii.padEnd(16);
-            // Build hex with padding to 16 bytes
-            const padCount = 16 - hexPairs.length;
-            return (
-              <div className="hex-row" key={idx}>
-                <span
-                  className={`hex-dir ${
-                    entry.direction === "TX" ? "hex-dir-tx" : "hex-dir-rx"
-                  }`}
-                  data-testid="hex-direction"
-                >
-                  {entry.direction}
-                </span>
-                <span className="hex-offset" data-testid="hex-offset">
-                  {entry.offset.toString(16).toUpperCase().padStart(8, "0")}
-                </span>
-                <span className="hex-bytes" data-testid="hex-bytes">
-                  {hexPairs.map((pair, i) => (
-                    <span key={i} style={{ color: byteColor(pair) }}>{pair} </span>
-                  ))}
-                  {padCount > 0 && <span style={{ visibility: "hidden" }}>{"   ".repeat(padCount)}</span>}
-                </span>
-                <span className="hex-ascii" data-testid="hex-ascii">
-                  <span className="hex-ascii-separator">|</span>{asciiPadded}
-                </span>
-              </div>
-            );
-          })
+          <>
+            {padTop > 0 && <div style={{ height: padTop }} aria-hidden="true" />}
+            {visibleEntries.map((entry, i) => {
+              const idx = startIdx + i;
+              const hexPairs = entry.hex.split(" ").filter(Boolean);
+              // Pad ASCII to 16 chars
+              const asciiPadded = entry.ascii.padEnd(16);
+              // Build hex with padding to 16 bytes
+              const padCount = 16 - hexPairs.length;
+              return (
+                <div className="hex-row" key={idx}>
+                  <span
+                    className={`hex-dir ${
+                      entry.direction === "TX" ? "hex-dir-tx" : "hex-dir-rx"
+                    }`}
+                    data-testid="hex-direction"
+                  >
+                    {entry.direction}
+                  </span>
+                  <span className="hex-offset" data-testid="hex-offset">
+                    {entry.offset.toString(16).toUpperCase().padStart(8, "0")}
+                  </span>
+                  <span className="hex-bytes" data-testid="hex-bytes">
+                    {hexPairs.map((pair, i) => (
+                      <span key={i} style={{ color: byteColor(pair) }}>{pair} </span>
+                    ))}
+                    {padCount > 0 && <span style={{ visibility: "hidden" }}>{"   ".repeat(padCount)}</span>}
+                  </span>
+                  <span className="hex-ascii" data-testid="hex-ascii">
+                    <span className="hex-ascii-separator">|</span>{asciiPadded}
+                  </span>
+                </div>
+              );
+            })}
+            {padBottom > 0 && <div style={{ height: padBottom }} aria-hidden="true" />}
+          </>
         )}
       </div>
       <div className="hex-view-footer">
-        <span>{entries.length} bytes total</span>
-        <span className="hex-rx-dot">RX: {entries.filter(e => e.direction === "RX").reduce((a, e) => a + e.hex.split(" ").filter(Boolean).length, 0)}</span>
-        <span className="hex-tx-dot">TX: {entries.filter(e => e.direction === "TX").reduce((a, e) => a + e.hex.split(" ").filter(Boolean).length, 0)}</span>
+        <span>{byteCounts.rx + byteCounts.tx} bytes total</span>
+        <span className="hex-rx-dot">RX: {byteCounts.rx}</span>
+        <span className="hex-tx-dot">TX: {byteCounts.tx}</span>
       </div>
     </div>
   );

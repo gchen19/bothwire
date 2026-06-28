@@ -64,6 +64,13 @@ pub struct HexStore {
     rx_bytes: u64,
     tx_bytes: u64,
     max_entries: usize,
+    /// Total number of entries ever evicted from the front of `entries` by the
+    /// ring buffer. Together with `entries.len()` this defines a monotonic
+    /// absolute index space so incremental pollers keep advancing correctly even
+    /// after eviction. Without it, array-index polling froze once the 50k cap
+    /// was hit and front entries started dropping (the `since_index` could never
+    /// exceed `entries.len()` again).
+    dropped: usize,
     /// Observers called with newly-emitted HexEntry lines. Multi-subscriber
     /// dictionary (keyed by UUID) mirrors Swift's `linesFlushedObservers`.
     pub lines_flushed_observers: HashMap<Uuid, LinesFlushedObserver>,
@@ -86,6 +93,7 @@ impl HexStore {
             rx_bytes: 0,
             tx_bytes: 0,
             max_entries: 50_000,
+            dropped: 0,
             lines_flushed_observers: HashMap::new(),
         }
     }
@@ -205,6 +213,7 @@ impl HexStore {
         if self.entries.len() > self.max_entries {
             let excess = self.entries.len() - self.max_entries;
             self.entries.drain(..excess);
+            self.dropped += excess;
         }
     }
 
@@ -213,18 +222,27 @@ impl HexStore {
         &self.entries
     }
 
-    /// Return entries added since a given index (for incremental polling).
+    /// Return entries added since a given absolute index (for incremental
+    /// polling). `index` is a monotonic position in the index space described by
+    /// [`HexStore::total_seen`] — i.e. it counts entries ever produced, not the
+    /// current array offset. This stays correct across ring-buffer eviction: a
+    /// poller that passes back the previous `total_seen` always receives exactly
+    /// the new entries (any entries evicted in between are simply skipped, per
+    /// the documented ring-buffer drop policy — never re-sent or reordered).
     pub fn entries_since(&self, index: usize) -> &[HexEntry] {
-        if index >= self.entries.len() {
-            &[]
-        } else {
-            &self.entries[index..]
-        }
+        let start = index.saturating_sub(self.dropped).min(self.entries.len());
+        &self.entries[start..]
     }
 
-    /// Total number of entries currently stored.
+    /// Total number of entries currently stored (after eviction).
     pub fn entry_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Monotonic count of all entries ever produced (including evicted ones).
+    /// Use this as the `since_index` for the next incremental poll.
+    pub fn total_seen(&self) -> usize {
+        self.dropped + self.entries.len()
     }
 
     /// Clear all entries and reset offsets/counters.
@@ -236,6 +254,7 @@ impl HexStore {
         self.tx_pending.clear();
         self.rx_bytes = 0;
         self.tx_bytes = 0;
+        self.dropped = 0;
     }
 
     pub fn rx_bytes(&self) -> u64 {
@@ -398,6 +417,60 @@ mod tests {
         assert_eq!(store.entries_since(2).len(), 1);
         assert_eq!(store.entries_since(3).len(), 0);
         assert_eq!(store.entries_since(100).len(), 0);
+    }
+
+    #[test]
+    fn test_total_seen_is_monotonic_across_eviction() {
+        let mut store = HexStore::with_max_entries(5);
+        for i in 0..5u8 {
+            store.append_rx(&[i; 16]);
+        }
+        assert_eq!(store.entry_count(), 5);
+        assert_eq!(store.total_seen(), 5);
+
+        // Push 5 more — front 5 get evicted, but total_seen keeps climbing.
+        for i in 5..10u8 {
+            store.append_rx(&[i; 16]);
+        }
+        assert_eq!(store.entry_count(), 5);
+        assert_eq!(store.total_seen(), 10);
+    }
+
+    #[test]
+    fn test_incremental_polling_survives_eviction() {
+        // Reproduces the high-baud "hex view freeze" bug: after the ring buffer
+        // caps, an array-index poller could never advance again. With monotonic
+        // indices, each poll returns exactly the new entries.
+        let mut store = HexStore::with_max_entries(5);
+        let mut since = 0usize;
+        let mut received = 0usize;
+
+        for round in 0..20u8 {
+            store.append_rx(&[round; 16]);
+            let new = store.entries_since(since);
+            received += new.len();
+            since = store.total_seen();
+        }
+
+        // 20 entries produced; with a cap of 5 we must have observed every entry
+        // as it streamed by (one per round), never freezing.
+        assert_eq!(received, 20);
+        assert_eq!(store.total_seen(), 20);
+        // A fully caught-up poll yields nothing.
+        assert_eq!(store.entries_since(since).len(), 0);
+    }
+
+    #[test]
+    fn test_entries_since_behind_frontier_skips_evicted() {
+        let mut store = HexStore::with_max_entries(3);
+        for i in 0..6u8 {
+            store.append_rx(&[i; 16]); // entries 3,4,5 remain; 0,1,2 evicted
+        }
+        // A poller stuck at index 1 (behind the eviction frontier of 3) gets the
+        // current window only — no panic, no duplicates of what it already had.
+        let got = store.entries_since(1);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].bytes[0], 3);
     }
 
     #[test]

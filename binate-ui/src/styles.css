@@ -398,11 +398,14 @@ html, body, #root {
 
 .hex-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 4px;
-  line-height: 1.6;
+  /* Fixed height — must match ROW_HEIGHT in HexView.tsx for list virtualization. */
+  height: 20px;
+  line-height: 20px;
   white-space: pre;
   padding: 0 6px;
+  box-sizing: border-box;
 }
 
 .hex-dir {

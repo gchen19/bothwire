@@ -8,6 +8,7 @@ use crate::decoders::{
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
 use crate::pty_session::PtySession;
+use crate::rx_coalescer::RxCoalescer;
 use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use crate::serial::SerialSession;
 use std::sync::Arc;
@@ -53,6 +54,10 @@ pub struct SessionEntry {
     pub script_deps: Option<Arc<ScriptDeps>>,
     /// Per-session receive buffer for scripting pattern matching.
     pub receive_buffer: Option<Arc<ReceiveBuffer>>,
+    /// Coalesces RX terminal text into batched `serial-rx` events (~60 FPS) so
+    /// high-baud traffic doesn't emit one frontend event per read chunk. Owns a
+    /// flush timer thread; stopped (with a final drain) on shutdown.
+    pub rx_coalescer: Option<RxCoalescer>,
 }
 
 // Keep backward-compatible `port` accessor for code that references it
@@ -78,6 +83,7 @@ impl SessionEntry {
             script_server: None,
             script_deps: None,
             receive_buffer: None,
+            rx_coalescer: None,
         }
     }
 
@@ -95,6 +101,7 @@ impl SessionEntry {
             script_server: None,
             script_deps: None,
             receive_buffer: None,
+            rx_coalescer: None,
         }
     }
 
@@ -149,6 +156,11 @@ impl SessionEntry {
         }
         self.script_server = None;
         self.receive_buffer = None;
+
+        // Stop the RX coalescer flush thread (performs a final drain flush).
+        if let Some(coalescer) = self.rx_coalescer.take() {
+            coalescer.stop();
+        }
 
         // Stop logger
         self.logger.stop();

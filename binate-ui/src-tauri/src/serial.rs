@@ -218,7 +218,11 @@ impl SerialSession {
         let bytes_received = self.bytes_received.clone();
 
         let handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
+            // 64 KiB read buffer: at high baud rates a larger buffer means each
+            // read() call drains more bytes per syscall, reducing the number of
+            // reader-callback invocations (and per-chunk lock acquisitions on the
+            // sessions map) that the data pipeline must process.
+            let mut buf = [0u8; 65536];
             while running.load(Ordering::Relaxed) {
                 match reader_port.read(&mut buf) {
                     Ok(n) if n > 0 => {

@@ -10,6 +10,7 @@ pub mod modbus;
 pub mod profiles;
 pub mod pty_session;
 pub mod router;
+pub mod rx_coalescer;
 pub mod script_server;
 pub mod scripts;
 pub mod serial;
@@ -42,6 +43,7 @@ use modbus::{
 use profiles::{ConnectionProfile, ProfileStore};
 use pty_session::PtySession;
 use router::{RouterConfig, RouterEngine, RouterStatus, TrafficEntry};
+use rx_coalescer::{RxCoalescer, DEFAULT_FLUSH_INTERVAL};
 use script_server::{
     BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer, StepGate,
 };
@@ -209,14 +211,14 @@ fn create_serial_session_impl(
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
 
-    setup_session_reader(
+    entry.rx_coalescer = Some(setup_session_reader(
         &entry,
         sessions.clone(),
         &session_id,
         line_ending.clone(),
         app,
         receive_buffer.clone(),
-    );
+    ));
 
     {
         let mut script_server = ScriptServer::new(&session_id);
@@ -292,14 +294,14 @@ fn create_shell_session_impl(
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
 
-    setup_session_reader(
+    entry.rx_coalescer = Some(setup_session_reader(
         &entry,
         sessions.clone(),
         &session_id,
         line_ending.clone(),
         app,
         receive_buffer,
-    );
+    ));
 
     sessions.lock().unwrap().insert(session_id.clone(), entry);
     *active_session_id.lock().unwrap() = Some(session_id.clone());
@@ -311,7 +313,18 @@ fn create_shell_session_impl(
 }
 
 /// Start background reader for a session. Works for both serial and PTY backends.
-/// Also starts a status polling thread.
+///
+/// Returns an [`RxCoalescer`] that batches terminal RX text into one `serial-rx`
+/// event per display frame (~60 FPS) instead of one event per read chunk. At
+/// high baud the read thread delivers many chunks per second; emitting an event
+/// per chunk floods the backend→frontend IPC channel and is the dominant
+/// terminal display-latency cost. The returned coalescer must be stored on the
+/// `SessionEntry` so its flush thread lives for the session's lifetime and is
+/// stopped (with a final drain flush) on shutdown.
+///
+/// The hex store, decoder engine, logger, and scripting receive buffer are still
+/// fed synchronously per chunk — they have their own batching/polling — so no
+/// recorded data is delayed or dropped.
 fn setup_session_reader(
     entry: &SessionEntry,
     sessions_arc: Arc<Mutex<HashMap<String, SessionEntry>>>,
@@ -319,9 +332,22 @@ fn setup_session_reader(
     line_ending: Arc<Mutex<LineEnding>>,
     app: &AppHandle,
     recv_buf: Arc<ReceiveBuffer>,
-) {
+) -> RxCoalescer {
     let session_id_for_reader = session_id.to_string();
+
+    // Coalescer: accumulate translated terminal text and emit it batched.
     let app_rx = app.clone();
+    let session_id_for_emit = session_id.to_string();
+    let coalescer = RxCoalescer::start(DEFAULT_FLUSH_INTERVAL, move |batch| {
+        let _ = app_rx.emit(
+            "serial-rx",
+            serde_json::json!({
+                "sessionId": session_id_for_emit,
+                "data": batch,
+            }),
+        );
+    });
+    let pusher = coalescer.pusher();
 
     let reader_callback = move |data: &[u8]| {
         // Feed raw bytes into per-session hex store, decoder engine, logger, and receive buffer
@@ -336,20 +362,17 @@ fn setup_session_reader(
 
         let mode = *line_ending.lock().unwrap();
         let output = translate_line_ending(data, mode);
-        let text = String::from_utf8_lossy(&output).to_string();
-        let _ = app_rx.emit(
-            "serial-rx",
-            serde_json::json!({
-                "sessionId": session_id_for_reader,
-                "data": text,
-            }),
-        );
+        let text = String::from_utf8_lossy(&output);
+        // Append to the coalescer instead of emitting per chunk.
+        pusher.push(&text);
     };
 
     match &entry.backend {
         SessionBackend::Serial(serial) => serial.start_reader(reader_callback),
         SessionBackend::Pty(pty) => pty.start_reader(reader_callback),
     }
+
+    coalescer
 }
 
 /// Start status polling thread for a session.
@@ -470,14 +493,14 @@ fn connect_ssh(
     entry.receive_buffer = Some(receive_buffer.clone());
 
     // Start the background reader
-    setup_session_reader(
+    entry.rx_coalescer = Some(setup_session_reader(
         &entry,
         state.sessions.clone(),
         &session_id,
         state.line_ending.clone(),
         &app,
         receive_buffer,
-    );
+    ));
 
     // Store the session
     {
@@ -770,7 +793,9 @@ fn hex_dump(
         .collect();
     Ok(HexDumpResponse {
         entries,
-        total_entries: entry.hex_store.entry_count(),
+        // Monotonic total so the frontend's next `since_index` keeps advancing
+        // correctly even after ring-buffer eviction.
+        total_entries: entry.hex_store.total_seen(),
         rx_bytes: entry.hex_store.rx_bytes(),
         tx_bytes: entry.hex_store.tx_bytes(),
     })
