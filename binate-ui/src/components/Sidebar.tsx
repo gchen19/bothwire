@@ -1,4 +1,5 @@
 import { useState, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import { PlugsConnected, Plus, X, Swap } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
@@ -37,6 +38,7 @@ function Sidebar({
   onSaveProfile,
   getSessionIcon,
 }: SidebarProps) {
+  const { t } = useTranslation();
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     x: number;
@@ -54,11 +56,11 @@ function Sidebar({
   return (
     <div className="sidebar">
       <div className="sidebar-header">
-        <span className="sidebar-title">Sessions</span>
+        <span className="sidebar-title">{t("sidebar.title")}</span>
         <button
           className="icon-button"
           onClick={onNewConnection}
-          title="New Connection"
+          title={t("sidebar.newConnection")}
         >
           <Plus size={16} weight="bold" />
         </button>
@@ -66,7 +68,7 @@ function Sidebar({
 
       <div className="sidebar-sessions">
         {sessions.length === 0 && (
-          <div className="sidebar-empty">No active sessions</div>
+          <div className="sidebar-empty">{t("sidebar.noActiveSessions")}</div>
         )}
 
         {sessions.map((session) => {
@@ -75,12 +77,12 @@ function Sidebar({
             : getDefaultIcon(session.sessionType || "serial");
           const subtitle =
             session.sessionType === "shell"
-              ? "Local Shell"
+              ? t("sidebar.localShell")
               : session.sessionType === "router"
-              ? "Router"
+              ? t("sidebar.router")
               : session.sessionType === "ssh"
               ? session.portName
-              : `${session.baudRate} baud`;
+              : t("sidebar.baud", { rate: session.baudRate });
 
           return (
             <div
@@ -105,7 +107,7 @@ function Sidebar({
                   e.stopPropagation();
                   onCloseSession(session.id);
                 }}
-                title="Close session"
+                title={t("sidebar.closeSession")}
               >
                 <X size={12} />
               </button>
@@ -120,9 +122,9 @@ function Sidebar({
           onClose={() => setContextMenu(null)}
           items={[
             ...(onSaveProfile
-              ? [{ label: "Save as Profile", onClick: () => onSaveProfile(contextMenu.sessionId) }]
+              ? [{ label: t("sidebar.saveAsProfile"), onClick: () => onSaveProfile(contextMenu.sessionId) }]
               : []),
-            { label: "Close", onClick: () => onCloseSession(contextMenu.sessionId) },
+            { label: t("sidebar.close"), onClick: () => onCloseSession(contextMenu.sessionId) },
           ]}
         />
       )}

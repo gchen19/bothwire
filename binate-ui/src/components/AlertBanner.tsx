@@ -1,4 +1,5 @@
 import { Info, Warning, XCircle, X } from "@phosphor-icons/react";
+import { useTranslation } from "react-i18next";
 
 interface AlertBannerProps {
   message: string;
@@ -19,6 +20,7 @@ const colorMap = {
 };
 
 export default function AlertBanner({ message, severity, onDismiss }: AlertBannerProps) {
+  const { t } = useTranslation();
   const colors = colorMap[severity];
   return (
     <div
@@ -34,7 +36,7 @@ export default function AlertBanner({ message, severity, onDismiss }: AlertBanne
       <button
         className="alert-banner-dismiss"
         onClick={onDismiss}
-        title="Dismiss"
+        title={t("alert.dismiss")}
         data-testid="alert-banner-dismiss"
       >
         <X size={12} />

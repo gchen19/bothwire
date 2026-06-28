@@ -1,6 +1,10 @@
 import "@testing-library/jest-dom/vitest";
 import { vi } from "vitest";
 
+// Initialize i18n synchronously so components using `useTranslation` render
+// real (English, the default locale) strings in tests instead of raw keys.
+import "../i18n";
+
 // Polyfill ResizeObserver for jsdom
 global.ResizeObserver = class ResizeObserver {
   observe = vi.fn();

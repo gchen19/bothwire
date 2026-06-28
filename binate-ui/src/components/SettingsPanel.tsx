@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { useTranslation } from "react-i18next";
 import { ArrowCounterClockwise, Plus, Trash, X } from "@phosphor-icons/react";
+import { SUPPORTED_LOCALES, setLanguage } from "../i18n";
 
 interface JSONPluginInfo {
   id: string;
@@ -38,6 +40,7 @@ export interface AppSettings {
   echo_tx_gray: boolean;
   scrollback: number;
   theme: string;
+  language: string;
   show_sidebar: boolean;
   layout: string;
   show_hex_view: boolean;
@@ -78,6 +81,7 @@ const FONT_FAMILIES = [
 const BAUD_RATES = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
 export default function SettingsPanel({ open, onClose, onSettingsChanged }: SettingsPanelProps) {
+  const { t } = useTranslation();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [plugins, setPlugins] = useState<JSONPluginInfo[]>([]);
   const [pluginError, setPluginError] = useState<string | null>(null);
@@ -203,6 +207,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
     try {
       const defaults = await invoke<AppSettings>("reset_settings");
       setSettings(defaults);
+      setLanguage(defaults.language);
       onSettingsChanged(defaults);
     } catch {
       // ignore
@@ -215,8 +220,8 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
     <div className="dialog-overlay" onClick={onClose} data-testid="settings-overlay">
       <div className="dialog settings-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="settings-header">
-          <span className="dialog-title">Settings</span>
-          <button className="icon-button" onClick={onClose} title="Close" data-testid="settings-close">
+          <span className="dialog-title">{t("settings.title")}</span>
+          <button className="icon-button" onClick={onClose} title={t("common.close")} data-testid="settings-close">
             <X size={16} />
           </button>
         </div>
@@ -224,10 +229,27 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
         <div className="settings-body">
           {/* -- Appearance -- */}
           <div className="settings-section">
-            <h3 className="settings-section-title">Appearance</h3>
+            <h3 className="settings-section-title">{t("settings.appearance")}</h3>
 
             <div className="settings-row">
-              <label>Font Family</label>
+              <label>{t("settings.language")}</label>
+              <select
+                className="form-select"
+                value={settings.language}
+                onChange={(e) => {
+                  setLanguage(e.target.value);
+                  save({ ...settings, language: e.target.value });
+                }}
+                data-testid="settings-language"
+              >
+                {SUPPORTED_LOCALES.map((l) => (
+                  <option key={l.value} value={l.value}>{l.label}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="settings-row">
+              <label>{t("settings.fontFamily")}</label>
               <select
                 className="form-select"
                 value={settings.font_family}
@@ -241,7 +263,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>Font Size</label>
+              <label>{t("settings.fontSize")}</label>
               <div className="settings-range-row">
                 <input
                   type="range"
@@ -258,15 +280,15 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>Theme</label>
+              <label>{t("settings.theme")}</label>
               <select
                 className="form-select"
                 value={settings.theme}
                 onChange={(e) => save({ ...settings, theme: e.target.value })}
                 data-testid="settings-theme"
               >
-                <option value="dark">Dark</option>
-                <option value="light">Light</option>
+                <option value="dark">{t("settings.themeDark")}</option>
+                <option value="light">{t("settings.themeLight")}</option>
               </select>
             </div>
 
@@ -286,20 +308,20 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
 
           {/* -- Terminal -- */}
           <div className="settings-section">
-            <h3 className="settings-section-title">Terminal</h3>
+            <h3 className="settings-section-title">{t("settings.terminal")}</h3>
 
             <div className="settings-row">
-              <label>Line Ending</label>
+              <label>{t("settings.lineEnding")}</label>
               <select
                 className="form-select"
                 value={settings.line_ending}
                 onChange={(e) => save({ ...settings, line_ending: e.target.value })}
                 data-testid="settings-line-ending"
               >
-                <option value="raw">Raw (no translation)</option>
-                <option value="cr_to_crlf">CR &rarr; CRLF</option>
-                <option value="cr_to_lf">CR &rarr; LF</option>
-                <option value="lf_to_crlf">LF &rarr; CRLF</option>
+                <option value="raw">{t("lineEnding.raw")}</option>
+                <option value="cr_to_crlf">{t("lineEnding.crToCrlf")}</option>
+                <option value="cr_to_lf">{t("lineEnding.crToLf")}</option>
+                <option value="lf_to_crlf">{t("lineEnding.lfToCrlf")}</option>
               </select>
             </div>
 
@@ -311,7 +333,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                   onChange={(e) => save({ ...settings, local_echo: e.target.checked })}
                   data-testid="settings-local-echo"
                 />
-                Local Echo
+                {t("settings.localEcho")}
               </label>
             </div>
 
@@ -328,7 +350,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>Scrollback Lines</label>
+              <label>{t("settings.scrollbackLines")}</label>
               <input
                 type="number"
                 className="form-input"
@@ -348,10 +370,10 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
 
           {/* -- Default Serial Config -- */}
           <div className="settings-section">
-            <h3 className="settings-section-title">Default Serial Config</h3>
+            <h3 className="settings-section-title">{t("settings.defaultSerialConfig")}</h3>
 
             <div className="settings-row">
-              <label>Baud Rate</label>
+              <label>{t("settings.baudRate")}</label>
               <select
                 className="form-select"
                 value={settings.default_baud}
@@ -365,7 +387,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>Data Bits</label>
+              <label>{t("settings.dataBits")}</label>
               <select
                 className="form-select"
                 value={settings.default_data_bits}
@@ -379,7 +401,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>Stop Bits</label>
+              <label>{t("settings.stopBits")}</label>
               <select
                 className="form-select"
                 value={settings.default_stop_bits}
@@ -392,30 +414,30 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>Parity</label>
+              <label>{t("settings.parity")}</label>
               <select
                 className="form-select"
                 value={settings.default_parity}
                 onChange={(e) => save({ ...settings, default_parity: e.target.value })}
                 data-testid="settings-parity"
               >
-                <option value="none">None</option>
-                <option value="odd">Odd</option>
-                <option value="even">Even</option>
+                <option value="none">{t("settings.parityNone")}</option>
+                <option value="odd">{t("settings.parityOdd")}</option>
+                <option value="even">{t("settings.parityEven")}</option>
               </select>
             </div>
 
             <div className="settings-row">
-              <label>Flow Control</label>
+              <label>{t("settings.flowControl")}</label>
               <select
                 className="form-select"
                 value={settings.default_flow_control}
                 onChange={(e) => save({ ...settings, default_flow_control: e.target.value })}
                 data-testid="settings-flow-control"
               >
-                <option value="none">None</option>
-                <option value="hardware">Hardware (RTS/CTS)</option>
-                <option value="software">Software (XON/XOFF)</option>
+                <option value="none">{t("settings.flowNone")}</option>
+                <option value="hardware">{t("settings.flowHardware")}</option>
+                <option value="software">{t("settings.flowSoftware")}</option>
               </select>
             </div>
           </div>
@@ -500,25 +522,25 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
           {/* -- Decoder Plugins -- */}
           <div className="settings-section">
             <div className="settings-section-header">
-              <h3 className="settings-section-title">Decoder Plugins</h3>
+              <h3 className="settings-section-title">{t("settings.decoderPlugins")}</h3>
               <button
                 className="btn btn-small"
                 onClick={handleImportPlugin}
                 data-testid="plugin-import"
-                title="Import a JSON decoder plugin"
+                title={t("settings.importPluginTitle")}
               >
                 <Plus size={14} />
-                Import…
+                {t("common.import")}
               </button>
             </div>
             <p className="settings-hint">
-              User-defined decoders with regex/hex patterns. Changes apply to all open sessions.
+              {t("settings.pluginsHint")}
             </p>
             {pluginError && (
               <p className="settings-error" data-testid="plugin-error">{pluginError}</p>
             )}
             {plugins.length === 0 ? (
-              <p className="settings-empty">No plugins loaded.</p>
+              <p className="settings-empty">{t("settings.noPlugins")}</p>
             ) : (
               <ul className="settings-plugin-list" data-testid="plugin-list">
                 {plugins.map((p) => (
@@ -528,13 +550,13 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                       {p.description && (
                         <div className="settings-plugin-desc">{p.description}</div>
                       )}
-                      <div className="settings-plugin-meta">{p.rule_count} rule{p.rule_count === 1 ? "" : "s"}</div>
+                      <div className="settings-plugin-meta">{t("settings.rule", { count: p.rule_count })}</div>
                     </div>
                     <button
                       className="icon-button"
                       onClick={() => handleDeletePlugin(p.id)}
                       data-testid={`plugin-delete-${p.id}`}
-                      title="Remove plugin"
+                      title={t("settings.removePlugin")}
                     >
                       <Trash size={14} />
                     </button>
@@ -547,25 +569,25 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
           {/* -- Protocol Dictionaries -- */}
           <div className="settings-section">
             <div className="settings-section-header">
-              <h3 className="settings-section-title">Protocol Dictionaries</h3>
+              <h3 className="settings-section-title">{t("settings.protocolDictionaries")}</h3>
               <button
                 className="btn btn-small"
                 onClick={handleImportDictionary}
                 data-testid="dictionary-import"
-                title="Import a Protocol Dictionary"
+                title={t("settings.importDictionaryTitle")}
               >
                 <Plus size={14} />
-                Import…
+                {t("common.import")}
               </button>
             </div>
             <p className="settings-hint">
-              Schema-driven decoders for structured protocols (AT, NMEA, HL7, custom). Changes apply to all open sessions.
+              {t("settings.dictionariesHint")}
             </p>
             {dictError && (
               <p className="settings-error" data-testid="dictionary-error">{dictError}</p>
             )}
             {dictionaries.length === 0 ? (
-              <p className="settings-empty">No protocol dictionaries loaded.</p>
+              <p className="settings-empty">{t("settings.noDictionaries")}</p>
             ) : (
               <ul className="settings-plugin-list" data-testid="dictionary-list">
                 {dictionaries.map((d) => (
@@ -579,14 +601,14 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                         <div className="settings-plugin-desc">{d.description}</div>
                       )}
                       <div className="settings-plugin-meta">
-                        {d.message_type_count} message type{d.message_type_count === 1 ? "" : "s"}
+                        {t("settings.messageType", { count: d.message_type_count })}
                       </div>
                     </div>
                     <button
                       className="icon-button"
                       onClick={() => handleDeleteDictionary(d.id)}
                       data-testid={`dictionary-delete-${d.id}`}
-                      title="Remove dictionary"
+                      title={t("settings.removeDictionary")}
                     >
                       <Trash size={14} />
                     </button>
@@ -600,7 +622,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
         <div className="settings-footer">
           <button className="btn btn-cancel" onClick={handleReset} data-testid="settings-reset">
             <ArrowCounterClockwise size={14} />
-            Reset to Defaults
+            {t("settings.resetToDefaults")}
           </button>
         </div>
       </div>

@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           echo_tx_gray: false,
           scrollback: 10000,
           theme: "dark",
+          language: "en",
           show_sidebar: true,
           layout: "sidebar",
           show_hex_view: false,
@@ -178,6 +179,30 @@ describe("SettingsPanel", () => {
     );
     expect(onSettingsChanged).toHaveBeenCalledWith(
       expect.objectContaining({ layout: "tabs" })
+    );
+  });
+
+  it("renders the language selector with supported locales", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const select = await screen.findByTestId("settings-language");
+    expect(select).toBeInTheDocument();
+    // English + Spanish seed locales must both be offered.
+    expect(screen.getByRole("option", { name: "English" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Español" })).toBeInTheDocument();
+  });
+
+  it("persists the chosen language via update_settings", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const select = await screen.findByTestId("settings-language");
+    fireEvent.change(select, { target: { value: "es" } });
+    expect(invoke).toHaveBeenCalledWith(
+      "update_settings",
+      expect.objectContaining({ settings: expect.objectContaining({ language: "es" }) })
     );
   });
 });

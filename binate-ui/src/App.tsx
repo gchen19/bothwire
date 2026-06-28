@@ -3,6 +3,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useTranslation } from "react-i18next";
+import { setLanguage } from "./i18n";
 import {
   Lightning,
   Eraser,
@@ -50,6 +52,7 @@ import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 
 function App() {
+  const { t } = useTranslation();
   const termRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -123,6 +126,14 @@ function App() {
   useEffect(() => {
     selectedSessionRef.current = selectedSession;
   }, [selectedSession]);
+
+  // Apply the persisted UI language on startup so the app opens in the user's
+  // chosen locale (i18n initializes to English by default).
+  useEffect(() => {
+    invoke<{ language?: string }>("get_settings")
+      .then((s) => setLanguage(s.language))
+      .catch(() => {});
+  }, []);
 
   // Session type flags for conditional toolbar rendering
   const hasSession = sessions.length > 0 && selectedSession !== null;
@@ -502,7 +513,7 @@ function App() {
             <button
               className={`toolbar-btn ${showSidebar ? "active" : ""}`}
               onClick={() => setShowSidebar(!showSidebar)}
-              title="Toggle Sidebar"
+              title={t("toolbar.toggleSidebar")}
             >
               <List size={14} />
             </button>
@@ -512,7 +523,7 @@ function App() {
           <button
             className="toolbar-btn"
             onClick={() => setShowSettings(true)}
-            title="Settings"
+            title={t("toolbar.settings")}
             data-testid="settings-open"
           >
             <Gear size={14} />
@@ -522,7 +533,7 @@ function App() {
           <button
             className={`toolbar-btn ${showModbus ? "active" : ""}`}
             onClick={() => setShowModbus(!showModbus)}
-            title="Toggle Modbus Client"
+            title={t("toolbar.toggleModbus")}
             data-testid="modbus-toggle"
           >
             <Broadcast size={14} />
@@ -536,7 +547,7 @@ function App() {
                 className={`toolbar-btn ${dtr ? "active" : ""}`}
                 onClick={handleToggleDtr}
                 disabled={!connected}
-                title="Toggle DTR"
+                title={t("toolbar.toggleDtr")}
               >
                 DTR
               </button>
@@ -544,7 +555,7 @@ function App() {
                 className={`toolbar-btn ${rts ? "active" : ""}`}
                 onClick={handleToggleRts}
                 disabled={!connected}
-                title="Toggle RTS"
+                title={t("toolbar.toggleRts")}
               >
                 RTS
               </button>
@@ -555,10 +566,10 @@ function App() {
                 className="toolbar-btn"
                 onClick={handleBreak}
                 disabled={!connected}
-                title="Send Break"
+                title={t("toolbar.sendBreak")}
               >
                 <Lightning size={14} />
-                <span>Break</span>
+                <span>{t("toolbar.break")}</span>
               </button>
             </>
           )}
@@ -571,10 +582,10 @@ function App() {
               <button
                 className="toolbar-btn"
                 onClick={handleClear}
-                title="Clear Terminal"
+                title={t("toolbar.clearTerminal")}
               >
                 <Eraser size={14} />
-                <span>Clear</span>
+                <span>{t("toolbar.clear")}</span>
               </button>
             </>
           )}
@@ -587,27 +598,27 @@ function App() {
               <button
                 className={`toolbar-btn ${localEcho ? "active" : ""}`}
                 onClick={handleToggleEcho}
-                title="Toggle Local Echo"
+                title={t("toolbar.toggleLocalEcho")}
                 data-testid="echo-toggle"
               >
                 {localEcho ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
-                <span>Echo</span>
+                <span>{t("toolbar.echo")}</span>
               </button>
 
               <button
                 className="toolbar-btn"
                 onClick={handleSendFile}
                 disabled={!connected || sendingFile}
-                title="Send File"
+                title={t("toolbar.sendFile")}
                 data-testid="send-file-btn"
               >
                 <FileArrowUp size={14} />
-                <span>{sendingFile ? "Sending..." : "Send File"}</span>
+                <span>{sendingFile ? t("toolbar.sending") : t("toolbar.sendFile")}</span>
               </button>
 
               {sendFileProgress && (
                 <span className="toolbar-progress" data-testid="send-file-progress">
-                  {sendFileProgress.sent}/{sendFileProgress.total} lines
+                  {t("toolbar.linesProgress", { sent: sendFileProgress.sent, total: sendFileProgress.total })}
                 </span>
               )}
             </>
@@ -622,11 +633,11 @@ function App() {
                 className={`toolbar-btn ${logging ? "active" : ""}`}
                 onClick={handleLogToggle}
                 disabled={!connected}
-                title={logging ? "Stop Logging" : "Start Logging"}
+                title={logging ? t("toolbar.stopLogging") : t("toolbar.startLogging")}
                 data-testid="log-toggle"
               >
                 <FileText size={14} />
-                <span>{logging ? "Stop Log" : "Log"}</span>
+                <span>{logging ? t("toolbar.stopLog") : t("toolbar.log")}</span>
               </button>
 
               <select
@@ -634,11 +645,11 @@ function App() {
                 value={logTimestamped ? "timestamped" : "raw"}
                 onChange={(e) => setLogTimestamped(e.target.value === "timestamped")}
                 disabled={logging}
-                title="Log format"
+                title={t("toolbar.logFormat")}
                 data-testid="log-format-select"
               >
-                <option value="raw">Raw</option>
-                <option value="timestamped">Timestamped</option>
+                <option value="raw">{t("toolbar.raw")}</option>
+                <option value="timestamped">{t("toolbar.timestamped")}</option>
               </select>
             </>
           )}
@@ -651,7 +662,7 @@ function App() {
               <button
                 className="toolbar-btn"
                 onClick={() => handleFontSizeChange(-1)}
-                title="Decrease Font Size"
+                title={t("toolbar.decreaseFontSize")}
                 data-testid="font-size-decrease"
               >
                 <MagnifyingGlassMinus size={14} />
@@ -662,7 +673,7 @@ function App() {
               <button
                 className="toolbar-btn"
                 onClick={() => handleFontSizeChange(1)}
-                title="Increase Font Size"
+                title={t("toolbar.increaseFontSize")}
                 data-testid="font-size-increase"
               >
                 <MagnifyingGlassPlus size={14} />
@@ -678,31 +689,31 @@ function App() {
               <button
                 className={`toolbar-btn ${showHexView ? "active" : ""}`}
                 onClick={toggleHexView}
-                title="Toggle Hex View"
+                title={t("toolbar.toggleHexView")}
                 data-testid="hex-view-toggle"
               >
                 <HashStraight size={14} />
-                <span>Hex</span>
+                <span>{t("toolbar.hex")}</span>
               </button>
 
               <button
                 className={`toolbar-btn ${showDecoder ? "active" : ""}`}
                 onClick={toggleDecoder}
-                title="Toggle Decoder Pane"
+                title={t("toolbar.toggleDecoderPane")}
                 data-testid="decoder-toggle"
               >
                 <Waveform size={14} />
-                <span>Decoder</span>
+                <span>{t("toolbar.decoder")}</span>
               </button>
 
               <button
                 className={`toolbar-btn ${showScript ? "active" : ""}`}
                 onClick={toggleScript}
-                title="Toggle Script Panel"
+                title={t("toolbar.toggleScriptPanel")}
                 data-testid="script-toggle"
               >
                 <FileCode size={14} />
-                <span>Script</span>
+                <span>{t("toolbar.script")}</span>
               </button>
             </>
           )}
@@ -715,21 +726,21 @@ function App() {
               <button
                 className={`toolbar-btn ${routerShowHex ? "active" : ""}`}
                 onClick={() => setRouterShowHex(!routerShowHex)}
-                title="Toggle Hex View"
+                title={t("toolbar.toggleHexView")}
                 data-testid="router-hex-toggle"
               >
                 <HashStraight size={14} />
-                <span>Hex</span>
+                <span>{t("toolbar.hex")}</span>
               </button>
 
               <button
                 className={`toolbar-btn ${routerShowDecoder ? "active" : ""}`}
                 onClick={() => setRouterShowDecoder(!routerShowDecoder)}
-                title="Toggle Decoder"
+                title={t("toolbar.toggleDecoder")}
                 data-testid="router-decoder-toggle"
               >
                 <Waveform size={14} />
-                <span>Decoder</span>
+                <span>{t("toolbar.decoder")}</span>
               </button>
 
               <div className="toolbar-separator" />
@@ -737,34 +748,34 @@ function App() {
               <button
                 className="toolbar-btn"
                 onClick={() => invoke("router_pause").catch(() => {})}
-                title="Pause forwarding"
+                title={t("toolbar.pauseForwarding")}
               >
                 <Pause size={14} />
-                <span>Pause</span>
+                <span>{t("toolbar.pause")}</span>
               </button>
 
               <button
                 className="toolbar-btn"
                 onClick={() => invoke("router_resume").catch(() => {})}
-                title="Resume forwarding"
+                title={t("toolbar.resumeForwarding")}
               >
                 <Play size={14} />
-                <span>Resume</span>
+                <span>{t("toolbar.resume")}</span>
               </button>
 
               <button
                 className="toolbar-btn"
                 onClick={() => invoke("router_stop").catch(() => {})}
-                title="Stop router"
+                title={t("toolbar.stopRouter")}
               >
                 <Stop size={14} />
-                <span>Stop</span>
+                <span>{t("toolbar.stop")}</span>
               </button>
 
               <button
                 className="toolbar-btn router-emergency-btn"
                 onClick={() => invoke("router_emergency_stop").catch(() => {})}
-                title="Emergency Stop"
+                title={t("toolbar.emergencyStop")}
               >
                 <Warning size={14} weight="fill" />
               </button>
@@ -774,10 +785,10 @@ function App() {
               <button
                 className="toolbar-btn"
                 onClick={() => invoke("router_clear").catch(() => {})}
-                title="Clear traffic log"
+                title={t("toolbar.clearTrafficLog")}
               >
                 <Eraser size={14} />
-                <span>Clear</span>
+                <span>{t("toolbar.clear")}</span>
               </button>
             </>
           )}
@@ -793,11 +804,11 @@ function App() {
                   className={`toolbar-btn ${showMacroList ? "active" : ""}`}
                   onClick={toggleMacroList}
                   disabled={!connected}
-                  title="Macros"
+                  title={t("toolbar.macros")}
                   data-testid="macro-toggle"
                 >
                   <Command size={14} />
-                  <span>Macros</span>
+                  <span>{t("toolbar.macros")}</span>
                 </button>
                 <MacroList
                   open={showMacroList}
@@ -818,12 +829,12 @@ function App() {
                 className="toolbar-select"
                 value={lineEnding}
                 onChange={(e) => handleLineEndingChange(e.target.value)}
-                title="Line ending mode"
+                title={t("lineEnding.mode")}
               >
-                <option value="raw">Raw (no translation)</option>
-                <option value="cr_to_crlf">CR &rarr; CRLF</option>
-                <option value="cr_to_lf">CR &rarr; LF</option>
-                <option value="lf_to_crlf">LF &rarr; CRLF</option>
+                <option value="raw">{t("lineEnding.raw")}</option>
+                <option value="cr_to_crlf">{t("lineEnding.crToCrlf")}</option>
+                <option value="cr_to_lf">{t("lineEnding.crToLf")}</option>
+                <option value="lf_to_crlf">{t("lineEnding.lfToCrlf")}</option>
               </select>
             </>
           )}
@@ -835,10 +846,10 @@ function App() {
             <div className="welcome-screen">
               <div className="welcome-content">
                 <h1>Binate</h1>
-                <p>Terminal</p>
+                <p>{t("welcome.subtitle")}</p>
                 <button className="welcome-connect-btn" onClick={() => setShowDialog(true)}>
                   <PlugsConnected size={20} />
-                  New Connection
+                  {t("welcome.newConnection")}
                 </button>
               </div>
             </div>

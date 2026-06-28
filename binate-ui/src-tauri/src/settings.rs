@@ -76,6 +76,9 @@ pub struct AppSettings {
     pub scrollback: u32,
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// UI language code (BCP-47-ish, e.g. "en", "es"). Drives frontend i18n.
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_true")]
     pub show_sidebar: bool,
     /// Session list layout: "sidebar" (vertical list) or "tabs" (horizontal tab strip).
@@ -127,6 +130,9 @@ fn default_scrollback() -> u32 {
 fn default_theme() -> String {
     "dark".into()
 }
+fn default_language() -> String {
+    "en".into()
+}
 fn default_true() -> bool {
     true
 }
@@ -159,6 +165,7 @@ impl Default for AppSettings {
             echo_tx_gray: false,
             scrollback: default_scrollback(),
             theme: default_theme(),
+            language: default_language(),
             show_sidebar: default_true(),
             layout: default_layout(),
             show_hex_view: false,
@@ -262,6 +269,7 @@ mod tests {
         assert!(!s.echo_tx_gray);
         assert_eq!(s.scrollback, 10000);
         assert_eq!(s.theme, "dark");
+        assert_eq!(s.language, "en");
         assert!(s.show_sidebar);
         assert_eq!(s.layout, "sidebar");
         assert!(!s.show_hex_view);
@@ -457,6 +465,7 @@ mod tests {
         store.settings.local_echo = true;
         store.settings.echo_tx_gray = true;
         store.settings.default_baud = 9600;
+        store.settings.language = "es".into();
         store.save().unwrap();
 
         let store2 = SettingsStore::load(path.clone());
@@ -465,6 +474,7 @@ mod tests {
         assert!(store2.get().local_echo);
         assert!(store2.get().echo_tx_gray);
         assert_eq!(store2.get().default_baud, 9600);
+        assert_eq!(store2.get().language, "es");
 
         cleanup(&path);
     }
@@ -488,6 +498,8 @@ mod tests {
         assert!(!s.local_echo);
         assert!(!s.echo_tx_gray);
         assert!(s.show_sidebar);
+        // `language` was absent from this legacy JSON → falls back to default.
+        assert_eq!(s.language, "en");
 
         cleanup(&path);
     }

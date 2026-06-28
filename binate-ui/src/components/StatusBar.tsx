@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 
 interface ModemStatus {
   cts: boolean;
@@ -18,6 +19,7 @@ interface StatusBarProps {
 }
 
 function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, sessionType }: StatusBarProps) {
+  const { t } = useTranslation();
   const [modem, setModem] = useState<ModemStatus>({
     cts: false,
     dsr: false,
@@ -56,7 +58,7 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, sessionTyp
   const portDisplay = () => {
     if (!connected) return null;
     if (sessionType === "shell") {
-      return <span className="status-port">Local Shell</span>;
+      return <span className="status-port">{t("statusBar.localShell")}</span>;
     }
     if (sessionType === "ssh") {
       return <span className="status-port">{portName}</span>;
@@ -72,7 +74,7 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, sessionTyp
     <div className="status-bar">
       <div className="status-bar-left">
         <span className={`status-indicator ${connected ? "connected" : ""}`}>
-          {connected ? "Connected" : "Disconnected"}
+          {connected ? t("statusBar.connected") : t("statusBar.disconnected")}
         </span>
         {portDisplay()}
       </div>
@@ -89,14 +91,14 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, sessionTyp
       <div className="status-bar-right">
         {isSerial && (
           <span className="modem-signals">
-            <span className={`modem-led ${modem.cts ? "active" : ""}`} title="CTS">
-              CTS
+            <span className={`modem-led ${modem.cts ? "active" : ""}`} title={t("statusBar.cts")}>
+              {t("statusBar.cts")}
             </span>
-            <span className={`modem-led ${modem.dsr ? "active" : ""}`} title="DSR">
-              DSR
+            <span className={`modem-led ${modem.dsr ? "active" : ""}`} title={t("statusBar.dsr")}>
+              {t("statusBar.dsr")}
             </span>
-            <span className={`modem-led ${modem.dcd ? "active" : ""}`} title="DCD">
-              DCD
+            <span className={`modem-led ${modem.dcd ? "active" : ""}`} title={t("statusBar.dcd")}>
+              {t("statusBar.dcd")}
             </span>
           </span>
         )}
