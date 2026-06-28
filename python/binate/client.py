@@ -1,8 +1,11 @@
 """Binate Python scripting client.
 
-Communicates with a running Binate session over a Unix domain socket
-using newline-delimited JSON. All serial data flows through Binate's
-terminal view, so hex view, logging, and TX/RX counters all work.
+Communicates with a running Binate session over a local IPC channel using
+newline-delimited JSON: a Unix domain socket on macOS/Linux, and a named pipe
+(``\\\\.\\pipe\\binate-*``) on Windows. The Binate server picks the transport;
+the client mirrors it based on the address in ``BINATE_SOCKET``. All serial
+data flows through Binate's terminal view, so hex view, logging, and TX/RX
+counters all work.
 
 Pure stdlib — no dependencies beyond socket and json. Python 3.8+.
 """
@@ -10,7 +13,53 @@ Pure stdlib — no dependencies beyond socket and json. Python 3.8+.
 import json
 import os
 import socket
+import sys
 import time
+
+_IS_WINDOWS = sys.platform == "win32"
+
+
+class _PipeConnection:
+    """Adapts a Windows named-pipe file handle to the small subset of the
+    socket API that the rest of this client uses (``sendall`` / ``recv`` /
+    ``close``).
+
+    Named pipes opened in byte mode behave like a duplex stream: ``read(n)``
+    returns up to ``n`` bytes as soon as some are available (matching
+    ``socket.recv``), and an empty read signals EOF.
+    """
+
+    def __init__(self, handle):
+        self._f = handle
+
+    def sendall(self, data):
+        self._f.write(data)
+        self._f.flush()
+
+    def recv(self, bufsize):
+        return self._f.read(bufsize)
+
+    def close(self):
+        self._f.close()
+
+
+def _connect_pipe(pipe_path, timeout=10.0):
+    """Open a Windows named pipe, retrying briefly while the server's pipe
+    instance is busy or not yet created (ERROR_PIPE_BUSY / ERROR_FILE_NOT_FOUND).
+
+    Returns an unbuffered binary file handle (read+write).
+    """
+    deadline = time.time() + timeout
+    while True:
+        try:
+            return open(pipe_path, "r+b", buffering=0)
+        except OSError as e:
+            # 231 = ERROR_PIPE_BUSY, 2 = ERROR_FILE_NOT_FOUND (server hasn't
+            # bound the pipe yet). Retry until the timeout elapses.
+            if getattr(e, "winerror", None) in (231, 2) and time.time() < deadline:
+                time.sleep(0.05)
+                continue
+            raise
 
 
 class BinateError(Exception):
@@ -34,9 +83,11 @@ class DisconnectedError(BinateError):
 class Binate:
     """Client for automating serial interactions through Binate.
 
-    Connects to a running Binate serial session via a Unix domain socket.
-    The socket path is read from the BINATE_SOCKET environment variable
-    (set automatically when Binate launches a script).
+    Connects to a running Binate serial session via the local IPC channel —
+    a Unix domain socket on macOS/Linux, or a named pipe on Windows. The
+    address is read from the BINATE_SOCKET environment variable (set
+    automatically when Binate launches a script); on Windows that value is the
+    ``\\\\.\\pipe\\binate-*`` pipe name.
 
     Example:
         from binate import Binate
@@ -51,11 +102,13 @@ class Binate:
         """Connect to a Binate session.
 
         Args:
-            socket_path: Path to the Unix domain socket. If None, reads
-                from the BINATE_SOCKET environment variable.
+            socket_path: Address of the IPC channel — a Unix domain socket
+                path on macOS/Linux or a ``\\\\.\\pipe\\binate-*`` pipe name on
+                Windows. If None, reads from the BINATE_SOCKET environment
+                variable.
 
         Raises:
-            BinateError: If the socket path is not set or connection fails.
+            BinateError: If the address is not set or connection fails.
         """
         if socket_path is None:
             socket_path = os.environ.get("BINATE_SOCKET")
@@ -63,15 +116,23 @@ class Binate:
             raise BinateError(
                 "BINATE_SOCKET environment variable not set. "
                 "Run this script from Binate's Run Script button, or set "
-                "BINATE_SOCKET=/tmp/binate-<session-id>.sock"
+                "BINATE_SOCKET to the session address "
+                "(/tmp/binate-<session-id>.sock on Unix, "
+                r"\\.\pipe\binate-<session-id> on Windows)"
             )
 
         self._socket_path = socket_path
-        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            self._sock.connect(socket_path)
-        except (FileNotFoundError, ConnectionRefusedError) as e:
-            raise BinateError(f"Cannot connect to Binate at {socket_path}: {e}")
+        if _IS_WINDOWS:
+            try:
+                self._sock = _PipeConnection(_connect_pipe(socket_path))
+            except OSError as e:
+                raise BinateError(f"Cannot connect to Binate at {socket_path}: {e}")
+        else:
+            self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self._sock.connect(socket_path)
+            except (FileNotFoundError, ConnectionRefusedError) as e:
+                raise BinateError(f"Cannot connect to Binate at {socket_path}: {e}")
 
         self._recv_buf = b""
 

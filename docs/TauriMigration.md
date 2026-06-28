@@ -248,11 +248,12 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 - [x] `script_server.rs` — Unix domain socket server in Rust (Linux/macOS)
 - [x] JSON command protocol (same wire format as Swift version)
-- [x] Python `binate` client package works unchanged
+- [x] Python `binate` client package — same API on every OS; the transport is
+      a Unix domain socket on macOS/Linux and a named pipe on Windows (gh #46)
 - [x] Script panel UI — ScriptPanel component (output log with pass/fail, state indicator)
 - [x] Batch script runner
 - [x] Pause/resume/step execution control
-- [x] Named pipes for Windows — implemented in `ipc.rs` (via the `interprocess` crate, `\\.\pipe\binate-{name}`, `cfg(windows)`-gated) and tested; the Python bridge runs unchanged on Windows. Known constraint: Windows named pipes have no read timeout, so clients must disconnect before `server.stop()` joins the listener thread.
+- [x] Named pipes for Windows — implemented in `ipc.rs` (via the `interprocess` crate, `\\.\pipe\binate-{name}`, `cfg(windows)`-gated) and tested. The Python bridge speaks the same JSON protocol on Windows but over the named pipe: `scripts.rs` resolves the interpreter via the `py`/`python` launcher (no `python3` on stock Windows) and `python/binate/client.py` opens the pipe instead of `AF_UNIX` (gh #46). Known constraint: Windows named pipes have no read timeout, so clients must disconnect before `server.stop()` joins the listener thread.
 
 ### Phase 9: Advanced Features (MOSTLY DONE)
 
@@ -410,7 +411,7 @@ pty `virtual-serial.py` harness from `scripts/e2e.sh` ported to Windows
 
 ### Decided (Windows)
 
-- **Windows IPC:** named pipes (via the `interprocess` crate), `cfg(windows)`-gated in `ipc.rs`. Implemented and tested; the Python scripting bridge runs unchanged.
+- **Windows IPC:** named pipes (via the `interprocess` crate), `cfg(windows)`-gated in `ipc.rs`. Implemented and tested. The Python scripting bridge keeps the same API/protocol on Windows but connects over the named pipe (`py`/`python` launcher in `scripts.rs`, pipe client in `client.py`; gh #46).
 
 ### Open
 

@@ -125,6 +125,40 @@ impl ScriptHandle {
     }
 }
 
+/// Resolve the Python interpreter used to launch scripts. Probes candidate
+/// commands by running `<cand> --version` and returns the first that succeeds
+/// as a `(program, leading_args)` pair.
+///
+/// * Windows: prefer the `py -3` launcher (ships with the python.org
+///   installer), then `python`, then `python3` — stock Windows has no
+///   `python3` on PATH.
+/// * Unix: prefer `python3`, falling back to `python`.
+pub fn resolve_python() -> Option<(String, Vec<String>)> {
+    #[cfg(windows)]
+    let candidates: &[(&str, &[&str])] = &[("py", &["-3"]), ("python", &[]), ("python3", &[])];
+    #[cfg(not(windows))]
+    let candidates: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
+
+    for (prog, args) in candidates {
+        let mut probe = Command::new(prog);
+        probe
+            .args(*args)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Ok(status) = probe.status() {
+            if status.success() {
+                return Some((
+                    prog.to_string(),
+                    args.iter().map(|s| s.to_string()).collect(),
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Spawn a Python script. The provided callback is invoked on a background
 /// reader thread for each stdout/stderr line. Callers must call
 /// [`ScriptHandle::wait`] (or [`ScriptHandle::stop`] then `wait`) on the
@@ -142,8 +176,24 @@ where
         return Err(format!("Script not found: {}", absolute.display()));
     }
 
-    let mut cmd = Command::new("python3");
-    cmd.arg(&absolute)
+    let (python, py_args) = resolve_python().ok_or_else(|| {
+        #[cfg(windows)]
+        {
+            "Failed to find a Python interpreter (tried `py -3`, `python`, `python3`). \
+             Install Python 3 and ensure it is on PATH."
+                .to_string()
+        }
+        #[cfg(not(windows))]
+        {
+            "Failed to find a Python interpreter (tried `python3`, `python`). \
+             Install Python 3 and ensure it is on PATH."
+                .to_string()
+        }
+    })?;
+
+    let mut cmd = Command::new(&python);
+    cmd.args(&py_args)
+        .arg(&absolute)
         .env("BINATE_SESSION_SOCKET", socket_path)
         .env("BINATE_SOCKET", socket_path)
         .stdin(Stdio::null())
@@ -170,7 +220,7 @@ where
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to launch python3: {}", e))?;
+        .map_err(|e| format!("Failed to launch {}: {}", python, e))?;
 
     let on_event = Arc::new(on_event);
 
@@ -458,6 +508,24 @@ mod tests {
     }
 
     #[test]
+    fn resolve_python_returns_known_candidate_when_present() {
+        // Either no interpreter is installed (None — fine on a bare runner) or
+        // the resolved program is one of our platform candidates.
+        if let Some((prog, _args)) = resolve_python() {
+            #[cfg(windows)]
+            assert!(
+                ["py", "python", "python3"].contains(&prog.as_str()),
+                "unexpected interpreter: {prog}"
+            );
+            #[cfg(not(windows))]
+            assert!(
+                ["python3", "python"].contains(&prog.as_str()),
+                "unexpected interpreter: {prog}"
+            );
+        }
+    }
+
+    #[test]
     fn spawn_missing_script_returns_err() {
         let result = spawn_script(
             Path::new("/tmp/this-file-definitely-does-not-exist-xyz.py"),
@@ -470,12 +538,23 @@ mod tests {
         }
     }
 
-    // These tests spawn a real `python3` interpreter. Windows lacks `python3`
-    // (and Python isn't a build dependency); porting the script runner to the
-    // Windows `py`/`python` launcher is a separate task. Unix-only for now.
-    #[cfg(unix)]
+    /// These tests spawn a real Python interpreter via [`resolve_python`], so
+    /// they run on every platform (Windows uses the `py`/`python` launcher).
+    /// When no interpreter is installed (e.g. a CI runner without Python) they
+    /// skip rather than fail — Python isn't a build dependency.
+    fn python_or_skip(name: &str) -> bool {
+        if resolve_python().is_none() {
+            eprintln!("skipping {name}: no Python interpreter on PATH");
+            return false;
+        }
+        true
+    }
+
     #[test]
     fn execute_script_captures_stdout_and_exit_code() {
+        if !python_or_skip("execute_script_captures_stdout_and_exit_code") {
+            return;
+        }
         let tmp = std::env::temp_dir().join(format!("mt-script-{}.py", std::process::id()));
         std::fs::write(
             &tmp,
@@ -497,9 +576,11 @@ mod tests {
         assert!(got.iter().any(|l| l == "err:err"), "got: {:?}", got);
     }
 
-    #[cfg(unix)]
     #[test]
     fn execute_script_propagates_nonzero_exit_code() {
+        if !python_or_skip("execute_script_propagates_nonzero_exit_code") {
+            return;
+        }
         let tmp = std::env::temp_dir().join(format!("mt-script-fail-{}.py", std::process::id()));
         std::fs::write(&tmp, "import sys\nsys.exit(3)\n").unwrap();
         let exit_code = execute_script(&tmp, "/tmp/dummy.sock", |_| {});
@@ -507,9 +588,11 @@ mod tests {
         assert_eq!(exit_code, 3);
     }
 
-    #[cfg(unix)]
     #[test]
     fn run_batch_stops_on_first_failure() {
+        if !python_or_skip("run_batch_stops_on_first_failure") {
+            return;
+        }
         let dir = std::env::temp_dir();
         let pass = dir.join(format!("mt-batch-pass-{}.py", std::process::id()));
         let fail = dir.join(format!("mt-batch-fail-{}.py", std::process::id()));
@@ -550,9 +633,11 @@ mod tests {
         assert_eq!(evs, vec!["started:0".to_string(), "started:1".to_string()]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn run_batch_continues_on_failure_when_flag_off() {
+        if !python_or_skip("run_batch_continues_on_failure_when_flag_off") {
+            return;
+        }
         let dir = std::env::temp_dir();
         let fail = dir.join(format!("mt-batch-fail2-{}.py", std::process::id()));
         let pass = dir.join(format!("mt-batch-pass2-{}.py", std::process::id()));
@@ -597,9 +682,11 @@ mod tests {
         assert_eq!(results[0].exit_code, 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn run_batch_cancel_stops_before_next_script() {
+        if !python_or_skip("run_batch_cancel_stops_before_next_script") {
+            return;
+        }
         let dir = std::env::temp_dir();
         let pass1 = dir.join(format!("mt-batch-c1-{}.py", std::process::id()));
         let pass2 = dir.join(format!("mt-batch-c2-{}.py", std::process::id()));
