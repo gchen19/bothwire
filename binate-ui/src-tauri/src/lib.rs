@@ -2861,7 +2861,13 @@ fn modbus_server_set_registers(
     values: Vec<u16>,
     state: State<AppState>,
 ) -> Result<(), String> {
-    set_registers_in_map(&state.modbus_servers, &server_id, kind, start_address, &values)
+    set_registers_in_map(
+        &state.modbus_servers,
+        &server_id,
+        kind,
+        start_address,
+        &values,
+    )
 }
 
 /// Read back a block of values from one of a server's data stores.
@@ -2873,7 +2879,13 @@ fn modbus_server_get_registers(
     quantity: u16,
     state: State<AppState>,
 ) -> Result<Vec<u16>, String> {
-    get_registers_in_map(&state.modbus_servers, &server_id, kind, start_address, quantity)
+    get_registers_in_map(
+        &state.modbus_servers,
+        &server_id,
+        kind,
+        start_address,
+        quantity,
+    )
 }
 
 /// Snapshot a server's request/response frame log.
@@ -2887,10 +2899,7 @@ fn modbus_server_frame_log(
 
 /// Clear a server's frame log.
 #[tauri::command]
-fn modbus_server_clear_frame_log(
-    server_id: String,
-    state: State<AppState>,
-) -> Result<(), String> {
+fn modbus_server_clear_frame_log(server_id: String, state: State<AppState>) -> Result<(), String> {
     clear_server_frame_log_in_map(&state.modbus_servers, &server_id)
 }
 
@@ -4177,14 +4186,8 @@ mod tests {
                 &[0x1234, 0x5678, 0xABCD],
             )
             .unwrap();
-            let got = get_registers_in_map(
-                &servers,
-                &info.id,
-                ModbusRegisterKind::Holding,
-                100,
-                3,
-            )
-            .unwrap();
+            let got = get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Holding, 100, 3)
+                .unwrap();
             assert_eq!(got, vec![0x1234, 0x5678, 0xABCD]);
         }
 
@@ -4211,14 +4214,8 @@ mod tests {
             let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
             set_registers_in_map(&servers, &info.id, ModbusRegisterKind::Input, 5, &[11, 22])
                 .unwrap();
-            set_registers_in_map(
-                &servers,
-                &info.id,
-                ModbusRegisterKind::Discrete,
-                5,
-                &[0, 7],
-            )
-            .unwrap();
+            set_registers_in_map(&servers, &info.id, ModbusRegisterKind::Discrete, 5, &[0, 7])
+                .unwrap();
             assert_eq!(
                 get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Input, 5, 2).unwrap(),
                 vec![11, 22]
@@ -4248,24 +4245,16 @@ mod tests {
         #[test]
         fn test_operations_on_missing_server_error() {
             let servers = fresh_servers();
-            assert!(get_registers_in_map(
-                &servers,
-                "nope",
-                ModbusRegisterKind::Holding,
-                0,
-                1
-            )
-            .unwrap_err()
-            .contains("not found"));
-            assert!(set_registers_in_map(
-                &servers,
-                "nope",
-                ModbusRegisterKind::Holding,
-                0,
-                &[1]
-            )
-            .unwrap_err()
-            .contains("not found"));
+            assert!(
+                get_registers_in_map(&servers, "nope", ModbusRegisterKind::Holding, 0, 1)
+                    .unwrap_err()
+                    .contains("not found")
+            );
+            assert!(
+                set_registers_in_map(&servers, "nope", ModbusRegisterKind::Holding, 0, &[1])
+                    .unwrap_err()
+                    .contains("not found")
+            );
             assert!(server_frame_log_from_map(&servers, "nope")
                 .unwrap_err()
                 .contains("not found"));
@@ -4321,9 +4310,8 @@ mod tests {
             let client = connect_client(&info.bind_address);
             client.write_single_register(1, 50, 0xCAFE).unwrap();
 
-            let got =
-                get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Holding, 50, 1)
-                    .unwrap();
+            let got = get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Holding, 50, 1)
+                .unwrap();
             assert_eq!(got, vec![0xCAFE]);
         }
 

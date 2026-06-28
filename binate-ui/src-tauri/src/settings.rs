@@ -343,9 +343,18 @@ mod tests {
         assert_eq!(s.batch_delay_sec, 0);
         assert!(s.hex_color_rules.is_empty());
         // Keybindings populate from the default table.
-        assert_eq!(s.keybindings.get("toggle_hex").map(String::as_str), Some("Cmd+Shift+H"));
-        assert_eq!(s.keybindings.get("send_break").map(String::as_str), Some("Cmd+B"));
-        assert_eq!(s.keybindings.get("run_macro_1").map(String::as_str), Some("Ctrl+1"));
+        assert_eq!(
+            s.keybindings.get("toggle_hex").map(String::as_str),
+            Some("Cmd+Shift+H")
+        );
+        assert_eq!(
+            s.keybindings.get("send_break").map(String::as_str),
+            Some("Cmd+B")
+        );
+        assert_eq!(
+            s.keybindings.get("run_macro_1").map(String::as_str),
+            Some("Ctrl+1")
+        );
         // Unbound-by-default actions are present with an empty value.
         assert_eq!(s.keybindings.get("send_file").map(String::as_str), Some(""));
     }
@@ -391,8 +400,14 @@ mod tests {
 
         let store2 = SettingsStore::load(path.clone());
         let kb = store2.get().keybindings;
-        assert_eq!(kb.get("toggle_hex").map(String::as_str), Some("Cmd+Option+H"));
-        assert_eq!(kb.get("custom_action").map(String::as_str), Some("Cmd+Shift+Z"));
+        assert_eq!(
+            kb.get("toggle_hex").map(String::as_str),
+            Some("Cmd+Option+H")
+        );
+        assert_eq!(
+            kb.get("custom_action").map(String::as_str),
+            Some("Cmd+Shift+Z")
+        );
         // Untouched defaults survive the round-trip.
         assert_eq!(kb.get("send_break").map(String::as_str), Some("Cmd+B"));
 
@@ -408,7 +423,10 @@ mod tests {
 
         let store = SettingsStore::load(path.clone());
         let s = store.get();
-        assert_eq!(s.keybindings.get("toggle_hex").map(String::as_str), Some("Cmd+Shift+H"));
+        assert_eq!(
+            s.keybindings.get("toggle_hex").map(String::as_str),
+            Some("Cmd+Shift+H")
+        );
         assert_eq!(s.keybindings, default_keybindings());
 
         cleanup(&path);

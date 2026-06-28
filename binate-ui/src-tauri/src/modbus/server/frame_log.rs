@@ -94,8 +94,7 @@ mod tests {
 
     #[test]
     fn request_frame_parses_as_rx_cyan() {
-        let entry =
-            mbap_frame_to_log_entry(ObservedDirection::Request, &fc03_request()).unwrap();
+        let entry = mbap_frame_to_log_entry(ObservedDirection::Request, &fc03_request()).unwrap();
         assert_eq!(entry.direction, FrameDirection::Rx);
         assert_eq!(entry.color, FrameColor::Cyan);
         assert!(entry.summary.contains("Request"));
@@ -107,8 +106,7 @@ mod tests {
 
     #[test]
     fn response_frame_parses_as_tx_green() {
-        let entry =
-            mbap_frame_to_log_entry(ObservedDirection::Response, &fc03_response()).unwrap();
+        let entry = mbap_frame_to_log_entry(ObservedDirection::Response, &fc03_response()).unwrap();
         assert_eq!(entry.direction, FrameDirection::Tx);
         assert_eq!(entry.color, FrameColor::Green);
         assert!(entry.summary.contains("Response"));
@@ -120,10 +118,7 @@ mod tests {
         let frame = vec![0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x01, 0x83, 0x02];
         let entry = mbap_frame_to_log_entry(ObservedDirection::Response, &frame).unwrap();
         assert_eq!(entry.color, FrameColor::Yellow);
-        assert!(entry
-            .fields
-            .iter()
-            .any(|f| f.name == "Exception Code"));
+        assert!(entry.fields.iter().any(|f| f.name == "Exception Code"));
     }
 
     #[test]

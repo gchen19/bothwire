@@ -386,7 +386,7 @@ mod tests {
         // Request: MBAP header (7) + FC03 request PDU (5) = 12 bytes.
         assert_eq!(requests[0].1.len(), 12);
         assert_eq!(requests[0].1[7], 0x03); // function code
-        // Response: MBAP header (7) + FC03 response PDU (2 + 6 data) = 15 bytes.
+                                            // Response: MBAP header (7) + FC03 response PDU (2 + 6 data) = 15 bytes.
         assert_eq!(responses[0].1[7], 0x03);
     }
 

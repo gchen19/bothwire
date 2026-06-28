@@ -143,7 +143,11 @@ fn resolve_binate_binary() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let name = if cfg!(windows) { "binate.exe" } else { "binate" };
+            let name = if cfg!(windows) {
+                "binate.exe"
+            } else {
+                "binate"
+            };
             let cand = dir.join(name);
             if cand.exists() {
                 return cand;
@@ -181,7 +185,7 @@ fn read_session_id(stdout: std::process::ChildStdout, timeout: Duration) -> Resu
             }
         }
         let _ = tx.send(Err(
-            "binate direct exited before reporting a session id".to_string(),
+            "binate direct exited before reporting a session id".to_string()
         ));
     });
     match rx.recv_timeout(timeout) {
@@ -882,7 +886,11 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(err.contains("before reporting a session id"), "got: {}", err);
+        assert!(
+            err.contains("before reporting a session id"),
+            "got: {}",
+            err
+        );
         assert!(err.contains("open failed"), "got: {}", err);
         assert!(registry.children.lock().unwrap().is_empty());
 
