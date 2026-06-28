@@ -1217,19 +1217,24 @@ fn run_modbus_serve(args: &ModbusServeArgs) {
     }
 
     // Install the request observer before starting so every frame is seen.
-    let observer: Option<app_lib::modbus::server::RequestObserver> = if args.log_requests {
+    let observer: Option<app_lib::modbus::server::FrameObserver> = if args.log_requests {
+        use app_lib::modbus::server::ObservedDirection;
         let json_output_cb = json_output;
-        Some(Box::new(move |frame: &[u8]| {
+        Some(Box::new(move |dir: ObservedDirection, frame: &[u8]| {
             let hex = bytes_to_hex_upper(frame);
+            let (event, label) = match dir {
+                ObservedDirection::Request => ("request", "req"),
+                ObservedDirection::Response => ("response", "rsp"),
+            };
             if json_output_cb {
                 let line = json!({
-                    "event": "request",
+                    "event": event,
                     "frame_hex": hex,
                     "len": frame.len(),
                 });
                 println!("{}", line);
             } else {
-                eprintln!("[req {:>3} bytes] {}", frame.len(), hex);
+                eprintln!("[{} {:>3} bytes] {}", label, frame.len(), hex);
             }
             let _ = io::stdout().flush();
         }))

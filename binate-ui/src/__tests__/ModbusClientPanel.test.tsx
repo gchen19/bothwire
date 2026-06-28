@@ -97,8 +97,12 @@ describe("ModbusClientPanel", () => {
     });
     render(<ModbusClientPanel visible={true} />);
 
-    expect(await screen.findByText("Modbus Client")).toBeInTheDocument();
-    expect(screen.getByText("New Connection")).toBeInTheDocument();
+    expect(await screen.findByText("New Connection")).toBeInTheDocument();
+    // Mode toggle is present with Client selected by default.
+    expect(screen.getByRole("tab", { name: "Client" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("tab", { name: "Server / Simulator" }),
+    ).toBeInTheDocument();
     // Default transport is serialRtu → Port/Baud/Parity fields, no Host input.
     expect(screen.getByText("Port")).toBeInTheDocument();
     expect(screen.getByText("Baud")).toBeInTheDocument();
@@ -317,4 +321,171 @@ describe("ModbusClientPanel", () => {
     expect(startAddr!.min).toBe("0");
     expect(startAddr!.max).toBe("65535");
   });
+
+  // -------------------------------------------------------------------------
+  // Server / Simulator mode
+  // -------------------------------------------------------------------------
+
+  const RUNNING_SERVER: {
+    id: string;
+    name: string;
+    bindAddress: string;
+    connectionCount: number;
+    requestCount: number;
+    running: boolean;
+  } = {
+    id: "srv-1",
+    name: "Modbus Server @ 127.0.0.1:5020",
+    bindAddress: "127.0.0.1:5020",
+    connectionCount: 0,
+    requestCount: 0,
+    running: true,
+  };
+
+  it("shows the Start Simulator form when switching to Server mode", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      if (cmd === "modbus_server_status") return [];
+      return null;
+    });
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Server / Simulator" }));
+
+    expect(await screen.findByText("Start Simulator")).toBeInTheDocument();
+    expect(screen.getByText("Bind Host")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Start Server/ }),
+    ).toBeInTheDocument();
+    // Client request form should not be present in server mode.
+    expect(screen.queryByText("New Connection")).toBeNull();
+  });
+
+  it("calls modbus_server_start with the configured bind settings", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+        case "list_ports":
+        case "modbus_server_status":
+          return Promise.resolve([]);
+        case "modbus_server_start":
+          return Promise.resolve(RUNNING_SERVER);
+        case "modbus_server_get_registers":
+          return Promise.resolve([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+    fireEvent.click(screen.getByRole("tab", { name: "Server / Simulator" }));
+    await screen.findByText("Start Simulator");
+
+    fireEvent.click(screen.getByRole("button", { name: /Start Server/ }));
+
+    await vi.waitFor(() => {
+      const startCall = calls.find((c) => c.cmd === "modbus_server_start");
+      expect(startCall).toBeDefined();
+      const cfg = (startCall!.args as { config: ModbusServerConfigShape })
+        .config;
+      expect(cfg.bindHost).toBe("127.0.0.1");
+      expect(cfg.bindPort).toBe(502);
+    });
+
+    // Once running, status + data table editor appear.
+    expect(await screen.findByText("Simulator Running")).toBeInTheDocument();
+    expect(screen.getByText("Data Table")).toBeInTheDocument();
+    expect(screen.getByText(/127\.0\.0\.1:5020/)).toBeInTheDocument();
+  });
+
+  it("applies edited register values via modbus_server_set_registers", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+        case "list_ports":
+          return Promise.resolve([]);
+        case "modbus_server_status":
+          return Promise.resolve([RUNNING_SERVER]);
+        case "modbus_server_start":
+          return Promise.resolve(RUNNING_SERVER);
+        case "modbus_server_get_registers":
+          return Promise.resolve([0, 0, 0]);
+        case "modbus_server_frame_log":
+          return Promise.resolve([]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+    fireEvent.click(screen.getByRole("tab", { name: "Server / Simulator" }));
+
+    // Server is already running (status returns it) → editor shows up.
+    const heading = await screen.findByText("Data Table");
+    const section = heading.closest(".modbus-section") as HTMLElement;
+    // Edit the first register cell.
+    const cellInputs = within(section).getAllByRole("textbox");
+    fireEvent.change(cellInputs[0], { target: { value: "0x00FF" } });
+
+    fireEvent.click(within(section).getByRole("button", { name: "Apply" }));
+
+    await vi.waitFor(() => {
+      const setCall = calls.find((c) => c.cmd === "modbus_server_set_registers");
+      expect(setCall).toBeDefined();
+      const args = setCall!.args as {
+        serverId: string;
+        kind: string;
+        startAddress: number;
+        values: number[];
+      };
+      expect(args.serverId).toBe("srv-1");
+      expect(args.kind).toBe("holding");
+      expect(args.values[0]).toBe(0x00ff);
+    });
+  });
+
+  it("stops the server via modbus_server_stop", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+        case "list_ports":
+          return Promise.resolve([]);
+        case "modbus_server_status":
+          return Promise.resolve([RUNNING_SERVER]);
+        case "modbus_server_get_registers":
+          return Promise.resolve([0, 0, 0]);
+        case "modbus_server_frame_log":
+          return Promise.resolve([]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+    fireEvent.click(screen.getByRole("tab", { name: "Server / Simulator" }));
+    await screen.findByText("Simulator Running");
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop server/ }));
+
+    await vi.waitFor(() => {
+      const stopCall = calls.find((c) => c.cmd === "modbus_server_stop");
+      expect(stopCall).toBeDefined();
+      expect((stopCall!.args as { serverId: string }).serverId).toBe("srv-1");
+    });
+  });
 });
+
+interface ModbusServerConfigShape {
+  bindHost: string;
+  bindPort: number;
+}

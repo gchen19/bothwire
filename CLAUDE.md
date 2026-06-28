@@ -477,7 +477,7 @@ Persistent defaults are stored in `~/.config/binate/cli.json` via `CLIConfig`. T
 - [ ] Modbus Client UI panel (connection config, request form, register table, polling)
 - [ ] Raw frame log with annotated field breakdown
 - [ ] Device profiles (save/load connection + register annotations as JSON)
-- [ ] Modbus Server Simulator mode (respond to requests, configurable data tables)
+- [x] Modbus Server Simulator mode (respond to requests, configurable data tables) — Tauri `modbus_server_*` commands + "Server / Simulator" mode in `ModbusClientPanel.tsx` (data-table editor for HR/IR/coils/DI, live frame log). CLI: `binate modbus serve`.
 - [ ] MBAP header support (Modbus TCP transport)
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 

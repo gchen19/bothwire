@@ -18,10 +18,22 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// Callback invoked once per request handled. Useful for logging and for
-/// tests to assert which requests arrived. Receives the raw MBAP frame
-/// as sent by the client (request, 7-byte header + PDU).
-pub type RequestObserver = Box<dyn Fn(&[u8]) + Send + Sync>;
+/// Direction of an observed frame, relative to the server: a `Request` is a
+/// frame received from a client, a `Response` is a frame the server sent back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservedDirection {
+    Request,
+    Response,
+}
+
+/// Callback invoked once per request received and once per response sent.
+/// Useful for logging and for tests to assert which frames flowed. Receives
+/// the direction plus the raw MBAP frame (7-byte header + PDU).
+pub type FrameObserver = Box<dyn Fn(ObservedDirection, &[u8]) + Send + Sync>;
+
+/// Back-compat alias for callers that only care about the frame bytes. New
+/// code should prefer [`FrameObserver`], which also reports direction.
+pub type RequestObserver = FrameObserver;
 
 /// Handle to a running Modbus TCP server. Drop the handle to stop the
 /// server (alternatively call `stop()` explicitly).
@@ -41,7 +53,7 @@ impl ModbusTcpServer {
     pub fn start(
         addr: impl std::net::ToSocketAddrs,
         table: DataTable,
-        observer: Option<RequestObserver>,
+        observer: Option<FrameObserver>,
     ) -> std::io::Result<Self> {
         let listener = TcpListener::bind(addr)?;
         let bound_addr = listener.local_addr()?;
@@ -103,6 +115,12 @@ impl ModbusTcpServer {
         self.request_count.load(Ordering::Relaxed)
     }
 
+    /// Whether the server is still accepting connections (i.e. `stop()` has
+    /// not been called).
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
     /// Signal the server to stop accepting new connections and close the
     /// listener. Per-connection threads exit when their socket closes.
     pub fn stop(&self) {
@@ -125,7 +143,7 @@ fn accept_loop(
     table: DataTable,
     conn_count: Arc<AtomicU64>,
     req_count: Arc<AtomicU64>,
-    observer: Arc<Option<RequestObserver>>,
+    observer: Arc<Option<FrameObserver>>,
 ) {
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
@@ -152,7 +170,7 @@ fn handle_connection(
     running: Arc<AtomicBool>,
     table: DataTable,
     req_count: Arc<AtomicU64>,
-    observer: Arc<Option<RequestObserver>>,
+    observer: Arc<Option<FrameObserver>>,
 ) {
     // Short read timeout so the handler can notice `running=false`.
     let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
@@ -188,7 +206,7 @@ fn handle_connection(
             let frame: Vec<u8> = buffer.drain(..total).collect();
 
             if let Some(cb) = observer.as_ref() {
-                cb(&frame);
+                cb(ObservedDirection::Request, &frame);
             }
 
             // MBAP: [txn_hi txn_lo proto_hi proto_lo len_hi len_lo unit_id] [pdu...]
@@ -216,6 +234,10 @@ fn handle_connection(
             resp.push((resp_len & 0xFF) as u8);
             resp.push(unit_id);
             resp.extend_from_slice(&response_pdu);
+
+            if let Some(cb) = observer.as_ref() {
+                cb(ObservedDirection::Response, &resp);
+            }
 
             if stream.write_all(&resp).is_err() {
                 return;
@@ -331,14 +353,15 @@ mod tests {
     }
 
     #[test]
-    fn request_observer_receives_frame_bytes() {
-        let observed: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    fn frame_observer_receives_request_and_response_frames() {
+        type Observed = Vec<(ObservedDirection, Vec<u8>)>;
+        let observed: Arc<Mutex<Observed>> = Arc::new(Mutex::new(Vec::new()));
         let observed_clone = observed.clone();
         let server = ModbusTcpServer::start(
             "127.0.0.1:0",
             DataTable::new(),
-            Some(Box::new(move |frame| {
-                observed_clone.lock().unwrap().push(frame.to_vec());
+            Some(Box::new(move |dir, frame| {
+                observed_clone.lock().unwrap().push((dir, frame.to_vec()));
             })),
         )
         .unwrap();
@@ -349,10 +372,22 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
 
         let frames = observed.lock().unwrap();
-        assert_eq!(frames.len(), 1);
-        // MBAP header (7) + FC03 request PDU (5) = 12 bytes.
-        assert_eq!(frames[0].len(), 12);
-        assert_eq!(frames[0][7], 0x03); // function code
+        // One request frame in, one response frame out.
+        let requests: Vec<_> = frames
+            .iter()
+            .filter(|(d, _)| *d == ObservedDirection::Request)
+            .collect();
+        let responses: Vec<_> = frames
+            .iter()
+            .filter(|(d, _)| *d == ObservedDirection::Response)
+            .collect();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(responses.len(), 1);
+        // Request: MBAP header (7) + FC03 request PDU (5) = 12 bytes.
+        assert_eq!(requests[0].1.len(), 12);
+        assert_eq!(requests[0].1[7], 0x03); // function code
+        // Response: MBAP header (7) + FC03 response PDU (2 + 6 data) = 15 bytes.
+        assert_eq!(responses[0].1[7], 0x03);
     }
 
     #[test]

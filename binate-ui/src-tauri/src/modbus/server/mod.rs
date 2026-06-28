@@ -10,10 +10,12 @@
 
 pub mod data_table;
 pub mod dispatcher;
+pub mod frame_log;
 pub mod tcp_server;
 
 pub use data_table::DataTable;
 pub use dispatcher::{
     dispatch_pdu, EXC_ILLEGAL_DATA_ADDRESS, EXC_ILLEGAL_DATA_VALUE, EXC_ILLEGAL_FUNCTION,
 };
-pub use tcp_server::{ModbusTcpServer, RequestObserver};
+pub use frame_log::mbap_frame_to_log_entry;
+pub use tcp_server::{FrameObserver, ModbusTcpServer, ObservedDirection, RequestObserver};

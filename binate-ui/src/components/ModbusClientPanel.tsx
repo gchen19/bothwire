@@ -7,8 +7,7 @@ import {
   Play,
   Stop,
   Trash,
-  Plus,
-  FloppyDisk,
+  ArrowsClockwise,
 } from "@phosphor-icons/react";
 
 // ===========================================================================
@@ -89,6 +88,38 @@ interface PollTarget {
   wordOrder?: WordOrder;
   label?: string;
 }
+
+// Server / simulator -------------------------------------------------------
+
+type ModbusRegisterKind = "holding" | "input" | "coil" | "discrete";
+
+interface ModbusServerConfig {
+  bindHost: string;
+  bindPort: number;
+}
+
+interface ModbusServerInfo {
+  id: string;
+  name: string;
+  bindAddress: string;
+  connectionCount: number;
+  requestCount: number;
+  running: boolean;
+}
+
+type PanelMode = "client" | "server";
+
+const REGISTER_KINDS: { value: ModbusRegisterKind; label: string; writable: boolean }[] = [
+  { value: "holding", label: "Holding Registers", writable: true },
+  { value: "input", label: "Input Registers", writable: true },
+  { value: "coil", label: "Coils", writable: true },
+  { value: "discrete", label: "Discrete Inputs", writable: true },
+];
+
+const DEFAULT_SERVER_CONFIG: ModbusServerConfig = {
+  bindHost: "127.0.0.1",
+  bindPort: 502,
+};
 
 // ===========================================================================
 // Constants
@@ -239,6 +270,28 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   // Frame log
   const [frameLog, setFrameLog] = useState<FrameLogEntry[]>([]);
   const frameLogRef = useRef<HTMLDivElement>(null);
+
+  // Mode: client (default) vs server / simulator
+  const [mode, setMode] = useState<PanelMode>("client");
+
+  // Server / simulator state
+  const [serverConfig, setServerConfig] =
+    useState<ModbusServerConfig>(DEFAULT_SERVER_CONFIG);
+  const [server, setServer] = useState<ModbusServerInfo | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [serverStarting, setServerStarting] = useState(false);
+
+  // Data-table editor
+  const [tableKind, setTableKind] = useState<ModbusRegisterKind>("holding");
+  const [tableStart, setTableStart] = useState<number>(0);
+  const [tableCount, setTableCount] = useState<number>(10);
+  const [tableValues, setTableValues] = useState<number[]>([]);
+  const [tableDirty, setTableDirty] = useState(false);
+  const [tableError, setTableError] = useState<string | null>(null);
+
+  // Server frame log
+  const [serverFrameLog, setServerFrameLog] = useState<FrameLogEntry[]>([]);
+  const serverFrameLogRef = useRef<HTMLDivElement>(null);
 
   const active = sessions.find((s) => s.id === activeId) ?? null;
 
@@ -491,6 +544,150 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   };
 
   // -------------------------------------------------------------------------
+  // Server / simulator
+  // -------------------------------------------------------------------------
+
+  // Pick up any already-running server when entering server mode.
+  const refreshServerStatus = useCallback(async () => {
+    try {
+      const list = await invoke<ModbusServerInfo[]>("modbus_server_status");
+      setServer((prev) => {
+        if (prev) {
+          return list.find((s) => s.id === prev.id) ?? null;
+        }
+        return list[0] ?? null;
+      });
+    } catch (e) {
+      console.error("modbus_server_status failed:", e);
+    }
+  }, []);
+
+  const readBackTable = useCallback(
+    async (serverId: string, kind: ModbusRegisterKind, start: number, count: number) => {
+      try {
+        const values = await invoke<number[]>("modbus_server_get_registers", {
+          serverId,
+          kind,
+          startAddress: start,
+          quantity: count,
+        });
+        setTableValues(values);
+        setTableDirty(false);
+        setTableError(null);
+      } catch (e) {
+        setTableError(String(e));
+      }
+    },
+    [],
+  );
+
+  const handleStartServer = async () => {
+    setServerError(null);
+    setServerStarting(true);
+    try {
+      const info = await invoke<ModbusServerInfo>("modbus_server_start", {
+        config: serverConfig,
+        name: null,
+      });
+      setServer(info);
+      await readBackTable(info.id, tableKind, tableStart, tableCount);
+    } catch (e) {
+      setServerError(String(e));
+    } finally {
+      setServerStarting(false);
+    }
+  };
+
+  const handleStopServer = async () => {
+    if (!server) return;
+    try {
+      await invoke("modbus_server_stop", { serverId: server.id });
+    } catch (e) {
+      console.error("modbus_server_stop failed:", e);
+    }
+    setServer(null);
+    setTableValues([]);
+    setServerFrameLog([]);
+  };
+
+  const handleApplyTable = async () => {
+    if (!server) return;
+    setTableError(null);
+    try {
+      await invoke("modbus_server_set_registers", {
+        serverId: server.id,
+        kind: tableKind,
+        startAddress: tableStart,
+        values: tableValues.map((v) => v & 0xffff),
+      });
+      setTableDirty(false);
+      await readBackTable(server.id, tableKind, tableStart, tableCount);
+    } catch (e) {
+      setTableError(String(e));
+    }
+  };
+
+  const handleClearServerFrameLog = async () => {
+    if (!server) return;
+    await invoke("modbus_server_clear_frame_log", { serverId: server.id });
+    setServerFrameLog([]);
+  };
+
+  const setTableCell = (index: number, raw: string) => {
+    const isCoilKind = tableKind === "coil" || tableKind === "discrete";
+    let v: number;
+    if (isCoilKind) {
+      v = raw === "1" || raw.toLowerCase() === "on" || raw.toLowerCase() === "true" ? 1 : 0;
+    } else {
+      v = parseInt(raw, raw.startsWith("0x") ? 16 : 10);
+      if (Number.isNaN(v)) v = 0;
+    }
+    setTableValues((prev) => {
+      const next = [...prev];
+      next[index] = v & 0xffff;
+      return next;
+    });
+    setTableDirty(true);
+  };
+
+  // Enter/leave server mode: load status.
+  useEffect(() => {
+    if (!visible || mode !== "server") return;
+    refreshServerStatus();
+  }, [visible, mode, refreshServerStatus]);
+
+  // Poll server status + frame log while a server is running.
+  useEffect(() => {
+    if (!visible || mode !== "server" || !server) return;
+    const id = setInterval(async () => {
+      refreshServerStatus();
+      try {
+        const log = await invoke<FrameLogEntry[]>("modbus_server_frame_log", {
+          serverId: server.id,
+        });
+        setServerFrameLog(log);
+      } catch (e) {
+        console.error("modbus_server_frame_log failed:", e);
+      }
+    }, 750);
+    return () => clearInterval(id);
+  }, [visible, mode, server, refreshServerStatus]);
+
+  // Re-read the data table when the selected range changes (if no unsaved edits).
+  useEffect(() => {
+    if (mode !== "server" || !server || tableDirty) return;
+    readBackTable(server.id, tableKind, tableStart, tableCount);
+  }, [mode, server, tableKind, tableStart, tableCount, tableDirty, readBackTable]);
+
+  // Auto-scroll server frame log.
+  useEffect(() => {
+    if (serverFrameLogRef.current) {
+      serverFrameLogRef.current.scrollTop =
+        serverFrameLogRef.current.scrollHeight;
+    }
+  }, [serverFrameLog]);
+
+  // -------------------------------------------------------------------------
   // Render
   // -------------------------------------------------------------------------
 
@@ -518,8 +715,25 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     <div className="modbus-panel" data-testid="modbus-panel">
       {/* Session bar */}
       <div className="modbus-session-bar">
-        <span className="modbus-label">Modbus Client</span>
-        {sessions.length > 0 && (
+        <div className="modbus-mode-toggle" role="tablist">
+          <button
+            role="tab"
+            aria-selected={mode === "client"}
+            className={`modbus-mode-btn${mode === "client" ? " active" : ""}`}
+            onClick={() => setMode("client")}
+          >
+            Client
+          </button>
+          <button
+            role="tab"
+            aria-selected={mode === "server"}
+            className={`modbus-mode-btn${mode === "server" ? " active" : ""}`}
+            onClick={() => setMode("server")}
+          >
+            Server / Simulator
+          </button>
+        </div>
+        {mode === "client" && sessions.length > 0 && (
           <select
             className="modbus-session-select"
             value={activeId ?? ""}
@@ -532,7 +746,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             ))}
           </select>
         )}
-        {active && (
+        {mode === "client" && active && (
           <button
             className="icon-button"
             title="Disconnect this session"
@@ -544,7 +758,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       </div>
 
       {/* Connection form */}
-      {!active && (
+      {mode === "client" && !active && (
         <div className="modbus-section">
           <div className="modbus-section-title">New Connection</div>
           <div className="modbus-form">
@@ -719,7 +933,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       )}
 
       {/* Active session — request + results + log */}
-      {active && (
+      {mode === "client" && active && (
         <>
           <div className="modbus-section">
             <div className="modbus-section-title">Request</div>
@@ -1003,6 +1217,233 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 <div className="modbus-empty">No frames yet.</div>
               ) : (
                 frameLog.map((f, i) => (
+                  <div
+                    key={`${f.timestamp}-${i}`}
+                    className={`modbus-frame modbus-frame-${f.color}`}
+                  >
+                    <span className="modbus-frame-ts">
+                      {formatTimestamp(f.timestamp)}
+                    </span>
+                    <span className="modbus-frame-dir">
+                      {f.direction === "tx" ? "→" : "←"}
+                    </span>
+                    <span className="modbus-frame-summary">{f.summary}</span>
+                    <span className="modbus-frame-bytes mono">
+                      {bytesToHex(f.raw_bytes)}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ============================ Server mode ============================ */}
+      {mode === "server" && !server && (
+        <div className="modbus-section">
+          <div className="modbus-section-title">Start Simulator</div>
+          <div className="modbus-form">
+            <label>
+              Bind Host
+              <input
+                type="text"
+                value={serverConfig.bindHost}
+                placeholder="127.0.0.1"
+                onChange={(e) =>
+                  setServerConfig({ ...serverConfig, bindHost: e.target.value })
+                }
+              />
+            </label>
+            <label>
+              Port
+              <input
+                type="number"
+                min={0}
+                max={65535}
+                value={serverConfig.bindPort}
+                onChange={(e) =>
+                  setServerConfig({
+                    ...serverConfig,
+                    bindPort: parseInt(e.target.value, 10) || 0,
+                  })
+                }
+              />
+            </label>
+            <button
+              className="modbus-connect-btn"
+              onClick={handleStartServer}
+              disabled={serverStarting || !serverConfig.bindHost}
+            >
+              <Play size={14} /> Start Server
+            </button>
+          </div>
+          <div className="modbus-hint">
+            Tip: use port 0 to let the OS pick a free port (502 may require
+            elevated privileges).
+          </div>
+          {serverError && <div className="modbus-error">{serverError}</div>}
+        </div>
+      )}
+
+      {mode === "server" && server && (
+        <>
+          {/* Server status */}
+          <div className="modbus-section">
+            <div className="modbus-section-title">
+              <span>Simulator Running</span>
+              <button
+                className="icon-button"
+                title="Stop server"
+                onClick={handleStopServer}
+              >
+                <Stop size={16} />
+              </button>
+            </div>
+            <div className="modbus-server-status">
+              <span>
+                Listening on <strong>{server.bindAddress}</strong>
+              </span>
+              <span>Connections: {server.connectionCount}</span>
+              <span>Requests: {server.requestCount}</span>
+            </div>
+            {serverError && <div className="modbus-error">{serverError}</div>}
+          </div>
+
+          {/* Data-table editor */}
+          <div className="modbus-section">
+            <div className="modbus-section-title">Data Table</div>
+            <div className="modbus-form">
+              <label>
+                Store
+                <select
+                  value={tableKind}
+                  onChange={(e) => {
+                    setTableKind(e.target.value as ModbusRegisterKind);
+                    setTableDirty(false);
+                  }}
+                >
+                  {REGISTER_KINDS.map((k) => (
+                    <option key={k.value} value={k.value}>
+                      {k.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Start Address
+                <input
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={tableStart}
+                  onChange={(e) => {
+                    setTableStart(parseInt(e.target.value, 10) || 0);
+                    setTableDirty(false);
+                  }}
+                />
+              </label>
+              <label>
+                Count
+                <input
+                  type="number"
+                  min={1}
+                  max={125}
+                  value={tableCount}
+                  onChange={(e) => {
+                    setTableCount(parseInt(e.target.value, 10) || 1);
+                    setTableDirty(false);
+                  }}
+                />
+              </label>
+              <button
+                className="modbus-read-btn"
+                title="Re-read from data table"
+                onClick={() =>
+                  readBackTable(server.id, tableKind, tableStart, tableCount)
+                }
+              >
+                <ArrowsClockwise size={14} /> Refresh
+              </button>
+              <button
+                className="modbus-read-btn"
+                onClick={handleApplyTable}
+                disabled={!tableDirty}
+              >
+                Apply
+              </button>
+            </div>
+            {tableError && <div className="modbus-error">{tableError}</div>}
+            <div className="modbus-table-wrap">
+              <table className="modbus-table">
+                <thead>
+                  <tr>
+                    <th>Address</th>
+                    <th>Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tableValues.map((v, i) => {
+                    const addr = tableStart + i;
+                    const isCoilKind =
+                      tableKind === "coil" || tableKind === "discrete";
+                    return (
+                      <tr key={addr}>
+                        <td>{addr}</td>
+                        <td>
+                          {isCoilKind ? (
+                            <select
+                              className="modbus-cell-input"
+                              value={v ? "1" : "0"}
+                              onChange={(e) => setTableCell(i, e.target.value)}
+                            >
+                              <option value="1">ON</option>
+                              <option value="0">OFF</option>
+                            </select>
+                          ) : (
+                            <input
+                              className="modbus-cell-input mono"
+                              type="text"
+                              value={`0x${v
+                                .toString(16)
+                                .toUpperCase()
+                                .padStart(4, "0")}`}
+                              onChange={(e) => setTableCell(i, e.target.value)}
+                            />
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {tableValues.length === 0 && (
+                    <tr>
+                      <td colSpan={2} className="modbus-empty">
+                        No values loaded.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Server frame log */}
+          <div className="modbus-section modbus-frame-log-section">
+            <div className="modbus-section-title">
+              <span>Raw Frame Log</span>
+              <button
+                className="icon-button"
+                title="Clear log"
+                onClick={handleClearServerFrameLog}
+              >
+                <Trash size={14} />
+              </button>
+            </div>
+            <div className="modbus-frame-log" ref={serverFrameLogRef}>
+              {serverFrameLog.length === 0 ? (
+                <div className="modbus-empty">No frames yet.</div>
+              ) : (
+                serverFrameLog.map((f, i) => (
                   <div
                     key={`${f.timestamp}-${i}`}
                     className={`modbus-frame modbus-frame-${f.color}`}

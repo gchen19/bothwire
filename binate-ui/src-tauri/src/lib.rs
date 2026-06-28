@@ -30,7 +30,11 @@ use modbus::{
     ascii_transport::SerialASCIITransport,
     client::{ModbusClient, ModbusClientError, ModbusFrameLogEntry, RegisterValue, TransportKind},
     config::{ModbusClientConfig, ModbusDeviceProfile, ModbusProfileStore, ModbusTransportType},
-    ipc::{ModbusSessionEntry, ModbusSessionInfo, PollTarget},
+    ipc::{
+        ModbusRegisterKind, ModbusServerConfig, ModbusServerEntry, ModbusServerInfo,
+        ModbusSessionEntry, ModbusSessionInfo, PollTarget,
+    },
+    server::{mbap_frame_to_log_entry, DataTable, FrameObserver, ModbusTcpServer},
     tcp_transport::ModbusTCPTransport,
     tcp_tunnel_transport::ModbusTCPTunnelTransport,
     transport::SerialRTUTransport,
@@ -102,6 +106,8 @@ struct AppState {
     router_engine: Arc<Mutex<RouterEngine>>,
     /// Live Modbus client sessions keyed by session id.
     modbus_clients: Arc<Mutex<HashMap<String, ModbusSessionEntry>>>,
+    /// Live Modbus server (simulator) sessions keyed by server id.
+    modbus_servers: Arc<Mutex<HashMap<String, ModbusServerEntry>>>,
     /// Persisted Modbus device profiles.
     modbus_profile_store: Arc<Mutex<ModbusProfileStore>>,
     /// In-flight Python script runs, keyed by run_id. Entries are removed when
@@ -2627,6 +2633,242 @@ fn modbus_clear_frame_log(session_id: String, state: State<AppState>) -> Result<
     })
 }
 
+// ===========================================================================
+// Modbus server (simulator) commands
+// ===========================================================================
+
+/// Cap on how many frames the server frame log retains per session.
+const MODBUS_SERVER_LOG_CAP: usize = 1000;
+
+/// Shape of the map that holds live Modbus server sessions. Extracted as an
+/// alias so the helpers below can be unit-tested with the raw map (no
+/// `State<AppState>`, which can't be built outside a Tauri harness).
+type ModbusServersMap = Arc<Mutex<HashMap<String, ModbusServerEntry>>>;
+
+/// Start a Modbus TCP server (simulator) bound per `config`, wiring its
+/// request/response observer into a fresh frame log. Returns the new server's
+/// `ModbusServerInfo` (including the actually-bound address).
+fn start_server_in_map(
+    servers: &ModbusServersMap,
+    config: ModbusServerConfig,
+    name: Option<String>,
+) -> Result<ModbusServerInfo, String> {
+    let frame_log: Arc<Mutex<std::collections::VecDeque<ModbusFrameLogEntry>>> =
+        Arc::new(Mutex::new(std::collections::VecDeque::new()));
+
+    let log_for_obs = frame_log.clone();
+    let observer: FrameObserver = Box::new(move |dir, frame| {
+        if let Some(entry) = mbap_frame_to_log_entry(dir, frame) {
+            let mut guard = log_for_obs.lock().unwrap();
+            guard.push_back(entry);
+            while guard.len() > MODBUS_SERVER_LOG_CAP {
+                guard.pop_front();
+            }
+        }
+    });
+
+    let bind_addr = format!("{}:{}", config.bind_host, config.bind_port);
+    let server = ModbusTcpServer::start(&bind_addr, DataTable::new(), Some(observer))
+        .map_err(|e| format!("Failed to bind Modbus server on {}: {}", bind_addr, e))?;
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let bound = server.local_addr().to_string();
+    let display_name = name.unwrap_or_else(|| format!("Modbus Server @ {}", bound));
+
+    let entry = ModbusServerEntry {
+        id: id.clone(),
+        name: display_name,
+        config,
+        server,
+        frame_log,
+    };
+    let info = ModbusServerInfo::from(&entry);
+    servers.lock().unwrap().insert(id, entry);
+    Ok(info)
+}
+
+/// Stop and remove a running server. Dropping the entry stops the accept
+/// thread and closes the listener.
+fn stop_server_in_map(servers: &ModbusServersMap, server_id: &str) -> Result<(), String> {
+    let entry = servers.lock().unwrap().remove(server_id);
+    match entry {
+        Some(entry) => {
+            entry.server.stop();
+            Ok(())
+        }
+        None => Err(format!("Modbus server not found: {}", server_id)),
+    }
+}
+
+/// Snapshot every running server.
+fn server_status_from_map(servers: &ModbusServersMap) -> Vec<ModbusServerInfo> {
+    servers
+        .lock()
+        .unwrap()
+        .values()
+        .map(ModbusServerInfo::from)
+        .collect()
+}
+
+/// Write a block of values into one of a server's data stores. Coils/discrete
+/// inputs treat any non-zero value as `true`.
+fn set_registers_in_map(
+    servers: &ModbusServersMap,
+    server_id: &str,
+    kind: ModbusRegisterKind,
+    start_address: u16,
+    values: &[u16],
+) -> Result<(), String> {
+    let guard = servers.lock().unwrap();
+    let entry = guard
+        .get(server_id)
+        .ok_or_else(|| format!("Modbus server not found: {}", server_id))?;
+    let table = entry.server.data_table();
+    let ok = match kind {
+        ModbusRegisterKind::Holding => table.write_holding(start_address, values),
+        ModbusRegisterKind::Input => table.seed_input(start_address, values),
+        ModbusRegisterKind::Coil => {
+            let bits: Vec<bool> = values.iter().map(|v| *v != 0).collect();
+            table.write_coils(start_address, &bits)
+        }
+        ModbusRegisterKind::Discrete => {
+            let bits: Vec<bool> = values.iter().map(|v| *v != 0).collect();
+            table.seed_discrete(start_address, &bits)
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "Address range out of bounds: start={} count={}",
+            start_address,
+            values.len()
+        ))
+    }
+}
+
+/// Read back a block of values from one of a server's data stores. Coils and
+/// discrete inputs are returned as 0/1.
+fn get_registers_in_map(
+    servers: &ModbusServersMap,
+    server_id: &str,
+    kind: ModbusRegisterKind,
+    start_address: u16,
+    quantity: u16,
+) -> Result<Vec<u16>, String> {
+    let guard = servers.lock().unwrap();
+    let entry = guard
+        .get(server_id)
+        .ok_or_else(|| format!("Modbus server not found: {}", server_id))?;
+    let table = entry.server.data_table();
+    let result = match kind {
+        ModbusRegisterKind::Holding => table.read_holding(start_address, quantity),
+        ModbusRegisterKind::Input => table.read_input(start_address, quantity),
+        ModbusRegisterKind::Coil => table
+            .read_coils(start_address, quantity)
+            .map(|bits| bits.iter().map(|b| *b as u16).collect()),
+        ModbusRegisterKind::Discrete => table
+            .read_discrete(start_address, quantity)
+            .map(|bits| bits.iter().map(|b| *b as u16).collect()),
+    };
+    result.ok_or_else(|| {
+        format!(
+            "Address range out of bounds: start={} quantity={}",
+            start_address, quantity
+        )
+    })
+}
+
+/// Snapshot a server's frame log.
+fn server_frame_log_from_map(
+    servers: &ModbusServersMap,
+    server_id: &str,
+) -> Result<Vec<ModbusFrameLogEntry>, String> {
+    let guard = servers.lock().unwrap();
+    let entry = guard
+        .get(server_id)
+        .ok_or_else(|| format!("Modbus server not found: {}", server_id))?;
+    let log = entry.frame_log.lock().unwrap().iter().cloned().collect();
+    Ok(log)
+}
+
+/// Clear a server's frame log.
+fn clear_server_frame_log_in_map(
+    servers: &ModbusServersMap,
+    server_id: &str,
+) -> Result<(), String> {
+    let guard = servers.lock().unwrap();
+    let entry = guard
+        .get(server_id)
+        .ok_or_else(|| format!("Modbus server not found: {}", server_id))?;
+    entry.frame_log.lock().unwrap().clear();
+    Ok(())
+}
+
+/// Start a Modbus TCP server (simulator). Returns the new server's info.
+#[tauri::command]
+fn modbus_server_start(
+    config: ModbusServerConfig,
+    name: Option<String>,
+    state: State<AppState>,
+) -> Result<ModbusServerInfo, String> {
+    start_server_in_map(&state.modbus_servers, config, name)
+}
+
+/// Stop and remove a running Modbus server.
+#[tauri::command]
+fn modbus_server_stop(server_id: String, state: State<AppState>) -> Result<(), String> {
+    stop_server_in_map(&state.modbus_servers, &server_id)
+}
+
+/// List every running Modbus server with live connection/request counters.
+#[tauri::command]
+fn modbus_server_status(state: State<AppState>) -> Vec<ModbusServerInfo> {
+    server_status_from_map(&state.modbus_servers)
+}
+
+/// Write a block of values into one of a server's data stores.
+#[tauri::command]
+fn modbus_server_set_registers(
+    server_id: String,
+    kind: ModbusRegisterKind,
+    start_address: u16,
+    values: Vec<u16>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    set_registers_in_map(&state.modbus_servers, &server_id, kind, start_address, &values)
+}
+
+/// Read back a block of values from one of a server's data stores.
+#[tauri::command]
+fn modbus_server_get_registers(
+    server_id: String,
+    kind: ModbusRegisterKind,
+    start_address: u16,
+    quantity: u16,
+    state: State<AppState>,
+) -> Result<Vec<u16>, String> {
+    get_registers_in_map(&state.modbus_servers, &server_id, kind, start_address, quantity)
+}
+
+/// Snapshot a server's request/response frame log.
+#[tauri::command]
+fn modbus_server_frame_log(
+    server_id: String,
+    state: State<AppState>,
+) -> Result<Vec<ModbusFrameLogEntry>, String> {
+    server_frame_log_from_map(&state.modbus_servers, &server_id)
+}
+
+/// Clear a server's frame log.
+#[tauri::command]
+fn modbus_server_clear_frame_log(
+    server_id: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    clear_server_frame_log_in_map(&state.modbus_servers, &server_id)
+}
+
 #[tauri::command]
 fn modbus_profiles_list(state: State<AppState>) -> Vec<ModbusDeviceProfile> {
     state.modbus_profile_store.lock().unwrap().list()
@@ -2773,6 +3015,7 @@ pub fn run() {
             transfer_active: Arc::new(AtomicBool::new(false)),
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
             modbus_clients: Arc::new(Mutex::new(HashMap::new())),
+            modbus_servers: Arc::new(Mutex::new(HashMap::new())),
             modbus_profile_store: Arc::new(Mutex::new(modbus_profile_store)),
             active_scripts: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -2860,6 +3103,13 @@ pub fn run() {
             modbus_poll_stop,
             modbus_frame_log,
             modbus_clear_frame_log,
+            modbus_server_start,
+            modbus_server_stop,
+            modbus_server_status,
+            modbus_server_set_registers,
+            modbus_server_get_registers,
+            modbus_server_frame_log,
+            modbus_server_clear_frame_log,
             modbus_profiles_list,
             modbus_profile_save,
             modbus_profile_delete,
@@ -2981,6 +3231,7 @@ mod tests {
             json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
             protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
             modbus_clients: Arc::new(Mutex::new(HashMap::new())),
+            modbus_servers: Arc::new(Mutex::new(HashMap::new())),
             modbus_profile_store: Arc::new(Mutex::new(ModbusProfileStore::load(
                 std::env::temp_dir()
                     .join(format!("binate-test-modbus-{}.json", uuid::Uuid::new_v4())),
@@ -3813,6 +4064,261 @@ mod tests {
             let json = serde_json::to_string(&ev).unwrap();
             assert!(json.contains("\"sessionId\":\"sess-123\""));
             assert!(json.contains("\"error\":\"Response timeout\""));
+        }
+    }
+
+    // =======================================================================
+    // Modbus server (simulator) command-layer tests
+    //
+    // The `#[tauri::command]` functions need a `State<AppState>` we can't build
+    // outside a Tauri harness, so these exercise the `*_in_map` helpers the
+    // commands delegate to. Servers bind to 127.0.0.1:0 (kernel-assigned port)
+    // so tests don't collide. A real `ModbusClient` over TCP drives them so the
+    // observer/frame-log path is covered end-to-end.
+    // =======================================================================
+
+    mod modbus_server_ipc {
+        use super::*;
+        use modbus::client::{FrameDirection, ModbusClient, TransportKind};
+        use modbus::ipc::{ModbusRegisterKind, ModbusServerConfig};
+        use modbus::tcp_transport::ModbusTCPTransport;
+
+        fn loopback_config() -> ModbusServerConfig {
+            ModbusServerConfig {
+                bind_host: "127.0.0.1".to_string(),
+                bind_port: 0,
+            }
+        }
+
+        fn fresh_servers() -> ModbusServersMap {
+            Arc::new(Mutex::new(HashMap::new()))
+        }
+
+        fn connect_client(addr: &str) -> Arc<ModbusClient> {
+            let parts: Vec<&str> = addr.rsplitn(2, ':').collect();
+            let port: u16 = parts[0].parse().unwrap();
+            let host = parts[1].to_string();
+            let transport = ModbusTCPTransport::new(host, port);
+            transport.connect(Duration::from_secs(2)).unwrap();
+            let c = ModbusClient::new(Box::new(transport), TransportKind::Tcp);
+            c.set_timeout(Duration::from_secs(2));
+            c.set_retries(0);
+            c
+        }
+
+        #[test]
+        fn test_start_binds_and_status_reports_running() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            assert!(info.running);
+            assert!(info.bind_address.starts_with("127.0.0.1:"));
+            assert!(!info.bind_address.ends_with(":0")); // kernel picked a real port
+            assert_eq!(info.connection_count, 0);
+            assert_eq!(info.request_count, 0);
+
+            let status = server_status_from_map(&servers);
+            assert_eq!(status.len(), 1);
+            assert_eq!(status[0].id, info.id);
+        }
+
+        #[test]
+        fn test_custom_name_is_used() {
+            let servers = fresh_servers();
+            let info =
+                start_server_in_map(&servers, loopback_config(), Some("My PLC".into())).unwrap();
+            assert_eq!(info.name, "My PLC");
+        }
+
+        #[test]
+        fn test_stop_removes_server() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            stop_server_in_map(&servers, &info.id).unwrap();
+            assert!(server_status_from_map(&servers).is_empty());
+            // Stopping again is a not-found error.
+            let err = stop_server_in_map(&servers, &info.id).unwrap_err();
+            assert!(err.contains("not found"));
+        }
+
+        #[test]
+        fn test_set_and_get_holding_registers_round_trip() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            set_registers_in_map(
+                &servers,
+                &info.id,
+                ModbusRegisterKind::Holding,
+                100,
+                &[0x1234, 0x5678, 0xABCD],
+            )
+            .unwrap();
+            let got = get_registers_in_map(
+                &servers,
+                &info.id,
+                ModbusRegisterKind::Holding,
+                100,
+                3,
+            )
+            .unwrap();
+            assert_eq!(got, vec![0x1234, 0x5678, 0xABCD]);
+        }
+
+        #[test]
+        fn test_set_and_get_coils_as_zero_one() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            set_registers_in_map(
+                &servers,
+                &info.id,
+                ModbusRegisterKind::Coil,
+                0,
+                &[1, 0, 5, 0], // any non-zero => true
+            )
+            .unwrap();
+            let got =
+                get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Coil, 0, 4).unwrap();
+            assert_eq!(got, vec![1, 0, 1, 0]);
+        }
+
+        #[test]
+        fn test_set_and_get_input_and_discrete() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            set_registers_in_map(&servers, &info.id, ModbusRegisterKind::Input, 5, &[11, 22])
+                .unwrap();
+            set_registers_in_map(
+                &servers,
+                &info.id,
+                ModbusRegisterKind::Discrete,
+                5,
+                &[0, 7],
+            )
+            .unwrap();
+            assert_eq!(
+                get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Input, 5, 2).unwrap(),
+                vec![11, 22]
+            );
+            assert_eq!(
+                get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Discrete, 5, 2)
+                    .unwrap(),
+                vec![0, 1]
+            );
+        }
+
+        #[test]
+        fn test_set_out_of_range_errors() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            let err = set_registers_in_map(
+                &servers,
+                &info.id,
+                ModbusRegisterKind::Holding,
+                0xFFFF,
+                &[1, 2, 3],
+            )
+            .unwrap_err();
+            assert!(err.contains("out of bounds"), "got: {}", err);
+        }
+
+        #[test]
+        fn test_operations_on_missing_server_error() {
+            let servers = fresh_servers();
+            assert!(get_registers_in_map(
+                &servers,
+                "nope",
+                ModbusRegisterKind::Holding,
+                0,
+                1
+            )
+            .unwrap_err()
+            .contains("not found"));
+            assert!(set_registers_in_map(
+                &servers,
+                "nope",
+                ModbusRegisterKind::Holding,
+                0,
+                &[1]
+            )
+            .unwrap_err()
+            .contains("not found"));
+            assert!(server_frame_log_from_map(&servers, "nope")
+                .unwrap_err()
+                .contains("not found"));
+            assert!(clear_server_frame_log_in_map(&servers, "nope")
+                .unwrap_err()
+                .contains("not found"));
+        }
+
+        #[test]
+        fn test_client_read_sees_seeded_values_and_frame_log_records_traffic() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            set_registers_in_map(
+                &servers,
+                &info.id,
+                ModbusRegisterKind::Holding,
+                10,
+                &[0xDEAD, 0xBEEF],
+            )
+            .unwrap();
+
+            let client = connect_client(&info.bind_address);
+            let regs = client.read_holding_registers(1, 10, 2).unwrap();
+            let raws: Vec<u16> = regs.iter().map(|r| r.raw_value).collect();
+            assert_eq!(raws, vec![0xDEAD, 0xBEEF]);
+
+            drop(client);
+            std::thread::sleep(Duration::from_millis(60));
+
+            let log = server_frame_log_from_map(&servers, &info.id).unwrap();
+            // At least one request (Rx) and one response (Tx).
+            assert!(log.iter().any(|e| e.direction == FrameDirection::Rx));
+            assert!(log.iter().any(|e| e.direction == FrameDirection::Tx));
+            assert!(log.iter().any(|e| e.summary.contains("Request")));
+            assert!(log.iter().any(|e| e.summary.contains("Response")));
+
+            // Counters advanced.
+            let status = server_status_from_map(&servers);
+            assert!(status[0].request_count >= 1);
+            assert!(status[0].connection_count >= 1);
+
+            // Clearing empties the log.
+            clear_server_frame_log_in_map(&servers, &info.id).unwrap();
+            assert!(server_frame_log_from_map(&servers, &info.id)
+                .unwrap()
+                .is_empty());
+        }
+
+        #[test]
+        fn test_client_write_visible_via_get_registers() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            let client = connect_client(&info.bind_address);
+            client.write_single_register(1, 50, 0xCAFE).unwrap();
+
+            let got =
+                get_registers_in_map(&servers, &info.id, ModbusRegisterKind::Holding, 50, 1)
+                    .unwrap();
+            assert_eq!(got, vec![0xCAFE]);
+        }
+
+        #[test]
+        fn test_server_info_serializes_camel_case() {
+            let servers = fresh_servers();
+            let info = start_server_in_map(&servers, loopback_config(), None).unwrap();
+            let json = serde_json::to_string(&info).unwrap();
+            assert!(json.contains("\"bindAddress\""));
+            assert!(json.contains("\"connectionCount\""));
+            assert!(json.contains("\"requestCount\""));
+            assert!(json.contains("\"running\":true"));
+        }
+
+        #[test]
+        fn test_register_kind_deserializes_camel_case() {
+            let k: ModbusRegisterKind = serde_json::from_str("\"holding\"").unwrap();
+            assert_eq!(k, ModbusRegisterKind::Holding);
+            let k: ModbusRegisterKind = serde_json::from_str("\"discrete\"").unwrap();
+            assert_eq!(k, ModbusRegisterKind::Discrete);
         }
     }
 }
