@@ -1,4 +1,5 @@
 pub mod app_control_server;
+pub mod bus;
 pub mod decoders;
 pub mod escapes;
 pub mod hex_store;
@@ -14,6 +15,7 @@ pub mod scripts;
 pub mod serial;
 pub mod session;
 pub mod settings;
+pub mod stream;
 pub mod transfer;
 
 use app_control_server::{AppControlDeps, AppControlServer};
