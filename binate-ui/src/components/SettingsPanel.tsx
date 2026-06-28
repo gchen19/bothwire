@@ -23,6 +23,7 @@ export interface AppSettings {
   font_family: string;
   line_ending: string;
   local_echo: boolean;
+  echo_tx_gray: boolean;
   scrollback: number;
   theme: string;
   show_sidebar: boolean;
@@ -242,6 +243,18 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                   data-testid="settings-local-echo"
                 />
                 Local Echo
+              </label>
+            </div>
+
+            <div className="settings-row">
+              <label className="settings-toggle-label">
+                <input
+                  type="checkbox"
+                  checked={settings.echo_tx_gray}
+                  onChange={(e) => save({ ...settings, echo_tx_gray: e.target.checked })}
+                  data-testid="settings-echo-tx-gray"
+                />
+                Echo TX as gray
               </label>
             </div>
 

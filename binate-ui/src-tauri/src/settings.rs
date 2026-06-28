@@ -12,6 +12,11 @@ pub struct AppSettings {
     pub line_ending: String,
     #[serde(default)]
     pub local_echo: bool,
+    /// Echo outgoing TX bytes back into the terminal styled gray, so sent data is
+    /// visually distinct from received data. Terminal-only: does not affect the
+    /// hex view or session logger (mirrors the decoder ANSI-injection pattern).
+    #[serde(default)]
+    pub echo_tx_gray: bool,
     #[serde(default = "default_scrollback")]
     pub scrollback: u32,
     #[serde(default = "default_theme")]
@@ -86,6 +91,7 @@ impl Default for AppSettings {
             font_family: default_font_family(),
             line_ending: default_line_ending(),
             local_echo: false,
+            echo_tx_gray: false,
             scrollback: default_scrollback(),
             theme: default_theme(),
             show_sidebar: default_true(),
@@ -186,6 +192,7 @@ mod tests {
         assert_eq!(s.font_family, "JetBrains Mono");
         assert_eq!(s.line_ending, "cr_to_crlf");
         assert!(!s.local_echo);
+        assert!(!s.echo_tx_gray);
         assert_eq!(s.scrollback, 10000);
         assert_eq!(s.theme, "dark");
         assert!(s.show_sidebar);
@@ -249,6 +256,7 @@ mod tests {
         store.settings.font_size = 20;
         store.settings.font_family = "Fira Code".into();
         store.settings.local_echo = true;
+        store.settings.echo_tx_gray = true;
         store.settings.default_baud = 9600;
         store.save().unwrap();
 
@@ -256,6 +264,7 @@ mod tests {
         assert_eq!(store2.get().font_size, 20);
         assert_eq!(store2.get().font_family, "Fira Code");
         assert!(store2.get().local_echo);
+        assert!(store2.get().echo_tx_gray);
         assert_eq!(store2.get().default_baud, 9600);
 
         cleanup(&path);
@@ -278,6 +287,7 @@ mod tests {
         assert_eq!(s.scrollback, 10000);
         assert_eq!(s.default_baud, 115200);
         assert!(!s.local_echo);
+        assert!(!s.echo_tx_gray);
         assert!(s.show_sidebar);
 
         cleanup(&path);

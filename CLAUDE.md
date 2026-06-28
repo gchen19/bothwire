@@ -501,7 +501,7 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)
 - [ ] Tab-based UI option (alternative to sidebar)
-- [ ] Option to echo serial tx as gray-colored text
+- [x] Option to echo serial tx as gray-colored text (Tauri: `echo_tx_gray` setting; terminal-only ANSI gray echo, does not touch hex/logger)
 - [ ] Localization support
 - [ ] Enable user custom font size, coloring support for each viewer.
 - [ ] User-configurable hex byte coloring — allow custom color assignments per byte value or range (e.g., highlight specific protocol markers, spot patterns like STX/ETX/ACK/NAK). Default: printable=cyan, control=red, high=yellow (matching LogPalette).

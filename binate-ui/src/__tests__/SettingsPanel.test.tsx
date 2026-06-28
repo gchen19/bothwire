@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import SettingsPanel from "../components/SettingsPanel";
 
 // Mock Tauri invoke — route each command to a canned response so the panel
@@ -15,6 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           font_family: "JetBrains Mono",
           line_ending: "cr_to_crlf",
           local_echo: false,
+          echo_tx_gray: false,
           scrollback: 10000,
           theme: "dark",
           show_sidebar: true,
@@ -120,5 +122,34 @@ describe("SettingsPanel", () => {
     );
     const input = await screen.findByTestId("settings-scrollback");
     expect(input).toBeInTheDocument();
+  });
+
+  it("renders the echo-TX-as-gray toggle", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const toggle = await screen.findByTestId("settings-echo-tx-gray");
+    expect(toggle).toBeInTheDocument();
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("persists and notifies when echo-TX-as-gray is toggled on", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const toggle = await screen.findByTestId("settings-echo-tx-gray");
+    fireEvent.click(toggle);
+
+    expect(invoke).toHaveBeenCalledWith(
+      "update_settings",
+      expect.objectContaining({
+        settings: expect.objectContaining({ echo_tx_gray: true }),
+      })
+    );
+    await waitFor(() =>
+      expect(onSettingsChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ echo_tx_gray: true })
+      )
+    );
   });
 });

@@ -44,7 +44,7 @@ import MacroEditor from "./components/MacroEditor";
 import RouterView from "./components/RouterView";
 import ModbusClientPanel from "./components/ModbusClientPanel";
 import ResizableSplitter from "./components/ResizableSplitter";
-import SettingsPanel from "./components/SettingsPanel";
+import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
 import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 
@@ -52,6 +52,9 @@ function App() {
   const termRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  // Echo outgoing TX to the terminal in gray (terminal-only — does not touch hex/logger).
+  // Ref so the long-lived term.onData closure always reads the current value.
+  const echoTxGrayRef = useRef(false);
 
 
   const [connected, setConnected] = useState(false);
@@ -146,8 +149,13 @@ function App() {
     resizeObserver.observe(termRef.current);
 
     term.onData((data) => {
-      // Local echo: write typed data to terminal before sending
-      if (localEchoRef.current) {
+      // Echo typed data to the terminal before sending. "Echo TX as gray" takes
+      // precedence over plain local echo so we never double-echo: gray wins, then
+      // SGR-reset back to the default foreground. Either way this is terminal-only —
+      // the bytes still go to the device via send_data, which feeds hex/logger.
+      if (echoTxGrayRef.current) {
+        term.write(`\x1b[90m${data}\x1b[39m`);
+      } else if (localEchoRef.current) {
         term.write(data);
       }
       invoke("send_data", { data }).catch(() => {});
@@ -177,6 +185,15 @@ function App() {
       resizeObserver.disconnect();
       term.dispose();
     };
+  }, []);
+
+  // Load persisted terminal-feed settings (echo TX as gray) on startup.
+  useEffect(() => {
+    invoke<AppSettings>("get_settings")
+      .then((s) => {
+        echoTxGrayRef.current = s.echo_tx_gray;
+      })
+      .catch(() => {});
   }, []);
 
   // Listen for serial data from backend (now includes sessionId)
@@ -928,7 +945,9 @@ function App() {
       <SettingsPanel
         open={showSettings}
         onClose={() => setShowSettings(false)}
-        onSettingsChanged={() => {}}
+        onSettingsChanged={(s) => {
+          echoTxGrayRef.current = s.echo_tx_gray;
+        }}
       />
     </div>
   );
