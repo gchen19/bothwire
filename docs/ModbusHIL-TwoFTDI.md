@@ -1,0 +1,177 @@
+# Modbus HIL — Two-FTDI RS485 Bench ("Tier 3.5")
+
+A cheap, real-wire hardware-in-the-loop tier for testing Binate's `ModbusClient`.
+Sits between the pymodbus-over-TCP suite (**Tier 3**) and the dedicated nRF52840
+firmware board (**Tier 4**) in [ModbusClientTesting-Rust.md](ModbusClientTesting-Rust.md) —
+hence **Tier 3.5**.
+
+## Why this tier exists
+
+The lower tiers can't touch a real serial wire:
+
+- **Tier 2** (PTY + `TcpListener` loopback) round-trips real bytes, but a PTY is
+  not a UART — there are no actual baud/parity/stop-bit line parameters, no RS485
+  half-duplex direction control, and no inter-character timing, so 3.5-char RTU
+  framing is meaningless.
+- **Tier 3** (pymodbus subprocess) validates spec interpretation against an
+  independent implementation, but it speaks **Modbus TCP over a socket** — again,
+  no real serial line.
+
+This tier puts Binate's client on an **actual RS485 bus** with a second device
+answering. It catches anything that depends on real UART behavior: line-parameter
+handling, RS485 turnaround, FTDI latency/burst quirks, and 3.5-char frame
+detection.
+
+It is the cheaper alternative to the [nRF52840 Zephyr HIL board](ModbusHIL-Firmware.md)
+(Tier 4): ~$20 of off-the-shelf adapters and no firmware to build or flash. It
+gives up the board's programmable-fault fidelity and timing determinism (see
+[What this does NOT cover](#what-this-does-not-cover)).
+
+## Topology
+
+```
+┌─ Test host (Linux, self-hosted 'binate' runner) ──────────────────────┐
+│                                                                       │
+│   cargo test  ──drives──►  ModbusClient (DUT)                         │
+│                                  │                                     │
+│                            DUT FTDI USB-RS485                         │
+│                                  │ A+ / B-                             │
+│                                  │                                     │
+│                      ════════════╪═══════════ RS485 bus               │
+│                                  │   (A+↔A+, B-↔B-)                    │
+│                                  │ A+ / B-                             │
+│                           Server FTDI USB-RS485                       │
+│                                  │                                     │
+│                            pymodbus / fault server                   │
+│                            (tests/fixtures/pymodbus_serial_server.py) │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+Both adapters hang off one host. The DUT adapter is the port Binate's client
+opens; the server adapter is driven by a pymodbus server spawned by the harness.
+Bidirectional RS485 is confirmed, and FTDI FT232R adapters do **not** self-echo,
+so the client sees only the server's replies.
+
+## Bench BOM (~$20)
+
+| Item | Qty | Notes |
+|------|-----|-------|
+| FTDI FT232R USB-to-RS485 adapter | 2 | One is the DUT, one is the server. |
+| Jumper wire (A+ to A+) | 1 | Ties the two `A` lines together. |
+| Jumper wire (B- to B-) | 1 | Ties the two `B` lines together. |
+
+That's it — no termination resistors needed for a short bench jumper, no
+transceiver wiring (each adapter has its own).
+
+## Setup
+
+### 1. pymodbus venv
+
+Create a Python venv with pinned pymodbus + pyserial at the repo root:
+
+```bash
+python3 -m venv .venv-pymodbus
+.venv-pymodbus/bin/pip install 'pymodbus>=3.7,<3.8' pyserial
+```
+
+The harness auto-discovers `.venv-pymodbus/bin/python` by walking up from the
+crate dir, or you can point at it explicitly with `BINATE_PYMODBUS_PYTHON`.
+
+### 2. Find the stable device paths
+
+The `/dev/ttyUSBn` numbers are **not** stable across replug. Use the
+USB-serial-number-based `/dev/serial/by-id/` paths instead:
+
+```bash
+ls -l /dev/serial/by-id/
+```
+
+On the reference bench:
+
+| Role | Path |
+|------|------|
+| DUT | `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0` |
+| Server | `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0` |
+
+Your adapters will have different serial-number suffixes; substitute yours.
+
+### 3. (Optional, recommended) Lower the FTDI latency timer
+
+FTDI chips default to a **16 ms latency timer** that batches received bytes into
+bursts up to 16 ms apart. That breaks tight RTU framing if the frame-silence
+window is too short. The harness already widens its window past this worst case
+(see `rtu_framing_delay` in `binate-ui/src-tauri/tests/common/hil.rs`), so **the
+tests pass without changing anything**.
+
+For best wire fidelity, lower the timer to 1 ms (requires root — writes under
+`/sys`):
+
+```bash
+echo 1 | sudo tee /sys/bus/usb-serial/devices/ttyUSB*/latency_timer
+```
+
+The CI workflow does this best-effort (the runner is root); it is not required
+for the suite to pass.
+
+## How to run
+
+From `binate-ui/src-tauri`, with the three env vars set. The two adapters share
+one bus, so the suites **must** run single-threaded:
+
+```bash
+cd binate-ui/src-tauri
+BINATE_HIL_PORT_DUT=/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0 \
+BINATE_HIL_PORT_SERVER=/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0 \
+BINATE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
+  cargo test --test 'modbus_serial_hil_*' -- --ignored --test-threads 1
+```
+
+Every HIL test is `#[ignore]`, so it never runs in the normal `cargo test`
+sweep, and each test skips cleanly (prints a `SKIP:` notice and returns) if the
+two port env vars are unset. `--test-threads 1` is mandatory: one shared physical
+bus means tests cannot overlap.
+
+## What the suites cover
+
+The target glob `modbus_serial_hil_*` runs four suites, each mapping onto
+[ModbusTestMatrix.md](ModbusTestMatrix.md):
+
+| Suite | Covers | Matrix sections |
+|-------|--------|-----------------|
+| `modbus_serial_hil_rtu` | RTU function codes (FC01/02/03/04/05/06/0F/10), illegal-address exception, recovery | §2 (FCs), §3 (exceptions), §12 (recovery) |
+| `modbus_serial_hil_ascii` | Modbus ASCII framing (`:`…CRLF) and LRC over the real wire | §1.2 (ASCII line params), §4.2 (ASCII frame faults) |
+| `modbus_serial_hil_matrix` | Baud / parity / stop-bit / timing matrix end-to-end | §1.1 (RTU line params), §5 (timing) |
+| `modbus_serial_hil_faults` | Fault injection + recovery (bad CRC/LRC, truncation, timeout, no-response) | §4 (frame integrity), §5 (timeouts), §12 (recovery) |
+
+## What this does NOT cover
+
+Defer these to the [nRF52840 firmware board (Tier 4)](ModbusHIL-Firmware.md),
+which is purpose-built for them:
+
+- **Exotic fault fidelity at scale** — the pymodbus fault server can do common
+  faults, but the firmware's hand-rolled state machine corrupts a known-good
+  baseline per-FC for the full fault table.
+- **Multi-drop bus** — two FTDI adapters is a single client + single server;
+  multi-server addressing needs more nodes.
+- **EMI / noisy-line testing** — clean bench jumpers only.
+- **Sub-millisecond timing determinism** — host-USB + FTDI latency rule out tight
+  timing assertions; the firmware board has µs-timestamped wire capture.
+
+## CI
+
+The workflow [.github/workflows/modbus-hil.yml](../.github/workflows/modbus-hil.yml)
+runs this suite on the self-hosted `binate` runner (which has the physical bench
+attached and runs as root, so it can open the tty and lower the latency timer).
+
+It is **`workflow_dispatch`-only** — never on push or pull_request. Two reasons:
+it needs the physical two-FTDI bench, and the repo's GitHub account has hit
+billing blocks that halt auto-dispatch of all Actions jobs, so keeping this job
+opt-in keeps the normal push/PR CI on the free path. Trigger it manually from the
+Actions tab; the two port paths default to the by-id paths above and can be
+overridden via the dispatch inputs.
+
+## See also
+
+- [ModbusHIL-Firmware.md](ModbusHIL-Firmware.md) — the nRF52840 Zephyr HIL board (Tier 4).
+- [ModbusClientTesting-Rust.md](ModbusClientTesting-Rust.md) — the full Rust test tier strategy (Tiers 1–3).
+- [ModbusTestMatrix.md](ModbusTestMatrix.md) — the behavior coverage matrix the suites map onto.
