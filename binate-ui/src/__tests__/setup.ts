@@ -13,6 +13,37 @@ global.ResizeObserver = class ResizeObserver {
   constructor(_callback: ResizeObserverCallback) {}
 };
 
+// jsdom 29 under vitest exposes a half-initialized localStorage (it logs
+// "--localstorage-file was provided without a valid path"); methods like
+// clear() are missing, so any test that resets storage throws
+// "localStorage.clear is not a function". Replace it with a complete in-memory
+// Storage so the full Web Storage API is available and each test can reset to a
+// clean slate. (See gh #45.)
+const makeStorage = (): Storage => {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+  } as Storage;
+};
+for (const prop of ["localStorage", "sessionStorage"]) {
+  Object.defineProperty(globalThis, prop, {
+    value: makeStorage(),
+    configurable: true,
+    writable: true,
+  });
+}
+
 // Mock @tauri-apps/api/core
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue([]),
