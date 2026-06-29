@@ -96,3 +96,25 @@ fn illegal_address_returns_typed_exception_then_recovers() {
         .expect("recovery FC03");
     assert_eq!(raws(regs), vec![100, 200, 300, 400, 500]);
 }
+
+#[test]
+#[ignore]
+fn fc03_at_7e1_line_params() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // Modbus ASCII is hex-nibble text, classically carried at 7E1 — exercise the
+    // 7-data-bit + even-parity line params end-to-end (matrix §1.2). 8-bit ASCII
+    // is covered by the default-params tests above.
+    let params = LineParams {
+        baud: 9600,
+        parity: 'E',
+        stop_bits: 1,
+        data_bits: 7,
+    };
+    let _server = SerialServer::spawn_ascii(&srv, params);
+    let client = ascii_client(&dut, params);
+
+    let regs = client
+        .read_holding_registers(UNIT, 0, 5)
+        .unwrap_or_else(|e| panic!("FC03 at 7E1 failed: {:?}", e));
+    assert_eq!(raws(regs), vec![100, 200, 300, 400, 500]);
+}

@@ -108,6 +108,28 @@ fn stop_bits_two_at_9600() {
 
 #[test]
 #[ignore]
+fn low_baud_1200_roundtrip() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // 1200 baud stresses the 3.5-char inter-frame gap far more than 9600 — one
+    // character is ~9 ms, so 3.5 chars (~32 ms) exceeds the FTDI 16 ms latency.
+    // The harness's baud-scaled frame-silence window must still detect framing.
+    let params = LineParams {
+        baud: 1200,
+        parity: 'N',
+        stop_bits: 1,
+        data_bits: 8,
+    };
+    let _server = SerialServer::spawn_rtu(&srv, params);
+    let client = rtu_client(&dut, params);
+
+    let regs = client
+        .read_holding_registers(UNIT, 0, 5)
+        .unwrap_or_else(|e| panic!("FC03 failed at {:?}: {:?}", params, e));
+    assert_eq!(raws(regs), vec![100, 200, 300, 400, 500]);
+}
+
+#[test]
+#[ignore]
 fn no_server_times_out() {
     let (dut, _srv, _bus) = hil_ports_or_skip!();
 
