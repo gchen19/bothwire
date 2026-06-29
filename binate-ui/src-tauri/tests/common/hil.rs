@@ -135,6 +135,62 @@ pub fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+// =========================================================================
+// uhubctl per-port USB power control (issue #76)
+// =========================================================================
+//
+// The DUT FTDI adapter sits on a `ppps`-capable hub, so `uhubctl` can cut and
+// restore power to just its port — a clean, repeatable USB unplug/replug for
+// the auto-reconnect test. Power control needs root, so we shell out to
+// `sudo -n uhubctl`; on a bench without passwordless sudo the command fails
+// fast (no hang) and the test surfaces a clear error.
+
+/// The DUT hub location + port for uhubctl, from `BINATE_HIL_UHUB_LOCATION`
+/// (e.g. `7-1.4`) and `BINATE_HIL_UHUB_PORT` (e.g. `1`). `None` (either unset)
+/// means the unplug test should skip — discover the values with `uhubctl`.
+pub fn uhub_target() -> Option<(String, u16)> {
+    let loc = std::env::var("BINATE_HIL_UHUB_LOCATION")
+        .ok()
+        .filter(|s| !s.is_empty())?;
+    let port = std::env::var("BINATE_HIL_UHUB_PORT")
+        .ok()
+        .filter(|s| !s.is_empty())?
+        .parse::<u16>()
+        .ok()?;
+    Some((loc, port))
+}
+
+/// Power a single hub port on or off via `sudo -n uhubctl`.
+pub fn usb_power(location: &str, port: u16, on: bool) -> Result<(), String> {
+    let action = if on { "on" } else { "off" };
+    let output = Command::new("sudo")
+        .args(["-n", "uhubctl", "-l", location, "-p", &port.to_string()])
+        .args(["-a", action])
+        .output()
+        .map_err(|e| format!("failed to run `sudo -n uhubctl`: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "uhubctl power {action} on {location} port {port} failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// Poll until the device path exists (`present`) or vanishes (`!present`),
+/// up to `timeout`. Returns whether the desired state was reached.
+pub fn wait_for_device(path: &str, present: bool, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if std::path::Path::new(path).exists() == present {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::path::Path::new(path).exists() == present
+}
+
 /// Serial line parameters shared by the server fixture and the DUT client so
 /// both ends agree on framing.
 #[derive(Debug, Clone, Copy)]

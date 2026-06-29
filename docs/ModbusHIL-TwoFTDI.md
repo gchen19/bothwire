@@ -134,7 +134,7 @@ bus means tests cannot overlap.
 
 ## What the suites cover
 
-The target glob `modbus_serial_hil_*` runs four suites, each mapping onto
+The target glob `modbus_serial_hil_*` runs the suites below, each mapping onto
 [ModbusTestMatrix.md](ModbusTestMatrix.md):
 
 | Suite | Covers | Matrix sections |
@@ -142,7 +142,45 @@ The target glob `modbus_serial_hil_*` runs four suites, each mapping onto
 | `modbus_serial_hil_rtu` | RTU function codes (FC01/02/03/04/05/06/0F/10), illegal-address exception, recovery | §2 (FCs), §3 (exceptions), §12 (recovery) |
 | `modbus_serial_hil_ascii` | Modbus ASCII framing (`:`…CRLF) and LRC over the real wire | §1.2 (ASCII line params), §4.2 (ASCII frame faults) |
 | `modbus_serial_hil_matrix` | Baud / parity / stop-bit / timing matrix end-to-end | §1.1 (RTU line params), §5 (timing) |
+| `modbus_serial_hil_registers` | Register interpretation (u16/i16/u32/i32/float32, word order) round-tripped over the wire | §8 (data interpretation) |
 | `modbus_serial_hil_faults` | Fault injection + recovery (bad CRC/LRC, truncation, timeout, no-response) | §4 (frame integrity), §5 (timeouts), §12 (recovery) |
+| `modbus_serial_hil_unplug` | USB unplug mid-session → prompt transport error (no hang); replug → reconnect with same config | §7.1 (disconnect/reconnect) |
+
+## USB unplug / reconnect (`uhubctl`)
+
+`modbus_serial_hil_unplug` automates matrix §7.1 by power-cutting **just the DUT
+port** with [`uhubctl`](https://github.com/mvp/uhubctl), then restoring it — a
+clean, repeatable USB unplug/replug. It needs two extra things beyond the normal
+bench env, so it skips (with a `SKIP:` notice) unless both are present:
+
+1. **A `ppps`-capable hub.** The DUT FTDI must sit on a hub whose ports support
+   per-port power switching. Check with `uhubctl` (no args lists controllable
+   hubs); a `ppps` flag in the hub line means yes. On this bench the DUT
+   (`SERIAL1`) is on hub `7-1.4` port 1 and the server (`SERIAL2`) is on a
+   *different* hub (`7-1` port 3), so cutting the DUT leaves the server up.
+2. **Passwordless sudo for `uhubctl`** — power control needs root; the test
+   shells out to `sudo -n uhubctl …` (fails fast if sudo would prompt).
+
+Find your hub location + port (match the `[…SERIAL1]` line):
+
+```bash
+uhubctl    # e.g. "hub 7-1.4 […ppps]" → Port 1: … [FTDI … SERIAL1]
+```
+
+Then run with the two extra env vars:
+
+```bash
+BINATE_HIL_PORT_DUT=…/usb-FTDI_FT232R_USB_UART_SERIAL1-if00-port0 \
+BINATE_HIL_PORT_SERVER=…/usb-FTDI_FT232R_USB_UART_SERIAL2-if00-port0 \
+BINATE_HIL_UHUB_LOCATION=7-1.4 BINATE_HIL_UHUB_PORT=1 \
+BINATE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
+  cargo test --test modbus_serial_hil_unplug -- --ignored --test-threads 1
+```
+
+The test connects the RTU client, reads a baseline, powers the port **off**
+(asserts the by-id path vanishes and an in-flight read returns a transport error
+in <3 s rather than hanging), then powers **on**, waits for re-enumeration on the
+stable by-id path, and asserts a fresh client reconnects and resumes reads.
 
 ## What this does NOT cover
 
