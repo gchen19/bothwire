@@ -184,63 +184,78 @@ impl ModbusTransport for SerialRTUTransport {
         }
 
         // Wait for a complete frame: keep sampling until the buffer has been
-        // stable for `framing_delay`, or the overall timeout elapses.
+        // stable for `framing_delay`, or the overall timeout elapses. A
+        // well-formed response addressed to a *different* unit id is discarded
+        // and we keep waiting until the deadline (matrix §6) — on a shared
+        // RS485 bus another slave's frame must not be mistaken for our answer.
         let deadline = Instant::now() + timeout;
-        let mut prev_len: usize = 0;
-        let mut last_change = Instant::now();
 
         loop {
-            let now = Instant::now();
-            if now >= deadline {
-                // Collect whatever came in for the error observer, then bail.
-                let stale: Vec<u8> = std::mem::take(&mut *self.rx_buffer.lock().unwrap());
-                if !stale.is_empty() {
-                    if let Some(cb) = &self.on_received {
-                        cb(&stale);
+            let mut prev_len: usize = 0;
+            let mut last_change = Instant::now();
+
+            // Inner loop: accumulate one silence-delimited frame, or time out.
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    // Collect whatever came in for the error observer, then bail.
+                    let stale: Vec<u8> = std::mem::take(&mut *self.rx_buffer.lock().unwrap());
+                    if !stale.is_empty() {
+                        if let Some(cb) = &self.on_received {
+                            cb(&stale);
+                        }
                     }
+                    return Err(ModbusTransportError::Timeout);
                 }
-                return Err(ModbusTransportError::Timeout);
+
+                let curr_len = self.rx_buffer.lock().unwrap().len();
+                if curr_len != prev_len {
+                    prev_len = curr_len;
+                    last_change = now;
+                }
+
+                if curr_len > 0 && now.duration_since(last_change) >= self.framing_delay {
+                    break;
+                }
+
+                std::thread::sleep(Duration::from_millis(1));
             }
 
-            let curr_len = self.rx_buffer.lock().unwrap().len();
-            if curr_len != prev_len {
-                prev_len = curr_len;
-                last_change = now;
+            let bytes: Vec<u8> = std::mem::take(&mut *self.rx_buffer.lock().unwrap());
+
+            if let Some(cb) = &self.on_received {
+                cb(&bytes);
             }
 
-            if curr_len > 0 && now.duration_since(last_change) >= self.framing_delay {
-                break;
+            if bytes.len() < 4 {
+                return Err(ModbusTransportError::FrameTooShort(bytes.len()));
             }
 
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            let payload = &bytes[..bytes.len() - 2];
+            let received_crc =
+                (bytes[bytes.len() - 2] as u16) | ((bytes[bytes.len() - 1] as u16) << 8);
+            let computed_crc = modbus_pdu::crc16(payload);
 
-        let bytes: Vec<u8> = std::mem::take(&mut *self.rx_buffer.lock().unwrap());
+            if received_crc != computed_crc {
+                return Err(ModbusTransportError::CrcError {
+                    expected: computed_crc,
+                    received: received_crc,
+                });
+            }
 
-        if let Some(cb) = &self.on_received {
-            cb(&bytes);
-        }
+            // Discard a well-formed frame meant for another unit and keep
+            // waiting for ours. A broadcast request (unit 0) expects no reply,
+            // so don't filter in that case.
+            if unit_id != 0 && bytes[0] != unit_id {
+                continue;
+            }
 
-        if bytes.len() < 4 {
-            return Err(ModbusTransportError::FrameTooShort(bytes.len()));
-        }
-
-        let payload = &bytes[..bytes.len() - 2];
-        let received_crc = (bytes[bytes.len() - 2] as u16) | ((bytes[bytes.len() - 1] as u16) << 8);
-        let computed_crc = modbus_pdu::crc16(payload);
-
-        if received_crc != computed_crc {
-            return Err(ModbusTransportError::CrcError {
-                expected: computed_crc,
-                received: received_crc,
+            return Ok(ModbusResponse {
+                unit_id: bytes[0],
+                function_code: bytes[1],
+                data: bytes[2..bytes.len() - 2].to_vec(),
             });
         }
-
-        Ok(ModbusResponse {
-            unit_id: bytes[0],
-            function_code: bytes[1],
-            data: bytes[2..bytes.len() - 2].to_vec(),
-        })
     }
 
     fn is_connected(&self) -> bool {

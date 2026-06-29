@@ -191,3 +191,95 @@ fn recovers_after_crc_fault() {
         .expect("recovery FC03");
     assert_eq!(raws(regs), vec![100, 200, 300, 400, 500]);
 }
+
+#[test]
+#[ignore]
+fn wrong_unit_id_is_discarded_then_times_out() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // Server answers as unit (UNIT+1): a well-formed frame, valid CRC, but
+    // addressed to the wrong unit. The transport must discard it and keep
+    // waiting for *our* unit, ultimately timing out (matrix §6) — it must NOT
+    // be mistaken for our answer just because the CRC checks out.
+    let _server = FaultServer::spawn(&srv, "wrong_unit_id", 0);
+    let client = rtu_client(&dut, LineParams::default());
+    client.set_timeout(Duration::from_millis(500));
+
+    let err = client
+        .read_holding_registers(UNIT, 0, 2)
+        .expect_err("wrong-unit response must not be accepted as our answer");
+    match err {
+        ModbusClientError::Transport(ModbusTransportError::Timeout) => {}
+        other => panic!("expected Transport(Timeout), got {:?}", other),
+    }
+}
+
+#[test]
+#[ignore]
+fn delay_within_timeout_succeeds() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // Server delays 200 ms before replying; the default client timeout (1500 ms)
+    // comfortably covers it — the response must be accepted (matrix §5).
+    let _server = FaultServer::spawn(&srv, "delay_ms", 200);
+    let client = rtu_client(&dut, LineParams::default());
+
+    let regs = client
+        .read_holding_registers(UNIT, 0, 5)
+        .expect("delayed-but-in-time response should succeed");
+    assert_eq!(raws(regs), vec![100, 200, 300, 400, 500]);
+}
+
+#[test]
+#[ignore]
+fn delay_beyond_timeout_times_out() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // Server delays 800 ms; the client gives up at 300 ms → Timeout (matrix §5).
+    let _server = FaultServer::spawn(&srv, "delay_ms", 800);
+    let client = rtu_client(&dut, LineParams::default());
+    client.set_timeout(Duration::from_millis(300));
+
+    let err = client
+        .read_holding_registers(UNIT, 0, 2)
+        .expect_err("response after the timeout should not be accepted");
+    match err {
+        ModbusClientError::Transport(ModbusTransportError::Timeout) => {}
+        other => panic!("expected Transport(Timeout), got {:?}", other),
+    }
+}
+
+#[test]
+#[ignore]
+fn exception_illegal_function_surfaces_typed() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // Server replies with exception code 0x01 (Illegal Function) (matrix §3).
+    let _server = FaultServer::spawn(&srv, "exception", 1);
+    let client = rtu_client(&dut, LineParams::default());
+
+    let err = client
+        .read_holding_registers(UNIT, 0, 2)
+        .expect_err("exception fault should surface a Modbus exception");
+    match err {
+        ModbusClientError::Exception(ModbusException { exception_code, .. }) => {
+            assert_eq!(exception_code, 0x01, "expected Illegal Function");
+        }
+        other => panic!("expected typed Exception, got {:?}", other),
+    }
+}
+
+#[test]
+#[ignore]
+fn exception_illegal_data_value_surfaces_typed() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // Server replies with exception code 0x03 (Illegal Data Value) (matrix §3).
+    let _server = FaultServer::spawn(&srv, "exception", 3);
+    let client = rtu_client(&dut, LineParams::default());
+
+    let err = client
+        .read_holding_registers(UNIT, 0, 2)
+        .expect_err("exception fault should surface a Modbus exception");
+    match err {
+        ModbusClientError::Exception(ModbusException { exception_code, .. }) => {
+            assert_eq!(exception_code, 0x03, "expected Illegal Data Value");
+        }
+        other => panic!("expected typed Exception, got {:?}", other),
+    }
+}

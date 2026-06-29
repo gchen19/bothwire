@@ -103,15 +103,16 @@ window is too short. The harness already widens its window past this worst case
 (see `rtu_framing_delay` in `binate-ui/src-tauri/tests/common/hil.rs`), so **the
 tests pass without changing anything**.
 
-For best wire fidelity, lower the timer to 1 ms (requires root — writes under
-`/sys`):
+For best wire fidelity you can try lowering the timer to 1 ms:
 
 ```bash
 echo 1 | sudo tee /sys/bus/usb-serial/devices/ttyUSB*/latency_timer
 ```
 
-The CI workflow does this best-effort (the runner is root); it is not required
-for the suite to pass.
+Note this `/sys` write is often **not** permitted even for the CI runner
+(observed `Permission denied` in practice), so treat it as strictly
+**best-effort** — the suite passes regardless because the harness already
+tolerates the 16 ms default.
 
 ## How to run
 
@@ -161,7 +162,9 @@ which is purpose-built for them:
 
 The workflow [.github/workflows/modbus-hil.yml](../.github/workflows/modbus-hil.yml)
 runs this suite on the self-hosted `binate` runner (which has the physical bench
-attached and runs as root, so it can open the tty and lower the latency timer).
+attached). It attempts to lower the FTDI latency timer best-effort, but that
+`/sys` write may be denied (it was in the first run) — the suite passes either
+way because the harness tolerates the 16 ms default.
 
 It is **`workflow_dispatch`-only** — never on push or pull_request. Two reasons:
 it needs the physical two-FTDI bench, and the repo's GitHub account has hit
