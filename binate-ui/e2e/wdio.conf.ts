@@ -1,20 +1,50 @@
 import { spawn, spawnSync, ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { createConnection } from "node:net";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { browser } from "@wdio/globals";
 import type { Options } from "@wdio/types";
 
+// The local origin the embedded app serves from on Windows (WebView2). Tauri v2
+// maps the bundled frontend to this virtual host; on Linux/macOS it's
+// `tauri://localhost` instead. Only Windows needs an explicit navigation to it
+// (see the `before` hook).
+const WIN_APP_URL = "http://tauri.localhost/";
+
 const uiRoot = resolve(__dirname, "..");
 const tauriRoot = resolve(uiRoot, "src-tauri");
 const isWin = process.platform === "win32";
+
+// The cargo target dir is NOT always `src-tauri/target`: a runner may redirect
+// it via CARGO_TARGET_DIR or a `.cargo/config.toml` `build.target-dir` (the
+// Windows e2e box points cargo at a shared `C:\cargo-target\...`). `tauri build`
+// then writes the binary there, so a hardcoded `src-tauri/target` path makes
+// tauri-driver launch a *stale* binary from a previous run — which surfaced as
+// Tauri's "asset not found: index.html" empty page (gh #92). Ask cargo for the
+// authoritative target dir so we always drive the binary we just built.
+function cargoTargetDir(): string {
+  try {
+    const out = spawnSync(
+      "cargo",
+      ["metadata", "--no-deps", "--format-version", "1"],
+      { cwd: tauriRoot, encoding: "utf8", shell: isWin, maxBuffer: 64 * 1024 * 1024 },
+    );
+    if (out.status === 0 && out.stdout) {
+      const dir = JSON.parse(out.stdout).target_directory;
+      if (dir) return dir;
+    }
+  } catch {
+    /* fall through to defaults */
+  }
+  if (process.env.CARGO_TARGET_DIR) return resolve(process.env.CARGO_TARGET_DIR);
+  return resolve(tauriRoot, "target");
+}
+
 // Cargo emits `binate-ui.exe` on Windows, `binate-ui` everywhere else.
 const tauriBinary = resolve(
-  uiRoot,
-  isWin
-    ? "src-tauri/target/debug/binate-ui.exe"
-    : "src-tauri/target/debug/binate-ui",
+  cargoTargetDir(),
+  "debug",
+  isWin ? "binate-ui.exe" : "binate-ui",
 );
 const screenshotsDir = resolve(__dirname, "screenshots");
 
@@ -22,88 +52,24 @@ if (!existsSync(screenshotsDir)) {
   mkdirSync(screenshotsDir, { recursive: true });
 }
 
-function newestMtime(paths: string[]): number {
-  let newest = 0;
-  const walk = (p: string) => {
-    let s;
-    try { s = statSync(p); } catch { return; }
-    if (s.isDirectory()) {
-      for (const entry of readdirSync(p, { withFileTypes: true })) {
-        if (entry.name === "target" || entry.name.startsWith(".")) continue;
-        walk(join(p, entry.name));
-      }
-    } else if (s.isFile()) {
-      if (s.mtimeMs > newest) newest = s.mtimeMs;
-    }
-  };
-  for (const p of paths) walk(p);
-  return newest;
-}
-
-function needsRebuild(): { rebuild: boolean; reason: string } {
-  if (!existsSync(tauriBinary)) {
-    return { rebuild: true, reason: "binary missing" };
-  }
-  const binaryMtime = statSync(tauriBinary).mtimeMs;
-  const sourceMtime = newestMtime([
-    resolve(tauriRoot, "src"),
-    resolve(tauriRoot, "Cargo.toml"),
-    resolve(tauriRoot, "Cargo.lock"),
-    resolve(tauriRoot, "build.rs"),
-    resolve(tauriRoot, "tauri.conf.json"),
-  ]);
-  if (sourceMtime > binaryMtime) {
-    return { rebuild: true, reason: "sources newer than binary" };
-  }
-  return { rebuild: false, reason: "binary up-to-date" };
-}
-
-// The debug binary loads its frontend from devUrl (http://localhost:1421).
-// Tauri release builds embed the frontend, but release builds require
-// the repo's TypeScript to be clean — currently some files don't compile,
-// so the e2e harness runs vite dev and launches the debug binary against it.
-const VITE_PORT = 1421;
-
 let tauriDriver: ChildProcess | undefined;
-let viteDev: ChildProcess | undefined;
-
-function portOpen(port: number): Promise<boolean> {
-  return new Promise((r) => {
-    // Use 'localhost' (not '127.0.0.1') so the OS resolver picks whichever
-    // family the server bound to. On Windows + Node 22, vite ends up on ::1
-    // only (Node's verbatim DNS keeps Win11's IPv6-first hosts ordering);
-    // probing 127.0.0.1 directly would hang waiting on a port vite never
-    // opened. The Tauri webview reaches devUrl via localhost too, so this
-    // matches what the app actually does.
-    const s = createConnection({ host: "localhost", port });
-    s.once("connect", () => { s.destroy(); r(true); });
-    s.once("error", () => r(false));
-  });
-}
-
-async function waitForVite(timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await portOpen(VITE_PORT)) return;
-    await delay(300);
-  }
-  throw new Error(`vite dev server did not start on port ${VITE_PORT}`);
-}
 
 export const config: Options.Testrunner = {
   runner: "local",
   tsConfigPath: resolve(__dirname, "tsconfig.json"),
   specs: [resolve(__dirname, "specs/**/*.e2e.ts")],
-  // All four specs run on every platform. The batch-debug/interactive-debug
-  // specs inject Tauri event listeners (and call commands) from the
-  // WebDriver-evaluated context. On Windows the `before` hook force-navigates
-  // the webview to the raw http dev URL (a Win11/Node22 IPv6 workaround), which
-  // Tauri classifies as a *remote* origin — so the default (local-only)
-  // capability used to deny `event.listen` there and these two specs were
-  // excluded on Windows (gh #52). The `e2e-remote-dev` capability
-  // (src-tauri/capabilities/e2e-remote-dev.json) now re-grants the main
-  // webview's permissions on those dev URLs, so the forced-navigation context
-  // behaves like the normal local load and the specs run on Windows too.
+  // All four specs run on every platform, including the script-bridge specs
+  // (batch-debug / interactive-debug) that inject Tauri event listeners and
+  // call commands from the WebDriver-evaluated context. Those used to be flaky
+  // on Windows (gh #52, #92): the harness ran the *dev* binary, whose webview
+  // loads the vite devUrl — a remote http origin — and on Windows additionally
+  // force-navigated the webview there. Tauri then classified the origin as
+  // remote, and the injected `event.listen`/`invoke` calls raced against
+  // remote-origin IPC routing on WebView2. We now run the app with its frontend
+  // EMBEDDED so the webview loads a *local* origin (`tauri://localhost` on
+  // Linux, `http://tauri.localhost` on Windows — see onPrepare + the `before`
+  // hook), so the default capability applies normally and the IPC round-trips
+  // deterministically on every platform.
   maxInstances: 1,
   // Specs that open the shared virtual serial port can transiently fail if the
   // previous spec's app hasn't released the exclusive port lock yet. Retry once;
@@ -116,13 +82,17 @@ export const config: Options.Testrunner = {
         application: tauriBinary,
       },
       browserName: "wry",
-      // WebKitWebDriver (the Linux backend for tauri-driver) does not implement
-      // WebDriver BiDi: without this opt-out, wdio v9 injects
-      // "webSocketUrl: true" which the driver rejects with
-      // "Failed to match capabilities". msedgedriver (the Windows backend) does
-      // implement BiDi, so the opt-out is unnecessary — and adding it on
-      // Windows would just narrow capabilities for no reason.
-      ...(isWin ? {} : { "wdio:enforceWebDriverClassic": true }),
+      // Force classic WebDriver (opt out of BiDi) on every platform.
+      // - Linux: WebKitWebDriver doesn't implement BiDi at all; without this,
+      //   wdio v9 injects "webSocketUrl: true" which the driver rejects with
+      //   "Failed to match capabilities".
+      // - Windows: msedgedriver *does* implement BiDi, but routing
+      //   `browser.executeAsync` (Tauri `invoke`/event injection) through BiDi's
+      //   `script.callFunction` is pathologically slow there — each call took
+      //   30–60s, so the script-bridge specs blew their 120s timeout (gh #92).
+      //   Classic `execute`/`executeAsync` returns immediately. DOM selectors
+      //   were always fast; only the BiDi script path was slow.
+      "wdio:enforceWebDriverClassic": true,
     } as WebdriverIO.Capabilities,
   ],
   logLevel: "info",
@@ -140,36 +110,34 @@ export const config: Options.Testrunner = {
   },
 
   onPrepare: async () => {
-    const check = needsRebuild();
-    if (check.rebuild) {
-      console.log(`[wdio] cargo build (${check.reason})`);
-      const result = spawnSync("cargo", ["build", "--manifest-path", "src-tauri/Cargo.toml"], {
-        cwd: uiRoot,
-        stdio: "inherit",
-      });
-      if (result.status !== 0) {
-        throw new Error(`cargo build failed with status ${result.status}`);
-      }
-    } else {
-      console.log(`[wdio] skipping cargo build (${check.reason})`);
-    }
-    if (!(await portOpen(VITE_PORT))) {
-      // On Windows, `npm` resolves to npm.cmd. Node 20+ rejects spawning
-      // .cmd/.bat without shell:true (CVE-2024-27980 mitigation) — we get
-      // `Error: spawn EINVAL`. Shell out only on Windows; args here are all
-      // constants, so the shell-injection risk doesn't apply.
-      //
-      // --host 127.0.0.1: pin vite to IPv4. On Win11 + Node 22, vite defaults
-      // to binding "localhost" → ::1 only; WebView2/Edge resolves localhost
-      // IPv4-first for devUrl, so the Tauri window sees ECONNREFUSED and
-      // shows a blank page. Forcing 127.0.0.1 makes vite, the readiness
-      // probe, and the WebView2 navigation all use the same address.
-      viteDev = spawn("npm", ["run", "dev", "--", "--port", String(VITE_PORT), "--strictPort", "--host", "127.0.0.1"], {
-        cwd: uiRoot,
-        stdio: [null, process.stdout, process.stderr],
-        shell: isWin,
-      });
-      await waitForVite();
+    // Build the app with its frontend EMBEDDED so the webview loads a *local*
+    // origin (tauri://localhost / http://tauri.localhost) rather than a dev
+    // binary that loads the vite devUrl (a remote http origin needing a running
+    // dev server). `tauri build` runs the configured beforeBuildCommand
+    // (npm run build → dist/) and bakes those assets into the binary.
+    //
+    // ALWAYS build — never reuse an existing target/debug binary. On the Windows
+    // runners `clean:false` preserves target/ between runs, and the
+    // `binate-win-e2e` label spans two boxes, so the prebuilt binary on the box
+    // this job lands on may be a stale *dev* binary (no embedded assets). Running
+    // such a binary makes every spec fail with Tauri's "asset not found:
+    // index.html" empty page. `tauri build` is incremental (cargo reuses
+    // artifacts), so re-running it when already current is cheap; correctness
+    // beats the old mtime-skip that let a wrong-kind binary through (gh #92).
+    //
+    // --debug keeps the fast dev compile profile; --no-bundle skips the
+    // installer toolchains (we only need the bare binary to drive via WebDriver).
+    // On Windows, `npx` resolves to npx.cmd, which Node 20+ refuses to spawn
+    // without shell:true (CVE-2024-27980 mitigation — surfaces as `spawn EINVAL`);
+    // the args here are all constants, so there's no shell-injection risk.
+    console.log("[wdio] tauri build --debug --no-bundle (embedded frontend)");
+    const result = spawnSync(
+      "npx",
+      ["tauri", "build", "--debug", "--no-bundle"],
+      { cwd: uiRoot, stdio: "inherit", shell: isWin },
+    );
+    if (result.status !== 0) {
+      throw new Error(`tauri build failed with status ${result.status}`);
     }
     if (!process.env.SKIP_TAURI_DRIVER) {
       tauriDriver = spawn("tauri-driver", [], {
@@ -179,19 +147,22 @@ export const config: Options.Testrunner = {
     }
   },
 
-  // On Windows, tauri-driver + msedgedriver attach the WebDriver session
-  // *before* Tauri navigates to devUrl, so the WebView2 context starts on
-  // about:blank and never moves. Force the navigation explicitly. On Linux
-  // (WebKitWebDriver), the initial navigation happens normally — skip this so
-  // we don't double-load.
+  // On Windows, msedgedriver attaches the WebDriver session to the WebView2
+  // context while it's still on the initial `about:blank`, *before* Tauri
+  // navigates the window to the app — and it never follows that navigation, so
+  // every selector times out. Force the navigation explicitly to the embedded
+  // app's origin. This is `http://tauri.localhost` (the bundled-frontend virtual
+  // host) — a *local* origin — not the old vite devUrl, so the default
+  // capability applies and IPC isn't subject to the remote-origin race
+  // (gh #52, #92). On Linux, WebKitWebDriver auto-loads the app's
+  // `tauri://localhost` when the session starts, so no kick is needed.
   before: async () => {
     if (isWin) {
-      await browser.url(`http://127.0.0.1:${VITE_PORT}`);
+      await browser.url(WIN_APP_URL);
     }
   },
 
   onComplete: () => {
     tauriDriver?.kill();
-    viteDev?.kill();
   },
 };

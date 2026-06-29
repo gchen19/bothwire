@@ -10,9 +10,10 @@
       pairs instead (virtual-serial-win.ps1 drains the B side of each).
     - POSIX exports BINATE_EXTRA_PORTS / BINATE_E2E_PORTS with the slave paths;
       Windows exports the A-side COM port names the same way.
-    - vite + tauri-driver are still started/stopped from wdio.conf.ts (which
-      already branches on process.platform === "win32" for msedgedriver/BiDi),
-      so this script only handles the serial harness + process cleanup.
+    - The app build (tauri build --debug, frontend embedded) + tauri-driver are
+      started/stopped from wdio.conf.ts (which already branches on
+      process.platform === "win32" for msedgedriver/BiDi), so this script only
+      handles the serial harness + process cleanup.
 
   Unlike POSIX, the com0com pairs are NOT created per-run: provisioning a
   com0com pair installs a kernel driver and needs Administrator, so it's a

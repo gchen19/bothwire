@@ -266,18 +266,23 @@ jobs:
         run: npx tauri build --debug --no-bundle
 
   # ── E2E on Windows (drives the real .exe via tauri-driver + msedgedriver) ──
-  # Runs the spec suite over real serial: smoke + scripting (which opens a live
-  # session). Serial needs a virtual port; the POSIX pty harness
-  # (virtual-serial.py) doesn't exist on Windows, so scripts/e2e.ps1 provisions
-  # com0com null-modem COM pairs instead and drains the B side of each
-  # (virtual-serial-win.ps1) — the Windows equivalent of the pty pool in
-  # scripts/e2e.sh. It exports BINATE_EXTRA_PORTS / BINATE_E2E_PORTS the same way
-  # so the specs open a real session headlessly.
+  # Runs the FULL spec suite over real serial: smoke + scripting + the two
+  # script-bridge specs (batch-debug + interactive-debug). Serial needs a
+  # virtual port; the POSIX pty harness (virtual-serial.py) doesn't exist on
+  # Windows, so scripts/e2e.ps1 provisions com0com null-modem COM pairs instead
+  # and drains the B side of each (virtual-serial-win.ps1) — the Windows
+  # equivalent of the pty pool in scripts/e2e.sh. It exports
+  # BINATE_EXTRA_PORTS / BINATE_E2E_PORTS the same way so the specs open a real
+  # session headlessly.
   #
-  # The batch-debug + interactive-debug specs are EXCLUDED on Windows (see
-  # wdio.conf.ts): they drive a real Python script over the script bridge, which
-  # is POSIX-only today (gh #46 — python3 launcher + AF_UNIX client). Serial
-  # itself works; re-enable those two once #46 lands.
+  # The two script-bridge specs were previously excluded on Windows because the
+  # harness ran the dev binary + force-navigated the webview to the vite devUrl
+  # (a remote origin), which made their injected event-listener/invoke calls
+  # flaky on WebView2 (gh #52, #92). wdio.conf.ts now builds the app with its
+  # frontend EMBEDDED (loads tauri://localhost, a local origin) — the `windows`
+  # job above already produces that exact binary via `tauri build --debug`, and
+  # this job reuses it (clean:false + wdio's mtime-skip) — so the remote-origin
+  # race is gone and all four specs run here.
   #
   # Prereqs on this runner (installed once, like Rust/Node) — provision them all
   # idempotently with binate-ui/scripts/provision-e2e.ps1 (run elevated):

@@ -34,28 +34,32 @@ fi
 
 BIN=src-tauri/target/debug/binate-ui
 if [[ ! -x "$BIN" ]]; then
-  echo "Building Tauri debug binary..."
-  cargo build --manifest-path src-tauri/Cargo.toml
+  # `tauri build` (not a plain `cargo build`) so the binary EMBEDS the built
+  # frontend and the webview loads tauri://localhost — a local origin. A dev
+  # binary would instead load the vite devUrl (a remote origin) and need a
+  # running dev server; wdio.conf.ts uses the same build. --no-bundle skips the
+  # installer toolchains; we only need the bare binary for WebDriver.
+  echo "Building Tauri debug binary (frontend embedded)..."
+  npx tauri build --debug --no-bundle
 fi
 
 RUNNER=(npx wdio run e2e/wdio.conf.ts "${WDIO_ARGS[@]}")
 
-# Pre-flight: a leftover tauri-driver, WebKitWebDriver, or vite from an aborted
-# run will cause "can not listen to address" or a hung session POST. Clean up
-# any strays from previous runs before starting a new one. Only matches our
-# own processes (same euid).
+# Pre-flight: a leftover tauri-driver or WebKitWebDriver from an aborted run
+# will cause "can not listen to address" or a hung session POST. Clean up any
+# strays from previous runs before starting a new one. Only matches our own
+# processes (same euid).
 prekill() {
   pkill -u "$USER" -f 'tauri-driver$' 2>/dev/null || true
   pkill -u "$USER" -f 'WebKitWebDriver' 2>/dev/null || true
-  pkill -u "$USER" -f 'vite .*--port 1421' 2>/dev/null || true
   pkill -u "$USER" -f 'src-tauri/target/debug/binate-ui$' 2>/dev/null || true
   pkill -u "$USER" -f 'e2e/virtual-serial.py' 2>/dev/null || true
   sleep 1
 }
 prekill
 # And once more on exit — wdio's onComplete usually handles this, but if the
-# script is Ctrl-C'd, tauri-driver/WKWD/vite/app would otherwise orphan and
-# block the next run.
+# script is Ctrl-C'd, tauri-driver/WKWD/app would otherwise orphan and block
+# the next run.
 trap prekill EXIT INT TERM
 
 # Create a POOL of virtual serial ports (pty pairs) so each spec that opens a

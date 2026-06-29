@@ -108,20 +108,26 @@ isn't obvious from the diff:
   components) and run on the Linux `tauri` job; Windows still type-checks +
   builds the frontend via `tauri build` (tsc + vite, no worker pool). See the
   note in [`.github/workflows/build.yml`](../.github/workflows/build.yml).
-- **E2E quirks (`e2e/wdio.conf.ts`).** Three Windows-only fixups vs the Linux
-  setup, all gated on `process.platform === "win32"`:
-  - **npm spawn:** `spawn("npm", …)` resolves to `npm.cmd`, which Node 20+
-    refuses to launch without `shell: true` (CVE-2024-27980 mitigation —
-    surfaces as `Error: spawn EINVAL`).
-  - **Vite host pinning:** vite on Win11 + Node 22 binds `::1` only by default
-    (verbatim DNS keeps the hosts file's IPv6-first ordering). The readiness
-    probe must use `localhost` (not `127.0.0.1`), and the spawn now passes
-    `--host 127.0.0.1` so probe, devUrl, and WebView2 all hit the same address.
-  - **Explicit `before` navigation:** on Linux, WebKitWebDriver auto-loads
-    `devUrl` when the Tauri session starts. On Windows, msedgedriver attaches
-    the WebDriver session before Tauri navigates, so the WebView2 context
-    starts on `about:blank` and never moves. A `before` hook calls
-    `browser.url(devUrl)` explicitly to force the navigation.
+- **E2E runs the EMBEDDED binary (`e2e/wdio.conf.ts`).** The harness builds the
+  app with `tauri build --debug --no-bundle` so the webview loads the bundled
+  frontend from a *local* origin (`http://tauri.localhost` on Windows,
+  `tauri://localhost` on Linux/macOS) instead of a vite dev server. This is what
+  lets the script-bridge specs (batch-debug / interactive-debug) run on Windows:
+  the earlier dev-binary setup loaded the vite devUrl (a *remote* origin) and
+  force-navigated to it, so Tauri classified the origin as remote and the specs'
+  injected `event.listen`/`invoke` calls raced against remote-origin IPC routing
+  on WebView2 (gh #52, #92). A local origin removes that whole class of flake.
+  - **Two Windows-only fixups remain** (gated on `process.platform === "win32"`):
+    - **`npx` spawn:** the build spawns `npx`, which resolves to `npx.cmd`;
+      Node 20+ refuses to launch a `.cmd` without `shell: true`
+      (CVE-2024-27980 mitigation — surfaces as `Error: spawn EINVAL`), so the
+      spawn passes `shell: isWin`.
+    - **Explicit `before` navigation:** msedgedriver attaches the WebDriver
+      session while the WebView2 is still on `about:blank`, *before* Tauri
+      navigates to the app, and never follows that navigation. A `before` hook
+      calls `browser.url("http://tauri.localhost/")` to force it onto the
+      embedded app's (local) origin. On Linux, WebKitWebDriver auto-loads the
+      app's `tauri://localhost`, so no kick is needed.
 
 ## 5. Build & test runbook
 
