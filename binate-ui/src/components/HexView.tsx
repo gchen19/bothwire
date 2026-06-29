@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 import { ArrowDown, Trash } from "@phosphor-icons/react";
 import type { AppSettings, HexColorRule } from "./SettingsPanel";
 
@@ -79,6 +80,7 @@ function byteColor(hexPair: string, rules: HexColorRule[]): string {
 }
 
 export default function HexView({ visible, routerMode }: HexViewProps) {
+  const { t } = useTranslation();
   const [entries, setEntries] = useState<HexEntryJson[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
   const [byteCounts, setByteCounts] = useState({ rx: 0, tx: 0 });
@@ -184,12 +186,12 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
           {" "}
           <span className="hex-tx-dot" title="TX">● TX</span>
         </span>
-        <span className="hex-view-hint">Cmd+F to search</span>
+        <span className="hex-view-hint">{t("hexView.searchHint")}</span>
         <div className="hex-view-actions">
           <button
             className={`hex-view-btn ${autoScroll ? "active" : ""}`}
             onClick={() => setAutoScroll(!autoScroll)}
-            title={autoScroll ? "Auto-scroll ON" : "Auto-scroll OFF"}
+            title={autoScroll ? t("hexView.autoScrollOn") : t("hexView.autoScrollOff")}
             data-testid="hex-autoscroll-toggle"
           >
             <ArrowDown size={12} />
@@ -197,7 +199,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
           <button
             className="hex-view-btn"
             onClick={handleClear}
-            title="Clear hex view"
+            title={t("hexView.clearTitle")}
             data-testid="hex-clear-btn"
           >
             <Trash size={12} />
@@ -211,7 +213,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       >
         {entries.length === 0 ? (
-          <div className="hex-view-empty">No data yet</div>
+          <div className="hex-view-empty">{t("hexView.noData")}</div>
         ) : (
           <>
             {padTop > 0 && <div style={{ height: padTop }} aria-hidden="true" />}
@@ -252,7 +254,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
         )}
       </div>
       <div className="hex-view-footer">
-        <span>{byteCounts.rx + byteCounts.tx} bytes total</span>
+        <span>{t("hexView.bytesTotal", { total: byteCounts.rx + byteCounts.tx })}</span>
         <span className="hex-rx-dot">RX: {byteCounts.rx}</span>
         <span className="hex-tx-dot">TX: {byteCounts.tx}</span>
       </div>

@@ -8,6 +8,7 @@ import {
   Globe,
   Terminal,
 } from "@phosphor-icons/react";
+import { useTranslation } from "react-i18next";
 import type { ConnectionProfile } from "./ProfileManager";
 
 interface PortInfo {
@@ -55,6 +56,7 @@ export interface ConnectionConfig {
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
 function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<ConnectionType>("serial");
 
   // Serial state
@@ -193,7 +195,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
     } else if (activeTab === "router") {
       if (!routerPortA || !routerPortB) return;
       if (routerPortA === routerPortB) {
-        alert("Port A and Port B must be different");
+        alert(t("connectionDialog.alertPortsDifferent"));
         return;
       }
       onConnect({
@@ -251,7 +253,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
   return (
     <div className="dialog-overlay" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
-        <h2 className="dialog-title">New Connection</h2>
+        <h2 className="dialog-title">{t("connectionDialog.title")}</h2>
 
         {/* Tab bar */}
         <div className="connection-tabs" data-testid="connection-tabs">
@@ -261,7 +263,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             data-testid="tab-serial"
           >
             <PlugsConnected size={16} />
-            <span>Serial</span>
+            <span>{t("connectionDialog.tabSerial")}</span>
           </button>
           <button
             className={`connection-tab ${activeTab === "ssh" ? "active" : ""}`}
@@ -269,7 +271,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             data-testid="tab-ssh"
           >
             <Globe size={16} />
-            <span>SSH</span>
+            <span>{t("connectionDialog.tabSsh")}</span>
           </button>
           <button
             className={`connection-tab ${activeTab === "shell" ? "active" : ""}`}
@@ -277,7 +279,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             data-testid="tab-shell"
           >
             <Terminal size={16} />
-            <span>Shell</span>
+            <span>{t("connectionDialog.tabShell")}</span>
           </button>
           <button
             className={`connection-tab ${activeTab === "router" ? "active" : ""}`}
@@ -285,7 +287,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             data-testid="tab-router"
           >
             <ArrowsLeftRight size={16} />
-            <span>Router</span>
+            <span>{t("connectionDialog.tabRouter")}</span>
           </button>
           <button
             className={`connection-tab ${activeTab === "modbus" ? "active" : ""}`}
@@ -293,7 +295,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             data-testid="tab-modbus"
           >
             <PlugsConnected size={16} />
-            <span>Modbus</span>
+            <span>{t("connectionDialog.tabModbus")}</span>
           </button>
         </div>
 
@@ -303,14 +305,14 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             <>
               {profiles.length > 0 && (
                 <div className="form-row" data-testid="profile-selector">
-                  <label>Profile</label>
+                  <label>{t("connectionDialog.labelProfile")}</label>
                   <select
                     value={selectedProfile}
                     onChange={(e) => handleProfileSelect(e.target.value)}
                     className="form-select"
                     data-testid="profile-select"
                   >
-                    <option value="">Select a profile...</option>
+                    <option value="">{t("connectionDialog.selectProfile")}</option>
                     {profiles.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({p.port} @ {p.baud_rate})
@@ -321,7 +323,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               )}
 
               <div className="form-row">
-                <label>Port</label>
+                <label>{t("connectionDialog.labelPort")}</label>
                 <div className="port-row">
                   <select
                     value={selectedPort}
@@ -329,11 +331,11 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
                     className="form-select port-select"
                     data-testid="serial-port-select"
                   >
-                    <option value="">Select port...</option>
+                    <option value="">{t("connectionDialog.selectPort")}</option>
                     {ports.map((p) => (
                       <option key={p.path} value={p.path}>
                         {p.description
-                          ? `${p.path} \u2014 ${p.description}`
+                          ? `${p.path} — ${p.description}`
                           : p.path}
                       </option>
                     ))}
@@ -341,7 +343,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
                   <button
                     className="icon-button"
                     onClick={refreshPorts}
-                    title="Refresh ports"
+                    title={t("connectionDialog.refreshPorts")}
                   >
                     <ArrowClockwise size={16} />
                   </button>
@@ -349,7 +351,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               </div>
 
               <div className="form-row">
-                <label>Baud Rate</label>
+                <label>{t("connectionDialog.labelBaudRate")}</label>
                 <select
                   value={baudRate}
                   onChange={(e) => setBaudRate(Number(e.target.value))}
@@ -364,7 +366,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               </div>
 
               <div className="form-row">
-                <label>Data Bits</label>
+                <label>{t("connectionDialog.labelDataBits")}</label>
                 <select
                   value={dataBits}
                   onChange={(e) => setDataBits(Number(e.target.value))}
@@ -379,7 +381,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               </div>
 
               <div className="form-row">
-                <label>Stop Bits</label>
+                <label>{t("connectionDialog.labelStopBits")}</label>
                 <select
                   value={stopBits}
                   onChange={(e) => setStopBits(Number(e.target.value))}
@@ -394,28 +396,28 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               </div>
 
               <div className="form-row">
-                <label>Parity</label>
+                <label>{t("connectionDialog.labelParity")}</label>
                 <select
                   value={parity}
                   onChange={(e) => setParity(e.target.value)}
                   className="form-select"
                 >
-                  <option value="none">None</option>
-                  <option value="odd">Odd</option>
-                  <option value="even">Even</option>
+                  <option value="none">{t("connectionDialog.parityNone")}</option>
+                  <option value="odd">{t("connectionDialog.parityOdd")}</option>
+                  <option value="even">{t("connectionDialog.parityEven")}</option>
                 </select>
               </div>
 
               <div className="form-row">
-                <label>Flow Control</label>
+                <label>{t("connectionDialog.labelFlowControl")}</label>
                 <select
                   value={flowControl}
                   onChange={(e) => setFlowControl(e.target.value)}
                   className="form-select"
                 >
-                  <option value="none">None</option>
-                  <option value="rtscts">RTS/CTS</option>
-                  <option value="xonxoff">XON/XOFF</option>
+                  <option value="none">{t("connectionDialog.flowNone")}</option>
+                  <option value="rtscts">{t("connectionDialog.flowRtsCts")}</option>
+                  <option value="xonxoff">{t("connectionDialog.flowXonXoff")}</option>
                 </select>
               </div>
             </>
@@ -425,20 +427,20 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
           {activeTab === "ssh" && (
             <>
               <div className="form-row">
-                <label>Host</label>
+                <label>{t("connectionDialog.labelHost")}</label>
                 <input
                   type="text"
                   className="form-input"
                   value={sshHost}
                   onChange={(e) => setSshHost(e.target.value)}
-                  placeholder="hostname or IP address"
+                  placeholder={t("connectionDialog.placeholderHost")}
                   data-testid="ssh-host"
                   autoFocus
                 />
               </div>
 
               <div className="form-row">
-                <label>Port</label>
+                <label>{t("connectionDialog.labelPort")}</label>
                 <input
                   type="number"
                   className="form-input"
@@ -451,25 +453,25 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               </div>
 
               <div className="form-row">
-                <label>Username</label>
+                <label>{t("connectionDialog.labelUsername")}</label>
                 <input
                   type="text"
                   className="form-input"
                   value={sshUsername}
                   onChange={(e) => setSshUsername(e.target.value)}
-                  placeholder="username"
+                  placeholder={t("connectionDialog.placeholderUsername")}
                   data-testid="ssh-username"
                 />
               </div>
 
               <div className="form-row">
-                <label>Identity File</label>
+                <label>{t("connectionDialog.labelIdentityFile")}</label>
                 <input
                   type="text"
                   className="form-input"
                   value={sshIdentityFile}
                   onChange={(e) => setSshIdentityFile(e.target.value)}
-                  placeholder="(optional) ~/.ssh/id_rsa"
+                  placeholder={t("connectionDialog.placeholderIdentityFile")}
                   data-testid="ssh-identity-file"
                 />
               </div>
@@ -480,7 +482,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
           {activeTab === "shell" && (
             <div className="shell-tab-content" data-testid="shell-tab-content">
               <p className="shell-description">
-                Opens a local shell session using your default shell ($SHELL).
+                {t("connectionDialog.shellDescription")}
               </p>
             </div>
           )}
@@ -491,28 +493,28 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               {/* Port A */}
               <div className="router-port-section">
                 <div className="router-port-header">
-                  <h4 className="router-port-heading">Port A</h4>
+                  <h4 className="router-port-heading">{t("connectionDialog.portA")}</h4>
                   <button
                     className="collapsible-toggle"
                     onClick={() => setRouterAdvancedA(!routerAdvancedA)}
                     data-testid="router-advanced-a-toggle"
                   >
-                    {routerAdvancedA ? "▽" : "▷"} Advanced
+                    {routerAdvancedA ? "▽" : "▷"} {t("connectionDialog.advanced")}
                   </button>
                 </div>
                 <div className="form-row">
-                  <label>Port</label>
+                  <label>{t("connectionDialog.labelPort")}</label>
                   <div className="port-row">
                     <select value={routerPortA} onChange={(e) => setRouterPortA(e.target.value)} className="form-select port-select" data-testid="router-port-a">
-                      <option value="">Select...</option>
+                      <option value="">{t("connectionDialog.select")}</option>
                       {ports.map((p) => (
-                        <option key={p.path} value={p.path}>{p.description ? `${p.path} \u2014 ${p.description}` : p.path}</option>
+                        <option key={p.path} value={p.path}>{p.description ? `${p.path} — ${p.description}` : p.path}</option>
                       ))}
                     </select>
                   </div>
                 </div>
                 <div className="form-row">
-                  <label>Baud Rate</label>
+                  <label>{t("connectionDialog.labelBaudRate")}</label>
                   <select value={routerBaudA} onChange={(e) => setRouterBaudA(Number(e.target.value))} className="form-select">
                     {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
@@ -520,35 +522,35 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
                 {routerAdvancedA && (
                   <div className="collapsible-body" data-testid="router-advanced-a-body">
                     <div className="form-row">
-                      <label>Data Bits</label>
+                      <label>{t("connectionDialog.labelDataBits")}</label>
                       <select value={routerDataBitsA} onChange={(e) => setRouterDataBitsA(Number(e.target.value))} className="form-select">
                         {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
                     </div>
                     <div className="form-row">
-                      <label>Stop Bits</label>
+                      <label>{t("connectionDialog.labelStopBits")}</label>
                       <select value={routerStopBitsA} onChange={(e) => setRouterStopBitsA(Number(e.target.value))} className="form-select">
                         {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
                     </div>
                     <div className="form-row">
-                      <label>Parity</label>
+                      <label>{t("connectionDialog.labelParity")}</label>
                       <select value={routerParityA} onChange={(e) => setRouterParityA(e.target.value)} className="form-select">
-                        <option value="none">None</option>
-                        <option value="odd">Odd</option>
-                        <option value="even">Even</option>
+                        <option value="none">{t("connectionDialog.parityNone")}</option>
+                        <option value="odd">{t("connectionDialog.parityOdd")}</option>
+                        <option value="even">{t("connectionDialog.parityEven")}</option>
                       </select>
                     </div>
                     <div className="form-row">
-                      <label>Flow Control</label>
+                      <label>{t("connectionDialog.labelFlowControl")}</label>
                       <div className="flow-control-checkboxes">
                         <label className="checkbox-label">
                           <input type="checkbox" checked={routerFlowControlA === "rtscts"} onChange={(e) => setRouterFlowControlA(e.target.checked ? "rtscts" : "none")} />
-                          CTS (Hardware)
+                          {t("connectionDialog.flowCtsHardware")}
                         </label>
                         <label className="checkbox-label">
                           <input type="checkbox" checked={routerFlowControlA === "xonxoff"} onChange={(e) => setRouterFlowControlA(e.target.checked ? "xonxoff" : "none")} />
-                          XON/XOFF (Software)
+                          {t("connectionDialog.flowXonXoffSoftware")}
                         </label>
                       </div>
                     </div>
@@ -559,28 +561,28 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               {/* Port B */}
               <div className="router-port-section">
                 <div className="router-port-header">
-                  <h4 className="router-port-heading">Port B</h4>
+                  <h4 className="router-port-heading">{t("connectionDialog.portB")}</h4>
                   <button
                     className="collapsible-toggle"
                     onClick={() => setRouterAdvancedB(!routerAdvancedB)}
                     data-testid="router-advanced-b-toggle"
                   >
-                    {routerAdvancedB ? "▽" : "▷"} Advanced
+                    {routerAdvancedB ? "▽" : "▷"} {t("connectionDialog.advanced")}
                   </button>
                 </div>
                 <div className="form-row">
-                  <label>Port</label>
+                  <label>{t("connectionDialog.labelPort")}</label>
                   <div className="port-row">
                     <select value={routerPortB} onChange={(e) => setRouterPortB(e.target.value)} className="form-select port-select" data-testid="router-port-b">
-                      <option value="">Select...</option>
+                      <option value="">{t("connectionDialog.select")}</option>
                       {ports.map((p) => (
-                        <option key={p.path} value={p.path}>{p.description ? `${p.path} \u2014 ${p.description}` : p.path}</option>
+                        <option key={p.path} value={p.path}>{p.description ? `${p.path} — ${p.description}` : p.path}</option>
                       ))}
                     </select>
                   </div>
                 </div>
                 <div className="form-row">
-                  <label>Baud Rate</label>
+                  <label>{t("connectionDialog.labelBaudRate")}</label>
                   <select value={routerBaudB} onChange={(e) => setRouterBaudB(Number(e.target.value))} className="form-select">
                     {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
@@ -588,35 +590,35 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
                 {routerAdvancedB && (
                   <div className="collapsible-body" data-testid="router-advanced-b-body">
                     <div className="form-row">
-                      <label>Data Bits</label>
+                      <label>{t("connectionDialog.labelDataBits")}</label>
                       <select value={routerDataBitsB} onChange={(e) => setRouterDataBitsB(Number(e.target.value))} className="form-select">
                         {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
                     </div>
                     <div className="form-row">
-                      <label>Stop Bits</label>
+                      <label>{t("connectionDialog.labelStopBits")}</label>
                       <select value={routerStopBitsB} onChange={(e) => setRouterStopBitsB(Number(e.target.value))} className="form-select">
                         {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
                     </div>
                     <div className="form-row">
-                      <label>Parity</label>
+                      <label>{t("connectionDialog.labelParity")}</label>
                       <select value={routerParityB} onChange={(e) => setRouterParityB(e.target.value)} className="form-select">
-                        <option value="none">None</option>
-                        <option value="odd">Odd</option>
-                        <option value="even">Even</option>
+                        <option value="none">{t("connectionDialog.parityNone")}</option>
+                        <option value="odd">{t("connectionDialog.parityOdd")}</option>
+                        <option value="even">{t("connectionDialog.parityEven")}</option>
                       </select>
                     </div>
                     <div className="form-row">
-                      <label>Flow Control</label>
+                      <label>{t("connectionDialog.labelFlowControl")}</label>
                       <div className="flow-control-checkboxes">
                         <label className="checkbox-label">
                           <input type="checkbox" checked={routerFlowControlB === "rtscts"} onChange={(e) => setRouterFlowControlB(e.target.checked ? "rtscts" : "none")} />
-                          CTS (Hardware)
+                          {t("connectionDialog.flowCtsHardware")}
                         </label>
                         <label className="checkbox-label">
                           <input type="checkbox" checked={routerFlowControlB === "xonxoff"} onChange={(e) => setRouterFlowControlB(e.target.checked ? "xonxoff" : "none")} />
-                          XON/XOFF (Software)
+                          {t("connectionDialog.flowXonXoffSoftware")}
                         </label>
                       </div>
                     </div>
@@ -627,7 +629,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               {/* Auto-start checkbox */}
               <label className="checkbox-label" style={{ marginTop: 8 }}>
                 <input type="checkbox" checked={routerAutoStart} onChange={(e) => setRouterAutoStart(e.target.checked)} data-testid="router-auto-start" />
-                Start routing automatically on connect
+                {t("connectionDialog.autoStart")}
               </label>
             </div>
           )}
@@ -636,10 +638,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
           {activeTab === "modbus" && (
             <div className="modbus-tab-content" data-testid="modbus-tab-content">
               <p style={{ color: "#888", fontSize: 12, padding: "16px 0" }}>
-                Open the Modbus Client from the toolbar (broadcast icon).
-                Supports Serial RTU today; ASCII and TCP transports land in
-                follow-up commits. Device profiles, register polling, and raw
-                frame logging are all in the panel.
+                {t("connectionDialog.modbusDescription")}
               </p>
             </div>
           )}
@@ -651,7 +650,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             <input
               type="text"
               className="form-input"
-              placeholder="Profile name..."
+              placeholder={t("connectionDialog.profileNamePlaceholder")}
               value={saveProfileName}
               onChange={(e) => setSaveProfileName(e.target.value)}
               onKeyDown={(e) => {
@@ -665,13 +664,13 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               onClick={handleSaveAsProfile}
               disabled={!saveProfileName.trim()}
             >
-              Save
+              {t("connectionDialog.saveButton")}
             </button>
             <button
               className="btn btn-cancel"
               onClick={() => setShowSaveProfile(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </button>
           </div>
         )}
@@ -682,16 +681,16 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
               className="btn btn-save-as"
               onClick={() => setShowSaveProfile(!showSaveProfile)}
               disabled={!selectedPort}
-              title="Save current settings as a profile"
+              title={t("connectionDialog.saveAsProfileTitle")}
               data-testid="save-as-profile-btn"
             >
               <FloppyDisk size={14} />
-              Save as Profile
+              {t("connectionDialog.saveAsProfile")}
             </button>
           )}
           <div style={{ flex: 1 }} />
           <button className="btn btn-cancel" onClick={onClose}>
-            Cancel
+            {t("common.cancel")}
           </button>
           <button
             className="btn btn-connect"
@@ -699,7 +698,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             disabled={isConnectDisabled()}
             data-testid="connect-btn"
           >
-            Connect
+            {t("connectionDialog.connectButton")}
           </button>
         </div>
       </div>

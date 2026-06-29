@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
   Trash,
@@ -43,6 +44,7 @@ interface DecoderPaneProps {
 const MAX_DECODER_MESSAGES = 10_000;
 
 export default function DecoderPane({ routerMode }: DecoderPaneProps) {
+  const { t } = useTranslation();
   const [messages, setMessages] = useState<DecodedMessage[]>([]);
   const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -183,7 +185,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
       <div className="decoder-pane-toolbar">
         <div className="decoder-pane-toolbar-left">
           <Waveform size={14} className="decoder-pane-icon" />
-          <span className="decoder-pane-title">Decoder</span>
+          <span className="decoder-pane-title">{t("decoderPane.title")}</span>
           {decoders.length > 0 && (
             <select
               className="decoder-select"
@@ -195,11 +197,11 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
               value=""
             >
               <option value="" disabled>
-                Toggle...
+                {t("decoderPane.toggle")}
               </option>
               {decoders.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.enabled ? "\u2713" : "\u2717"} {d.name}
+                  {d.enabled ? "✓" : "✗"} {d.name}
                 </option>
               ))}
             </select>
@@ -211,7 +213,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
             <input
               type="text"
               className="decoder-search"
-              placeholder="Search..."
+              placeholder={t("decoderPane.searchPlaceholder")}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               data-testid="decoder-search"
@@ -220,7 +222,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           <button
             className={`hex-view-btn ${autoScroll ? "active" : ""}`}
             onClick={() => setAutoScroll(!autoScroll)}
-            title={autoScroll ? "Auto-scroll ON" : "Auto-scroll OFF"}
+            title={autoScroll ? t("decoderPane.autoScrollOn") : t("decoderPane.autoScrollOff")}
             data-testid="decoder-autoscroll-toggle"
           >
             <ArrowDown size={12} />
@@ -228,7 +230,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           <button
             className="hex-view-btn"
             onClick={handleClear}
-            title="Clear messages"
+            title={t("decoderPane.clearMessages")}
             data-testid="decoder-clear-btn"
           >
             <Trash size={12} />
@@ -238,7 +240,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
       <div className="decoder-pane-content" ref={scrollRef} data-testid="decoder-pane-content">
         {filteredMessages.length === 0 ? (
           <div className="decoder-pane-empty">
-            {messages.length === 0 ? "No decoded messages" : "No matches"}
+            {messages.length === 0 ? t("decoderPane.noMessages") : t("decoderPane.noMatches")}
           </div>
         ) : (
           filteredMessages.map((msg, idx) => {

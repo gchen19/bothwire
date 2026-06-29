@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -109,11 +110,11 @@ interface ModbusServerInfo {
 
 type PanelMode = "client" | "server";
 
-const REGISTER_KINDS: { value: ModbusRegisterKind; label: string; writable: boolean }[] = [
-  { value: "holding", label: "Holding Registers", writable: true },
-  { value: "input", label: "Input Registers", writable: true },
-  { value: "coil", label: "Coils", writable: true },
-  { value: "discrete", label: "Discrete Inputs", writable: true },
+const REGISTER_KINDS: { value: ModbusRegisterKind; writable: boolean }[] = [
+  { value: "holding", writable: true },
+  { value: "input", writable: true },
+  { value: "coil", writable: true },
+  { value: "discrete", writable: true },
 ];
 
 const DEFAULT_SERVER_CONFIG: ModbusServerConfig = {
@@ -128,10 +129,10 @@ const DEFAULT_SERVER_CONFIG: ModbusServerConfig = {
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400];
 
 const READ_FCS = [
-  { fc: 0x01, label: "FC01 — Read Coils", kind: "coil" as const },
-  { fc: 0x02, label: "FC02 — Read Discrete Inputs", kind: "coil" as const },
-  { fc: 0x03, label: "FC03 — Read Holding Registers", kind: "register" as const },
-  { fc: 0x04, label: "FC04 — Read Input Registers", kind: "register" as const },
+  { fc: 0x01, kind: "coil" as const },
+  { fc: 0x02, kind: "coil" as const },
+  { fc: 0x03, kind: "register" as const },
+  { fc: 0x04, kind: "register" as const },
 ];
 
 const DATA_TYPES: { value: RegisterDataType; label: string; regCount: number }[] = [
@@ -236,6 +237,23 @@ interface ModbusClientPanelProps {
 }
 
 export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
+  const { t } = useTranslation();
+
+  // Translated label maps for module-scope constant arrays
+  const REGISTER_KIND_LABELS: Record<ModbusRegisterKind, string> = {
+    holding: t("modbusClient.registerKindHolding"),
+    input: t("modbusClient.registerKindInput"),
+    coil: t("modbusClient.registerKindCoil"),
+    discrete: t("modbusClient.registerKindDiscrete"),
+  };
+
+  const FC_LABELS: Record<number, string> = {
+    0x01: t("modbusClient.fc01"),
+    0x02: t("modbusClient.fc02"),
+    0x03: t("modbusClient.fc03"),
+    0x04: t("modbusClient.fc04"),
+  };
+
   // Session state
   const [sessions, setSessions] = useState<ModbusSessionInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -471,7 +489,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     setRequestError(null);
     try {
       const value = parseInt(writeValue, writeValue.startsWith("0x") ? 16 : 10);
-      if (Number.isNaN(value)) throw new Error("Invalid value");
+      if (Number.isNaN(value)) throw new Error(t("modbusClient.invalidValue"));
       await invoke("modbus_write_single_register", {
         sessionId: activeId,
         unitId: reqUnitId,
@@ -722,7 +740,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             className={`modbus-mode-btn${mode === "client" ? " active" : ""}`}
             onClick={() => setMode("client")}
           >
-            Client
+            {t("modbusClient.modeClient")}
           </button>
           <button
             role="tab"
@@ -730,7 +748,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             className={`modbus-mode-btn${mode === "server" ? " active" : ""}`}
             onClick={() => setMode("server")}
           >
-            Server / Simulator
+            {t("modbusClient.modeServer")}
           </button>
         </div>
         {mode === "client" && sessions.length > 0 && (
@@ -741,7 +759,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
           >
             {sessions.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.name} {s.connected ? "●" : "○"} {s.polling ? "(polling)" : ""}
+                {s.name} {s.connected ? "●" : "○"} {s.polling ? t("modbusClient.pollingLabel") : ""}
               </option>
             ))}
           </select>
@@ -749,7 +767,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
         {mode === "client" && active && (
           <button
             className="icon-button"
-            title="Disconnect this session"
+            title={t("modbusClient.disconnectSession")}
             onClick={() => handleDisconnect(active.id)}
           >
             <Plugs size={16} />
@@ -760,10 +778,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       {/* Connection form */}
       {mode === "client" && !active && (
         <div className="modbus-section">
-          <div className="modbus-section-title">New Connection</div>
+          <div className="modbus-section-title">{t("modbusClient.newConnection")}</div>
           <div className="modbus-form">
             <label>
-              Transport
+              {t("modbusClient.transport")}
               <select
                 value={config.transportType}
                 onChange={(e) =>
@@ -773,10 +791,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   })
                 }
               >
-                <option value="serialRtu">Serial RTU</option>
-                <option value="tcp">Modbus TCP</option>
+                <option value="serialRtu">{t("modbusClient.serialRtu")}</option>
+                <option value="tcp">{t("modbusClient.modbusTcp")}</option>
                 <option value="serialAscii" disabled>
-                  Serial ASCII (coming soon)
+                  {t("modbusClient.serialAsciiComingSoon")}
                 </option>
               </select>
             </label>
@@ -784,14 +802,14 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             {config.transportType === "serialRtu" && (
               <>
                 <label>
-                  Port
+                  {t("modbusClient.port")}
                   <select
                     value={config.serialPort}
                     onChange={(e) =>
                       setConfig({ ...config, serialPort: e.target.value })
                     }
                   >
-                    <option value="">(select port)</option>
+                    <option value="">{t("modbusClient.selectPort")}</option>
                     {ports.map((p) => (
                       <option key={p.path} value={p.path}>
                         {p.path}
@@ -801,7 +819,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   </select>
                 </label>
                 <label>
-                  Baud
+                  {t("modbusClient.baud")}
                   <select
                     value={config.serialConfig.baud_rate}
                     onChange={(e) =>
@@ -822,7 +840,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   </select>
                 </label>
                 <label>
-                  Parity
+                  {t("modbusClient.parity")}
                   <select
                     value={config.serialConfig.parity}
                     onChange={(e) =>
@@ -835,9 +853,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                       })
                     }
                   >
-                    <option value="none">None</option>
-                    <option value="even">Even</option>
-                    <option value="odd">Odd</option>
+                    <option value="none">{t("modbusClient.parityNone")}</option>
+                    <option value="even">{t("modbusClient.parityEven")}</option>
+                    <option value="odd">{t("modbusClient.parityOdd")}</option>
                   </select>
                 </label>
               </>
@@ -846,7 +864,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             {config.transportType === "tcp" && (
               <>
                 <label>
-                  Host
+                  {t("modbusClient.host")}
                   <input
                     type="text"
                     placeholder="192.168.1.10"
@@ -857,7 +875,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   />
                 </label>
                 <label>
-                  Port
+                  {t("modbusClient.port")}
                   <input
                     type="number"
                     min={1}
@@ -875,7 +893,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             )}
 
             <label>
-              Unit ID
+              {t("modbusClient.unitId")}
               <input
                 type="number"
                 min={0}
@@ -887,7 +905,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               />
             </label>
             <label>
-              Timeout (ms)
+              {t("modbusClient.timeoutMs")}
               <input
                 type="number"
                 min={100}
@@ -902,7 +920,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               />
             </label>
             <label>
-              Retries
+              {t("modbusClient.retries")}
               <input
                 type="number"
                 min={0}
@@ -923,7 +941,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 (config.transportType === "tcp" && !config.tcpHost)
               }
             >
-              <PlugsConnected size={14} /> Connect
+              <PlugsConnected size={14} /> {t("modbusClient.connect")}
             </button>
           </div>
           {connectError && (
@@ -936,25 +954,25 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       {mode === "client" && active && (
         <>
           <div className="modbus-section">
-            <div className="modbus-section-title">Request</div>
+            <div className="modbus-section-title">{t("modbusClient.request")}</div>
             <div className="modbus-form">
               <label>
-                Function
+                {t("modbusClient.function")}
                 <select
                   value={fc}
                   onChange={(e) => setFc(parseInt(e.target.value, 10))}
                 >
                   {READ_FCS.map((f) => (
                     <option key={f.fc} value={f.fc}>
-                      {f.label}
+                      {FC_LABELS[f.fc]}
                     </option>
                   ))}
-                  <option value={0x05}>FC05 — Write Single Coil</option>
-                  <option value={0x06}>FC06 — Write Single Register</option>
+                  <option value={0x05}>{t("modbusClient.fc05")}</option>
+                  <option value={0x06}>{t("modbusClient.fc06")}</option>
                 </select>
               </label>
               <label>
-                Unit ID
+                {t("modbusClient.unitId")}
                 <input
                   type="number"
                   min={0}
@@ -966,7 +984,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 />
               </label>
               <label>
-                Address
+                {t("modbusClient.address")}
                 <input
                   type="number"
                   min={0}
@@ -979,7 +997,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               </label>
               {selectedFc && (
                 <label>
-                  Quantity
+                  {t("modbusClient.quantity")}
                   <input
                     type="number"
                     min={1}
@@ -994,7 +1012,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               {showRegisters && (
                 <>
                   <label>
-                    Type
+                    {t("modbusClient.type")}
                     <select
                       value={dataType}
                       onChange={(e) =>
@@ -1009,31 +1027,31 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                     </select>
                   </label>
                   <label>
-                    Word Order
+                    {t("modbusClient.wordOrder")}
                     <select
                       value={wordOrder}
                       onChange={(e) =>
                         setWordOrder(e.target.value as WordOrder)
                       }
                     >
-                      <option value="bigEndian">AB CD (Big Endian)</option>
+                      <option value="bigEndian">{t("modbusClient.bigEndian")}</option>
                       <option value="littleEndian">
-                        CD AB (Little Endian)
+                        {t("modbusClient.littleEndian")}
                       </option>
                     </select>
                   </label>
                 </>
               )}
               <label>
-                Address Base
+                {t("modbusClient.addressBase")}
                 <select
                   value={addressBase}
                   onChange={(e) =>
                     setAddressBase(e.target.value as "zero" | "traditional")
                   }
                 >
-                  <option value="zero">0-based</option>
-                  <option value="traditional">4xxxx / 3xxxx</option>
+                  <option value="zero">{t("modbusClient.addressBaseZero")}</option>
+                  <option value="traditional">{t("modbusClient.addressBaseTraditional")}</option>
                 </select>
               </label>
 
@@ -1042,25 +1060,25 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 fc === 0x01 ||
                 fc === 0x02) && (
                 <button className="modbus-read-btn" onClick={handleRead}>
-                  Read
+                  {t("modbusClient.read")}
                 </button>
               )}
               {fc === 0x06 && (
                 <>
                   <label>
-                    Value
+                    {t("modbusClient.value")}
                     <input
                       type="text"
                       value={writeValue}
                       onChange={(e) => setWriteValue(e.target.value)}
-                      placeholder="e.g. 42 or 0x002A"
+                      placeholder={t("modbusClient.valuePlaceholder")}
                     />
                   </label>
                   <button
                     className="modbus-read-btn"
                     onClick={handleWriteSingleRegister}
                   >
-                    Write
+                    {t("modbusClient.write")}
                   </button>
                 </>
               )}
@@ -1070,13 +1088,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                     className="modbus-read-btn"
                     onClick={() => handleWriteSingleCoil(true)}
                   >
-                    Set ON
+                    {t("modbusClient.setOn")}
                   </button>
                   <button
                     className="modbus-read-btn"
                     onClick={() => handleWriteSingleCoil(false)}
                   >
-                    Set OFF
+                    {t("modbusClient.setOff")}
                   </button>
                 </>
               )}
@@ -1087,7 +1105,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 fc === 0x02) && (
                 <>
                   <label>
-                    Poll (ms)
+                    {t("modbusClient.pollMs")}
                     <input
                       type="number"
                       min={50}
@@ -1104,11 +1122,11 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   >
                     {polling ? (
                       <>
-                        <Stop size={14} /> Stop
+                        <Stop size={14} /> {t("modbusClient.stop")}
                       </>
                     ) : (
                       <>
-                        <Play size={14} /> Start Poll
+                        <Play size={14} /> {t("modbusClient.startPoll")}
                       </>
                     )}
                   </button>
@@ -1125,15 +1143,15 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
           {showRegisters && registers.length > 0 && (
             <div className="modbus-section">
               <div className="modbus-section-title">
-                Registers ({registers.length})
+                {t("modbusClient.registersCount", { count: registers.length })}
               </div>
               <div className="modbus-table-wrap">
                 <table className="modbus-table">
                   <thead>
                     <tr>
-                      <th>Address</th>
-                      <th>Raw</th>
-                      <th>Value</th>
+                      <th>{t("modbusClient.address")}</th>
+                      <th>{t("modbusClient.raw")}</th>
+                      <th>{t("modbusClient.value")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1170,13 +1188,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
           {/* Coil list */}
           {showCoils && coils.length > 0 && (
             <div className="modbus-section">
-              <div className="modbus-section-title">Coils ({coils.length})</div>
+              <div className="modbus-section-title">{t("modbusClient.coilsCount", { count: coils.length })}</div>
               <div className="modbus-table-wrap">
                 <table className="modbus-table">
                   <thead>
                     <tr>
-                      <th>Address</th>
-                      <th>State</th>
+                      <th>{t("modbusClient.address")}</th>
+                      <th>{t("modbusClient.state")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1189,7 +1207,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                               c ? "coil-on" : "coil-off"
                             }
                           >
-                            {c ? "ON" : "OFF"}
+                            {c ? t("modbusClient.on") : t("modbusClient.off")}
                           </span>
                         </td>
                       </tr>
@@ -1203,10 +1221,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
           {/* Raw frame log */}
           <div className="modbus-section modbus-frame-log-section">
             <div className="modbus-section-title">
-              <span>Raw Frame Log</span>
+              <span>{t("modbusClient.rawFrameLog")}</span>
               <button
                 className="icon-button"
-                title="Clear log"
+                title={t("modbusClient.clearLog")}
                 onClick={handleClearFrameLog}
               >
                 <Trash size={14} />
@@ -1214,7 +1232,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             </div>
             <div className="modbus-frame-log" ref={frameLogRef}>
               {frameLog.length === 0 ? (
-                <div className="modbus-empty">No frames yet.</div>
+                <div className="modbus-empty">{t("modbusClient.noFramesYet")}</div>
               ) : (
                 frameLog.map((f, i) => (
                   <div
@@ -1242,10 +1260,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       {/* ============================ Server mode ============================ */}
       {mode === "server" && !server && (
         <div className="modbus-section">
-          <div className="modbus-section-title">Start Simulator</div>
+          <div className="modbus-section-title">{t("modbusClient.startSimulator")}</div>
           <div className="modbus-form">
             <label>
-              Bind Host
+              {t("modbusClient.bindHost")}
               <input
                 type="text"
                 value={serverConfig.bindHost}
@@ -1256,7 +1274,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               />
             </label>
             <label>
-              Port
+              {t("modbusClient.port")}
               <input
                 type="number"
                 min={0}
@@ -1275,12 +1293,11 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               onClick={handleStartServer}
               disabled={serverStarting || !serverConfig.bindHost}
             >
-              <Play size={14} /> Start Server
+              <Play size={14} /> {t("modbusClient.startServer")}
             </button>
           </div>
           <div className="modbus-hint">
-            Tip: use port 0 to let the OS pick a free port (502 may require
-            elevated privileges).
+            {t("modbusClient.serverPortHint")}
           </div>
           {serverError && <div className="modbus-error">{serverError}</div>}
         </div>
@@ -1291,10 +1308,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
           {/* Server status */}
           <div className="modbus-section">
             <div className="modbus-section-title">
-              <span>Simulator Running</span>
+              <span>{t("modbusClient.simulatorRunning")}</span>
               <button
                 className="icon-button"
-                title="Stop server"
+                title={t("modbusClient.stopServer")}
                 onClick={handleStopServer}
               >
                 <Stop size={16} />
@@ -1302,20 +1319,20 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             </div>
             <div className="modbus-server-status">
               <span>
-                Listening on <strong>{server.bindAddress}</strong>
+                {t("modbusClient.listeningOn")} <strong>{server.bindAddress}</strong>
               </span>
-              <span>Connections: {server.connectionCount}</span>
-              <span>Requests: {server.requestCount}</span>
+              <span>{t("modbusClient.connections", { count: server.connectionCount })}</span>
+              <span>{t("modbusClient.requests", { count: server.requestCount })}</span>
             </div>
             {serverError && <div className="modbus-error">{serverError}</div>}
           </div>
 
           {/* Data-table editor */}
           <div className="modbus-section">
-            <div className="modbus-section-title">Data Table</div>
+            <div className="modbus-section-title">{t("modbusClient.dataTable")}</div>
             <div className="modbus-form">
               <label>
-                Store
+                {t("modbusClient.store")}
                 <select
                   value={tableKind}
                   onChange={(e) => {
@@ -1325,13 +1342,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 >
                   {REGISTER_KINDS.map((k) => (
                     <option key={k.value} value={k.value}>
-                      {k.label}
+                      {REGISTER_KIND_LABELS[k.value]}
                     </option>
                   ))}
                 </select>
               </label>
               <label>
-                Start Address
+                {t("modbusClient.startAddress")}
                 <input
                   type="number"
                   min={0}
@@ -1344,7 +1361,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 />
               </label>
               <label>
-                Count
+                {t("modbusClient.count")}
                 <input
                   type="number"
                   min={1}
@@ -1358,19 +1375,19 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               </label>
               <button
                 className="modbus-read-btn"
-                title="Re-read from data table"
+                title={t("modbusClient.rereadDataTable")}
                 onClick={() =>
                   readBackTable(server.id, tableKind, tableStart, tableCount)
                 }
               >
-                <ArrowsClockwise size={14} /> Refresh
+                <ArrowsClockwise size={14} /> {t("modbusClient.refresh")}
               </button>
               <button
                 className="modbus-read-btn"
                 onClick={handleApplyTable}
                 disabled={!tableDirty}
               >
-                Apply
+                {t("modbusClient.apply")}
               </button>
             </div>
             {tableError && <div className="modbus-error">{tableError}</div>}
@@ -1378,8 +1395,8 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               <table className="modbus-table">
                 <thead>
                   <tr>
-                    <th>Address</th>
-                    <th>Value</th>
+                    <th>{t("modbusClient.address")}</th>
+                    <th>{t("modbusClient.value")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1397,8 +1414,8 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                               value={v ? "1" : "0"}
                               onChange={(e) => setTableCell(i, e.target.value)}
                             >
-                              <option value="1">ON</option>
-                              <option value="0">OFF</option>
+                              <option value="1">{t("modbusClient.on")}</option>
+                              <option value="0">{t("modbusClient.off")}</option>
                             </select>
                           ) : (
                             <input
@@ -1418,7 +1435,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   {tableValues.length === 0 && (
                     <tr>
                       <td colSpan={2} className="modbus-empty">
-                        No values loaded.
+                        {t("modbusClient.noValuesLoaded")}
                       </td>
                     </tr>
                   )}
@@ -1430,10 +1447,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
           {/* Server frame log */}
           <div className="modbus-section modbus-frame-log-section">
             <div className="modbus-section-title">
-              <span>Raw Frame Log</span>
+              <span>{t("modbusClient.rawFrameLog")}</span>
               <button
                 className="icon-button"
-                title="Clear log"
+                title={t("modbusClient.clearLog")}
                 onClick={handleClearServerFrameLog}
               >
                 <Trash size={14} />
@@ -1441,7 +1458,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             </div>
             <div className="modbus-frame-log" ref={serverFrameLogRef}>
               {serverFrameLog.length === 0 ? (
-                <div className="modbus-empty">No frames yet.</div>
+                <div className="modbus-empty">{t("modbusClient.noFramesYet")}</div>
               ) : (
                 serverFrameLog.map((f, i) => (
                   <div

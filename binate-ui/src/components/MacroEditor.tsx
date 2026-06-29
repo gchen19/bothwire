@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 import {
   Plus,
   Trash,
@@ -42,6 +43,7 @@ export default function MacroEditor({
   onClose,
   onMacrosChanged,
 }: MacroEditorProps) {
+  const { t } = useTranslation();
   const [macros, setMacros] = useState<Macro[]>([]);
   const [editingMacro, setEditingMacro] = useState<Macro | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -155,11 +157,11 @@ export default function MacroEditor({
         data-testid="macro-editor"
       >
         <div className="macro-editor-header">
-          <h2 className="dialog-title">Macros</h2>
+          <h2 className="dialog-title">{t("macroEditor.title")}</h2>
           <button
             className="icon-button"
             onClick={onClose}
-            title="Close"
+            title={t("common.close")}
             data-testid="macro-editor-close"
           >
             <X size={16} />
@@ -170,20 +172,20 @@ export default function MacroEditor({
           {/* Left: macro list */}
           <div className="macro-editor-list">
             <div className="macro-editor-list-header">
-              <span className="macro-editor-list-title">Saved Macros</span>
+              <span className="macro-editor-list-title">{t("macroEditor.savedMacros")}</span>
               <button
                 className="toolbar-btn"
                 onClick={handleNew}
-                title="New Macro"
+                title={t("macroEditor.newMacroTitle")}
                 data-testid="new-macro-btn"
               >
                 <Plus size={12} />
-                <span>New</span>
+                <span>{t("macroEditor.new")}</span>
               </button>
             </div>
             <div className="macro-editor-list-items">
               {macros.length === 0 && (
-                <div className="macro-editor-empty">No macros defined</div>
+                <div className="macro-editor-empty">{t("macroEditor.noMacrosDefined")}</div>
               )}
               {macros.map((m) => (
                 <div
@@ -195,24 +197,24 @@ export default function MacroEditor({
                     className="macro-editor-item-info"
                     onClick={() => handleEdit(m)}
                   >
-                    <span className="macro-editor-item-name">{m.name || "(unnamed)"}</span>
+                    <span className="macro-editor-item-name">{m.name || t("macroEditor.unnamed")}</span>
                     <span className="macro-editor-item-meta">
-                      {m.actions.length} action{m.actions.length !== 1 ? "s" : ""}
-                      {m.shortcut_number ? ` | Ctrl+${m.shortcut_number}` : ""}
+                      {t("macroEditor.actionsCount", { count: m.actions.length })}
+                      {m.shortcut_number ? t("macroEditor.shortcutLabel", { number: m.shortcut_number }) : ""}
                     </span>
                   </div>
                   <div className="macro-editor-item-actions">
                     <button
                       className="icon-button"
                       onClick={() => handleEdit(m)}
-                      title="Edit"
+                      title={t("macroEditor.edit")}
                     >
                       <Pencil size={12} />
                     </button>
                     <button
                       className="icon-button"
                       onClick={() => handleDelete(m.id)}
-                      title="Delete"
+                      title={t("macroEditor.delete")}
                       data-testid="delete-macro-btn"
                     >
                       <Trash size={12} />
@@ -228,20 +230,20 @@ export default function MacroEditor({
             {editingMacro ? (
               <>
                 <div className="form-row">
-                  <label>Name</label>
+                  <label>{t("macroEditor.nameLabel")}</label>
                   <input
                     className="form-input"
                     value={editingMacro.name}
                     onChange={(e) =>
                       setEditingMacro({ ...editingMacro, name: e.target.value })
                     }
-                    placeholder="Macro name"
+                    placeholder={t("macroEditor.namePlaceholder")}
                     data-testid="macro-name-input"
                   />
                 </div>
 
                 <div className="form-row">
-                  <label>Shortcut</label>
+                  <label>{t("macroEditor.shortcut")}</label>
                   <select
                     className="form-select"
                     value={editingMacro.shortcut_number ?? ""}
@@ -255,7 +257,7 @@ export default function MacroEditor({
                     }
                     data-testid="macro-shortcut-select"
                   >
-                    <option value="">None</option>
+                    <option value="">{t("macroEditor.none")}</option>
                     {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
                       <option key={n} value={n}>
                         Ctrl+{n}
@@ -265,15 +267,15 @@ export default function MacroEditor({
                 </div>
 
                 <div className="macro-actions-header">
-                  <label>Actions</label>
+                  <label>{t("macroEditor.actions")}</label>
                   <button
                     className="toolbar-btn"
                     onClick={addAction}
-                    title="Add Action"
+                    title={t("macroEditor.addAction")}
                     data-testid="add-action-btn"
                   >
                     <Plus size={12} />
-                    <span>Add</span>
+                    <span>{t("macroEditor.add")}</span>
                   </button>
                 </div>
 
@@ -287,9 +289,9 @@ export default function MacroEditor({
                           updateAction(i, { action_type: e.target.value })
                         }
                       >
-                        <option value="send">Send</option>
-                        <option value="send_hex">Send Hex</option>
-                        <option value="delay">Delay</option>
+                        <option value="send">{t("macroEditor.actionTypeSend")}</option>
+                        <option value="send_hex">{t("macroEditor.actionTypeSendHex")}</option>
+                        <option value="delay">{t("macroEditor.actionTypeDelay")}</option>
                       </select>
 
                       {action.action_type === "delay" ? (
@@ -324,7 +326,7 @@ export default function MacroEditor({
                         className="icon-button"
                         onClick={() => moveAction(i, -1)}
                         disabled={i === 0}
-                        title="Move Up"
+                        title={t("macroEditor.moveUp")}
                       >
                         <ArrowUp size={12} />
                       </button>
@@ -332,14 +334,14 @@ export default function MacroEditor({
                         className="icon-button"
                         onClick={() => moveAction(i, 1)}
                         disabled={i === editingMacro.actions.length - 1}
-                        title="Move Down"
+                        title={t("macroEditor.moveDown")}
                       >
                         <ArrowDown size={12} />
                       </button>
                       <button
                         className="icon-button"
                         onClick={() => removeAction(i)}
-                        title="Remove Action"
+                        title={t("macroEditor.removeAction")}
                       >
                         <Trash size={12} />
                       </button>
@@ -349,7 +351,7 @@ export default function MacroEditor({
 
                 <div className="macro-editor-buttons">
                   <button className="btn btn-cancel" onClick={handleCancel}>
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                   <button
                     className="btn btn-connect"
@@ -358,13 +360,13 @@ export default function MacroEditor({
                     data-testid="save-macro-btn"
                   >
                     <FloppyDisk size={14} />
-                    <span>Save</span>
+                    <span>{t("macroEditor.save")}</span>
                   </button>
                 </div>
               </>
             ) : (
               <div className="macro-editor-placeholder">
-                Select a macro to edit or click "New" to create one.
+                {t("macroEditor.selectPrompt")}
               </div>
             )}
           </div>

@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { PlugsConnected, Plus, X, Swap } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
@@ -30,6 +31,7 @@ function TabStrip({
   onSaveProfile,
   getSessionIcon,
 }: TabStripProps) {
+  const { t } = useTranslation();
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     x: number;
@@ -125,7 +127,7 @@ function TabStrip({
                   e.stopPropagation();
                   onCloseSession(session.id);
                 }}
-                title="Close session"
+                title={t("tabStrip.closeSession")}
                 data-testid={`tab-close-${session.id}`}
               >
                 <X size={12} />
@@ -138,7 +140,7 @@ function TabStrip({
       <button
         className="tab-new"
         onClick={onNewConnection}
-        title="New Connection"
+        title={t("tabStrip.newConnection")}
         data-testid="tab-new-connection"
       >
         <Plus size={16} weight="bold" />
@@ -152,7 +154,7 @@ function TabStrip({
             ...(onRenameSession
               ? [
                   {
-                    label: "Rename",
+                    label: t("tabStrip.rename"),
                     onClick: () => {
                       const s = sessions.find((x) => x.id === contextMenu.sessionId);
                       if (s) startRename(s);
@@ -161,9 +163,9 @@ function TabStrip({
                 ]
               : []),
             ...(onSaveProfile
-              ? [{ label: "Save as Profile", onClick: () => onSaveProfile(contextMenu.sessionId) }]
+              ? [{ label: t("tabStrip.saveAsProfile"), onClick: () => onSaveProfile(contextMenu.sessionId) }]
               : []),
-            { label: "Close", onClick: () => onCloseSession(contextMenu.sessionId) },
+            { label: t("common.close"), onClick: () => onCloseSession(contextMenu.sessionId) },
           ]}
         />
       )}

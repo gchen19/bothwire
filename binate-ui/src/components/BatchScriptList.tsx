@@ -4,6 +4,7 @@
 // options / rescan) and a Select-All bar.
 
 import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -86,6 +87,7 @@ export default function BatchScriptList({
   const [showOptions, setShowOptions] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useTranslation();
 
   const selectedCount = scripts.filter((s) => s.isSelected).length;
 
@@ -100,7 +102,7 @@ export default function BatchScriptList({
       const entries = await scanFolder(chosen);
       onFolderChange(chosen, entries);
     } catch (e) {
-      setError(`Folder scan failed: ${String(e)}`);
+      setError(t("batchScriptList.folderScanFailed", { error: String(e) }));
     }
   }, [onFolderChange]);
 
@@ -117,7 +119,7 @@ export default function BatchScriptList({
       });
       onScriptsChange(merged);
     } catch (e) {
-      setError(`Rescan failed: ${String(e)}`);
+      setError(t("batchScriptList.rescanFailed", { error: String(e) }));
     }
   }, [folderPath, scripts, onScriptsChange]);
 
@@ -184,7 +186,7 @@ export default function BatchScriptList({
         <button
           className="toolbar-btn"
           onClick={pickFolder}
-          title="Open a folder of scripts"
+          title={t("batchScriptList.openFolder")}
           data-testid="batch-folder-btn"
         >
           <FolderOpen size={14} />
@@ -193,7 +195,7 @@ export default function BatchScriptList({
           className="toolbar-btn"
           onClick={handleRun}
           disabled={selectedCount === 0 || isBatchRunning}
-          title="Run selected scripts"
+          title={t("batchScriptList.runSelected")}
           data-testid="batch-run-btn"
         >
           <Play size={14} />
@@ -202,7 +204,7 @@ export default function BatchScriptList({
           <button
             className="toolbar-btn"
             onClick={() => setShowOptions((v) => !v)}
-            title="Batch options"
+            title={t("batchScriptList.batchOptions")}
             data-testid="batch-options-btn"
           >
             <Gear size={14} />
@@ -219,7 +221,7 @@ export default function BatchScriptList({
           className="toolbar-btn"
           onClick={rescan}
           disabled={!folderPath}
-          title="Rescan folder"
+          title={t("batchScriptList.rescanFolder")}
           data-testid="batch-rescan-btn"
         >
           <ArrowClockwise size={14} />
@@ -238,10 +240,10 @@ export default function BatchScriptList({
       <div className="batch-list-body">
         {folderPath === null ? (
           <div className="batch-placeholder">
-            Open a folder to get started
+            {t("batchScriptList.openFolderPrompt")}
           </div>
         ) : scripts.length === 0 ? (
-          <div className="batch-placeholder">No .py files found</div>
+          <div className="batch-placeholder">{t("batchScriptList.noPyFilesFound")}</div>
         ) : (
           <ul className="batch-rows" onDragEnd={handleDragEnd}>
             {scripts.map((entry, idx) => (
@@ -260,7 +262,7 @@ export default function BatchScriptList({
                   checked={entry.isSelected}
                   onChange={() => toggleRow(idx)}
                   data-testid={`batch-row-checkbox-${idx}`}
-                  aria-label={`Include ${entry.relativePath}`}
+                  aria-label={t("batchScriptList.includeScript", { name: entry.relativePath })}
                 />
                 <StatusDot status={entry.status} />
                 <FileText size={12} className="batch-row-icon" />
@@ -276,8 +278,8 @@ export default function BatchScriptList({
                     e.stopPropagation();
                     removeRow(idx);
                   }}
-                  title="Remove from list"
-                  aria-label="Remove"
+                  title={t("batchScriptList.removeFromList")}
+                  aria-label={t("common.remove")}
                 >
                   <X size={10} />
                 </button>
@@ -289,8 +291,8 @@ export default function BatchScriptList({
 
       {scripts.length > 0 && (
         <div className="batch-select-bar">
-          <button onClick={selectAll}>Select All</button>
-          <button onClick={selectNone}>Select None</button>
+          <button onClick={selectAll}>{t("batchScriptList.selectAll")}</button>
+          <button onClick={selectNone}>{t("batchScriptList.selectNone")}</button>
           <span className="batch-count">
             {selectedCount} / {scripts.length}
           </span>
@@ -319,11 +321,12 @@ function BatchOptionsPopover({
   onChange: (o: BatchOptions) => void;
   onClose: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="batch-options-popover" data-testid="batch-options-popover">
       <div className="batch-options-header">
-        <strong>Batch Options</strong>
-        <button onClick={onClose} title="Close" aria-label="Close options">
+        <strong>{t("batchScriptList.batchOptionsHeading")}</strong>
+        <button onClick={onClose} title={t("common.close")} aria-label={t("batchScriptList.closeOptions")}>
           <X size={12} />
         </button>
       </div>
@@ -336,10 +339,10 @@ function BatchOptionsPopover({
           }
           data-testid="batch-option-stop-on-failure"
         />
-        <span>Stop on first failure</span>
+        <span>{t("batchScriptList.stopOnFirstFailure")}</span>
       </label>
       <label className="batch-options-row">
-        <span>Inter-script delay (s):</span>
+        <span>{t("batchScriptList.interScriptDelay")}</span>
         <input
           type="number"
           min={0}

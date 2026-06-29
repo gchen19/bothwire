@@ -25,6 +25,7 @@ import {
   Eye,
   EyeSlash,
 } from "@phosphor-icons/react";
+import { useTranslation } from "react-i18next";
 import { highlightPython, PyToken } from "../utils/pythonHighlight";
 import BatchScriptList, {
   useBatchState,
@@ -226,6 +227,7 @@ function saveLayoutPrefs(prefs: LayoutPrefs) {
 }
 
 export default function ScriptPanel() {
+  const { t } = useTranslation();
   const [scriptPath, setScriptPath] = useState<string | null>(null);
   const [source, setSource] = useState<string>("");
   const [messages, setMessages] = useState<LogMessage[]>([]);
@@ -407,9 +409,9 @@ export default function ScriptPanel() {
       setScriptPath(chosen);
       setSource(text);
     } catch (e) {
-      setErrorBanner(`Open failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorOpenFailed", { error: String(e) }));
     }
-  }, []);
+  }, [t]);
 
   const handleRun = useCallback(async () => {
     if (!scriptPath) return;
@@ -420,50 +422,50 @@ export default function ScriptPanel() {
       setRunId(id);
       setRunState("running");
     } catch (e) {
-      setErrorBanner(`Run failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorRunFailed", { error: String(e) }));
     }
-  }, [scriptPath]);
+  }, [scriptPath, t]);
 
   const handleStop = useCallback(async () => {
     if (!runId) return;
     try {
       await invoke("script_stop", { runId });
     } catch (e) {
-      setErrorBanner(`Stop failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorStopFailed", { error: String(e) }));
     }
-  }, [runId]);
+  }, [runId, t]);
 
   const handleContinue = useCallback(async () => {
     try {
       await invoke("script_continue");
     } catch (e) {
-      setErrorBanner(`Continue failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorContinueFailed", { error: String(e) }));
     }
-  }, []);
+  }, [t]);
 
   const handlePause = useCallback(async () => {
     try {
       await invoke("script_pause");
     } catch (e) {
-      setErrorBanner(`Pause failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorPauseFailed", { error: String(e) }));
     }
-  }, []);
+  }, [t]);
 
   const handleResume = useCallback(async () => {
     try {
       await invoke("script_resume");
     } catch (e) {
-      setErrorBanner(`Resume failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorResumeFailed", { error: String(e) }));
     }
-  }, []);
+  }, [t]);
 
   const handleStep = useCallback(async () => {
     try {
       await invoke("script_step");
     } catch (e) {
-      setErrorBanner(`Step failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorStepFailed", { error: String(e) }));
     }
-  }, []);
+  }, [t]);
 
   const handleRunBatch = useCallback(
     async (selected: BatchScriptEntry[], options: BatchOptions) => {
@@ -481,10 +483,10 @@ export default function ScriptPanel() {
         setRunId(id);
         setRunState("running");
       } catch (e) {
-        setErrorBanner(`Batch run failed: ${String(e)}`);
+        setErrorBanner(t("scriptPanel.errorBatchRunFailed", { error: String(e) }));
       }
     },
-    [batch],
+    [batch, t],
   );
 
   const openEntryInEditor = useCallback(
@@ -497,10 +499,10 @@ export default function ScriptPanel() {
         setScriptPath(entry.absolutePath);
         setSource(text);
       } catch (e) {
-        setErrorBanner(`Open failed: ${String(e)}`);
+        setErrorBanner(t("scriptPanel.errorOpenFailed", { error: String(e) }));
       }
     },
-    [],
+    [t],
   );
 
   const handleClear = useCallback(() => setMessages([]), []);
@@ -529,9 +531,9 @@ export default function ScriptPanel() {
         includeHtml: true,
       });
     } catch (e) {
-      setErrorBanner(`Save failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorSaveFailed", { error: String(e) }));
     }
-  }, [messages]);
+  }, [messages, t]);
 
   const handleSaveBatchReport = useCallback(async () => {
     if (!batchSummary) return;
@@ -571,9 +573,9 @@ export default function ScriptPanel() {
         includeHtml: true,
       });
     } catch (e) {
-      setErrorBanner(`Save batch report failed: ${String(e)}`);
+      setErrorBanner(t("scriptPanel.errorSaveBatchReportFailed", { error: String(e) }));
     }
-  }, [batchSummary, batch.scripts, batch.folderPath, messages]);
+  }, [batchSummary, batch.scripts, batch.folderPath, messages, t]);
 
   const running = runState === "running";
   const paused = runState === "paused";
@@ -638,18 +640,18 @@ export default function ScriptPanel() {
           <button
             className={`toolbar-btn ${showSidebar ? "active" : ""}`}
             onClick={() => setShowSidebar((v) => !v)}
-            title="Toggle script list sidebar"
+            title={t("scriptPanel.toggleSidebar")}
             data-testid="script-sidebar-toggle"
           >
             <ListBullets size={14} />
           </button>
           <FileCode size={14} className="script-panel-icon" />
-          <span className="script-panel-title">Script</span>
+          <span className="script-panel-title">{t("scriptPanel.title")}</span>
           <span
             className={`script-state-indicator state-${runState}`}
             data-testid="script-state-indicator"
             data-state={runState}
-            title={`State: ${runState}`}
+            title={t("scriptPanel.stateTitle", { state: runState })}
           />
           {scriptPath && (
             <span className="script-panel-filename" title={scriptPath}>
@@ -661,7 +663,7 @@ export default function ScriptPanel() {
           <button
             className="toolbar-btn"
             onClick={handleOpen}
-            title="Open script...  (⌘O)"
+            title={t("scriptPanel.openScript")}
             data-testid="script-open-btn"
           >
             <FolderOpen size={14} />
@@ -670,7 +672,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleRun}
             disabled={!canRun}
-            title="Run script  (⌘R)"
+            title={t("scriptPanel.runScript")}
             data-testid="script-run-btn"
           >
             <Play size={14} />
@@ -679,7 +681,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={paused ? handleResume : handlePause}
             disabled={!active}
-            title={paused ? "Resume script" : "Pause script"}
+            title={paused ? t("scriptPanel.resumeScript") : t("scriptPanel.pauseScript")}
             data-testid={paused ? "script-resume-btn" : "script-pause-btn"}
           >
             {paused ? <Play size={14} /> : <Pause size={14} />}
@@ -688,7 +690,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleStep}
             disabled={!paused}
-            title="Step (execute one command)"
+            title={t("scriptPanel.stepScript")}
             data-testid="script-step-btn"
           >
             <SkipForward size={14} />
@@ -697,7 +699,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleStop}
             disabled={!canStop}
-            title="Stop script  (⌘.)"
+            title={t("scriptPanel.stopScript")}
             data-testid="script-stop-btn"
           >
             <Stop size={14} />
@@ -707,7 +709,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleSave}
             disabled={messages.length === 0}
-            title="Save log...  (⌘S)"
+            title={t("scriptPanel.saveLog")}
             data-testid="script-save-log-btn"
           >
             <FloppyDisk size={14} />
@@ -716,7 +718,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleCopy}
             disabled={messages.length === 0}
-            title="Copy log"
+            title={t("scriptPanel.copyLog")}
             data-testid="script-copy-log-btn"
           >
             <Copy size={14} />
@@ -725,7 +727,7 @@ export default function ScriptPanel() {
             className="toolbar-btn"
             onClick={handleClear}
             disabled={messages.length === 0}
-            title="Clear log  (⌘L)"
+            title={t("scriptPanel.clearLog")}
             data-testid="script-clear-log-btn"
           >
             <Trash size={14} />
@@ -739,8 +741,8 @@ export default function ScriptPanel() {
             disabled={logCollapsed}
             title={
               logPosition === "bottom"
-                ? "Log at bottom — click for log on right"
-                : "Log on right — click for log at bottom"
+                ? t("scriptPanel.logAtBottom")
+                : t("scriptPanel.logOnRight")
             }
             data-testid="script-layout-toggle"
             data-layout={logPosition}
@@ -754,7 +756,7 @@ export default function ScriptPanel() {
           <button
             className="toolbar-btn"
             onClick={() => setLogCollapsed((v) => !v)}
-            title={logCollapsed ? "Show log" : "Hide log"}
+            title={logCollapsed ? t("scriptPanel.showLog") : t("scriptPanel.hideLog")}
             data-testid="script-log-toggle"
             data-collapsed={logCollapsed ? "true" : "false"}
           >
@@ -762,7 +764,7 @@ export default function ScriptPanel() {
           </button>
           <label
             className="script-panel-autoscroll"
-            title="Auto-scroll log to bottom"
+            title={t("scriptPanel.autoScroll")}
           >
             <input
               type="checkbox"
@@ -770,7 +772,7 @@ export default function ScriptPanel() {
               onChange={(e) => setAutoScroll(e.target.checked)}
               data-testid="script-autoscroll-toggle"
             />
-            <span>Auto</span>
+            <span>{t("scriptPanel.autoScrollLabel")}</span>
           </label>
         </div>
       </div>
@@ -789,10 +791,10 @@ export default function ScriptPanel() {
           <div className="script-breakpoint-banner-text">
             {breakpointMessage ? (
               <>
-                <strong>Paused at breakpoint.</strong> {breakpointMessage}
+                <strong>{t("scriptPanel.pausedAtBreakpoint")}</strong> {breakpointMessage}
               </>
             ) : (
-              <strong>Paused.</strong>
+              <strong>{t("scriptPanel.paused")}</strong>
             )}
           </div>
           <div className="script-breakpoint-banner-actions">
@@ -801,7 +803,7 @@ export default function ScriptPanel() {
               onClick={breakpointMessage ? handleContinue : handleResume}
               data-testid="script-continue-btn"
             >
-              Continue
+              {t("scriptPanel.continue")}
             </button>
             <button
               className="btn"
@@ -809,14 +811,14 @@ export default function ScriptPanel() {
               disabled={!paused}
               data-testid="script-banner-step-btn"
             >
-              Step
+              {t("scriptPanel.step")}
             </button>
             <button
               className="btn"
               onClick={handleStop}
               data-testid="script-abort-btn"
             >
-              Abort
+              {t("scriptPanel.abort")}
             </button>
           </div>
         </div>
@@ -875,10 +877,10 @@ export default function ScriptPanel() {
             <button
               className="btn"
               onClick={handleSaveBatchReport}
-              title="Save batch report (text + HTML)"
+              title={t("scriptPanel.saveBatchReportTitle")}
               data-testid="batch-save-report-btn"
             >
-              <FloppyDisk size={14} /> Save report
+              <FloppyDisk size={14} /> {t("scriptPanel.saveReport")}
             </button>
           )}
         </div>
@@ -906,6 +908,7 @@ function EditorAndLog({
   logCollapsed,
   onOpen,
 }: EditorAndLogProps) {
+  const { t } = useTranslation();
   if (!scriptPath) {
     return (
       <div className="script-panel-main">
@@ -913,14 +916,14 @@ function EditorAndLog({
           <div className="script-panel-placeholder">
             <FileCode size={48} className="script-panel-placeholder-icon" />
             <p className="script-panel-placeholder-text">
-              Open a script to edit
+              {t("scriptPanel.openToEdit")}
             </p>
             <button
               className="btn btn-connect script-panel-open-btn"
               onClick={onOpen}
               data-testid="script-open-placeholder-btn"
             >
-              Open...
+              {t("scriptPanel.openButton")}
             </button>
           </div>
         </div>
@@ -936,7 +939,7 @@ function EditorAndLog({
       ref={logRef}
     >
       {messages.length === 0 ? (
-        <div className="script-panel-log-empty">No output yet.</div>
+        <div className="script-panel-log-empty">{t("scriptPanel.noOutput")}</div>
       ) : (
         messages.map((m, idx) => (
           <div
@@ -993,6 +996,7 @@ function BatchProgressBar({
   summary: { passed: number; failed: number; total: number } | null;
   running: boolean;
 }) {
+  const { t } = useTranslation();
   const total = scripts.length;
   const passed = scripts.filter((s) => s.status === "passed").length;
   const failed = scripts.filter((s) => s.status === "failed").length;
@@ -1003,12 +1007,12 @@ function BatchProgressBar({
   const percent = total === 0 ? 0 : Math.round((done / total) * 100);
 
   const label = summary
-    ? `Batch finished — ${summary.passed} passed, ${summary.failed} failed`
+    ? t("scriptPanel.batchFinished", { passed: summary.passed, failed: summary.failed })
     : running
       ? currentFile
-        ? `Running ${currentIdx + 1}/${total}: ${currentFile}`
-        : `Starting batch…`
-      : `${done}/${total} done`;
+        ? t("scriptPanel.batchRunning", { index: currentIdx + 1, total, file: currentFile })
+        : t("scriptPanel.batchStarting")
+      : t("scriptPanel.batchDone", { done, total });
 
   return (
     <div

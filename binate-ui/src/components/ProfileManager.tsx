@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import {
   FloppyDisk,
@@ -42,6 +43,7 @@ function ProfileManager({
   onConnect,
   currentSettings,
 }: ProfileManagerProps) {
+  const { t } = useTranslation();
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
   const [search, setSearch] = useState("");
   const [editingProfile, setEditingProfile] = useState<ConnectionProfile | null>(
@@ -135,7 +137,7 @@ function ProfileManager({
   };
 
   const formatLastUsed = (ts: string | null): string => {
-    if (!ts) return "Never";
+    if (!ts) return t("profileManager.never");
     try {
       const date = new Date(ts);
       return date.toLocaleDateString(undefined, {
@@ -145,7 +147,7 @@ function ProfileManager({
         minute: "2-digit",
       });
     } catch {
-      return "Unknown";
+      return t("profileManager.unknown");
     }
   };
 
@@ -159,8 +161,8 @@ function ProfileManager({
         data-testid="profile-manager"
       >
         <div className="profile-manager-header">
-          <h2 className="dialog-title">Connection Profiles</h2>
-          <button className="icon-button" onClick={onClose} title="Close">
+          <h2 className="dialog-title">{t("profileManager.title")}</h2>
+          <button className="icon-button" onClick={onClose} title={t("common.close")}>
             <X size={18} />
           </button>
         </div>
@@ -174,7 +176,7 @@ function ProfileManager({
             <input
               type="text"
               className="form-input profile-search"
-              placeholder="Search profiles..."
+              placeholder={t("profileManager.searchPlaceholder")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               data-testid="profile-search"
@@ -187,11 +189,11 @@ function ProfileManager({
               setEditingProfile(null);
             }}
             disabled={!currentSettings}
-            title="Save current settings as profile"
+            title={t("profileManager.saveCurrentTitle")}
             data-testid="save-current-btn"
           >
             <FloppyDisk size={14} />
-            <span>Save Current</span>
+            <span>{t("profileManager.saveCurrent")}</span>
           </button>
         </div>
 
@@ -200,7 +202,7 @@ function ProfileManager({
             <input
               type="text"
               className="form-input"
-              placeholder="Profile name (e.g. Arduino Uno)"
+              placeholder={t("profileManager.profileNamePlaceholder")}
               value={saveName}
               onChange={(e) => setSaveName(e.target.value)}
               onKeyDown={(e) => {
@@ -217,7 +219,7 @@ function ProfileManager({
                 className="btn btn-cancel"
                 onClick={() => setShowSaveForm(false)}
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 className="btn btn-connect"
@@ -225,7 +227,7 @@ function ProfileManager({
                 disabled={!saveName.trim()}
                 data-testid="confirm-save-btn"
               >
-                Save
+                {t("profileManager.save")}
               </button>
             </div>
           </div>
@@ -235,8 +237,8 @@ function ProfileManager({
           {filteredProfiles.length === 0 ? (
             <div className="profile-list-empty">
               {profiles.length === 0
-                ? "No saved profiles. Save your current connection settings to create one."
-                : "No profiles match your search."}
+                ? t("profileManager.noProfiles")
+                : t("profileManager.noProfilesMatchSearch")}
             </div>
           ) : (
             filteredProfiles.map((profile) => (
@@ -258,14 +260,14 @@ function ProfileManager({
                         {profile.stop_bits}
                       </div>
                       <div className="profile-item-last-used">
-                        Last used: {formatLastUsed(profile.last_used)}
+                        {t("profileManager.lastUsed", { date: formatLastUsed(profile.last_used) })}
                       </div>
                     </div>
                     <div className="profile-item-actions">
                       <button
                         className="icon-button"
                         onClick={() => handleConnect(profile)}
-                        title="Connect"
+                        title={t("profileManager.connect")}
                         data-testid="connect-profile-btn"
                       >
                         <PlugsConnected size={16} />
@@ -276,33 +278,33 @@ function ProfileManager({
                           setEditingProfile({ ...profile });
                           setShowSaveForm(false);
                         }}
-                        title="Edit"
+                        title={t("profileManager.edit")}
                         data-testid="edit-profile-btn"
                       >
                         <PencilSimple size={16} />
                       </button>
                       {deleteConfirm === profile.id ? (
                         <div className="profile-delete-confirm">
-                          <span className="profile-delete-text">Delete?</span>
+                          <span className="profile-delete-text">{t("profileManager.deleteConfirm")}</span>
                           <button
                             className="btn btn-delete-yes"
                             onClick={() => handleDelete(profile.id)}
                             data-testid="confirm-delete-btn"
                           >
-                            Yes
+                            {t("profileManager.yes")}
                           </button>
                           <button
                             className="btn btn-cancel-small"
                             onClick={() => setDeleteConfirm(null)}
                           >
-                            No
+                            {t("profileManager.no")}
                           </button>
                         </div>
                       ) : (
                         <button
                           className="icon-button"
                           onClick={() => setDeleteConfirm(profile.id)}
-                          title="Delete"
+                          title={t("profileManager.delete")}
                           data-testid="delete-profile-btn"
                         >
                           <Trash size={16} />
@@ -333,10 +335,11 @@ function ProfileEditForm({
   onSave: () => void;
   onCancel: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="profile-edit-form" data-testid="profile-edit-form">
       <div className="profile-edit-row">
-        <label>Name</label>
+        <label>{t("profileManager.labelName")}</label>
         <input
           type="text"
           className="form-input"
@@ -345,7 +348,7 @@ function ProfileEditForm({
         />
       </div>
       <div className="profile-edit-row">
-        <label>Port</label>
+        <label>{t("profileManager.labelPort")}</label>
         <input
           type="text"
           className="form-input"
@@ -355,7 +358,7 @@ function ProfileEditForm({
       </div>
       <div className="profile-edit-row-group">
         <div className="profile-edit-row">
-          <label>Baud</label>
+          <label>{t("profileManager.labelBaud")}</label>
           <select
             className="form-select"
             value={profile.baud_rate}
@@ -371,7 +374,7 @@ function ProfileEditForm({
           </select>
         </div>
         <div className="profile-edit-row">
-          <label>Data Bits</label>
+          <label>{t("profileManager.labelDataBits")}</label>
           <select
             className="form-select"
             value={profile.data_bits}
@@ -387,7 +390,7 @@ function ProfileEditForm({
           </select>
         </div>
         <div className="profile-edit-row">
-          <label>Stop Bits</label>
+          <label>{t("profileManager.labelStopBits")}</label>
           <select
             className="form-select"
             value={profile.stop_bits}
@@ -405,19 +408,19 @@ function ProfileEditForm({
       </div>
       <div className="profile-edit-row-group">
         <div className="profile-edit-row">
-          <label>Parity</label>
+          <label>{t("profileManager.labelParity")}</label>
           <select
             className="form-select"
             value={profile.parity}
             onChange={(e) => onChange({ ...profile, parity: e.target.value })}
           >
-            <option value="none">None</option>
-            <option value="odd">Odd</option>
-            <option value="even">Even</option>
+            <option value="none">{t("profileManager.parityNone")}</option>
+            <option value="odd">{t("profileManager.parityOdd")}</option>
+            <option value="even">{t("profileManager.parityEven")}</option>
           </select>
         </div>
         <div className="profile-edit-row">
-          <label>Flow Control</label>
+          <label>{t("profileManager.labelFlowControl")}</label>
           <select
             className="form-select"
             value={profile.flow_control}
@@ -425,15 +428,15 @@ function ProfileEditForm({
               onChange({ ...profile, flow_control: e.target.value })
             }
           >
-            <option value="none">None</option>
-            <option value="rts_cts">RTS/CTS</option>
-            <option value="xon_xoff">XON/XOFF</option>
+            <option value="none">{t("profileManager.flowNone")}</option>
+            <option value="rts_cts">{t("profileManager.flowRtsCts")}</option>
+            <option value="xon_xoff">{t("profileManager.flowXonXoff")}</option>
           </select>
         </div>
       </div>
       <div className="profile-edit-actions">
         <button className="btn btn-cancel" onClick={onCancel}>
-          Cancel
+          {t("common.cancel")}
         </button>
         <button
           className="btn btn-connect"
@@ -441,7 +444,7 @@ function ProfileEditForm({
           disabled={!profile.name.trim()}
         >
           <FloppyDisk size={14} />
-          Save
+          {t("profileManager.save")}
         </button>
       </div>
     </div>

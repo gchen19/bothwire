@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 import {
   ArrowsLeftRight,
   MagnifyingGlass,
@@ -60,6 +61,7 @@ function getRouterStateName(state: RouterStatus["state"]): string {
 }
 
 export default function RouterView({ visible, showHex, showDecoder }: RouterViewProps) {
+  const { t } = useTranslation();
   const [traffic, setTraffic] = useState<TrafficEntry[]>([]);
   const [status, setStatus] = useState<RouterStatus | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -144,7 +146,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
       {/* Status info row (not a toolbar — action buttons are in the app toolbar) */}
       <div className="router-info-bar" data-testid="router-toolbar">
         <ArrowsLeftRight size={16} weight="bold" style={{ color: "#4ec9b0" }} />
-        <span className="router-label">Router</span>
+        <span className="router-label">{t("routerView.router")}</span>
         <span
           className={`router-state router-state-${stateName.toLowerCase()}`}
           data-testid="router-state"
@@ -157,14 +159,14 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
       {status && status.config_a && status.config_b && (() => {
         const alerts: { key: string; msg: string; severity: "info" | "warning" }[] = [];
         if (status.config_a.flow_control === "none" && status.config_b.flow_control === "none") {
-          alerts.push({ key: "no-fc", msg: "No flow control on either port. Data may be lost at high throughput.", severity: "info" });
+          alerts.push({ key: "no-fc", msg: t("routerView.alertNoFlowControl"), severity: "info" });
         }
         if (status.config_a.baud_rate !== status.config_b.baud_rate) {
           const ratio = Math.max(status.config_a.baud_rate, status.config_b.baud_rate) / Math.min(status.config_a.baud_rate, status.config_b.baud_rate);
-          alerts.push({ key: "baud-mismatch", msg: `Baud rate mismatch: A=${status.config_a.baud_rate}, B=${status.config_b.baud_rate} (${ratio.toFixed(0)}×). Data loss likely.`, severity: "warning" });
+          alerts.push({ key: "baud-mismatch", msg: t("routerView.alertBaudMismatch", { baudA: status.config_a.baud_rate, baudB: status.config_b.baud_rate, ratio: ratio.toFixed(0) }), severity: "warning" });
         }
         if (status.config_a.data_bits !== status.config_b.data_bits || status.config_a.parity !== status.config_b.parity || status.config_a.stop_bits !== status.config_b.stop_bits) {
-          alerts.push({ key: "config-mismatch", msg: "Serial parameters differ between ports. Data corruption likely.", severity: "warning" });
+          alerts.push({ key: "config-mismatch", msg: t("routerView.alertConfigMismatch"), severity: "warning" });
         }
         return alerts
           .filter(a => !dismissedAlerts.has(a.key))
@@ -179,7 +181,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
           <MagnifyingGlass size={12} />
           <input
             type="text"
-            placeholder="Search hex/ASCII..."
+            placeholder={t("routerView.searchPlaceholder")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="router-search-input"
@@ -188,9 +190,9 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
         </div>
         <SegmentedControl
           options={[
-            { value: "all", label: "Both" },
-            { value: "A\u2192B", label: "A\u2192B" },
-            { value: "B\u2192A", label: "B\u2192A" },
+            { value: "all", label: t("routerView.filterBoth") },
+            { value: "A\u2192B", label: t("routerView.filterAtoB") },
+            { value: "B\u2192A", label: t("routerView.filterBtoA") },
           ]}
           value={directionFilter}
           onChange={setDirectionFilter}
@@ -204,11 +206,11 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
             <div className="router-log" ref={logRef} data-testid="router-traffic-log">
               {filteredTraffic.length === 0 ? (
                 <div className="router-log-empty">
-                  {isIdle ? "Start the router to see traffic" : "No traffic yet"}
+                  {isIdle ? t("routerView.emptyIdle") : t("routerView.emptyNoTraffic")}
                 </div>
               ) : (
                 <table className="router-traffic-table">
-                  <thead><tr><th className="col-time">Time</th><th className="col-dir">Dir</th><th className="col-hex">Hex</th><th className="col-ascii">ASCII</th></tr></thead>
+                  <thead><tr><th className="col-time">{t("routerView.colTime")}</th><th className="col-dir">{t("routerView.colDir")}</th><th className="col-hex">{t("routerView.colHex")}</th><th className="col-ascii">{t("routerView.colAscii")}</th></tr></thead>
                   <tbody>
                     {filteredTraffic.map((entry) => (
                       <tr key={entry.index} className="traffic-row">
@@ -243,7 +245,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
               </div>
             ) : (
               <table className="router-traffic-table">
-                <thead><tr><th className="col-time">Time</th><th className="col-dir">Dir</th><th className="col-hex">Hex</th><th className="col-ascii">ASCII</th></tr></thead>
+                <thead><tr><th className="col-time">{t("routerView.colTime")}</th><th className="col-dir">{t("routerView.colDir")}</th><th className="col-hex">{t("routerView.colHex")}</th><th className="col-ascii">{t("routerView.colAscii")}</th></tr></thead>
                 <tbody>
                   {filteredTraffic.map((entry) => (
                     <tr key={entry.index} className="traffic-row">

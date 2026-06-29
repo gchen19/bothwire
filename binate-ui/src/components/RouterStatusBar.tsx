@@ -1,4 +1,5 @@
 import { Circle } from "@phosphor-icons/react";
+import { useTranslation } from "react-i18next";
 
 interface ModemStatus {
   cts: boolean;
@@ -97,6 +98,7 @@ function PortStatusRow({
   bytesSent: number;
   bytesReceived: number;
 }) {
+  const { t } = useTranslation();
   const shortName = portName.split("/").pop() || portName || "—";
   return (
     <div className="router-port-status-row" data-testid={`port-status-${label.toLowerCase()}`}>
@@ -116,8 +118,8 @@ function PortStatusRow({
       <span className="router-port-counter">RX:{formatBytes(bytesReceived)}</span>
       {modem && (
         <span className="router-modem-signals">
-          <ModemLED label="CTS" active={modem.cts} />
-          <ModemLED label="DSR" active={modem.dsr} />
+          <ModemLED label={t("routerStatusBar.cts")} active={modem.cts} />
+          <ModemLED label={t("routerStatusBar.dsr")} active={modem.dsr} />
         </span>
       )}
     </div>
@@ -125,6 +127,7 @@ function PortStatusRow({
 }
 
 export default function RouterStatusBar({ status }: RouterStatusBarProps) {
+  const { t } = useTranslation();
   const stateLabel = getStateLabel(status.state);
   const stateColor = getStateColor(stateLabel);
 
@@ -159,7 +162,7 @@ export default function RouterStatusBar({ status }: RouterStatusBarProps) {
           B→A: {formatBytes(status.bytes_b_to_a)}
         </span>
         <span className="router-route-entries">
-          {status.entry_count} entries
+          {t("routerStatusBar.entries", { count: status.entry_count })}
         </span>
       </div>
     </div>

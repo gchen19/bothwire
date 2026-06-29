@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 import { Play, Pencil } from "@phosphor-icons/react";
 
 interface Macro {
@@ -22,6 +23,7 @@ export default function MacroList({
   onEditMacros,
   anchorRef,
 }: MacroListProps) {
+  const { t } = useTranslation();
   const [macros, setMacros] = useState<Macro[]>([]);
   const [running, setRunning] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -74,24 +76,24 @@ export default function MacroList({
   return (
     <div className="macro-list-popover" ref={popoverRef} data-testid="macro-list">
       <div className="macro-list-header">
-        <span className="macro-list-title">Macros</span>
+        <span className="macro-list-title">{t("macroList.title")}</span>
         <button
           className="toolbar-btn"
           onClick={() => {
             onClose();
             onEditMacros();
           }}
-          title="Edit Macros"
+          title={t("macroList.editMacros")}
           data-testid="edit-macros-btn"
         >
           <Pencil size={12} />
-          <span>Edit</span>
+          <span>{t("macroList.edit")}</span>
         </button>
       </div>
       <div className="macro-list-items">
         {macros.length === 0 && (
           <div className="macro-list-empty">
-            No macros defined. Click "Edit" to create one.
+            {t("macroList.noMacros")}
           </div>
         )}
         {macros.map((m) => (
@@ -108,11 +110,11 @@ export default function MacroList({
               className="toolbar-btn macro-run-btn"
               onClick={() => handleRun(m.id)}
               disabled={running === m.id}
-              title="Run Macro"
+              title={t("macroList.runMacro")}
               data-testid="run-macro-btn"
             >
               <Play size={12} weight="fill" />
-              <span>{running === m.id ? "..." : "Run"}</span>
+              <span>{running === m.id ? "..." : t("macroList.run")}</span>
             </button>
           </div>
         ))}
