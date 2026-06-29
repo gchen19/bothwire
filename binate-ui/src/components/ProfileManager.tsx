@@ -5,7 +5,7 @@ import {
   FloppyDisk,
   Trash,
   PlugsConnected,
-  PencilSimple,
+  Pencil,
   MagnifyingGlass,
   X,
 } from "@phosphor-icons/react";
@@ -281,7 +281,7 @@ function ProfileManager({
                         title={t("profileManager.edit")}
                         data-testid="edit-profile-btn"
                       >
-                        <PencilSimple size={16} />
+                        <Pencil size={16} />
                       </button>
                       {deleteConfirm === profile.id ? (
                         <div className="profile-delete-confirm">

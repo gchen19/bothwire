@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowClockwise,
+  ArrowsClockwise,
   ArrowsLeftRight,
   FloppyDisk,
   PlugsConnected,
@@ -345,7 +345,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
                     onClick={refreshPorts}
                     title={t("connectionDialog.refreshPorts")}
                   >
-                    <ArrowClockwise size={16} />
+                    <ArrowsClockwise size={16} />
                   </button>
                 </div>
               </div>

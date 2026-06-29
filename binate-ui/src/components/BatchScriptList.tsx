@@ -11,7 +11,7 @@ import {
   FolderOpen,
   Play,
   Gear,
-  ArrowClockwise,
+  ArrowsClockwise,
   FileText,
   X,
 } from "@phosphor-icons/react";
@@ -224,7 +224,7 @@ export default function BatchScriptList({
           title={t("batchScriptList.rescanFolder")}
           data-testid="batch-rescan-btn"
         >
-          <ArrowClockwise size={14} />
+          <ArrowsClockwise size={14} />
         </button>
       </div>
 

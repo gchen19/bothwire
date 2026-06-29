@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { PlugsConnected, Plus, X, Swap } from "@phosphor-icons/react";
+import { PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 
@@ -25,7 +25,7 @@ interface SidebarProps {
 }
 
 function getDefaultIcon(type: string): Icon {
-  if (type === "router") return Swap;
+  if (type === "router") return ArrowsLeftRight;
   return PlugsConnected;
 }
 
