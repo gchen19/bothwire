@@ -30,7 +30,6 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -94,10 +93,18 @@ pub fn bus_lock() -> BusGuard {
     let path = std::env::temp_dir().join("binate-modbus-hil-bus.lock");
     let file = File::create(&path)
         .unwrap_or_else(|e| panic!("cannot create bus lockfile {}: {}", path.display(), e));
-    // flock is associated with the open file description and released when it
-    // closes; LOCK_EX blocks until any other holder releases.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    assert_eq!(rc, 0, "flock(LOCK_EX) failed on {}", path.display());
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // flock is associated with the open file description and released when it
+        // closes; LOCK_EX blocks until any other holder releases.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        assert_eq!(rc, 0, "flock(LOCK_EX) failed on {}", path.display());
+    }
+    // On non-Unix (Windows CI) the HIL bench never runs — the RS485 bus is
+    // attached to the Unix host — so the cross-process lock is a no-op here and
+    // only needs to compile for `clippy --all-targets`. A real Windows
+    // implementation would lock the handle via LockFileEx.
     BusGuard { _file: file }
 }
 
