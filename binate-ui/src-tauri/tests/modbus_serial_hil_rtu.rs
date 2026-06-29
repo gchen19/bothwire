@@ -11,6 +11,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use app_lib::modbus::client::ModbusClientError;
 use app_lib::modbus::transport::ModbusException;
 use common::hil::{rtu_client, LineParams, SerialServer, UNIT};
@@ -97,6 +99,61 @@ fn fc06_write_single_register_roundtrip() {
         .read_holding_registers(UNIT, 20, 1)
         .expect("FC03 read-back");
     assert_eq!(raws(back), vec![0xBEEF]);
+}
+
+// Broadcast (unit 0) write must return promptly without waiting for a reply,
+// and the write must actually land — confirmed by a targeted read at the real
+// unit (matrix §10, issue #82).
+#[test]
+#[ignore]
+fn broadcast_write_lands_and_does_not_wait() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    let _server = SerialServer::spawn_rtu(&srv, LineParams::default());
+    let client = rtu_client(&dut, LineParams::default());
+
+    // A broadcast write returns without blocking on the (absent) response.
+    // The default client timeout is well over a second, so a sub-300ms return
+    // proves we didn't sit waiting for a reply.
+    let start = Instant::now();
+    client
+        .write_single_register(0, 25, 0x1234)
+        .expect("broadcast write should return Ok");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "broadcast must not wait for a reply, took {elapsed:?}"
+    );
+
+    // The broadcast landed in the (single-context) server: read it back at the
+    // real unit id.
+    let back = client
+        .read_holding_registers(UNIT, 25, 1)
+        .expect("targeted read-back after broadcast");
+    assert_eq!(raws(back), vec![0x1234]);
+}
+
+// Read function codes addressed to unit 0 are rejected by the client before
+// anything is written to the wire (matrix §10, issue #82).
+#[test]
+#[ignore]
+fn broadcast_read_is_rejected() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    let _server = SerialServer::spawn_rtu(&srv, LineParams::default());
+    let client = rtu_client(&dut, LineParams::default());
+
+    let err = client
+        .read_holding_registers(0, 0, 1)
+        .expect_err("broadcast read must be rejected");
+    assert!(
+        matches!(err, ModbusClientError::BroadcastReadRejected),
+        "expected BroadcastReadRejected, got {err:?}"
+    );
+
+    // A normal read at the real unit still works afterward (nothing was left
+    // on the wire by the rejected broadcast).
+    client
+        .read_holding_registers(UNIT, 0, 1)
+        .expect("targeted read still works after a rejected broadcast");
 }
 
 #[test]

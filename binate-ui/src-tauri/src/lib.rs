@@ -3450,6 +3450,9 @@ mod tests {
             ) -> Result<ModbusResponse, ModbusTransportError> {
                 Err(ModbusTransportError::NotConnected)
             }
+            fn send_broadcast(&mut self, _f: u8, _d: &[u8]) -> Result<(), ModbusTransportError> {
+                Err(ModbusTransportError::NotConnected)
+            }
             fn is_connected(&self) -> bool {
                 true
             }

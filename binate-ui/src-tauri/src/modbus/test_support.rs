@@ -95,6 +95,32 @@ impl ModbusTransport for MockTransport {
         next
     }
 
+    fn send_broadcast(
+        &mut self,
+        function_code: u8,
+        data: &[u8],
+    ) -> Result<(), ModbusTransportError> {
+        if !self.connected {
+            return Err(ModbusTransportError::NotConnected);
+        }
+        // Record the broadcast with unit id 0 so tests can assert it was sent,
+        // and fire the TX observer — but never consume a queued response.
+        self.sent
+            .lock()
+            .unwrap()
+            .push((0, function_code, data.to_vec()));
+
+        let mut tx_frame = vec![0, function_code];
+        tx_frame.extend_from_slice(data);
+        let tx_crc = modbus_pdu::crc16(&tx_frame);
+        tx_frame.push((tx_crc & 0xFF) as u8);
+        tx_frame.push(((tx_crc >> 8) & 0xFF) as u8);
+        if let Some(cb) = &self.on_sent {
+            cb(&tx_frame);
+        }
+        Ok(())
+    }
+
     fn is_connected(&self) -> bool {
         self.connected
     }

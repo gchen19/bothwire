@@ -9,7 +9,7 @@
 
 use crate::decoders::modbus_pdu;
 use crate::modbus::transport::{
-    FrameObserver, ModbusResponse, ModbusTransport, ModbusTransportError,
+    FrameObserver, ModbusResponse, ModbusTransport, ModbusTransportError, BROADCAST_TURNAROUND,
 };
 use crate::serial::SerialSession;
 use std::sync::{Arc, Mutex};
@@ -196,6 +196,40 @@ impl ModbusTransport for SerialASCIITransport {
             function_code: bytes[1],
             data: bytes[2..bytes.len() - 1].to_vec(),
         })
+    }
+
+    fn send_broadcast(
+        &mut self,
+        function_code: u8,
+        data: &[u8],
+    ) -> Result<(), ModbusTransportError> {
+        if !self.session.is_connected() {
+            return Err(ModbusTransportError::NotConnected);
+        }
+
+        // Broadcast frame: `:<hex(0, fc, data, lrc)>\r\n`. Write and return —
+        // a broadcast expects no reply.
+        let mut payload = Vec::with_capacity(3 + data.len());
+        payload.push(0);
+        payload.push(function_code);
+        payload.extend_from_slice(data);
+        let lrc = modbus_pdu::lrc(&payload);
+        payload.push(lrc);
+
+        let frame_str = format!(":{}\r\n", hex_encode_upper(&payload));
+        let frame_bytes = frame_str.as_bytes();
+
+        self.session
+            .write(frame_bytes)
+            .map_err(ModbusTransportError::SendFailed)?;
+        if let Some(cb) = &self.on_sent {
+            cb(frame_bytes);
+        }
+
+        // Broadcast turnaround, then discard any non-conformant echo.
+        std::thread::sleep(BROADCAST_TURNAROUND);
+        self.rx_buffer.lock().unwrap().clear();
+        Ok(())
     }
 
     fn is_connected(&self) -> bool {

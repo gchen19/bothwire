@@ -85,6 +85,12 @@ impl std::error::Error for ModbusException {}
 /// Observer for raw wire frames (for the Raw Frame Log UI).
 pub type FrameObserver = Box<dyn Fn(&[u8]) + Send + Sync>;
 
+/// Turnaround delay the master waits after a serial broadcast before issuing
+/// the next request (Modbus over Serial Line spec §2.4.1). It gives every slave
+/// time to apply the broadcast, and lets any bytes a non-conformant slave may
+/// (wrongly) send back land so they can be discarded before the next request.
+pub const BROADCAST_TURNAROUND: Duration = Duration::from_millis(100);
+
 /// Abstract transport for Modbus requests.
 pub trait ModbusTransport: Send {
     fn send_request(
@@ -94,6 +100,16 @@ pub trait ModbusTransport: Send {
         data: &[u8],
         timeout: Duration,
     ) -> Result<ModbusResponse, ModbusTransportError>;
+
+    /// Send a broadcast request (unit id 0) and return **without** waiting for
+    /// a response — Modbus servers do not reply to broadcasts. Used by write
+    /// function codes; `function_code`/`data` are the same PDU bytes
+    /// `send_request` would carry, with the unit id forced to 0.
+    fn send_broadcast(
+        &mut self,
+        function_code: u8,
+        data: &[u8],
+    ) -> Result<(), ModbusTransportError>;
 
     fn is_connected(&self) -> bool;
 
@@ -306,6 +322,39 @@ impl ModbusTransport for SerialRTUTransport {
                 data: frame[2..frame.len() - 2].to_vec(),
             });
         }
+    }
+
+    fn send_broadcast(
+        &mut self,
+        function_code: u8,
+        data: &[u8],
+    ) -> Result<(), ModbusTransportError> {
+        if !self.session.is_connected() {
+            return Err(ModbusTransportError::NotConnected);
+        }
+
+        // Broadcast frame: unit_id 0 + fc + data + crc(lo, hi). Write it and
+        // return — the spec says servers must not reply to a broadcast.
+        let mut frame = Vec::with_capacity(4 + data.len());
+        frame.push(0);
+        frame.push(function_code);
+        frame.extend_from_slice(data);
+        let crc = modbus_pdu::crc16(&frame);
+        frame.push((crc & 0xFF) as u8);
+        frame.push(((crc >> 8) & 0xFF) as u8);
+
+        self.session
+            .write(&frame)
+            .map_err(ModbusTransportError::SendFailed)?;
+        if let Some(cb) = &self.on_sent {
+            cb(&frame);
+        }
+
+        // Honour the broadcast turnaround delay, then drop anything a
+        // non-conformant slave may have echoed so the next request starts clean.
+        std::thread::sleep(BROADCAST_TURNAROUND);
+        self.rx_buffer.lock().unwrap().clear();
+        Ok(())
     }
 
     fn is_connected(&self) -> bool {
@@ -573,6 +622,28 @@ mod tests {
                 ModbusTransportError::FrameTooShort(n) => assert_eq!(n, 2),
                 other => panic!("unexpected error: {:?}", other),
             }
+
+            session.close();
+        }
+
+        // A broadcast (unit 0) write must go out on the wire and return
+        // promptly without waiting for any reply (issue #82).
+        #[test]
+        fn test_rtu_send_broadcast_writes_and_returns() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            // FC06 write single register to broadcast address.
+            let data = [0x00, 0x05, 0x12, 0x34];
+            let t = std::thread::spawn(move || transport.send_broadcast(0x06, &data));
+
+            let expected = build_rtu_frame(0x00, 0x06, &data);
+            let got = drain_master(&mut master, expected.len(), Duration::from_secs(2));
+            assert_eq!(got, expected, "broadcast frame mismatch");
+
+            // The call must return Ok without any server reply.
+            t.join().unwrap().expect("broadcast should return Ok");
 
             session.close();
         }

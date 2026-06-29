@@ -249,6 +249,50 @@ impl ModbusTransport for ModbusTCPTransport {
         }
     }
 
+    fn send_broadcast(
+        &mut self,
+        function_code: u8,
+        data: &[u8],
+    ) -> Result<(), ModbusTransportError> {
+        if !self.connected.load(Ordering::SeqCst) {
+            return Err(ModbusTransportError::NotConnected);
+        }
+
+        // Build the MBAP frame with unit id 0. We still consume a transaction
+        // id to keep the wire well-formed, but register no pending receiver —
+        // a broadcast expects no response, so we write and return.
+        let txn_id = self.next_txn_id();
+        let pdu_len = 1 + data.len(); // FC + data
+        let length = (pdu_len + 1) as u16; // unit_id + PDU
+        let mut frame = Vec::with_capacity(7 + pdu_len);
+        frame.push(((txn_id >> 8) & 0xFF) as u8);
+        frame.push((txn_id & 0xFF) as u8);
+        frame.push(0x00); // protocol id hi
+        frame.push(0x00); // protocol id lo
+        frame.push(((length >> 8) & 0xFF) as u8);
+        frame.push((length & 0xFF) as u8);
+        frame.push(0); // broadcast unit id
+        frame.push(function_code);
+        frame.extend_from_slice(data);
+
+        let send_result: Result<(), std::io::Error> = {
+            let mut guard = self.stream.lock().unwrap();
+            match guard.as_mut() {
+                Some(s) => s.write_all(&frame).and_then(|_| s.flush()),
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::NotConnected,
+                    "stream missing",
+                )),
+            }
+        };
+        send_result.map_err(|e| ModbusTransportError::SendFailed(e.to_string()))?;
+
+        if let Some(cb) = self.on_sent.lock().unwrap().as_ref() {
+            cb(&frame);
+        }
+        Ok(())
+    }
+
     fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
     }

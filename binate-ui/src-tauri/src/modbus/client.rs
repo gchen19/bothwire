@@ -115,6 +115,10 @@ pub enum ModbusClientError {
     Transport(ModbusTransportError),
     Exception(ModbusException),
     EmptyResponse,
+    /// A read function code was issued to the broadcast address (unit 0).
+    /// Broadcasts are write-only — there is no one to answer a read — so the
+    /// client rejects it before anything goes on the wire.
+    BroadcastReadRejected,
 }
 
 impl From<ModbusTransportError> for ModbusClientError {
@@ -135,6 +139,12 @@ impl fmt::Display for ModbusClientError {
             Self::Transport(e) => write!(f, "{}", e),
             Self::Exception(e) => write!(f, "{}", e),
             Self::EmptyResponse => write!(f, "Empty response"),
+            Self::BroadcastReadRejected => {
+                write!(
+                    f,
+                    "Broadcast (unit 0) is write-only; read requests are not allowed"
+                )
+            }
         }
     }
 }
@@ -289,6 +299,7 @@ impl ModbusClient {
         start_address: u16,
         quantity: u16,
     ) -> Result<Vec<bool>, ModbusClientError> {
+        reject_broadcast_read(unit_id)?;
         let data = address_quantity_bytes(start_address, quantity);
         let response = self.send_with_retry(unit_id, 0x01, &data)?;
         check_exception(&response)?;
@@ -302,6 +313,7 @@ impl ModbusClient {
         start_address: u16,
         quantity: u16,
     ) -> Result<Vec<bool>, ModbusClientError> {
+        reject_broadcast_read(unit_id)?;
         let data = address_quantity_bytes(start_address, quantity);
         let response = self.send_with_retry(unit_id, 0x02, &data)?;
         check_exception(&response)?;
@@ -315,6 +327,7 @@ impl ModbusClient {
         start_address: u16,
         quantity: u16,
     ) -> Result<Vec<RegisterValue>, ModbusClientError> {
+        reject_broadcast_read(unit_id)?;
         let data = address_quantity_bytes(start_address, quantity);
         let response = self.send_with_retry(unit_id, 0x03, &data)?;
         check_exception(&response)?;
@@ -328,6 +341,7 @@ impl ModbusClient {
         start_address: u16,
         quantity: u16,
     ) -> Result<Vec<RegisterValue>, ModbusClientError> {
+        reject_broadcast_read(unit_id)?;
         let data = address_quantity_bytes(start_address, quantity);
         let response = self.send_with_retry(unit_id, 0x04, &data)?;
         check_exception(&response)?;
@@ -336,6 +350,7 @@ impl ModbusClient {
 
     /// FC07: Read Exception Status.
     pub fn read_exception_status(&self, unit_id: u8) -> Result<u8, ModbusClientError> {
+        reject_broadcast_read(unit_id)?;
         let response = self.send_with_retry(unit_id, 0x07, &[])?;
         check_exception(&response)?;
         response
@@ -363,9 +378,7 @@ impl ModbusClient {
             ((coil_value >> 8) & 0xFF) as u8,
             (coil_value & 0xFF) as u8,
         ];
-        let response = self.send_with_retry(unit_id, 0x05, &data)?;
-        check_exception(&response)?;
-        Ok(())
+        self.send_write(unit_id, 0x05, &data)
     }
 
     /// FC06: Write Single Register.
@@ -381,9 +394,7 @@ impl ModbusClient {
             ((value >> 8) & 0xFF) as u8,
             (value & 0xFF) as u8,
         ];
-        let response = self.send_with_retry(unit_id, 0x06, &data)?;
-        check_exception(&response)?;
-        Ok(())
+        self.send_write(unit_id, 0x06, &data)
     }
 
     /// FC0F: Write Multiple Coils.
@@ -409,9 +420,7 @@ impl ModbusClient {
         data.push(byte_count);
         data.extend_from_slice(&coil_bytes);
 
-        let response = self.send_with_retry(unit_id, 0x0F, &data)?;
-        check_exception(&response)?;
-        Ok(())
+        self.send_write(unit_id, 0x0F, &data)
     }
 
     /// FC10: Write Multiple Registers.
@@ -434,9 +443,7 @@ impl ModbusClient {
             data.push((value & 0xFF) as u8);
         }
 
-        let response = self.send_with_retry(unit_id, 0x10, &data)?;
-        check_exception(&response)?;
-        Ok(())
+        self.send_write(unit_id, 0x10, &data)
     }
 
     // ---------------------------------------------------------------------
@@ -491,6 +498,21 @@ impl ModbusClient {
     // Private
     // ---------------------------------------------------------------------
 
+    /// Dispatch a write function code, honouring broadcast (unit 0) semantics:
+    /// a broadcast is written once with no wait and no response check, while a
+    /// unit-addressed write goes through the normal request/retry/exception
+    /// path.
+    fn send_write(&self, unit_id: u8, fc: u8, data: &[u8]) -> Result<(), ModbusClientError> {
+        if unit_id == 0 {
+            let mut guard = self.transport.lock().unwrap();
+            guard.send_broadcast(fc, data)?;
+            return Ok(());
+        }
+        let response = self.send_with_retry(unit_id, fc, data)?;
+        check_exception(&response)?;
+        Ok(())
+    }
+
     fn send_with_retry(
         &self,
         unit_id: u8,
@@ -532,6 +554,17 @@ fn now_millis() -> u64 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// Reject a read function code addressed to the broadcast unit (0). Reads have
+/// no defined broadcast semantics — no device may answer — so this fails before
+/// anything is written to the wire.
+fn reject_broadcast_read(unit_id: u8) -> Result<(), ModbusClientError> {
+    if unit_id == 0 {
+        Err(ModbusClientError::BroadcastReadRejected)
+    } else {
+        Ok(())
+    }
 }
 
 fn address_quantity_bytes(start_address: u16, quantity: u16) -> [u8; 4] {
@@ -903,6 +936,95 @@ mod tests {
         client
             .write_multiple_registers(0x01, 0x10, &[0x1234, 0x5678])
             .unwrap();
+    }
+
+    // ---- Broadcast (unit 0) semantics (issue #82) ----------------------
+
+    #[test]
+    fn test_broadcast_write_does_not_wait_for_response() {
+        // No responses queued: a unit-addressed write would surface Timeout,
+        // but a broadcast must return Ok without consuming any response.
+        let (client, log) = mk_client_with_log(vec![]);
+        client
+            .write_single_register(0, 0x0005, 0x1234)
+            .expect("broadcast write should return Ok without waiting");
+        // The frame still went out, addressed to unit 0.
+        let (unit_id, fc, data) = single_sent(&log);
+        assert_eq!(unit_id, 0);
+        assert_eq!(fc, 0x06);
+        assert_eq!(data, vec![0x00, 0x05, 0x12, 0x34]);
+    }
+
+    #[test]
+    fn test_broadcast_write_multiple_registers() {
+        let (client, log) = mk_client_with_log(vec![]);
+        client
+            .write_multiple_registers(0, 0x0010, &[0x1234, 0xABCD])
+            .expect("broadcast write-multiple should not wait");
+        let (unit_id, fc, data) = single_sent(&log);
+        assert_eq!(unit_id, 0);
+        assert_eq!(fc, 0x10);
+        assert_eq!(
+            data,
+            vec![0x00, 0x10, 0x00, 0x02, 0x04, 0x12, 0x34, 0xAB, 0xCD]
+        );
+    }
+
+    #[test]
+    fn test_broadcast_read_rejected_before_send() {
+        // A read to unit 0 must fail with BroadcastReadRejected and put
+        // nothing on the wire — even though a response is queued.
+        let (client, log) = mk_client_with_log(vec![Ok(ModbusResponse {
+            unit_id: 0,
+            function_code: 0x03,
+            data: vec![0x02, 0x00, 0x05],
+        })]);
+        let err = client
+            .read_holding_registers(0, 0, 1)
+            .expect_err("broadcast read must be rejected");
+        assert_eq!(err, ModbusClientError::BroadcastReadRejected);
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "rejected read must not send anything"
+        );
+    }
+
+    #[test]
+    fn test_broadcast_read_rejected_all_read_fcs() {
+        for kind in ["coils", "discrete", "holding", "input", "exception_status"] {
+            let (client, log) = mk_client_with_log(vec![]);
+            let err = match kind {
+                "coils" => client.read_coils(0, 0, 1).unwrap_err(),
+                "discrete" => client.read_discrete_inputs(0, 0, 1).unwrap_err(),
+                "holding" => client.read_holding_registers(0, 0, 1).unwrap_err(),
+                "input" => client.read_input_registers(0, 0, 1).unwrap_err(),
+                _ => client.read_exception_status(0).unwrap_err(),
+            };
+            assert_eq!(
+                err,
+                ModbusClientError::BroadcastReadRejected,
+                "FC kind {kind} should reject unit 0"
+            );
+            assert!(log.lock().unwrap().is_empty(), "{kind} must not send");
+        }
+    }
+
+    #[test]
+    fn test_unit_addressed_write_still_waits_and_checks() {
+        // Regression guard: a normal (non-zero unit) write must still consume
+        // the response and surface exceptions.
+        let client = mk_client(vec![Ok(ModbusResponse {
+            unit_id: 0x01,
+            function_code: 0x86, // exception on FC06
+            data: vec![0x02],
+        })]);
+        let err = client
+            .write_single_register(0x01, 0x0005, 0x1234)
+            .expect_err("unit-addressed write must still surface exceptions");
+        match err {
+            ModbusClientError::Exception(ex) => assert_eq!(ex.function_code, 0x86),
+            other => panic!("unexpected error: {:?}", other),
+        }
     }
 
     // ---- Exceptions + retry --------------------------------------------

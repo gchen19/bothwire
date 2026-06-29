@@ -20,7 +20,7 @@
 
 use crate::decoders::modbus_pdu;
 use crate::modbus::transport::{
-    FrameObserver, ModbusResponse, ModbusTransport, ModbusTransportError,
+    FrameObserver, ModbusResponse, ModbusTransport, ModbusTransportError, BROADCAST_TURNAROUND,
 };
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
@@ -263,6 +263,58 @@ impl ModbusTransport for ModbusTCPTunnelTransport {
             function_code: accumulated[1],
             data: accumulated[2..accumulated.len() - 2].to_vec(),
         })
+    }
+
+    fn send_broadcast(
+        &mut self,
+        function_code: u8,
+        data: &[u8],
+    ) -> Result<(), ModbusTransportError> {
+        if !self.connected.load(Ordering::SeqCst) {
+            return Err(ModbusTransportError::NotConnected);
+        }
+
+        // Raw RTU broadcast frame: unit 0 + fc + data + CRC16. Write, flush,
+        // and return — no response is expected for a broadcast.
+        let mut frame = Vec::with_capacity(4 + data.len());
+        frame.push(0);
+        frame.push(function_code);
+        frame.extend_from_slice(data);
+        let crc = modbus_pdu::crc16(&frame);
+        frame.push((crc & 0xFF) as u8);
+        frame.push(((crc >> 8) & 0xFF) as u8);
+
+        {
+            let mut guard = self.stream.lock().unwrap();
+            let stream = guard.as_mut().ok_or(ModbusTransportError::NotConnected)?;
+            stream
+                .write_all(&frame)
+                .map_err(|e| ModbusTransportError::SendFailed(e.to_string()))?;
+            stream
+                .flush()
+                .map_err(|e| ModbusTransportError::SendFailed(e.to_string()))?;
+        }
+
+        if let Some(cb) = self.on_sent.lock().unwrap().as_ref() {
+            cb(&frame);
+        }
+
+        // Broadcast turnaround. Afterwards, drain anything a non-conformant
+        // gateway may have echoed so it isn't mistaken for the next response.
+        std::thread::sleep(BROADCAST_TURNAROUND);
+        {
+            let mut guard = self.stream.lock().unwrap();
+            if let Some(stream) = guard.as_mut() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(1)));
+                let mut scratch = [0u8; 256];
+                while let Ok(n) = stream.read(&mut scratch) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn is_connected(&self) -> bool {
