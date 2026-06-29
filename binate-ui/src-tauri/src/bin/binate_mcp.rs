@@ -197,6 +197,37 @@ fn read_session_id(stdout: std::process::ChildStdout, timeout: Duration) -> Resu
     }
 }
 
+/// `true` if `e` is `ETXTBSY` ("Text file busy"). Unix-only; always `false`
+/// elsewhere.
+#[cfg(unix)]
+fn is_text_file_busy(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(libc::ETXTBSY)
+}
+#[cfg(not(unix))]
+fn is_text_file_busy(_e: &std::io::Error) -> bool {
+    false
+}
+
+/// Spawn `cmd`, retrying briefly on `ETXTBSY`. Exec'ing a binary that was just
+/// written can transiently fail with "Text file busy" when a concurrent fork
+/// (another `spawn`) still holds an inherited write fd to the file; the
+/// condition clears within milliseconds once that child exec's. The real
+/// `binate` binary is never written underneath us, so this only ever retries
+/// in the parallel test harness — where it removes a flaky failure — while
+/// staying a harmless no-op in production.
+fn spawn_with_etxtbsy_retry(cmd: &mut Command) -> std::io::Result<Child> {
+    let mut attempts = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if is_text_file_busy(&e) && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Spawn `binate direct <port> --baud <baud> --background [--reconnect]`,
 /// capture the reported session id, and record the child in `registry`.
 fn spawn_direct_session(
@@ -220,8 +251,7 @@ fn spawn_direct_session(
         cmd.arg("--reconnect");
     }
 
-    let mut child = cmd
-        .spawn()
+    let mut child = spawn_with_etxtbsy_retry(&mut cmd)
         .map_err(|e| format!("Failed to launch {}: {}", binary.display(), e))?;
 
     let stdout = child
@@ -803,6 +833,18 @@ mod tests {
             PathBuf::from("/custom/path/to/binate")
         );
         std::env::remove_var("BINATE_BIN");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_is_text_file_busy_classifies_etxtbsy() {
+        let busy = std::io::Error::from_raw_os_error(libc::ETXTBSY);
+        assert!(is_text_file_busy(&busy));
+        let other = std::io::Error::from_raw_os_error(libc::ENOENT);
+        assert!(!is_text_file_busy(&other));
+        // A non-OS error (no errno) must not be mistaken for ETXTBSY.
+        let synthetic = std::io::Error::other("nope");
+        assert!(!is_text_file_busy(&synthetic));
     }
 
     /// Write an executable script to a temp path. Used as a stand-in for the
