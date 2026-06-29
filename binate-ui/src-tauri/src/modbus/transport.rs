@@ -150,6 +150,43 @@ impl SerialRTUTransport {
     }
 }
 
+/// Length (including the 2-byte CRC) of the first complete RTU response frame
+/// at the start of `buf`, derived from the response function code.
+///
+/// A faulty or chatty server may emit its response twice back-to-back, or
+/// append stray bytes after the CRC; both land inside one silence window as
+/// `[frame][trailing…]`. Knowing the frame length lets us accept the first
+/// frame and ignore the trailing bytes (per the Modbus spec) instead of
+/// CRC-ing the concatenation and failing.
+///
+/// Returns `None` when `buf` is too short to determine the length yet (the
+/// caller should keep waiting), or for an unrecognized function code (the
+/// caller should fall back to silence-delimited framing).
+fn rtu_first_frame_len(buf: &[u8]) -> Option<usize> {
+    if buf.len() < 2 {
+        return None;
+    }
+    let fc = buf[1];
+    // Exception response: unit + (fc | 0x80) + exception_code + crc(2) = 5.
+    if fc & 0x80 != 0 {
+        return Some(5);
+    }
+    match fc {
+        // Read coils / discrete inputs / holding / input registers: the third
+        // byte is the data byte count, so the frame is
+        // unit + fc + byte_count + data(byte_count) + crc(2).
+        0x01..=0x04 => buf.get(2).map(|&bc| 3 + bc as usize + 2),
+        // Read exception status: unit + fc + status(1) + crc(2) = 5.
+        0x07 => Some(5),
+        // Write single coil / register and write multiple coils / registers
+        // all echo a fixed unit + fc + addr(2) + value-or-qty(2) + crc(2) = 8.
+        0x05 | 0x06 | 0x0F | 0x10 => Some(8),
+        // Unknown function code — let the caller use the whole silence-delimited
+        // blob as the frame (legacy behavior).
+        _ => None,
+    }
+}
+
 impl ModbusTransport for SerialRTUTransport {
     fn send_request(
         &mut self,
@@ -231,9 +268,22 @@ impl ModbusTransport for SerialRTUTransport {
                 return Err(ModbusTransportError::FrameTooShort(bytes.len()));
             }
 
-            let payload = &bytes[..bytes.len() - 2];
+            // Isolate the first complete frame: a duplicated response or stray
+            // trailing bytes share the silence window with the real frame, and
+            // CRC-ing the whole blob would fail. Length-aware framing keeps just
+            // the first frame and drops the rest (Modbus spec). Fall back to the
+            // whole blob for an unrecognized function code.
+            let frame_len = rtu_first_frame_len(&bytes).unwrap_or(bytes.len());
+            if frame_len < 4 || frame_len > bytes.len() {
+                // The declared length is implausibly short, or the frame didn't
+                // fully arrive within this window — treat as a short frame.
+                return Err(ModbusTransportError::FrameTooShort(bytes.len()));
+            }
+            let frame = &bytes[..frame_len];
+
+            let payload = &frame[..frame.len() - 2];
             let received_crc =
-                (bytes[bytes.len() - 2] as u16) | ((bytes[bytes.len() - 1] as u16) << 8);
+                (frame[frame.len() - 2] as u16) | ((frame[frame.len() - 1] as u16) << 8);
             let computed_crc = modbus_pdu::crc16(payload);
 
             if received_crc != computed_crc {
@@ -246,14 +296,14 @@ impl ModbusTransport for SerialRTUTransport {
             // Discard a well-formed frame meant for another unit and keep
             // waiting for ours. A broadcast request (unit 0) expects no reply,
             // so don't filter in that case.
-            if unit_id != 0 && bytes[0] != unit_id {
+            if unit_id != 0 && frame[0] != unit_id {
                 continue;
             }
 
             return Ok(ModbusResponse {
-                unit_id: bytes[0],
-                function_code: bytes[1],
-                data: bytes[2..bytes.len() - 2].to_vec(),
+                unit_id: frame[0],
+                function_code: frame[1],
+                data: frame[2..frame.len() - 2].to_vec(),
             });
         }
     }
@@ -584,5 +634,100 @@ mod tests {
 
             session.close();
         }
+
+        // A faulty server emits the FC03 response twice back-to-back; both
+        // frames land in one silence window. Length-aware framing must accept
+        // the first frame and ignore the duplicate instead of CRC-failing the
+        // concatenation (issue #80).
+        #[test]
+        fn test_rtu_duplicate_response_accepts_first() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            let t = std::thread::spawn(move || {
+                transport.send_request(
+                    0x11,
+                    0x03,
+                    &[0x00, 0x6B, 0x00, 0x03],
+                    Duration::from_secs(2),
+                )
+            });
+
+            let expected_req = build_rtu_frame(0x11, 0x03, &[0x00, 0x6B, 0x00, 0x03]);
+            drain_master(&mut master, expected_req.len(), Duration::from_secs(2));
+
+            let resp_payload = vec![0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64];
+            let resp = build_rtu_frame(0x11, 0x03, &resp_payload);
+            // Write the same frame twice with no gap between them.
+            master.write_all(&resp).unwrap();
+            master.write_all(&resp).unwrap();
+            master.flush().unwrap();
+
+            let result = t
+                .join()
+                .unwrap()
+                .expect("duplicate response should succeed");
+            assert_eq!(result.unit_id, 0x11);
+            assert_eq!(result.function_code, 0x03);
+            assert_eq!(result.data, resp_payload);
+
+            session.close();
+        }
+
+        // Stray bytes after a valid frame's CRC must be ignored (Modbus spec):
+        // accept the frame, drop the trailing junk.
+        #[test]
+        fn test_rtu_trailing_bytes_ignored() {
+            let (mut master, slave) = create_pty_pair();
+            let session = open_session(&slave);
+            let mut transport = SerialRTUTransport::new(session.clone(), Duration::from_millis(5));
+
+            let t = std::thread::spawn(move || {
+                transport.send_request(
+                    0x01,
+                    0x03,
+                    &[0x00, 0x00, 0x00, 0x01],
+                    Duration::from_secs(2),
+                )
+            });
+
+            let expected_req = build_rtu_frame(0x01, 0x03, &[0x00, 0x00, 0x00, 0x01]);
+            drain_master(&mut master, expected_req.len(), Duration::from_secs(2));
+
+            let resp_payload = vec![0x02, 0x00, 0x2A];
+            let mut resp = build_rtu_frame(0x01, 0x03, &resp_payload);
+            resp.extend_from_slice(&[0xDE, 0xAD, 0xBE]); // trailing junk
+            master.write_all(&resp).unwrap();
+            master.flush().unwrap();
+
+            let result = t.join().unwrap().expect("trailing bytes should be ignored");
+            assert_eq!(result.unit_id, 0x01);
+            assert_eq!(result.function_code, 0x03);
+            assert_eq!(result.data, resp_payload);
+
+            session.close();
+        }
+    }
+
+    #[test]
+    fn test_rtu_first_frame_len() {
+        // Too short to decide yet.
+        assert_eq!(rtu_first_frame_len(&[0x01]), None);
+        // Read holding registers: unit + fc + bc + data(bc) + crc(2).
+        assert_eq!(rtu_first_frame_len(&[0x01, 0x03, 0x06]), Some(3 + 6 + 2));
+        assert_eq!(rtu_first_frame_len(&[0x01, 0x04, 0x02]), Some(3 + 2 + 2));
+        // Read FC with the byte-count byte not yet present.
+        assert_eq!(rtu_first_frame_len(&[0x01, 0x03]), None);
+        // Exception response (fc | 0x80): fixed 5.
+        assert_eq!(rtu_first_frame_len(&[0x01, 0x83, 0x02]), Some(5));
+        // Read exception status (FC07): fixed 5.
+        assert_eq!(rtu_first_frame_len(&[0x01, 0x07]), Some(5));
+        // Write single / multiple echo a fixed 8-byte frame.
+        for fc in [0x05u8, 0x06, 0x0F, 0x10] {
+            assert_eq!(rtu_first_frame_len(&[0x01, fc]), Some(8));
+        }
+        // Unrecognized function code → caller falls back to silence framing.
+        assert_eq!(rtu_first_frame_len(&[0x01, 0x42]), None);
     }
 }

@@ -215,6 +215,23 @@ fn wrong_unit_id_is_discarded_then_times_out() {
 
 #[test]
 #[ignore]
+fn duplicate_response_accepts_first_frame() {
+    let (dut, srv, _bus) = hil_ports_or_skip!();
+    // Server emits the FC03 response twice back-to-back; both frames land in one
+    // silence window as [frame][frame]. Length-aware framing must accept the
+    // first valid frame and ignore the duplicate, rather than CRC-failing the
+    // concatenation (matrix §6 / §4.1, issue #80).
+    let _server = FaultServer::spawn(&srv, "double", 0);
+    let client = rtu_client(&dut, LineParams::default());
+
+    let regs = client
+        .read_holding_registers(UNIT, 0, 5)
+        .expect("duplicate response must accept the first frame, not CrcError");
+    assert_eq!(raws(regs), vec![100, 200, 300, 400, 500]);
+}
+
+#[test]
+#[ignore]
 fn delay_within_timeout_succeeds() {
     let (dut, srv, _bus) = hil_ports_or_skip!();
     // Server delays 200 ms before replying; the default client timeout (1500 ms)
