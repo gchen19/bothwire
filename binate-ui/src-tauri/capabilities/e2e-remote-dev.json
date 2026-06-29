@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "e2e-remote-dev",
+  "description": "E2E harness only. On Windows the WebDriver harness force-navigates the main webview to the raw vite dev-server URL (a Win11/Node22 IPv6 workaround in e2e/wdio.conf.ts). Tauri then classifies that http origin as REMOTE, so the default (local-only) capability stops granting core:event:allow-listen there and the script-bridge specs' event listeners are denied. This capability re-grants the main webview's permissions on those dev URLs so the forced-navigation context behaves like the normal local load. The URLs are the vite dev server, which only exists during dev/E2E; shipped builds load tauri://localhost and never navigate to them, so this is inert at runtime in production.",
+  "platforms": ["windows"],
+  "remote": {
+    "urls": ["http://127.0.0.1:1421/*", "http://localhost:1421/*"]
+  },
+  "windows": ["main"],
+  "permissions": ["core:default", "core:event:default", "dialog:default"]
+}
