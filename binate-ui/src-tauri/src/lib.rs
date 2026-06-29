@@ -392,11 +392,17 @@ fn start_status_poller(
                         e.name.clone(),
                         e.bytes_sent(),
                         e.bytes_received(),
+                        // Display-only bytes shed under terminal back-pressure
+                        // (0 unless the emit path stalled at extreme baud).
+                        e.rx_coalescer
+                            .as_ref()
+                            .map(|c| c.dropped_bytes())
+                            .unwrap_or(0),
                     )
                 })
             };
             match status {
-                Some((connected, port, bytes_sent, bytes_received)) => {
+                Some((connected, port, bytes_sent, bytes_received, display_dropped)) => {
                     let _ = app.emit(
                         "session-status",
                         serde_json::json!({
@@ -405,6 +411,7 @@ fn start_status_poller(
                             "port": port,
                             "bytes_sent": bytes_sent,
                             "bytes_received": bytes_received,
+                            "display_dropped_bytes": display_dropped,
                         }),
                     );
                     if !connected {

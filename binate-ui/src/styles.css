@@ -1494,6 +1494,18 @@ html, body, #root {
   opacity: 0.85;
 }
 
+/* Back-pressure indicator: terminal display shed data to stay responsive at
+   extreme baud. Amber pill on the blue status bar; logging is unaffected. */
+.status-throttled {
+  font-weight: 600;
+  color: #1e1e1e;
+  background: #ffb454;
+  border-radius: 3px;
+  padding: 0 6px;
+  cursor: help;
+  white-space: nowrap;
+}
+
 .status-counters {
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
   font-size: 10px;

@@ -24,20 +24,53 @@ use std::time::Duration;
 /// imperceptible, while event count is bounded to the flush rate.
 pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 
+/// Default back-pressure cap on the un-flushed terminal buffer (4 MiB).
+///
+/// Normally the buffer holds only ~one flush-interval of data (a few KiB even at
+/// multi-Mbps baud). It can only grow if the emit path — JSON-serializing the
+/// batch and pushing it across the webview IPC boundary into xterm.js — falls
+/// behind the inbound rate (a frontend stall, or a truly extreme bus). Without a
+/// cap the buffer would grow without bound, taking memory and display latency
+/// with it. At 4 MiB this only trips after the emit path stalls for seconds, so
+/// it never affects normal operation.
+pub const DEFAULT_MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
+
 /// A cheap, cloneable handle for appending RX text into a coalescer's buffer
 /// from the serial read thread.
 #[derive(Clone)]
 pub struct RxPusher {
     pending: Arc<Mutex<String>>,
+    max_pending: usize,
+    dropped: Arc<AtomicU64>,
 }
 
 impl RxPusher {
-    /// Append text to the pending buffer. Cheap: a single lock + `push_str`.
+    /// Append text to the pending buffer. Cheap in the common case: a single
+    /// lock + `push_str`.
+    ///
+    /// Back-pressure: if appending would push the un-flushed buffer past
+    /// `max_pending`, the OLDEST bytes are dropped to bring it back under the
+    /// cap (advancing to a UTF-8 char boundary so the buffer stays valid). This
+    /// keeps display latency and memory bounded under sustained overload while
+    /// preserving the most recent output — what a live terminal user actually
+    /// watches. Dropping here is DISPLAY-ONLY: the logger, hex store, decoder
+    /// engine, and script buffer all consume the raw bytes upstream of the
+    /// coalescer (see `setup_session_reader`), so recording is never affected.
     pub fn push(&self, text: &str) {
         if text.is_empty() {
             return;
         }
-        self.pending.lock().unwrap().push_str(text);
+        let mut guard = self.pending.lock().unwrap();
+        guard.push_str(text);
+        if guard.len() > self.max_pending {
+            let mut cut = guard.len() - self.max_pending;
+            // Don't slice through a multi-byte char — advance to a boundary.
+            while cut < guard.len() && !guard.is_char_boundary(cut) {
+                cut += 1;
+            }
+            guard.drain(..cut);
+            self.dropped.fetch_add(cut as u64, Ordering::Relaxed);
+        }
     }
 }
 
@@ -46,14 +79,26 @@ pub struct RxCoalescer {
     pending: Arc<Mutex<String>>,
     running: Arc<AtomicBool>,
     flushes: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+    max_pending: usize,
     handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl RxCoalescer {
-    /// Start a coalescer with the given flush interval. `emit` is invoked with
+    /// Start a coalescer with the given flush interval and the default
+    /// back-pressure cap ([`DEFAULT_MAX_PENDING_BYTES`]). `emit` is invoked with
     /// the accumulated batch on each non-empty flush (and once more on stop, to
     /// drain any trailing bytes).
     pub fn start<F>(interval: Duration, emit: F) -> Self
+    where
+        F: Fn(String) + Send + 'static,
+    {
+        Self::start_with_cap(interval, DEFAULT_MAX_PENDING_BYTES, emit)
+    }
+
+    /// Like [`start`](Self::start) but with an explicit back-pressure cap on the
+    /// un-flushed buffer. See [`RxPusher::push`] for the drop semantics.
+    pub fn start_with_cap<F>(interval: Duration, max_pending: usize, emit: F) -> Self
     where
         F: Fn(String) + Send + 'static,
     {
@@ -78,6 +123,8 @@ impl RxCoalescer {
             pending,
             running,
             flushes,
+            dropped: Arc::new(AtomicU64::new(0)),
+            max_pending,
             handle: Mutex::new(Some(handle)),
         }
     }
@@ -101,6 +148,8 @@ impl RxCoalescer {
     pub fn pusher(&self) -> RxPusher {
         RxPusher {
             pending: self.pending.clone(),
+            max_pending: self.max_pending,
+            dropped: self.dropped.clone(),
         }
     }
 
@@ -108,6 +157,14 @@ impl RxCoalescer {
     /// for measuring the coalescing ratio.
     pub fn flush_count(&self) -> u64 {
         self.flushes.load(Ordering::Relaxed)
+    }
+
+    /// Total bytes dropped from the display buffer under back-pressure (see
+    /// [`RxPusher::push`]). Zero in normal operation; non-zero only after the
+    /// emit path stalls long enough to overflow the cap. Display-only — recorded
+    /// data is never dropped.
+    pub fn dropped_bytes(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     /// Stop the timer thread, performing a final drain flush.
@@ -186,9 +243,13 @@ mod tests {
     }
 
     /// Stress harness: simulate a high-baud read thread pushing many small
-    /// chunks as fast as possible, and measure the coalescing ratio
-    /// (events that *would* have been emitted per-chunk vs. events actually
-    /// emitted after coalescing). Run with `--nocapture` to see the numbers.
+    /// chunks as fast as possible, and measure the coalescing ratio (events that
+    /// *would* have been emitted per-chunk vs. events actually emitted after
+    /// coalescing). At the tight-loop push rate (tens of MB/s) the emit path
+    /// can't always keep up, so back-pressure may shed some bytes from the
+    /// display buffer — the invariant checked here is lossless *accounting*
+    /// (delivered + dropped == pushed), not zero loss. Run with `--nocapture` to
+    /// see the numbers.
     #[test]
     fn stress_high_rate_coalescing_ratio() {
         let bytes = Arc::new(AtomicU64::new(0));
@@ -212,9 +273,15 @@ mod tests {
 
         let flushes = coalescer.flush_count();
         let delivered = bytes.load(Ordering::Relaxed);
+        let dropped = coalescer.dropped_bytes();
 
-        // Correctness: every pushed byte was delivered exactly once.
-        assert_eq!(delivered, pushed_bytes, "byte loss in coalescer");
+        // Correctness: every pushed byte was either delivered or shed under
+        // back-pressure — nothing is unaccounted for or double-counted.
+        assert_eq!(
+            delivered + dropped,
+            pushed_bytes,
+            "accounting mismatch: delivered={delivered} dropped={dropped} pushed={pushed_bytes}"
+        );
         // Coalescing actually happened: far fewer flushes than pushes.
         assert!(
             flushes < pushes,
@@ -224,11 +291,91 @@ mod tests {
         );
 
         eprintln!(
-            "[stress] pushes(before-events)={} flushes(after-events)={} reduction={:.1}x bytes={}",
+            "[stress] pushes(before-events)={} flushes(after-events)={} reduction={:.1}x delivered={} dropped={}",
             pushes,
             flushes,
             pushes as f64 / flushes.max(1) as f64,
-            delivered
+            delivered,
+            dropped,
         );
+    }
+
+    /// Back-pressure: under sustained overload (emit/frontend not draining), the
+    /// un-flushed buffer must stay bounded by the cap, drop the OLDEST bytes, and
+    /// keep the most-recent tail. Constructs the pusher directly so the policy is
+    /// tested without timer-thread timing (fully deterministic).
+    #[test]
+    fn backpressure_drops_oldest_keeps_tail_and_bounds_memory() {
+        let pending = Arc::new(Mutex::new(String::new()));
+        let dropped = Arc::new(AtomicU64::new(0));
+        let cap = 1024usize;
+        let pusher = RxPusher {
+            pending: pending.clone(),
+            max_pending: cap,
+            dropped: dropped.clone(),
+        };
+
+        // Flood with 200 distinct 100-byte ASCII chunks (20 KiB ≫ 1 KiB cap).
+        let mut full = String::new();
+        for i in 0..200u32 {
+            let chunk = format!("{:0>99}\n", i);
+            assert_eq!(chunk.len(), 100);
+            pusher.push(&chunk);
+            full.push_str(&chunk);
+        }
+        let buf = pending.lock().unwrap().clone();
+        let dropped = dropped.load(Ordering::Relaxed);
+
+        // Memory stayed bounded by the cap.
+        assert!(
+            buf.len() <= cap,
+            "buffer exceeded cap: {} > {}",
+            buf.len(),
+            cap
+        );
+        // Oldest dropped, newest kept: survivor is a suffix of the full stream.
+        assert!(
+            full.ends_with(&buf),
+            "kept bytes are not the most-recent tail"
+        );
+        // Lossless accounting: every pushed byte was either kept or counted dropped.
+        assert_eq!(
+            dropped + buf.len() as u64,
+            full.len() as u64,
+            "dropped + kept must equal pushed"
+        );
+        assert!(dropped > 0, "expected drops under a 20x-over-cap flood");
+        eprintln!(
+            "[stress] pushed={} dropped={} kept={} cap={}",
+            full.len(),
+            dropped,
+            buf.len(),
+            cap
+        );
+    }
+
+    /// The drop trim must never slice through a multi-byte UTF-8 char (it would
+    /// corrupt the `String`). Flood with 4-byte emoji and confirm no panic and a
+    /// still-bounded, valid buffer.
+    #[test]
+    fn backpressure_respects_utf8_char_boundaries() {
+        let pending = Arc::new(Mutex::new(String::new()));
+        let dropped = Arc::new(AtomicU64::new(0));
+        let cap = 1000usize; // not a multiple of 4 — forces boundary advancement
+        let pusher = RxPusher {
+            pending: pending.clone(),
+            max_pending: cap,
+            dropped: dropped.clone(),
+        };
+
+        for _ in 0..2000 {
+            pusher.push("😀"); // 4 bytes each → 8 KiB total
+        }
+        let buf = pending.lock().unwrap().clone();
+        // Bounded to the cap plus at most 3 bytes of boundary slack.
+        assert!(buf.len() <= cap + 3, "buffer not bounded: {}", buf.len());
+        // Still valid UTF-8 (it's a String) and only whole emoji survived.
+        assert!(buf.chars().all(|c| c == '😀'), "char boundary was sliced");
+        assert!(dropped.load(Ordering::Relaxed) > 0);
     }
 }

@@ -31,7 +31,9 @@
     "localShell": "Shell local",
     "cts": "CTS",
     "dsr": "DSR",
-    "dcd": "DCD"
+    "dcd": "DCD",
+    "displayThrottled": "Pantalla limitada ({{bytes}} descartados)",
+    "displayThrottledTooltip": "La pantalla del terminal descarta datos para mantener la fluidez a alta velocidad. El registro y la captura hex no se ven afectados: registran todos los bytes."
   },
   "alert": {
     "dismiss": "Descartar"

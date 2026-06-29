@@ -31,7 +31,9 @@
     "localShell": "Local Shell",
     "cts": "CTS",
     "dsr": "DSR",
-    "dcd": "DCD"
+    "dcd": "DCD",
+    "displayThrottled": "Display throttled ({{bytes}} dropped)",
+    "displayThrottledTooltip": "Terminal display is shedding data to stay responsive at high baud. Logging and hex capture are unaffected — they record every byte."
   },
   "alert": {
     "dismiss": "Dismiss"

@@ -68,6 +68,9 @@ function App() {
   const [connected, setConnected] = useState(false);
   const [txBytes, setTxBytes] = useState(0);
   const [rxBytes, setRxBytes] = useState(0);
+  // Cumulative bytes shed from the terminal display under back-pressure at
+  // extreme baud (recording is never dropped). Surfaced as a status indicator.
+  const [displayDropped, setDisplayDropped] = useState(0);
   const [portName, setPortName] = useState("");
   const [baudRate, setBaudRate] = useState(115200);
   const [sessionType, setSessionType] = useState<string>("serial");
@@ -282,6 +285,7 @@ function App() {
         setConnected(s.connected);
         setTxBytes(s.bytes_sent || 0);
         setRxBytes(s.bytes_received || 0);
+        setDisplayDropped(s.display_dropped_bytes || 0);
       }
     });
 
@@ -1058,6 +1062,7 @@ function App() {
           baudRate={baudRate}
           txBytes={txBytes}
           rxBytes={rxBytes}
+          displayDroppedBytes={displayDropped}
           sessionType={sessionType}
         />
       </div>

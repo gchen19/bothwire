@@ -15,10 +15,12 @@ interface StatusBarProps {
   baudRate: number;
   txBytes: number;
   rxBytes: number;
+  /** Cumulative bytes shed from the terminal display under back-pressure. */
+  displayDroppedBytes?: number;
   sessionType?: string;
 }
 
-function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, sessionType }: StatusBarProps) {
+function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDroppedBytes = 0, sessionType }: StatusBarProps) {
   const { t } = useTranslation();
   const [modem, setModem] = useState<ModemStatus>({
     cts: false,
@@ -86,6 +88,15 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, sessionTyp
         <span className="status-counters" data-testid="rx-counter">
           RX: {formatBytes(rxBytes)}
         </span>
+        {displayDroppedBytes > 0 && (
+          <span
+            className="status-throttled"
+            data-testid="display-throttled"
+            title={t("statusBar.displayThrottledTooltip")}
+          >
+            ⚠ {t("statusBar.displayThrottled", { bytes: formatBytes(displayDroppedBytes) })}
+          </span>
+        )}
       </div>
 
       <div className="status-bar-right">
