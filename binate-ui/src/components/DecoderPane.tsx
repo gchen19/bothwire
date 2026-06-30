@@ -49,7 +49,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
   const [searchText, setSearchText] = useState("");
-  const [expandedMessages, setExpandedMessages] = useState<Set<number>>(new Set());
+  const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const fetchTimestampRef = useRef<number>(0);
 
@@ -140,13 +140,19 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     }
   }, []);
 
-  const toggleExpand = useCallback((idx: number) => {
+  // Identify a message by stable content, not its position in the filtered/
+  // capped array — a search filter or the MAX_DECODER_MESSAGES front-trim shifts
+  // indices, so index-keyed expand state would mark the wrong rows expanded.
+  const messageKey = (m: DecodedMessage): string =>
+    `${m.timestamp}-${m.direction}-${m.raw}`;
+
+  const toggleExpand = useCallback((key: string) => {
     setExpandedMessages((prev) => {
       const next = new Set(prev);
-      if (next.has(idx)) {
-        next.delete(idx);
+      if (next.has(key)) {
+        next.delete(key);
       } else {
-        next.add(idx);
+        next.add(key);
       }
       return next;
     });
@@ -168,7 +174,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     red: "#f44747",
     blue: "#569cd6",
     magenta: "#c586c0",
-    white: "#d4d4d4",
+    white: "#f0f0f0",
   };
 
   const filteredMessages = searchText
@@ -244,13 +250,14 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           </div>
         ) : (
           filteredMessages.map((msg, idx) => {
-            const isExpanded = expandedMessages.has(idx);
-            const msgColor = colorMap[msg.color] || "#d4d4d4";
+            const key = messageKey(msg);
+            const isExpanded = expandedMessages.has(key);
+            const msgColor = colorMap[msg.color] || "#f0f0f0";
             return (
-              <div className="decoder-message" key={idx} data-testid="decoder-message">
+              <div className="decoder-message" key={`${key}-${idx}`} data-testid="decoder-message">
                 <div
                   className="decoder-message-header"
-                  onClick={() => msg.fields.length > 0 && toggleExpand(idx)}
+                  onClick={() => msg.fields.length > 0 && toggleExpand(key)}
                   style={{ cursor: msg.fields.length > 0 ? "pointer" : "default" }}
                 >
                   {msg.fields.length > 0 && (

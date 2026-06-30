@@ -981,13 +981,13 @@ function App() {
                 <div className="right-panels">
                   {showHexView && showDecoder ? (
                     <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
-                      <HexView visible={true} />
-                      <DecoderPane />
+                      <HexView visible={true} key={selectedSession ?? "none"} />
+                      <DecoderPane key={selectedSession ?? "none"} />
                     </ResizableSplitter>
                   ) : (
                     <>
-                      {showHexView && <HexView visible={true} />}
-                      {showDecoder && <DecoderPane />}
+                      {showHexView && <HexView visible={true} key={selectedSession ?? "none"} />}
+                      {showDecoder && <DecoderPane key={selectedSession ?? "none"} />}
                     </>
                   )}
                 </div>

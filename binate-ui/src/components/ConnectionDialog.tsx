@@ -147,13 +147,16 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
     try {
       const result = await invoke<PortInfo[]>("list_ports");
       setPorts(result);
-      if (result.length > 0 && !selectedPort) {
-        setSelectedPort(result[0].path);
-      }
+      // Default to the first port only when none is selected. Use a functional
+      // update so this callback does NOT depend on selectedPort — otherwise its
+      // identity changes on every port change, re-running the open-effect below,
+      // which resets selectedProfile and snaps the profile dropdown back to its
+      // placeholder the instant a profile is picked.
+      setSelectedPort((cur) => cur || (result[0]?.path ?? ""));
     } catch (e) {
       console.error("Failed to list ports:", e);
     }
-  }, [selectedPort]);
+  }, []);
 
   useEffect(() => {
     if (open) {

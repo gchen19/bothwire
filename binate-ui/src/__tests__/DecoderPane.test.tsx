@@ -91,4 +91,52 @@ describe("DecoderPane", () => {
     expect(screen.getByTestId("decoder-name")).toHaveTextContent("AT");
     expect(screen.getByTestId("decoder-summary")).toHaveTextContent("AT+GMR");
   });
+
+  it("keeps the right message expanded after a search re-filters the list", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "decoder_list") return [];
+      if (cmd === "decoder_messages")
+        return [
+          {
+            decoder_name: "AT",
+            summary: "AAA",
+            raw: "aaa",
+            fields: [{ name: "F", value: "valA" }],
+            direction: "TX",
+            timestamp: 1700000000000,
+            color: "cyan",
+          },
+          {
+            decoder_name: "AT",
+            summary: "BBB",
+            raw: "bbb",
+            fields: [{ name: "F", value: "valB" }],
+            direction: "RX",
+            timestamp: 1700000000001,
+            color: "green",
+          },
+        ];
+      return undefined;
+    });
+
+    const { fireEvent } = await import("@testing-library/react");
+    render(<DecoderPane />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    // Expand the SECOND message (BBB) — clicking its summary bubbles to the
+    // header's onClick.
+    fireEvent.click(screen.getByText("BBB"));
+    expect(screen.getByText("valB")).toBeInTheDocument();
+
+    // Filter to only BBB. It is now the first (and only) row — with the old
+    // index-keyed expand state it would collapse; content-stable keying keeps it
+    // expanded.
+    fireEvent.change(screen.getByTestId("decoder-search"), {
+      target: { value: "BBB" },
+    });
+    expect(screen.getByText("valB")).toBeInTheDocument();
+    expect(screen.queryByText("valA")).toBeNull();
+  });
 });
