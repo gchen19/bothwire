@@ -191,6 +191,58 @@ describe("SettingsPanel", () => {
     );
   });
 
+  it("notifies the parent with the new font size, family, and scrollback (issue #114)", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+
+    const slider = (await screen.findByTestId("settings-font-size")) as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: "22" } });
+    await waitFor(() =>
+      expect(onSettingsChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ font_size: 22 })
+      )
+    );
+
+    const family = (await screen.findByTestId("settings-font-family")) as HTMLSelectElement;
+    fireEvent.change(family, { target: { value: "Fira Code" } });
+    await waitFor(() =>
+      expect(onSettingsChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ font_family: "Fira Code" })
+      )
+    );
+
+    const scrollback = (await screen.findByTestId("settings-scrollback")) as HTMLInputElement;
+    fireEvent.change(scrollback, { target: { value: "25000" } });
+    await waitFor(() =>
+      expect(onSettingsChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ scrollback: 25000 })
+      )
+    );
+  });
+
+  it("notifies the parent when local echo and line ending change (issue #114)", async () => {
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+
+    const echo = await screen.findByTestId("settings-local-echo");
+    fireEvent.click(echo);
+    await waitFor(() =>
+      expect(onSettingsChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ local_echo: true })
+      )
+    );
+
+    const lineEnding = (await screen.findByTestId("settings-line-ending")) as HTMLSelectElement;
+    fireEvent.change(lineEnding, { target: { value: "lf_to_crlf" } });
+    await waitFor(() =>
+      expect(onSettingsChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ line_ending: "lf_to_crlf" })
+      )
+    );
+  });
+
   it("renders the session layout dropdown defaulting to sidebar", async () => {
     render(
       <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />

@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import App from "../App";
+
+// Shared holder so tests can inspect the last-created mock terminal instance.
+const termHolder = vi.hoisted(() => ({ current: null as any }));
 
 // Mock xterm — Terminal constructor needs a DOM element but jsdom doesn't support canvas
 vi.mock("@xterm/xterm", () => {
@@ -10,12 +14,17 @@ vi.mock("@xterm/xterm", () => {
     loadAddon = vi.fn();
     onData = vi.fn();
     onTitleChange = vi.fn();
+    onResize = vi.fn();
     write = vi.fn();
     writeln = vi.fn();
     dispose = vi.fn();
     clear = vi.fn();
+    reset = vi.fn();
+    cols = 80;
+    rows = 24;
     constructor(opts?: any) {
       this.options = opts || {};
+      termHolder.current = this;
     }
   }
   return { Terminal: MockTerminal };
@@ -69,5 +78,34 @@ describe("App", () => {
   it("script panel is hidden by default", () => {
     render(<App />);
     expect(screen.queryByTestId("script-panel")).not.toBeInTheDocument();
+  });
+
+  it("applies persisted terminal appearance (font size/family/scrollback) to xterm on init", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") {
+        return Promise.resolve({
+          font_size: 20,
+          font_family: "Fira Code",
+          scrollback: 4242,
+          line_ending: "cr_to_crlf",
+          local_echo: false,
+          echo_tx_gray: false,
+          theme: "dark",
+          layout: "sidebar",
+          language: "en",
+        } as any);
+      }
+      return Promise.resolve([] as any);
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(termHolder.current?.options.fontSize).toBe(20);
+    });
+    expect(termHolder.current.options.scrollback).toBe(4242);
+    expect(termHolder.current.options.fontFamily).toContain("Fira Code");
+    // Falls back to a monospace chain so a missing font still renders mono.
+    expect(termHolder.current.options.fontFamily).toContain("monospace");
   });
 });

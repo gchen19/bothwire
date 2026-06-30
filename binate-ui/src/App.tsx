@@ -82,7 +82,7 @@ function App() {
     handleToggleDtr, handleToggleRts, handleBreak,
     handleLineEndingChange, handleToggleEcho, handleFontSizeChange,
     handleSendFile, handleLogToggle, setSendFileProgress,
-    localEchoRef,
+    localEchoRef, applyAppSettings,
   } = serial;
 
   const panels = usePanelVisibility();
@@ -120,11 +120,34 @@ function App() {
       .catch(() => {});
   }, []);
 
+  // Apply the persisted terminal-appearance settings (font size, font family,
+  // scrollback) to the live xterm instance. App owns the terminal lifecycle, so
+  // it is the single place these xterm options are written. `font_family` is a
+  // single family name; wrap it with the historical fallback chain so a missing
+  // font still renders in a monospace face.
+  const applyTerminalSettings = useCallback((s: AppSettings) => {
+    const term = terminalRef.current;
+    if (!term) return;
+    if (typeof s.font_size === "number") term.options.fontSize = s.font_size;
+    if (typeof s.font_family === "string" && s.font_family) {
+      term.options.fontFamily =
+        `'${s.font_family}', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace`;
+    }
+    if (typeof s.scrollback === "number") term.options.scrollback = s.scrollback;
+    // Font metrics change the cell size, so re-fit the rows/cols.
+    fitAddonRef.current?.fit();
+  }, []);
+
   const handleSettingsChanged = useCallback((s: AppSettings) => {
     if (s && typeof s.layout === "string") setLayout(s.layout);
     if (s && typeof s.theme === "string") setTheme(s.theme);
     echoTxGrayRef.current = s.echo_tx_gray;
-  }, []);
+    // Drive the live terminal + keep the toolbar's source-of-truth state in sync
+    // (font size, font family, scrollback, local echo, line ending). Covers both
+    // individual Settings changes and Reset to Defaults.
+    applyTerminalSettings(s);
+    applyAppSettings(s);
+  }, [applyTerminalSettings, applyAppSettings]);
 
   // Apply the active theme to <html data-theme>, push it to the live xterm
   // canvas, and (in "system" mode) follow OS light/dark changes. Token-driven
@@ -253,14 +276,18 @@ function App() {
     };
   }, []);
 
-  // Load persisted terminal-feed settings (echo TX as gray) on startup.
+  // Load persisted terminal settings on startup: echo-TX-as-gray plus the live
+  // xterm appearance (font size, font family, scrollback). This effect is
+  // declared after the terminal-init effect, so terminalRef is populated by the
+  // time it runs.
   useEffect(() => {
     invoke<AppSettings>("get_settings")
       .then((s) => {
         echoTxGrayRef.current = s.echo_tx_gray;
+        applyTerminalSettings(s);
       })
       .catch(() => {});
-  }, []);
+  }, [applyTerminalSettings]);
 
   // Listen for serial data from backend (now includes sessionId)
   useEffect(() => {
