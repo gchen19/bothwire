@@ -3438,6 +3438,57 @@ select.form-select {
   text-align: center;
 }
 
+/* Device profiles list */
+.modbus-profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.modbus-profile-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--control);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+}
+
+.modbus-profile-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modbus-profile-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.modbus-profile-summary {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.modbus-profile-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.modbus-profile-delete-confirm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
 /* Client / Server mode toggle */
 .modbus-mode-toggle {
   display: inline-flex;

@@ -10,6 +10,8 @@ import {
   Trash,
   ArrowsClockwise,
   ListBullets,
+  FloppyDisk,
+  DownloadSimple,
 } from "@phosphor-icons/react";
 
 // ===========================================================================
@@ -54,6 +56,39 @@ interface ModbusSessionInfo {
   config: ModbusClientConfig;
   connected: boolean;
   polling: boolean;
+}
+
+/** A user-supplied annotation for a register (typed view + label). Mirrors
+ *  `RegisterAnnotation` in src-tauri/src/modbus/config.rs. */
+interface RegisterAnnotation {
+  address: number;
+  label: string;
+  dataType: RegisterDataType;
+  wordOrder: WordOrder;
+}
+
+/**
+ * A persisted Modbus device profile. Mirrors `ModbusDeviceProfile` in
+ * src-tauri/src/modbus/config.rs, whose `config: ModbusClientConfig` is
+ * `#[serde(flatten)]`-ed — so the connection fields live at the *top level*
+ * of the JSON, not under a nested `config` key.
+ */
+interface ModbusDeviceProfile {
+  id: string;
+  name: string;
+  // Flattened ModbusClientConfig fields:
+  transportType: ModbusTransportType;
+  serialPort: string;
+  serialConfig: SerialConfig;
+  tcpHost: string;
+  tcpPort: number;
+  unitId: number;
+  timeoutMs: number;
+  retries: number;
+  // Profile-only fields:
+  pollIntervalMs: number;
+  registers: RegisterAnnotation[];
+  lastUsed: string | null;
 }
 
 interface RegisterValue {
@@ -229,6 +264,29 @@ function bytesToHex(bytes: number[]): string {
     .join(" ");
 }
 
+/** Extract the runtime connection config out of a saved profile (the profile's
+ *  connection fields are flattened at the top level, see `ModbusDeviceProfile`). */
+function configFromProfile(p: ModbusDeviceProfile): ModbusClientConfig {
+  return {
+    transportType: p.transportType,
+    serialPort: p.serialPort,
+    serialConfig: p.serialConfig,
+    tcpHost: p.tcpHost,
+    tcpPort: p.tcpPort,
+    unitId: p.unitId,
+    timeoutMs: p.timeoutMs,
+    retries: p.retries,
+  };
+}
+
+/** One-line summary of a profile's transport for the list row. */
+function profileSummary(p: ModbusDeviceProfile): string {
+  if (p.transportType === "tcp") {
+    return `TCP ${p.tcpHost || "?"}:${p.tcpPort} · #${p.unitId}`;
+  }
+  return `${p.serialPort || "—"} @ ${p.serialConfig.baud_rate} · #${p.unitId}`;
+}
+
 // ===========================================================================
 // Component
 // ===========================================================================
@@ -264,6 +322,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   const [config, setConfig] = useState<ModbusClientConfig>(DEFAULT_CONFIG);
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [connecting, setConnecting] = useState(false);
+
+  // Device profiles (persisted connection configs)
+  const [profiles, setProfiles] = useState<ModbusDeviceProfile[]>([]);
+  const [showSaveForm, setShowSaveForm] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
   // Request form
   const [fc, setFc] = useState<number>(0x03);
@@ -348,6 +413,17 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     }
   }, []);
 
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const list = await invoke<ModbusDeviceProfile[]>("modbus_profiles_list");
+      // Guard against a non-array (e.g. a stubbed/empty backend) so the list
+      // render never dereferences `.length` on null.
+      setProfiles(Array.isArray(list) ? list : []);
+    } catch (e) {
+      console.error("modbus_profiles_list failed:", e);
+    }
+  }, []);
+
   const refreshFrameLog = useCallback(async (id: string) => {
     try {
       const log = await invoke<FrameLogEntry[]>("modbus_frame_log", {
@@ -364,7 +440,8 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     if (!visible) return;
     refreshSessions();
     refreshPorts();
-  }, [visible, refreshSessions, refreshPorts]);
+    refreshProfiles();
+  }, [visible, refreshSessions, refreshPorts, refreshProfiles]);
 
   // Subscribe to live register data events
   useEffect(() => {
@@ -460,6 +537,90 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       }
     } catch (e) {
       console.error("modbus_disconnect failed:", e);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Device profiles
+  // -------------------------------------------------------------------------
+
+  // Connect using an explicit config (used by both the form and profiles so a
+  // freshly-loaded profile doesn't race the async `setConfig`).
+  const connectWithConfig = useCallback(
+    async (cfg: ModbusClientConfig, name: string | null, profileId?: string) => {
+      setConnectError(null);
+      setConnecting(true);
+      try {
+        const id = await invoke<string>("modbus_connect", { config: cfg, name });
+        if (profileId) {
+          // Bump recents ordering; failure here must not block the connection.
+          try {
+            await invoke("modbus_profile_mark_used", { id: profileId });
+            await refreshProfiles();
+          } catch (e) {
+            console.error("modbus_profile_mark_used failed:", e);
+          }
+        }
+        await refreshSessions();
+        setActiveId(id);
+        setReqUnitId(cfg.unitId);
+      } catch (e) {
+        setConnectError(String(e));
+      } finally {
+        setConnecting(false);
+      }
+    },
+    [refreshSessions, refreshProfiles],
+  );
+
+  // Save the current connection form as a named profile.
+  const handleSaveProfile = async () => {
+    const name = saveName.trim();
+    if (!name) return;
+    const profile: ModbusDeviceProfile = {
+      id: crypto.randomUUID(),
+      name,
+      ...config,
+      pollIntervalMs: pollInterval,
+      registers: [],
+      lastUsed: null,
+    };
+    try {
+      await invoke("modbus_profile_save", { profile });
+      await refreshProfiles();
+      setSaveName("");
+      setShowSaveForm(false);
+      setProfileError(null);
+    } catch (e) {
+      setProfileError(String(e));
+    }
+  };
+
+  // Load a profile into the connection form (does not connect).
+  const handleLoadProfile = (p: ModbusDeviceProfile) => {
+    setConfig(configFromProfile(p));
+    setPollInterval(p.pollIntervalMs);
+    setReqUnitId(p.unitId);
+    setProfileError(null);
+    setConnectError(null);
+  };
+
+  // Load + connect a profile, marking it used so recents ordering works.
+  const handleConnectProfile = (p: ModbusDeviceProfile) => {
+    const cfg = configFromProfile(p);
+    setConfig(cfg);
+    setPollInterval(p.pollIntervalMs);
+    return connectWithConfig(cfg, p.name, p.id);
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    try {
+      await invoke("modbus_profile_delete", { id });
+      await refreshProfiles();
+      setDeleteConfirm(null);
+      setProfileError(null);
+    } catch (e) {
+      setProfileError(String(e));
     }
   };
 
@@ -859,6 +1020,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
 
       {/* Connection form */}
       {mode === "client" && !active && (
+        <>
         <div className="modbus-section">
           <div className="modbus-section-title">{t("modbusClient.newConnection")}</div>
           <div className="modbus-form">
@@ -1031,6 +1193,122 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             <div className="modbus-error">{connectError}</div>
           )}
         </div>
+
+        {/* Device profiles — save / load / connect / delete */}
+        <div className="modbus-section">
+          <div className="modbus-section-title">
+            <span>{t("modbusClient.deviceProfiles")}</span>
+            <button
+              className={`icon-button${showSaveForm ? " active" : ""}`}
+              title={t("modbusClient.saveProfileTitle")}
+              onClick={() => {
+                setShowSaveForm((v) => !v);
+                setDeleteConfirm(null);
+              }}
+              data-testid="modbus-save-profile-toggle"
+            >
+              <FloppyDisk size={14} />
+            </button>
+          </div>
+
+          {showSaveForm && (
+            <div className="modbus-form" data-testid="modbus-save-profile-form">
+              <label>
+                {t("modbusClient.profileName")}
+                <input
+                  type="text"
+                  value={saveName}
+                  placeholder={t("modbusClient.profileNamePlaceholder")}
+                  onChange={(e) => setSaveName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleSaveProfile();
+                  }}
+                  data-testid="modbus-profile-name-input"
+                  autoFocus
+                />
+              </label>
+              <button
+                className="modbus-read-btn"
+                onClick={handleSaveProfile}
+                disabled={!saveName.trim()}
+                data-testid="modbus-save-profile-confirm"
+              >
+                <FloppyDisk size={14} /> {t("modbusClient.saveProfile")}
+              </button>
+            </div>
+          )}
+
+          {profileError && <div className="modbus-error">{profileError}</div>}
+
+          <div className="modbus-profile-list" data-testid="modbus-profile-list">
+            {profiles.length === 0 ? (
+              <div className="modbus-empty">{t("modbusClient.noProfiles")}</div>
+            ) : (
+              profiles.map((p) => (
+                <div
+                  key={p.id}
+                  className="modbus-profile-item"
+                  data-testid="modbus-profile-item"
+                >
+                  <div className="modbus-profile-info">
+                    <div className="modbus-profile-name">{p.name}</div>
+                    <div className="modbus-profile-summary mono">
+                      {profileSummary(p)}
+                    </div>
+                  </div>
+                  <div className="modbus-profile-actions">
+                    <button
+                      className="icon-button"
+                      title={t("modbusClient.loadProfile")}
+                      onClick={() => handleLoadProfile(p)}
+                      data-testid="modbus-load-profile-btn"
+                    >
+                      <DownloadSimple size={16} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      title={t("modbusClient.connectProfile")}
+                      onClick={() => handleConnectProfile(p)}
+                      disabled={connecting}
+                      data-testid="modbus-connect-profile-btn"
+                    >
+                      <PlugsConnected size={16} />
+                    </button>
+                    {deleteConfirm === p.id ? (
+                      <div className="modbus-profile-delete-confirm">
+                        <span>{t("modbusClient.deleteProfileConfirm")}</span>
+                        <button
+                          className="modbus-read-btn"
+                          onClick={() => handleDeleteProfile(p.id)}
+                          data-testid="modbus-confirm-delete-profile-btn"
+                        >
+                          {t("modbusClient.yes")}
+                        </button>
+                        <button
+                          className="icon-button"
+                          onClick={() => setDeleteConfirm(null)}
+                          title={t("modbusClient.no")}
+                        >
+                          {t("modbusClient.no")}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="icon-button"
+                        title={t("modbusClient.deleteProfile")}
+                        onClick={() => setDeleteConfirm(p.id)}
+                        data-testid="modbus-delete-profile-btn"
+                      >
+                        <Trash size={16} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+        </>
       )}
 
       {/* Active session — request + results + log */}

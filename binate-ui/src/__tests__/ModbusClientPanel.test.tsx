@@ -491,6 +491,181 @@ describe("ModbusClientPanel", () => {
     });
   });
 
+  // -------------------------------------------------------------------------
+  // Device profiles
+  // -------------------------------------------------------------------------
+
+  const SEED_PROFILE = {
+    id: "prof-1",
+    name: "Gateway A",
+    transportType: "tcp",
+    serialPort: "",
+    serialConfig: {
+      baud_rate: 19200,
+      data_bits: 8,
+      stop_bits: 1,
+      parity: "even",
+      flow_control: "none",
+    },
+    tcpHost: "10.0.0.9",
+    tcpPort: 1502,
+    unitId: 7,
+    timeoutMs: 1500,
+    retries: 2,
+    pollIntervalMs: 750,
+    registers: [],
+    lastUsed: null,
+  };
+
+  it("lists saved device profiles on the connection screen", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_profiles_list") return [SEED_PROFILE];
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      return null;
+    });
+    render(<ModbusClientPanel visible={true} />);
+
+    expect(await screen.findByText("Device Profiles")).toBeInTheDocument();
+    expect(await screen.findByText("Gateway A")).toBeInTheDocument();
+    // Summary shows the TCP host:port and unit id.
+    expect(screen.getByText(/TCP 10\.0\.0\.9:1502/)).toBeInTheDocument();
+  });
+
+  it("saves the current connection config via modbus_profile_save", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") {
+        return Promise.resolve([]);
+      }
+      if (cmd === "modbus_profiles_list") return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Device Profiles");
+
+    // Configure a TCP connection in the form.
+    fireEvent.change(screen.getByLabelText(/Transport/), {
+      target: { value: "tcp" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("192.168.1.10"), {
+      target: { value: "172.16.0.1" },
+    });
+
+    // Open the save form, name it, confirm.
+    await user.click(screen.getByTestId("modbus-save-profile-toggle"));
+    fireEvent.change(screen.getByTestId("modbus-profile-name-input"), {
+      target: { value: "My PLC" },
+    });
+    await user.click(screen.getByTestId("modbus-save-profile-confirm"));
+
+    await vi.waitFor(() => {
+      const saveCall = calls.find((c) => c.cmd === "modbus_profile_save");
+      expect(saveCall).toBeDefined();
+      const profile = (saveCall!.args as { profile: Record<string, unknown> })
+        .profile;
+      expect(profile.name).toBe("My PLC");
+      expect(profile.transportType).toBe("tcp");
+      expect(profile.tcpHost).toBe("172.16.0.1");
+      // Connection fields are flattened at the top level (serde flatten).
+      expect(profile.unitId).toBe(1);
+      expect(typeof profile.id).toBe("string");
+      expect(Array.isArray(profile.registers)).toBe(true);
+    });
+  });
+
+  it("loads a profile into the connection form", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_profiles_list") return [SEED_PROFILE];
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      return null;
+    });
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Gateway A");
+
+    await user.click(screen.getByTestId("modbus-load-profile-btn"));
+
+    // Form should now reflect the profile: TCP transport with its host:port.
+    const host = (await screen.findByPlaceholderText(
+      "192.168.1.10",
+    )) as HTMLInputElement;
+    expect(host.value).toBe("10.0.0.9");
+  });
+
+  it("connects with a profile and marks it used", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_profiles_list":
+          return Promise.resolve([SEED_PROFILE]);
+        case "modbus_sessions_list":
+        case "list_ports":
+        case "modbus_frame_log":
+          return Promise.resolve([]);
+        case "modbus_connect":
+          return Promise.resolve("sess-from-profile");
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Gateway A");
+
+    await user.click(screen.getByTestId("modbus-connect-profile-btn"));
+
+    await vi.waitFor(() => {
+      const connectCall = calls.find((c) => c.cmd === "modbus_connect");
+      expect(connectCall).toBeDefined();
+      const args = connectCall!.args as {
+        config: { tcpHost: string; unitId: number };
+        name: string | null;
+      };
+      expect(args.config.tcpHost).toBe("10.0.0.9");
+      expect(args.config.unitId).toBe(7);
+      expect(args.name).toBe("Gateway A");
+
+      const markCall = calls.find((c) => c.cmd === "modbus_profile_mark_used");
+      expect(markCall).toBeDefined();
+      expect((markCall!.args as { id: string }).id).toBe("prof-1");
+    });
+  });
+
+  it("deletes a profile via modbus_profile_delete after confirmation", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "modbus_profiles_list") return Promise.resolve([SEED_PROFILE]);
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve(null);
+    });
+
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Gateway A");
+
+    // First click reveals the inline confirm; the confirm "Yes" triggers delete.
+    await user.click(screen.getByTestId("modbus-delete-profile-btn"));
+    await user.click(screen.getByTestId("modbus-confirm-delete-profile-btn"));
+
+    await vi.waitFor(() => {
+      const delCall = calls.find((c) => c.cmd === "modbus_profile_delete");
+      expect(delCall).toBeDefined();
+      expect((delCall!.args as { id: string }).id).toBe("prof-1");
+    });
+  });
+
   it("stops the server via modbus_server_stop", async () => {
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
     vi.mocked(invoke).mockImplementation((cmd, args) => {

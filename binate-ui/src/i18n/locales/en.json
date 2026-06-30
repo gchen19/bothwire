@@ -268,7 +268,19 @@
     "registerKindHolding": "Holding Registers",
     "registerKindInput": "Input Registers",
     "registerKindCoil": "Coils",
-    "registerKindDiscrete": "Discrete Inputs"
+    "registerKindDiscrete": "Discrete Inputs",
+    "deviceProfiles": "Device Profiles",
+    "saveProfileTitle": "Save current connection as a profile",
+    "profileName": "Profile Name",
+    "profileNamePlaceholder": "My device",
+    "saveProfile": "Save Profile",
+    "noProfiles": "No saved profiles.",
+    "loadProfile": "Load into form",
+    "connectProfile": "Connect using this profile",
+    "deleteProfile": "Delete profile",
+    "deleteProfileConfirm": "Delete?",
+    "yes": "Yes",
+    "no": "No"
   },
   "scriptPanel": {
     "title": "Script",

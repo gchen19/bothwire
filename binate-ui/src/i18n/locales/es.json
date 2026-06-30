@@ -268,7 +268,19 @@
     "registerKindHolding": "Registros de retención",
     "registerKindInput": "Registros de entrada",
     "registerKindCoil": "Bobinas",
-    "registerKindDiscrete": "Entradas discretas"
+    "registerKindDiscrete": "Entradas discretas",
+    "deviceProfiles": "Perfiles de dispositivo",
+    "saveProfileTitle": "Guardar la conexión actual como perfil",
+    "profileName": "Nombre del perfil",
+    "profileNamePlaceholder": "Mi dispositivo",
+    "saveProfile": "Guardar perfil",
+    "noProfiles": "No hay perfiles guardados.",
+    "loadProfile": "Cargar en el formulario",
+    "connectProfile": "Conectar con este perfil",
+    "deleteProfile": "Eliminar perfil",
+    "deleteProfileConfirm": "¿Eliminar?",
+    "yes": "Sí",
+    "no": "No"
   },
   "scriptPanel": {
     "title": "Script",
