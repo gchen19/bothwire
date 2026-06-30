@@ -80,4 +80,26 @@ describe("MacroList", () => {
     expect(defaultProps.onEditMacros).toHaveBeenCalled();
     expect(defaultProps.onClose).toHaveBeenCalled();
   });
+
+  it("re-fetches macros when refreshSignal changes (gh #120)", async () => {
+    const mock = invoke as ReturnType<typeof vi.fn>;
+    const { rerender } = render(
+      <MacroList {...defaultProps} refreshSignal={0} />
+    );
+
+    await vi.waitFor(() => {
+      expect(mock).toHaveBeenCalledWith("macro_list");
+    });
+    const initialCalls = mock.mock.calls.filter(
+      (c) => c[0] === "macro_list"
+    ).length;
+
+    // Simulate the MacroEditor firing onMacrosChanged -> App bumps the signal.
+    rerender(<MacroList {...defaultProps} refreshSignal={1} />);
+
+    await vi.waitFor(() => {
+      const calls = mock.mock.calls.filter((c) => c[0] === "macro_list").length;
+      expect(calls).toBe(initialCalls + 1);
+    });
+  });
 });

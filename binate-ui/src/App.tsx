@@ -103,6 +103,10 @@ function App() {
   } = panels;
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
 
+  // Bumped whenever the MacroEditor saves/deletes a macro, so the toolbar
+  // MacroList popover re-fetches its cached list immediately (gh #120).
+  const [macrosRefresh, setMacrosRefresh] = useState(0);
+
   // Router-specific panel state (lifted from RouterView so top toolbar can control it)
   const [routerShowHex, setRouterShowHex] = useState(false);
   const [routerShowDecoder, setRouterShowDecoder] = useState(false);
@@ -966,6 +970,7 @@ function App() {
                   onClose={() => setShowMacroList(false)}
                   onEditMacros={() => setShowMacroEditor(true)}
                   anchorRef={macroButtonRef}
+                  refreshSignal={macrosRefresh}
                 />
               </div>
             </>
@@ -1146,7 +1151,7 @@ function App() {
       <MacroEditor
         open={showMacroEditor}
         onClose={() => setShowMacroEditor(false)}
-        onMacrosChanged={() => {}}
+        onMacrosChanged={() => setMacrosRefresh((n) => n + 1)}
       />
 
       <SettingsPanel

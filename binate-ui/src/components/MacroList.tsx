@@ -15,6 +15,8 @@ interface MacroListProps {
   onClose: () => void;
   onEditMacros: () => void;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
+  /** Bumped whenever macros are saved/deleted elsewhere; triggers a re-fetch. */
+  refreshSignal?: number;
 }
 
 export default function MacroList({
@@ -22,6 +24,7 @@ export default function MacroList({
   onClose,
   onEditMacros,
   anchorRef,
+  refreshSignal,
 }: MacroListProps) {
   const { t } = useTranslation();
   const [macros, setMacros] = useState<Macro[]>([]);
@@ -32,7 +35,7 @@ export default function MacroList({
     if (open) {
       loadMacros();
     }
-  }, [open]);
+  }, [open, refreshSignal]);
 
   // Close on outside click
   useEffect(() => {
