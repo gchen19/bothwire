@@ -218,4 +218,103 @@ describe("ConnectionDialog", () => {
     await user.click(screen.getByTestId("tab-modbus"));
     expect(screen.queryByTestId("save-as-profile-btn")).not.toBeInTheDocument();
   });
+
+  // Default Serial Config (gh #115): new connections must pick up the persisted
+  // default_* settings rather than the hardcoded 115200/8/1/none/none.
+  it("pre-fills serial config from persisted default_* settings", async () => {
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") {
+        return Promise.resolve({
+          default_baud: 9600,
+          default_data_bits: 7,
+          default_stop_bits: 2,
+          default_parity: "even",
+          default_flow_control: "rtscts",
+        });
+      }
+      if (cmd === "list_ports") {
+        return Promise.resolve([{ path: "/dev/ttyUSB0" }]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    // Wait for the seeded settings + auto-selected first port to land.
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("connect-btn")).not.toBeDisabled();
+      expect(screen.getByDisplayValue("9600")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId("connect-btn"));
+
+    expect(defaultProps.onConnect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "serial",
+        port: "/dev/ttyUSB0",
+        baud: 9600,
+        dataBits: 7,
+        stopBits: 2,
+        parity: "even",
+        flowControl: "rtscts",
+      })
+    );
+  });
+
+  it("selecting a profile overrides the global default serial config", async () => {
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") {
+        return Promise.resolve({
+          default_baud: 9600,
+          default_data_bits: 7,
+          default_stop_bits: 2,
+          default_parity: "even",
+          default_flow_control: "rtscts",
+        });
+      }
+      if (cmd === "list_ports") {
+        return Promise.resolve([{ path: "/dev/ttyUSB0" }]);
+      }
+      if (cmd === "profile_list") {
+        return Promise.resolve([
+          {
+            id: "p1",
+            name: "Arduino",
+            port: "/dev/ttyUSB0",
+            baud_rate: 57600,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: "none",
+            flow_control: "none",
+            last_used: null,
+          },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("profile-select")).toBeInTheDocument();
+    });
+
+    await user.selectOptions(screen.getByTestId("profile-select"), "p1");
+    await user.click(screen.getByTestId("connect-btn"));
+
+    expect(defaultProps.onConnect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "serial",
+        baud: 57600,
+        dataBits: 8,
+        stopBits: 1,
+        parity: "none",
+        flowControl: "none",
+      })
+    );
+  });
 });

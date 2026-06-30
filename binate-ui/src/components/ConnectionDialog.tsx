@@ -11,6 +11,7 @@ import {
 } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import type { ConnectionProfile } from "./ProfileManager";
+import type { AppSettings } from "./SettingsPanel";
 
 interface PortInfo {
   path: string;
@@ -143,6 +144,24 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
     }
   };
 
+  // Pre-fill the serial fields from the persisted global "Default Serial Config"
+  // (Settings → Default Serial Config). This runs on open with no profile
+  // selected; picking a saved profile later overrides these (profile wins).
+  // Each field falls back to the current hardcoded default if the setting is
+  // unset, so an absent/partial settings file is harmless.
+  const seedSerialDefaults = useCallback(async () => {
+    try {
+      const s = await invoke<AppSettings>("get_settings");
+      if (typeof s.default_baud === "number") setBaudRate(s.default_baud);
+      if (typeof s.default_data_bits === "number") setDataBits(s.default_data_bits);
+      if (typeof s.default_stop_bits === "number") setStopBits(s.default_stop_bits);
+      if (typeof s.default_parity === "string") setParity(s.default_parity);
+      if (typeof s.default_flow_control === "string") setFlowControl(s.default_flow_control);
+    } catch (e) {
+      console.error("Failed to load default serial config:", e);
+    }
+  }, []);
+
   const refreshPorts = useCallback(async () => {
     try {
       const result = await invoke<PortInfo[]>("list_ports");
@@ -162,10 +181,11 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
     if (open) {
       refreshPorts();
       loadProfiles();
+      seedSerialDefaults();
       setSelectedProfile("");
       setShowSaveProfile(false);
     }
-  }, [open, refreshPorts, loadProfiles]);
+  }, [open, refreshPorts, loadProfiles, seedSerialDefaults]);
 
   const handleConnect = () => {
     if (activeTab === "serial") {
