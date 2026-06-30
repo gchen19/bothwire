@@ -7,6 +7,10 @@
 // so there are no live byte counters, timestamps, or async data to flake on.
 // Add session-dependent screens only with blockOut masks for the volatile bits.
 //
+// Each screen is captured in BOTH themes (gh #104): the dark baseline keeps its
+// original tag (e.g. "home"), the light baseline gets a "-light" suffix
+// (e.g. "home-light"). check() flips <html data-theme> between captures.
+//
 // Updating baselines after an intentional UI change:
 //   UPDATE_VISUAL_BASELINE=1 npm run e2e -- --spec e2e/specs/visual.e2e.ts
 // then review + commit the changed PNGs under e2e/visual/baseline/.
@@ -29,7 +33,7 @@ const PER_SCREEN: Record<string, number> = {};
 
 type Rect = { x: number; y: number; width: number; height: number };
 
-async function check(tag: string, opts: { blockOut?: Rect[] } = {}) {
+async function checkOne(tag: string, opts: { blockOut?: Rect[] } = {}) {
   const result = await browser.checkScreen(tag, opts);
   // With UPDATE_VISUAL_BASELINE=1 and no prior baseline, the service writes the
   // baseline and returns a non-numeric status — treat that as a pass.
@@ -40,6 +44,30 @@ async function check(tag: string, opts: { blockOut?: Rect[] } = {}) {
       `visual mismatch for "${tag}": ${result}% > ${limit}% (see e2e/visual/diff/)`,
     );
   }
+}
+
+// Flip the live theme by setting <html data-theme> and firing the same event
+// the app uses (gh #104). The chrome on these screens is pure `var(--token)`,
+// so it restyles immediately; no session/xterm canvas is shown here, so there's
+// nothing whose color is set imperatively at element-creation time.
+async function setTheme(theme: "dark" | "light") {
+  await browser.execute((t) => {
+    document.documentElement.dataset.theme = t;
+    window.dispatchEvent(new Event("binate-theme"));
+  }, theme);
+  await browser.pause(250);
+}
+
+// Capture each screen in BOTH themes against per-theme baselines (dark keeps the
+// original tag, light gets a "-light" suffix), then restore dark so the next
+// navigation step looks normal. Masks are layout-derived and theme-independent,
+// so the same blockOut rects apply to both captures.
+async function check(tag: string, opts: { blockOut?: Rect[] } = {}) {
+  await setTheme("dark");
+  await checkOne(tag, opts);
+  await setTheme("light");
+  await checkOne(`${tag}-light`, opts);
+  await setTheme("dark");
 }
 
 // A padded screen-space rectangle for an element, for use as a blockOut mask

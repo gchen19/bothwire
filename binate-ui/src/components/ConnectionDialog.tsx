@@ -648,7 +648,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
           {/* Modbus Client tab — points at the dedicated panel */}
           {activeTab === "modbus" && (
             <div className="modbus-tab-content" data-testid="modbus-tab-content">
-              <p style={{ color: "#888", fontSize: 12, padding: "16px 0" }}>
+              <p style={{ color: "var(--fg-faint)", fontSize: 12, padding: "16px 0" }}>
                 {t("connectionDialog.modbusDescription")}
               </p>
             </div>

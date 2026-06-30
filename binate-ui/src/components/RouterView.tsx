@@ -145,7 +145,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
     <div className="router-view" data-testid="router-view">
       {/* Status info row (not a toolbar — action buttons are in the app toolbar) */}
       <div className="router-info-bar" data-testid="router-toolbar">
-        <ArrowsLeftRight size={16} weight="bold" style={{ color: "#4ec9b0" }} />
+        <ArrowsLeftRight size={16} weight="bold" style={{ color: "var(--accent)" }} />
         <span className="router-label">{t("routerView.router")}</span>
         <span
           className={`router-state router-state-${stateName.toLowerCase()}`}

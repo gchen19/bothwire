@@ -18,7 +18,8 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
 ## Tauri UI Notes (`binate-ui/`)
 
 - **Terminal foreground color:** Use `#f0f0f0` or brighter — `#d4d4d4` is too faint against the dark background
-- **Dark theme:** All form elements (selects, inputs) must use dark backgrounds (`#333`) — browser defaults render white
+- **Design tokens / theming:** All colors come from CSS custom properties defined in `src/styles.css` — a `:root` dark set plus a `:root[data-theme="light"]` override (gh #104). Style chrome with `var(--token)`, never a raw hex; in JSX `style={{}}` and even imperative `el.style.x = 'var(--token)'` resolve fine. The few runtime-color consumers that need a concrete value (xterm canvas, hex byte palette, decoder color map) read tokens via `readToken()` in `src/theme.ts` and re-read on the `binate-theme` event (see `useThemeSignal`). Theme is chosen in Settings → Appearance (dark/light/system); `App.tsx` applies it to `<html data-theme>`. Respect the contrast rule above in **both** themes.
+- **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols
 - **Line endings:** Configurable (Raw / CR→CRLF / CR→LF / LF→CRLF) — default CR→CRLF for most embedded devices
 - **Layout reference:** see `screenshots/Binate_swift.png` — terminal on left, hex+decoder side-by-side on right, script panel spanning bottom

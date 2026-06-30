@@ -48,6 +48,7 @@ import RouterView from "./components/RouterView";
 import ModbusClientPanel from "./components/ModbusClientPanel";
 import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
+import { applyTheme, xtermTheme } from "./theme";
 import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
@@ -105,6 +106,7 @@ function App() {
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [layout, setLayout] = useState<string>("sidebar");
+  const [theme, setTheme] = useState<string>("dark");
   const [keybindings, setKeybindings] = useState<Record<string, string>>(DEFAULT_KEYBINDINGS);
 
   // Load persisted settings once on mount (layout is the only one read here;
@@ -113,14 +115,34 @@ function App() {
     invoke<AppSettings>("get_settings")
       .then((s) => {
         if (s && typeof s.layout === "string") setLayout(s.layout);
+        if (s && typeof s.theme === "string") setTheme(s.theme);
       })
       .catch(() => {});
   }, []);
 
   const handleSettingsChanged = useCallback((s: AppSettings) => {
     if (s && typeof s.layout === "string") setLayout(s.layout);
+    if (s && typeof s.theme === "string") setTheme(s.theme);
     echoTxGrayRef.current = s.echo_tx_gray;
   }, []);
+
+  // Apply the active theme to <html data-theme>, push it to the live xterm
+  // canvas, and (in "system" mode) follow OS light/dark changes. Token-driven
+  // chrome re-themes via CSS alone; this covers the runtime-color consumers.
+  useEffect(() => {
+    applyTheme(theme);
+    if (terminalRef.current) terminalRef.current.options.theme = xtermTheme();
+    if (theme !== "system" || typeof window === "undefined" || !window.matchMedia) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onSystemChange = () => {
+      applyTheme("system");
+      if (terminalRef.current) terminalRef.current.options.theme = xtermTheme();
+    };
+    mq.addEventListener("change", onSystemChange);
+    return () => mq.removeEventListener("change", onSystemChange);
+  }, [theme]);
 
   const handleRenameSession = useCallback((id: string, name: string) => {
     setSessions((prev) =>
@@ -166,12 +188,7 @@ function App() {
       fontFamily: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace",
       fontSize: 14,
       scrollback: 10000,
-      theme: {
-        background: "#1e1e1e",
-        foreground: "#f0f0f0",
-        cursor: "#f0f0f0",
-        selectionBackground: "#264f78",
-      },
+      theme: xtermTheme(),
     });
 
     const fitAddon = new FitAddon();
@@ -955,7 +972,7 @@ function App() {
             <div className="terminal-container" ref={termRef} style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }} />
             {hasRightPanels && (
               <div className="splitter-and-panels" style={{ display: 'flex', flexDirection: 'row', flex: '0 0 auto', width: '50%', minWidth: 200 }}>
-                <div className="panel-splitter" style={{ width: 4, cursor: 'col-resize', background: '#404040', flexShrink: 0 }}
+                <div className="panel-splitter" style={{ width: 4, cursor: 'col-resize', background: 'var(--border)', flexShrink: 0 }}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     const panels = e.currentTarget.parentElement!;
@@ -969,14 +986,14 @@ function App() {
                     const onUp = () => {
                       document.removeEventListener('mousemove', onMove);
                       document.removeEventListener('mouseup', onUp);
-                      e.currentTarget.style.background = '#404040';
+                      e.currentTarget.style.background = 'var(--border)';
                     };
-                    e.currentTarget.style.background = '#007acc';
+                    e.currentTarget.style.background = 'var(--accent-blue)';
                     document.addEventListener('mousemove', onMove);
                     document.addEventListener('mouseup', onUp);
                   }}
-                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = '#007acc'; }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = '#404040'; }}
+                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--accent-blue)'; }}
+                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--border)'; }}
                 />
                 <div className="right-panels">
                   {showHexView && showDecoder ? (

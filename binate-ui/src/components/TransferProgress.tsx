@@ -112,9 +112,9 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
     );
 
   const statusIcon = isComplete ? (
-    <Check size={16} weight="bold" style={{ color: "#4caf50" }} />
+    <Check size={16} weight="bold" style={{ color: "var(--xfer-ok)" }} />
   ) : isFailed ? (
-    <Warning size={16} weight="bold" style={{ color: "#f44336" }} />
+    <Warning size={16} weight="bold" style={{ color: "var(--xfer-err)" }} />
   ) : null;
 
   return (
@@ -124,15 +124,15 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         top: "50%",
         left: "50%",
         transform: "translate(-50%, -50%)",
-        background: "#2a2a2a",
-        border: "1px solid #555",
+        background: "var(--surface)",
+        border: "1px solid var(--border-strong)",
         borderRadius: "8px",
         padding: "16px 20px",
         minWidth: "320px",
         maxWidth: "420px",
         zIndex: 1000,
-        boxShadow: "0 4px 16px rgba(0,0,0,0.4)",
-        color: "#f0f0f0",
+        boxShadow: "0 4px 16px var(--shadow-modal)",
+        color: "var(--fg)",
         fontFamily: "system-ui, -apple-system, sans-serif",
         fontSize: "13px",
       }}
@@ -161,7 +161,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
             style={{
               background: "none",
               border: "none",
-              color: "#aaa",
+              color: "var(--fg-muted-3)",
               cursor: "pointer",
               padding: "2px",
             }}
@@ -177,7 +177,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         <div
           style={{
             marginBottom: "8px",
-            color: "#ccc",
+            color: "var(--fg-subtle)",
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -190,7 +190,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
       {/* Progress bar */}
       <div
         style={{
-          background: "#1a1a1a",
+          background: "var(--surface-darker)",
           borderRadius: "4px",
           height: "8px",
           marginBottom: "8px",
@@ -204,10 +204,10 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         <div
           style={{
             background: isComplete
-              ? "#4caf50"
+              ? "var(--xfer-ok)"
               : isFailed
-                ? "#f44336"
-                : "#2196f3",
+                ? "var(--xfer-err)"
+                : "var(--xfer-info)",
             height: "100%",
             width: `${percent}%`,
             transition: "width 0.2s ease",
@@ -221,7 +221,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         style={{
           display: "flex",
           justifyContent: "space-between",
-          color: "#aaa",
+          color: "var(--fg-muted-3)",
           fontSize: "12px",
           marginBottom: isActive ? "12px" : "0",
         }}
@@ -240,7 +240,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
       {isFailed && progress.state.message && (
         <div
           style={{
-            color: "#f44336",
+            color: "var(--xfer-err)",
             fontSize: "12px",
             marginTop: "8px",
           }}
@@ -257,10 +257,10 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
           style={{
             width: "100%",
             padding: "6px 12px",
-            background: "#444",
-            border: "1px solid #666",
+            background: "var(--border-1)",
+            border: "1px solid var(--fg-disabled)",
             borderRadius: "4px",
-            color: "#f0f0f0",
+            color: "var(--fg)",
             cursor: "pointer",
             fontSize: "12px",
           }}

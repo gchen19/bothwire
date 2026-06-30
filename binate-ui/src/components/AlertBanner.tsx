@@ -14,9 +14,9 @@ const iconMap = {
 };
 
 const colorMap = {
-  info: { bg: "rgba(78, 201, 176, 0.1)", border: "#4ec9b0", text: "#4ec9b0" },
-  warning: { bg: "rgba(220, 220, 170, 0.1)", border: "#dcdcaa", text: "#dcdcaa" },
-  error: { bg: "rgba(244, 135, 113, 0.1)", border: "#f48771", text: "#f48771" },
+  info: { bg: "var(--accent-tint)", border: "var(--accent)", text: "var(--accent)" },
+  warning: { bg: "var(--warn-tint)", border: "var(--syntax-function)", text: "var(--syntax-function)" },
+  error: { bg: "var(--err-orange-tint)", border: "var(--err-orange)", text: "var(--err-orange)" },
 };
 
 export default function AlertBanner({ message, severity, onDismiss }: AlertBannerProps) {

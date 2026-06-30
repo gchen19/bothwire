@@ -1,8 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, Trash } from "@phosphor-icons/react";
 import type { AppSettings, HexColorRule } from "./SettingsPanel";
+import { readToken } from "../theme";
+import useThemeSignal from "../hooks/useThemeSignal";
 
 interface HexEntryJson {
   direction: string;
@@ -65,18 +67,36 @@ function resolveColorRule(val: number, rules: HexColorRule[]): string | null {
   return best ? best.color : null;
 }
 
+/** Default byte palette (matching Swift LogPalette.byteColor()). Resolved from
+ *  theme tokens at runtime so it tracks dark/light (gh #104); fallbacks are the
+ *  dark-theme values for environments without a stylesheet (unit tests). */
+interface BytePalette {
+  fg: string;
+  printable: string;
+  control: string;
+  high: string;
+}
+
+function bytePalette(): BytePalette {
+  return {
+    fg: readToken("--fg", "#f0f0f0"),
+    printable: readToken("--hex-printable", "#55D4FF"),
+    control: readToken("--hex-control", "#FF5555"),
+    high: readToken("--hex-high", "#FFFF55"),
+  };
+}
+
 /**
- * Per-byte color: a matching user rule first, otherwise the default palette
- * (matching Swift LogPalette.byteColor()).
+ * Per-byte color: a matching user rule first, otherwise the default palette.
  */
-function byteColor(hexPair: string, rules: HexColorRule[]): string {
+function byteColor(hexPair: string, rules: HexColorRule[], palette: BytePalette): string {
   const val = parseInt(hexPair, 16);
-  if (isNaN(val)) return "#f0f0f0";
+  if (isNaN(val)) return palette.fg;
   const custom = resolveColorRule(val, rules);
   if (custom) return custom;
-  if (val >= 0x20 && val <= 0x7e) return "#55D4FF"; // printable → cyan
-  if (val < 0x20 || val === 0x7f) return "#FF5555"; // control → red
-  return "#FFFF55"; // high bytes → yellow
+  if (val >= 0x20 && val <= 0x7e) return palette.printable; // printable → cyan
+  if (val < 0x20 || val === 0x7f) return palette.control; // control → red
+  return palette.high; // high bytes → yellow
 }
 
 export default function HexView({ visible, routerMode }: HexViewProps) {
@@ -87,6 +107,9 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(0);
   const [colorRules, setColorRules] = useState<HexColorRule[]>([]);
+  const themeSignal = useThemeSignal();
+  // Re-resolve the byte palette from CSS tokens whenever the theme changes.
+  const palette = useMemo(() => bytePalette(), [themeSignal]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fetchIndexRef = useRef(0);
 
@@ -239,7 +262,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
                   </span>
                   <span className="hex-bytes" data-testid="hex-bytes">
                     {hexPairs.map((pair, i) => (
-                      <span key={i} style={{ color: byteColor(pair, colorRules) }}>{pair} </span>
+                      <span key={i} style={{ color: byteColor(pair, colorRules, palette) }}>{pair} </span>
                     ))}
                     {padCount > 0 && <span style={{ visibility: "hidden" }}>{"   ".repeat(padCount)}</span>}
                   </span>

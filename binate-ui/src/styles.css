@@ -92,11 +92,173 @@
   --syntax-function: #dcdcaa;
   --syntax-variable: #9cdcfe;
   --syntax-class: #e5c07b;
+  --syntax-comment: #6a9955;
+  --syntax-error: #f44747;
+
+  /* Terminal (xterm) — read at runtime by App.tsx via getComputedStyle */
+  --terminal-bg: #1e1e1e;
+  --terminal-fg: #f0f0f0;
+  --terminal-cursor: #f0f0f0;
+  --terminal-selection: #264f78;
+
+  /* Hex byte palette — read at runtime by HexView.tsx */
+  --hex-printable: #55d4ff;
+  --hex-control: #ff5555;
+  --hex-high: #ffff55;
+
+  /* File-transfer modal accents (Material palette) */
+  --xfer-ok: #4caf50;
+  --xfer-err: #f44336;
+  --xfer-info: #2196f3;
+
+  /* Back-pressure (throttled) pill — fixed amber+dark, alert semantics */
+  --status-throttled-fg: #1e1e1e;
+  --status-throttled-bg: #ffb454;
 
   /* Effects */
   --shadow: rgba(0, 0, 0, 0.5);
   --shadow-deep: rgba(0, 0, 0, 0.6);
+  --shadow-modal: rgba(0, 0, 0, 0.4);
   --accent-tint: rgba(78, 201, 176, 0.1);
+  --warn-tint: rgba(220, 220, 170, 0.1);
+  --err-orange-tint: rgba(244, 135, 113, 0.1);
+}
+
+/* ──────────────────────────────────────────────────────────────────────────
+   Light theme (gh #104). Applied when <html data-theme="light"> is set by the
+   App theme effect (Settings → Appearance → Theme, or system preference).
+
+   This is a full token re-pick, not a mechanical invert: the neutrals flip to a
+   VS Code "Light Modern" surface/text ramp, while every accent / status / syntax
+   token is re-tuned to a darker, higher-contrast variant that stays legible on a
+   white background (the CLAUDE.md "foreground readable on background" rule — the
+   dark-theme accents like #4ec9b0 / #dcdcaa wash out on white). Dynamic color
+   maps (xterm, hex bytes, decoder) read these at runtime via getComputedStyle.
+   ────────────────────────────────────────────────────────────────────────── */
+:root[data-theme="light"] {
+  /* Accent-blue */
+  --state-running-glow: #0a7ea480;
+  --selection-bg: #cfe3fb;
+  --accent-blue: #005fb8;
+  --accent-blue-bright: #0078d4;
+  --state-running: #0a7ea4;
+  --accent-cyan: #0a7ea4;
+  --info-blue: #0070c1;
+  --link: #0066bf;
+  --link-bright: #005a9e;
+  --info-bg: #e7f3ff;
+  --info-bg-2: #eef5fc;
+  --info-border: #b3d4f0;
+  --info-border-2: #9cc4e8;
+
+  /* Yellow / warn — darkened so it reads on white */
+  --warn-amber-glow: #b5890080;
+  --warn-text: #7a5c00;
+  --warn-bright: #8a6900;
+  --warn: #7a5c00;
+  --warn-amber: #b58900;
+  --warn-amber-2: #9a6f00;
+  --warn-bg-2: #fff0c2;
+  --warn-bg: #fbf3d6;
+  --warn-bg-soft: #f8eecb;
+
+  /* Surfaces — white editor + light-gray chrome */
+  --surface-deeper: #dcdcdc;
+  --surface-deep: #e2e2e2;
+  --surface-darker: #ececec;
+  --bg: #ffffff;
+  --panel: #f3f3f3;
+  --surface: #f5f5f5;
+  --row-hover: #e8e8e8;
+  --control: #ffffff;
+  --list-active: #cfe3fb;
+  --control-raised: #f0f0f0;
+
+  /* Borders */
+  --border-strong: #b0b0b0;
+  --border-1: #c8c8c8;
+  --border: #d4d4d4;
+
+  /* Text — dark on light */
+  --fg-bright: #000000;
+  --fg: #1e1e1e;
+  --fg-1: #2a2a2a;
+  --fg-2b: #333333;
+  --fg-subtle: #3a3a3a;
+  --fg-muted: #555555;
+  --fg-muted-3: #666666;
+  --fg-dim: #6a6a6a;
+  --fg-faint: #767676;
+  --fg-fainter: #888888;
+  --fg-disabled: #a0a0a0;
+
+  /* Teal-green / accent — darkened for white-bg contrast */
+  --accent: #0a7d6e;
+  --ok: #1a7f37;
+  --ok-bright: #2da44e;
+  --ok-text: #116329;
+  --ok-text-bright: #0a5223;
+  --ok-bg: #dafbe1;
+  --ok-bg-2: #d2f5da;
+
+  /* Red */
+  --err: #cf222e;
+  --err-2: #d1242f;
+  --err-bright: #e5484d;
+  --err-bright-2: #e5484d;
+  --err-bright-3: #d1242f;
+  --err-text: #a40e26;
+  --err-text-2: #b42318;
+  --err-text-soft: #c4361f;
+  --err-text-softer: #d23f2a;
+  --err-orange: #bc4c00;
+  --err-orange-soft: #a84300;
+  --warn-orange: #bc4c00;
+  --warn-orange-2: #a84300;
+  --err-bg-3: #ffe3e0;
+  --err-bg-2: #ffdcd9;
+  --err-bg-strong: #ffd5d0;
+  --err-bg: #ffe0dd;
+  --err-bg-soft: #ffe6e3;
+  --err-bg-softer: #ffece9;
+  --err-bg-softest: #fff0ee;
+
+  /* Syntax — VS Code Light+ */
+  --syntax-keyword: #af00db;
+  --syntax-string: #a31515;
+  --syntax-function: #795e26;
+  --syntax-variable: #001080;
+  --syntax-class: #267f99;
+  --syntax-comment: #008000;
+  --syntax-error: #cd3131;
+
+  /* Terminal — light editor surface */
+  --terminal-bg: #ffffff;
+  --terminal-fg: #1e1e1e;
+  --terminal-cursor: #1e1e1e;
+  --terminal-selection: #add6ff;
+
+  /* Hex byte palette — darkened for white-bg contrast */
+  --hex-printable: #0a7ea4;
+  --hex-control: #cf222e;
+  --hex-high: #8a6900;
+
+  /* File-transfer modal accents */
+  --xfer-ok: #1a7f37;
+  --xfer-err: #cf222e;
+  --xfer-info: #005fb8;
+
+  /* Throttled pill — slightly deeper amber, dark text reads on it */
+  --status-throttled-fg: #1e1e1e;
+  --status-throttled-bg: #e8a317;
+
+  /* Effects — lighter shadows on a white canvas */
+  --shadow: rgba(0, 0, 0, 0.15);
+  --shadow-deep: rgba(0, 0, 0, 0.22);
+  --shadow-modal: rgba(0, 0, 0, 0.12);
+  --accent-tint: rgba(10, 125, 110, 0.1);
+  --warn-tint: rgba(181, 137, 0, 0.12);
+  --err-orange-tint: rgba(188, 76, 0, 0.1);
 }
 
 * {
@@ -1486,8 +1648,8 @@ html, body, #root {
    extreme baud. Amber pill on the blue status bar; logging is unaffected. */
 .status-throttled {
   font-weight: 600;
-  color: #1e1e1e;
-  background: #ffb454;
+  color: var(--status-throttled-fg);
+  background: var(--status-throttled-bg);
   border-radius: 3px;
   padding: 0 6px;
   cursor: help;

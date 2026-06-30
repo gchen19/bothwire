@@ -91,6 +91,7 @@
     "theme": "Theme",
     "themeDark": "Dark",
     "themeLight": "Light",
+    "themeSystem": "System",
     "language": "Language",
     "terminal": "Terminal",
     "lineEnding": "Line Ending",

@@ -61,11 +61,11 @@ function getStateLabel(state: RouterStatusData["state"]): string {
 
 function getStateColor(label: string): string {
   switch (label) {
-    case "Running": return "#4ec9b0";
-    case "Paused": return "#dcdcaa";
-    case "Stopped": return "#888";
-    case "Idle": return "#888";
-    default: return label.startsWith("Error") ? "#f48771" : "#888";
+    case "Running": return "var(--accent)";
+    case "Paused": return "var(--syntax-function)";
+    case "Stopped": return "var(--fg-faint)";
+    case "Idle": return "var(--fg-faint)";
+    default: return label.startsWith("Error") ? "var(--err-orange)" : "var(--fg-faint)";
   }
 }
 
@@ -74,7 +74,7 @@ function ModemLED({ label, active }: { label: string; active: boolean }) {
     <span className="router-modem-signal" data-testid={`modem-${label.toLowerCase()}`}>
       <span
         className={`router-modem-dot ${active ? "active" : ""}`}
-        style={{ background: active ? "#4ec9b0" : "#555" }}
+        style={{ background: active ? "var(--accent)" : "var(--border-strong)" }}
       />
       {label}
     </span>
@@ -104,7 +104,7 @@ function PortStatusRow({
     <div className="router-port-status-row" data-testid={`port-status-${label.toLowerCase()}`}>
       <span
         className="router-port-dot"
-        style={{ background: connected ? "#4ec9b0" : "#f48771" }}
+        style={{ background: connected ? "var(--accent)" : "var(--err-orange)" }}
       />
       <span className="router-port-label">{label}:</span>
       <span className="router-port-name">{shortName}</span>
@@ -155,10 +155,10 @@ export default function RouterStatusBar({ status }: RouterStatusBarProps) {
         <span className="router-route-state" style={{ color: stateColor }}>
           {stateLabel === "Running" ? "↔" : stateLabel === "Paused" ? "⏸" : "●"} {stateLabel}
         </span>
-        <span className="router-route-counter" style={{ color: "#569cd6" }}>
+        <span className="router-route-counter" style={{ color: "var(--info-blue)" }}>
           A→B: {formatBytes(status.bytes_a_to_b)}
         </span>
-        <span className="router-route-counter" style={{ color: "#6a9955" }}>
+        <span className="router-route-counter" style={{ color: "var(--syntax-comment)" }}>
           B→A: {formatBytes(status.bytes_b_to_a)}
         </span>
         <span className="router-route-entries">

@@ -330,6 +330,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
               >
                 <option value="dark">{t("settings.themeDark")}</option>
                 <option value="light">{t("settings.themeLight")}</option>
+                <option value="system">{t("settings.themeSystem")}</option>
               </select>
             </div>
 

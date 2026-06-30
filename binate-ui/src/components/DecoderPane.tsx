@@ -10,6 +10,8 @@ import {
   CaretDown,
   Waveform,
 } from "@phosphor-icons/react";
+import { readToken } from "../theme";
+import useThemeSignal from "../hooks/useThemeSignal";
 
 interface DecodedField {
   name: string;
@@ -45,6 +47,8 @@ const MAX_DECODER_MESSAGES = 10_000;
 
 export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const { t } = useTranslation();
+  // Re-render (and thus rebuild colorMap from tokens) on theme change.
+  useThemeSignal();
   const [messages, setMessages] = useState<DecodedMessage[]>([]);
   const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -167,14 +171,16 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     return `${h}:${m}:${s}.${ms}`;
   };
 
+  // Decoder ANSI-color names → concrete colors, resolved from theme tokens so
+  // they track dark/light (gh #104). `themeSignal` forces a re-read on switch.
   const colorMap: Record<string, string> = {
-    cyan: "#4ec9b0",
-    green: "#6a9955",
-    yellow: "#dcdcaa",
-    red: "#f44747",
-    blue: "#569cd6",
-    magenta: "#c586c0",
-    white: "#f0f0f0",
+    cyan: readToken("--accent", "#4ec9b0"),
+    green: readToken("--syntax-comment", "#6a9955"),
+    yellow: readToken("--syntax-function", "#dcdcaa"),
+    red: readToken("--syntax-error", "#f44747"),
+    blue: readToken("--info-blue", "#569cd6"),
+    magenta: readToken("--syntax-keyword", "#c586c0"),
+    white: readToken("--fg", "#f0f0f0"),
   };
 
   const filteredMessages = searchText
@@ -252,7 +258,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           filteredMessages.map((msg, idx) => {
             const key = messageKey(msg);
             const isExpanded = expandedMessages.has(key);
-            const msgColor = colorMap[msg.color] || "#f0f0f0";
+            const msgColor = colorMap[msg.color] || colorMap.white;
             return (
               <div className="decoder-message" key={`${key}-${idx}`} data-testid="decoder-message">
                 <div
