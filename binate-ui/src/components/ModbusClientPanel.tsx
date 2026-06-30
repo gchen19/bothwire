@@ -1036,14 +1036,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 }
               >
                 <option value="serialRtu">{t("modbusClient.serialRtu")}</option>
+                <option value="serialAscii">{t("modbusClient.serialAscii")}</option>
                 <option value="tcp">{t("modbusClient.modbusTcp")}</option>
-                <option value="serialAscii" disabled>
-                  {t("modbusClient.serialAsciiComingSoon")}
-                </option>
               </select>
             </label>
 
-            {config.transportType === "serialRtu" && (
+            {(config.transportType === "serialRtu" ||
+              config.transportType === "serialAscii") && (
               <>
                 <label>
                   {t("modbusClient.port")}
@@ -1182,7 +1181,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               onClick={handleConnect}
               disabled={
                 connecting ||
-                (config.transportType === "serialRtu" && !config.serialPort) ||
+                ((config.transportType === "serialRtu" ||
+                  config.transportType === "serialAscii") &&
+                  !config.serialPort) ||
                 (config.transportType === "tcp" && !config.tcpHost)
               }
             >

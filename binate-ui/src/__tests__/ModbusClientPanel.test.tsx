@@ -183,6 +183,68 @@ describe("ModbusClientPanel", () => {
     });
   });
 
+  it("offers Serial ASCII as a selectable (not disabled) transport", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      return null;
+    });
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    const asciiOption = screen.getByRole("option", {
+      name: "Serial ASCII",
+    }) as HTMLOptionElement;
+    expect(asciiOption).toBeInTheDocument();
+    expect(asciiOption.disabled).toBe(false);
+  });
+
+  it("renders the serial config form and connects with transportType serialAscii", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "modbus_sessions_list") return Promise.resolve([]);
+      if (cmd === "list_ports") {
+        return Promise.resolve([{ path: "/dev/ttyUSB0", description: "FTDI" }]);
+      }
+      if (cmd === "modbus_connect") return Promise.resolve("sess-ascii");
+      return Promise.resolve(null);
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    fireEvent.change(screen.getByLabelText(/Transport/), {
+      target: { value: "serialAscii" },
+    });
+
+    // Same serial fields as Serial RTU appear (port + serial params).
+    expect(screen.getByText("Baud")).toBeInTheDocument();
+    expect(screen.getByText("Parity")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("192.168.1.10")).toBeNull();
+
+    // Connect stays disabled until a port is chosen, then enables.
+    const connectBtn = screen.getByRole("button", { name: /Connect/ });
+    expect(connectBtn).toBeDisabled();
+    fireEvent.change(screen.getByTestId("modbus-serial-port-select"), {
+      target: { value: "/dev/ttyUSB0" },
+    });
+    expect(connectBtn).not.toBeDisabled();
+
+    fireEvent.click(connectBtn);
+
+    await vi.waitFor(() => {
+      const connectCall = calls.find((c) => c.cmd === "modbus_connect");
+      expect(connectCall).toBeDefined();
+      const args = connectCall!.args as {
+        config: { transportType: string; serialPort: string };
+        name: string | null;
+      };
+      expect(args.config.transportType).toBe("serialAscii");
+      expect(args.config.serialPort).toBe("/dev/ttyUSB0");
+      expect(args.name).toBeNull();
+    });
+  });
+
   it("shows Request form and Raw Frame Log when a session is active", async () => {
     setInvokeMock(invokeForActiveSession());
     render(<ModbusClientPanel visible={true} />);
