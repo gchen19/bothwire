@@ -15,8 +15,8 @@ DOM assertions miss.
   Transient run artifacts (`.tmp/`, `actual/`, `diff/`) are git-ignored.
 - The service is configured in `e2e/wdio.conf.ts` (`services: ["visual", …]`)
   with animations disabled and scrollbars hidden for run-to-run stability.
-- A diff above `MAX_MISMATCH` (0.05%) fails the spec and writes a diff PNG to
-  `e2e/visual/diff/` for inspection.
+- A diff above `MAX_MISMATCH` (0.0%, see *Sensitivity* below) fails the spec and
+  writes a diff PNG to `e2e/visual/diff/` for inspection.
 
 The diffed screens are chosen to be **deterministic** — they need no serial
 session, so there are no live byte counters, timestamps, or async data to flake
@@ -56,6 +56,30 @@ machine** developers generate baselines on, under a fixed-resolution Xvfb. So th
 rendering environment is identical and baselines don't drift between local and CI.
 If you regenerate baselines on a different machine, expect antialiasing noise; do
 it on the runner (or bump `MAX_MISMATCH` deliberately).
+
+## Sensitivity (gh #102)
+
+The gate is deliberately strict so a *small-but-global* change can't hide. The
+`#d4d4d4 → #f0f0f0` text-colour migration (28 uses) once diffed at well under the
+old 0.05% budget because:
+
+1. **Text is a tiny pixel fraction** of a 1400×900 screen, so a whole-screen
+   colour shift is numerically small.
+2. The default **antialiasing tolerance discounts glyph-edge pixels** — exactly
+   where the luma delta of a text-colour change lives.
+
+Two settings fix this:
+
+- `compareOptions.ignoreAntialiasing: false` + `ignoreColors: false` in
+  `e2e/wdio.conf.ts` — stop discounting the glyph edges where colour shifts show.
+- `MAX_MISMATCH = 0.0` (with `rawMisMatchPercentage: true`) in `visual.e2e.ts` —
+  a correct screen diffs to exactly 0% on the pinned runner, so any real change
+  fails. Prefer a tiny **`PER_SCREEN`** override for an irreducibly-noisy screen
+  over loosening the global default.
+
+This is safe **only** because baselines and CI render on the same pinned Xvfb
+runner (see above). To sanity-check the gate still bites, flip one token (e.g.
+`--fg`), run `npm run e2e:visual`, confirm `home`/`connection-dialog` fail, revert.
 
 ## Adding a screen
 

@@ -134,6 +134,19 @@ export const config: Options.Testrunner = {
         // real UI changes move the pixel diff.
         disableCSSAnimation: true,
         hideScrollBars: true,
+        // Sensitivity calibration (gh #102). A global text-colour change
+        // (#d4d4d4 → #f0f0f0, 28 uses) slipped under the old 0.05% threshold
+        // because (a) text is a small pixel fraction of a 1400×900 screen and
+        // (b) the default antialiasing tolerance discounts exactly the thin
+        // glyph-edge pixels where the luma delta lives. Stop discounting them,
+        // and report the raw (un-rounded) mismatch so sub-rounding diffs don't
+        // floor to 0. Safe because baselines + CI render on the SAME pinned
+        // Xvfb runner, so antialiasing noise between runs is ~0.
+        compareOptions: {
+          ignoreAntialiasing: false,
+          ignoreColors: false,
+          rawMisMatchPercentage: true,
+        },
       },
     ],
   ],

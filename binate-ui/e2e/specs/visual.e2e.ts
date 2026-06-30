@@ -13,20 +13,49 @@
 import assert from "node:assert";
 import { browser, $ } from "@wdio/globals";
 
-// Allow a hair of antialiasing/subpixel noise between runs. Real regressions
-// (color/layout/icon changes) move the mismatch well above this.
-const MAX_MISMATCH = 0.05;
+// Default tolerance. Tightened from 0.05% to 0.0% (gh #102): baselines and CI
+// render on the SAME pinned Xvfb runner, so a correct screen diffs to exactly
+// 0%. A near-zero floor here is what lets a small-but-global change (e.g. a
+// whole-screen text-colour shift) actually fail instead of hiding under a
+// generous budget. Combined with compareOptions.ignoreAntialiasing=false in
+// wdio.conf.ts (which stops discounting glyph-edge pixels), a single-token
+// colour change now trips the gate.
+const MAX_MISMATCH = 0.0;
 
-async function check(tag: string) {
-  const result = await browser.checkScreen(tag);
+// Escape hatch for any screen that proves irreducibly noisy on the runner
+// (e.g. a sub-pixel font-hinting jitter). Prefer a tiny per-screen bump here
+// over loosening the global default. Keep values as small as the screen allows.
+const PER_SCREEN: Record<string, number> = {};
+
+type Rect = { x: number; y: number; width: number; height: number };
+
+async function check(tag: string, opts: { blockOut?: Rect[] } = {}) {
+  const result = await browser.checkScreen(tag, opts);
   // With UPDATE_VISUAL_BASELINE=1 and no prior baseline, the service writes the
   // baseline and returns a non-numeric status — treat that as a pass.
   if (typeof result === "number") {
+    const limit = PER_SCREEN[tag] ?? MAX_MISMATCH;
     assert.ok(
-      result <= MAX_MISMATCH,
-      `visual mismatch for "${tag}": ${result}% > ${MAX_MISMATCH}% (see e2e/visual/diff/)`,
+      result <= limit,
+      `visual mismatch for "${tag}": ${result}% > ${limit}% (see e2e/visual/diff/)`,
     );
   }
+}
+
+// A padded screen-space rectangle for an element, for use as a blockOut mask
+// over a volatile region. Computed at runtime from the live layout so it
+// survives layout tweaks (no hardcoded coordinates).
+async function maskOf(selector: string): Promise<Rect> {
+  const el = await $(selector);
+  await el.waitForExist({ timeout: 10_000 });
+  const loc = await el.getLocation();
+  const size = await el.getSize();
+  return {
+    x: Math.max(0, Math.round(loc.x) - 2),
+    y: Math.max(0, Math.round(loc.y) - 2),
+    width: Math.round(size.width) + 4,
+    height: Math.round(size.height) + 4,
+  };
 }
 
 // Baselines are captured on Linux (WebKitWebDriver). Windows runs the WebView2
@@ -59,6 +88,11 @@ suite("Binate UI visual regression", () => {
     const newConn = await $('button[title="New Connection"]');
     await newConn.click();
     await browser.pause(600);
-    await check("connection-dialog");
+    // The Serial port dropdown lists attached ports (real adapters + the e2e
+    // virtual ports), which vary by machine/hardware, so its rendered text is
+    // not deterministic. Mask it; the rest of the dialog is gated strictly.
+    // (#101 generalizes this masking to the other session-dependent screens.)
+    const portMask = await maskOf('[data-testid="serial-port-select"]');
+    await check("connection-dialog", { blockOut: [portMask] });
   });
 });
