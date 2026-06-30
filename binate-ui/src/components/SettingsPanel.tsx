@@ -334,15 +334,15 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>Session Layout</label>
+              <label>{t("settings.sessionLayout")}</label>
               <select
                 className="form-select"
                 value={settings.layout}
                 onChange={(e) => save({ ...settings, layout: e.target.value })}
                 data-testid="settings-layout"
               >
-                <option value="sidebar">Sidebar</option>
-                <option value="tabs">Tabs</option>
+                <option value="sidebar">{t("settings.layoutSidebar")}</option>
+                <option value="tabs">{t("settings.layoutTabs")}</option>
               </select>
             </div>
           </div>
@@ -386,7 +386,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                   onChange={(e) => save({ ...settings, echo_tx_gray: e.target.checked })}
                   data-testid="settings-echo-tx-gray"
                 />
-                Echo TX as gray
+                {t("settings.echoTxGray")}
               </label>
             </div>
 
@@ -486,24 +486,22 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
           {/* -- Hex View Colors -- */}
           <div className="settings-section">
             <div className="settings-section-header">
-              <h3 className="settings-section-title">Hex View Colors</h3>
+              <h3 className="settings-section-title">{t("settings.hexViewColors")}</h3>
               <button
                 className="btn btn-small"
                 onClick={handleAddColorRule}
                 data-testid="hex-color-add"
-                title="Add a hex coloring rule"
+                title={t("settings.addColorRuleTitle")}
               >
                 <Plus size={14} />
-                Add Rule
+                {t("settings.addRule")}
               </button>
             </div>
             <p className="settings-hint">
-              Color specific byte values or ranges in the hex view (e.g. STX/ETX/ACK/NAK).
-              The narrowest matching rule wins; bytes with no rule fall back to the default
-              palette (printable=cyan, control=red, high=yellow).
+              {t("settings.hexColorsHint")}
             </p>
             {(settings.hex_color_rules ?? []).length === 0 ? (
-              <p className="settings-empty">No coloring rules — using the default palette.</p>
+              <p className="settings-empty">{t("settings.noColorRules")}</p>
             ) : (
               <ul className="settings-plugin-list" data-testid="hex-color-list">
                 {(settings.hex_color_rules ?? []).map((rule, idx) => (
@@ -511,7 +509,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                     <input
                       type="text"
                       className="form-input hex-rule-label"
-                      placeholder="Label"
+                      placeholder={t("settings.colorRuleLabelPlaceholder")}
                       value={rule.label}
                       onChange={(e) => handleUpdateColorRule(idx, { label: e.target.value })}
                       data-testid={`hex-color-label-${idx}`}
@@ -550,7 +548,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                       className="icon-button"
                       onClick={() => handleDeleteColorRule(idx)}
                       data-testid={`hex-color-delete-${idx}`}
-                      title="Remove rule"
+                      title={t("settings.removeColorRule")}
                     >
                       <Trash size={14} />
                     </button>
@@ -661,10 +659,9 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
 
           {/* -- Keyboard Shortcuts -- */}
           <div className="settings-section" data-testid="keybindings-section">
-            <h3 className="settings-section-title">Keyboard Shortcuts</h3>
+            <h3 className="settings-section-title">{t("settings.keyboardShortcuts")}</h3>
             <p className="settings-hint">
-              Click a shortcut and press the new key combination. Press Escape to
-              cancel, or Backspace to clear. Cmd&#8209;based shortcuts are safest on macOS.
+              {t("settings.keyboardShortcutsHint")}
             </p>
             {KEY_CATEGORIES.map((category) => (
               <div key={category} className="keybindings-group">
@@ -696,14 +693,14 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                           }
                           title={
                             conflicting
-                              ? "Conflicts with another action"
-                              : warnings.join("; ") || "Click to rebind"
+                              ? t("settings.keybindingConflict")
+                              : warnings.join("; ") || t("settings.keybindingClickToRebind")
                           }
                           data-testid={`keybinding-button-${action.id}`}
                         >
                           {isRecording
-                            ? "Press keys…"
-                            : shortcut || <span className="keybinding-unbound">Unbound</span>}
+                            ? t("settings.keybindingPressKeys")
+                            : shortcut || <span className="keybinding-unbound">{t("settings.keybindingUnbound")}</span>}
                         </button>
                         {(conflicting || warnings.length > 0) && (
                           <Warning
@@ -718,7 +715,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                           className="icon-button"
                           onClick={() => resetBinding(action.id)}
                           disabled={isDefault}
-                          title="Reset to default"
+                          title={t("settings.keybindingResetToDefault")}
                           data-testid={`keybinding-reset-${action.id}`}
                         >
                           <ArrowCounterClockwise size={14} />

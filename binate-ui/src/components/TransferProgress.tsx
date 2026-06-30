@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 import { ArrowUp, ArrowDown, X, Check, Warning } from "@phosphor-icons/react";
 
 interface TransferProgressData {
@@ -38,6 +39,7 @@ function protocolLabel(protocol: string): string {
 }
 
 export default function TransferProgress({ onClose }: TransferProgressProps) {
+  const { t } = useTranslation();
   const [progress, setProgress] = useState<TransferProgressData | null>(null);
   const [visible, setVisible] = useState(false);
 
@@ -149,7 +151,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
           {directionIcon}
           <span style={{ fontWeight: 600 }}>
             {protocolLabel(progress.protocol)}{" "}
-            {progress.direction === "send" ? "Send" : "Receive"}
+            {progress.direction === "send" ? t("transferProgress.send") : t("transferProgress.receive")}
           </span>
           {statusIcon}
         </div>
@@ -163,7 +165,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
               cursor: "pointer",
               padding: "2px",
             }}
-            aria-label="Close"
+            aria-label={t("common.close")}
           >
             <X size={16} />
           </button>
@@ -227,9 +229,9 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         <span>{formatBytes(progress.bytes_transferred)}</span>
         <span>
           {progress.total_blocks
-            ? `Block ${progress.block_number} / ${progress.total_blocks}`
+            ? t("transferProgress.blockOf", { n: progress.block_number, m: progress.total_blocks })
             : progress.block_number > 0
-              ? `Block ${progress.block_number}`
+              ? t("transferProgress.block", { n: progress.block_number })
               : `${Math.round(percent)}%`}
         </span>
       </div>
@@ -263,7 +265,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
             fontSize: "12px",
           }}
         >
-          Cancel
+          {t("common.cancel")}
         </button>
       )}
     </div>

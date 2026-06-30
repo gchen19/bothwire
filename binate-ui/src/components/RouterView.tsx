@@ -241,7 +241,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
           <div className="router-log" ref={logRef} data-testid="router-traffic-log">
             {filteredTraffic.length === 0 ? (
               <div className="router-log-empty">
-                {isIdle ? "Start the router to see traffic" : "No traffic yet"}
+                {isIdle ? t("routerView.emptyIdle") : t("routerView.emptyNoTraffic")}
               </div>
             ) : (
               <table className="router-traffic-table">

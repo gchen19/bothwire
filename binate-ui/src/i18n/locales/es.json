@@ -122,7 +122,25 @@
     "messageType_one": "{{count}} tipo de mensaje",
     "messageType_other": "{{count}} tipos de mensaje",
     "removeDictionary": "Eliminar diccionario",
-    "resetToDefaults": "Restablecer valores predeterminados"
+    "resetToDefaults": "Restablecer valores predeterminados",
+    "sessionLayout": "Disposición de sesión",
+    "layoutSidebar": "Barra lateral",
+    "layoutTabs": "Pestañas",
+    "echoTxGray": "Eco de TX en gris",
+    "hexViewColors": "Colores de la vista hex",
+    "addColorRuleTitle": "Añadir una regla de coloreado hex",
+    "addRule": "Añadir regla",
+    "hexColorsHint": "Colorea valores o rangos de bytes específicos en la vista hex (p. ej. STX/ETX/ACK/NAK). Gana la regla coincidente más estrecha; los bytes sin regla usan la paleta predeterminada (imprimible=cian, control=rojo, alto=amarillo).",
+    "noColorRules": "Sin reglas de coloreado — usando la paleta predeterminada.",
+    "colorRuleLabelPlaceholder": "Etiqueta",
+    "removeColorRule": "Eliminar regla",
+    "keyboardShortcuts": "Atajos de teclado",
+    "keyboardShortcutsHint": "Haz clic en un atajo y pulsa la nueva combinación de teclas. Pulsa Escape para cancelar o Retroceso para borrar. Los atajos basados en Cmd son los más seguros en macOS.",
+    "keybindingConflict": "Conflicto con otra acción",
+    "keybindingClickToRebind": "Haz clic para reasignar",
+    "keybindingPressKeys": "Pulsa teclas…",
+    "keybindingUnbound": "Sin asignar",
+    "keybindingResetToDefault": "Restablecer al predeterminado"
   },
   "connectionDialog": {
     "title": "Nueva Conexión",
@@ -425,5 +443,25 @@
     "newConnection": "Nueva conexión",
     "rename": "Renombrar",
     "saveAsProfile": "Guardar como perfil"
+  },
+  "transferProgress": {
+    "send": "Enviar",
+    "receive": "Recibir",
+    "blockOf": "Bloque {{n}} / {{m}}",
+    "block": "Bloque {{n}}"
+  },
+  "app": {
+    "connectionFailed": "Error de conexión: {{error}}",
+    "sessionClosed": "Sesión cerrada.",
+    "dragToResizeScriptPanel": "Arrastra para redimensionar el panel de scripts"
+  },
+  "serialControls": {
+    "selectFileToSend": "Seleccionar archivo para enviar",
+    "sendingFile": "Enviando archivo: {{path}}",
+    "fileSent": "Archivo enviado ({{bytes}} bytes)",
+    "sendFileError": "Error al enviar archivo: {{error}}",
+    "loggingStopped": "Registro detenido.",
+    "saveSessionLog": "Guardar registro de sesión",
+    "loggingTo": "Registrando en: {{path}}"
   }
 }

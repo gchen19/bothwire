@@ -122,7 +122,25 @@
     "messageType_one": "{{count}} message type",
     "messageType_other": "{{count}} message types",
     "removeDictionary": "Remove dictionary",
-    "resetToDefaults": "Reset to Defaults"
+    "resetToDefaults": "Reset to Defaults",
+    "sessionLayout": "Session Layout",
+    "layoutSidebar": "Sidebar",
+    "layoutTabs": "Tabs",
+    "echoTxGray": "Echo TX as gray",
+    "hexViewColors": "Hex View Colors",
+    "addColorRuleTitle": "Add a hex coloring rule",
+    "addRule": "Add Rule",
+    "hexColorsHint": "Color specific byte values or ranges in the hex view (e.g. STX/ETX/ACK/NAK). The narrowest matching rule wins; bytes with no rule fall back to the default palette (printable=cyan, control=red, high=yellow).",
+    "noColorRules": "No coloring rules — using the default palette.",
+    "colorRuleLabelPlaceholder": "Label",
+    "removeColorRule": "Remove rule",
+    "keyboardShortcuts": "Keyboard Shortcuts",
+    "keyboardShortcutsHint": "Click a shortcut and press the new key combination. Press Escape to cancel, or Backspace to clear. Cmd‑based shortcuts are safest on macOS.",
+    "keybindingConflict": "Conflicts with another action",
+    "keybindingClickToRebind": "Click to rebind",
+    "keybindingPressKeys": "Press keys…",
+    "keybindingUnbound": "Unbound",
+    "keybindingResetToDefault": "Reset to default"
   },
   "connectionDialog": {
     "title": "New Connection",
@@ -425,5 +443,25 @@
     "newConnection": "New Connection",
     "rename": "Rename",
     "saveAsProfile": "Save as Profile"
+  },
+  "transferProgress": {
+    "send": "Send",
+    "receive": "Receive",
+    "blockOf": "Block {{n}} / {{m}}",
+    "block": "Block {{n}}"
+  },
+  "app": {
+    "connectionFailed": "Connection failed: {{error}}",
+    "sessionClosed": "Session closed.",
+    "dragToResizeScriptPanel": "Drag to resize script panel"
+  },
+  "serialControls": {
+    "selectFileToSend": "Select file to send",
+    "sendingFile": "Sending file: {{path}}",
+    "fileSent": "File sent ({{bytes}} bytes)",
+    "sendFileError": "Send file error: {{error}}",
+    "loggingStopped": "Logging stopped.",
+    "saveSessionLog": "Save session log",
+    "loggingTo": "Logging to: {{path}}"
   }
 }

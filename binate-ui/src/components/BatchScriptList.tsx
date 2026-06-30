@@ -345,6 +345,7 @@ function BatchOptionsPopover({
         <span>{t("batchScriptList.interScriptDelay")}</span>
         <input
           type="number"
+          className="form-input"
           min={0}
           step={0.1}
           value={options.delaySec}

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
+import i18n from "../i18n";
 
 export interface SerialControlsState {
   dtr: boolean;
@@ -106,7 +107,7 @@ export default function useSerialControls(
   const handleSendFile = useCallback(async () => {
     try {
       const { open } = await import("@tauri-apps/plugin-dialog");
-      const selected = await open({ multiple: false, title: "Select file to send" });
+      const selected = await open({ multiple: false, title: i18n.t("serialControls.selectFileToSend") });
       if (!selected) return;
 
       const filePath = typeof selected === "string" ? selected : (selected as { path: string }).path;
@@ -115,11 +116,11 @@ export default function useSerialControls(
       setSendingFile(true);
       setSendFileProgress(null);
 
-      terminalRef.current?.writeln(`\r\n\x1b[33mSending file: ${filePath}\x1b[0m`);
+      terminalRef.current?.writeln(`\r\n\x1b[33m${i18n.t("serialControls.sendingFile", { path: filePath })}\x1b[0m`);
       const bytesSent = await invoke<number>("send_file", { path: filePath, delayMs: 50 });
-      terminalRef.current?.writeln(`\r\n\x1b[32mFile sent (${bytesSent} bytes)\x1b[0m\r\n`);
+      terminalRef.current?.writeln(`\r\n\x1b[32m${i18n.t("serialControls.fileSent", { bytes: bytesSent })}\x1b[0m\r\n`);
     } catch (e: any) {
-      terminalRef.current?.writeln(`\r\n\x1b[31mSend file error: ${e}\x1b[0m\r\n`);
+      terminalRef.current?.writeln(`\r\n\x1b[31m${i18n.t("serialControls.sendFileError", { error: String(e) })}\x1b[0m\r\n`);
     } finally {
       setSendingFile(false);
       setSendFileProgress(null);
@@ -131,7 +132,7 @@ export default function useSerialControls(
       try {
         await invoke("log_stop");
         setLogging(false);
-        terminalRef.current?.writeln("\r\n\x1b[33mLogging stopped.\x1b[0m");
+        terminalRef.current?.writeln(`\r\n\x1b[33m${i18n.t("serialControls.loggingStopped")}\x1b[0m`);
       } catch (e) {
         console.error("Failed to stop logging:", e);
       }
@@ -139,7 +140,7 @@ export default function useSerialControls(
       try {
         const { save } = await import("@tauri-apps/plugin-dialog");
         const selected = await save({
-          title: "Save session log",
+          title: i18n.t("serialControls.saveSessionLog"),
           defaultPath: "session.log",
           filters: [{ name: "Log files", extensions: ["log", "txt"] }],
         });
@@ -148,7 +149,7 @@ export default function useSerialControls(
         const format = logTimestamped ? "timestamped" : "raw";
         await invoke("log_start", { path: selected, format });
         setLogging(true);
-        terminalRef.current?.writeln(`\r\n\x1b[33mLogging to: ${selected}\x1b[0m`);
+        terminalRef.current?.writeln(`\r\n\x1b[33m${i18n.t("serialControls.loggingTo", { path: selected })}\x1b[0m`);
       } catch (e) {
         console.error("Failed to start logging:", e);
       }

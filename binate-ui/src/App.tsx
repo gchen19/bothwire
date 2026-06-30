@@ -407,7 +407,7 @@ function App() {
           invoke("resize_terminal", { cols, rows, sessionId }).catch(() => {});
         }
       } catch (e: any) {
-        alert(`Connection failed: ${e}`);
+        alert(t("app.connectionFailed", { error: String(e) }));
       }
     },
     []
@@ -469,7 +469,7 @@ function App() {
         return remaining;
       });
       terminalRef.current?.writeln(
-        "\r\n\x1b[33mSession closed.\x1b[0m\r\n"
+        `\r\n\x1b[33m${t("app.sessionClosed")}\x1b[0m\r\n`
       );
     },
     [selectedSession]
@@ -999,7 +999,7 @@ function App() {
               <div
                 className="script-panel-splitter"
                 data-testid="script-panel-splitter"
-                title="Drag to resize script panel"
+                title={t("app.dragToResizeScriptPanel")}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   const handle = e.currentTarget as HTMLElement;
