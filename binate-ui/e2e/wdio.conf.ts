@@ -104,6 +104,39 @@ export const config: Options.Testrunner = {
   port: 4444,
   framework: "mocha",
   reporters: ["spec"],
+  // Visual-regression service (used by specs/visual.e2e.ts). Baselines live in
+  // e2e/visual/baseline/ and are committed; each run diffs against them.
+  // Regenerate after an intentional UI change with UPDATE_VISUAL_BASELINE=1
+  // (see the header of specs/visual.e2e.ts).
+  //
+  // Register on non-Windows ONLY. The visual specs are skipped on Windows
+  // (specs/visual.e2e.ts), so the service has nothing to do there — but merely
+  // loading it adds per-session setup (a screenshot-based device-pixel-ratio
+  // probe + window resize) that contends with the already-slow WebView2
+  // renderer on the CI box. With it loaded, the script-bridge diagnostic specs
+  // (batch-debug / interactive-debug), which poll the webview via
+  // `executeAsync` while a real Python batch floods serial data, blow
+  // chromedriver's 30s "receiving message from renderer" timeout and the run
+  // fails + retries (gh #96). Scoping it off Windows restores the green,
+  // 2.5-min behavior those specs had before the visual harness landed.
+  services: isWin
+    ? []
+    : [
+    [
+      "visual",
+      {
+        baselineFolder: resolve(__dirname, "visual", "baseline"),
+        screenshotPath: resolve(__dirname, "visual", ".tmp"),
+        // Stable, machine-independent filenames so committed baselines match.
+        formatImageName: "{tag}-{width}x{height}",
+        autoSaveBaseline: process.env.UPDATE_VISUAL_BASELINE === "1",
+        // Determinism: stop animations/caret blink and hide scrollbars so only
+        // real UI changes move the pixel diff.
+        disableCSSAnimation: true,
+        hideScrollBars: true,
+      },
+    ],
+  ],
   mochaOpts: {
     ui: "bdd",
     timeout: 120_000,
