@@ -56,7 +56,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use transfer::TransferProgress;
+use transfer::{TransferDirection, TransferProgress, TransferProtocol, TransferState};
 
 /// Line ending translation mode for RX data display
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,15 +96,12 @@ struct AppState {
     json_plugin_defs: Arc<Mutex<Vec<JSONDecoderDefinition>>>,
     /// Protocol Dictionary definitions (incl. migrated legacy AT dictionaries).
     protocol_dict_defs: Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
+    /// Latest progress snapshot of the active file transfer (queried by
+    /// `transfer_status`; also emitted live via the `transfer-progress` event).
     transfer_progress: Arc<Mutex<TransferProgress>>,
-    // Reserved for the in-progress file-transfer feature; constructed but not
-    // yet read by the Tauri UI, so the state plumbing is ready to wire up.
-    #[allow(dead_code)]
+    /// Set by `transfer_cancel` to abort an in-flight transfer. The per-session
+    /// diversion buffer + active flag live on the `SessionEntry`.
     transfer_cancel: Arc<AtomicBool>,
-    #[allow(dead_code)]
-    transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
-    #[allow(dead_code)]
-    transfer_active: Arc<AtomicBool>,
     router_engine: Arc<Mutex<RouterEngine>>,
     /// Live Modbus client sessions keyed by session id.
     modbus_clients: Arc<Mutex<HashMap<String, ModbusSessionEntry>>>,
@@ -350,13 +347,30 @@ fn setup_session_reader(
     let pusher = coalescer.pusher();
 
     let reader_callback = move |data: &[u8]| {
+        // While a file transfer owns this session, the protocol engine needs the
+        // raw byte stream exclusively: divert RX into the transfer buffer and
+        // suppress the normal terminal/hex/decoder/script feed so control bytes
+        // (ACK/NAK/CRC frames) don't pollute those views or starve the engine.
+        let mut diverted = false;
         // Feed raw bytes into per-session hex store, decoder engine, logger, and receive buffer
         if let Ok(mut sessions) = sessions_arc.lock() {
             if let Some(entry) = sessions.get_mut(&session_id_for_reader) {
-                entry.logger.log(data);
-                entry.hex_store.append_rx(data);
-                entry.decoder_engine.process(data, Direction::Rx);
+                if entry.transfer_active.load(Ordering::Relaxed) {
+                    entry
+                        .transfer_rx_buffer
+                        .lock()
+                        .unwrap()
+                        .extend_from_slice(data);
+                    diverted = true;
+                } else {
+                    entry.logger.log(data);
+                    entry.hex_store.append_rx(data);
+                    entry.decoder_engine.process(data, Direction::Rx);
+                }
             }
+        }
+        if diverted {
+            return;
         }
         recv_buf.feed(data);
 
@@ -1284,6 +1298,307 @@ fn macro_run(id: String, session_id: Option<String>, state: State<AppState>) -> 
 #[tauri::command]
 fn transfer_status(state: State<AppState>) -> TransferProgress {
     state.transfer_progress.lock().unwrap().clone()
+}
+
+/// Persist the latest transfer progress snapshot and push it to the frontend
+/// as a `transfer-progress` event (consumed by `TransferProgress.tsx`).
+fn report_transfer_progress(
+    app: &AppHandle,
+    store: &Arc<Mutex<TransferProgress>>,
+    progress: TransferProgress,
+) {
+    *store.lock().unwrap() = progress.clone();
+    let _ = app.emit("transfer-progress", progress);
+}
+
+/// Abort an in-flight file transfer. Sets the shared cancel flag; the running
+/// protocol engine's send/recv callbacks observe it and bail out, after which
+/// the transfer thread emits a `Cancelled` progress event.
+#[tauri::command]
+fn transfer_cancel(state: State<AppState>) -> Result<(), String> {
+    state.transfer_cancel.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Start an XMODEM/YMODEM/ZMODEM file transfer over a serial session.
+///
+/// - `protocol`: `"xmodem"` | `"ymodem"` | `"zmodem"`
+/// - `direction`: `"send"` | `"receive"`
+/// - `path`: for **send**, the file to transmit; for **receive**, the
+///   destination *directory* the incoming file is written into.
+///
+/// Drives the matching engine in `transfer::*` on a background thread, diverting
+/// the session's RX stream into its per-session transfer buffer for the duration
+/// and emitting `transfer-progress` events. Returns as soon as the transfer has
+/// started (or synchronously errors if setup fails).
+#[tauri::command]
+fn transfer_start(
+    protocol: String,
+    direction: String,
+    path: String,
+    session_id: Option<String>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let proto = match protocol.to_lowercase().as_str() {
+        "xmodem" => TransferProtocol::Xmodem,
+        "ymodem" => TransferProtocol::Ymodem,
+        "zmodem" => TransferProtocol::Zmodem,
+        other => return Err(format!("Unknown transfer protocol: {other}")),
+    };
+    let dir = match direction.to_lowercase().as_str() {
+        "send" => TransferDirection::Send,
+        "receive" => TransferDirection::Receive,
+        other => return Err(format!("Unknown transfer direction: {other}")),
+    };
+
+    let sid = resolve_session_id(&state, session_id)?;
+
+    // Acquire the per-session transfer handles + a cloned writer port while
+    // briefly holding the lock, then run the (blocking) protocol off-thread.
+    let (mut writer, rx_buffer, transfer_active) = {
+        let sessions = state.sessions.lock().unwrap();
+        let entry = sessions.get(&sid).ok_or("Session not found")?;
+        let serial = match &entry.backend {
+            SessionBackend::Serial(s) => s,
+            _ => return Err("File transfer requires a serial session".into()),
+        };
+        if entry.transfer_active.load(Ordering::Relaxed) {
+            return Err("A file transfer is already in progress on this session".into());
+        }
+        let writer = serial
+            .try_clone_port()
+            .ok_or("Failed to acquire serial port for transfer")?;
+        (
+            writer,
+            entry.transfer_rx_buffer.clone(),
+            entry.transfer_active.clone(),
+        )
+    };
+
+    // Read the outgoing file up front so I/O errors surface synchronously.
+    let send_data: Vec<u8> = if dir == TransferDirection::Send {
+        std::fs::read(&path).map_err(|e| format!("Failed to read {path}: {e}"))?
+    } else {
+        Vec::new()
+    };
+    let file_name = std::path::Path::new(&path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_string());
+    let total_bytes_send: Option<u64> = if dir == TransferDirection::Send {
+        Some(send_data.len() as u64)
+    } else {
+        None
+    };
+
+    // Begin: reset cancel flag, clear the divert buffer, mark active.
+    state.transfer_cancel.store(false, Ordering::Relaxed);
+    rx_buffer.lock().unwrap().clear();
+    transfer_active.store(true, Ordering::Relaxed);
+
+    let cancel = state.transfer_cancel.clone();
+    let progress_store = state.transfer_progress.clone();
+    let app_handle = app.clone();
+    let dest_dir = path.clone();
+
+    // Initial snapshot.
+    report_transfer_progress(
+        &app_handle,
+        &progress_store,
+        TransferProgress {
+            protocol: proto,
+            direction: dir,
+            state: TransferState::InProgress,
+            bytes_transferred: 0,
+            total_bytes: total_bytes_send,
+            block_number: 0,
+            total_blocks: None,
+            file_name: file_name.clone(),
+        },
+    );
+
+    std::thread::spawn(move || {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        // send_fn: write to the serial port, honoring the cancel flag.
+        let send_cancel = cancel.clone();
+        let send_fn = move |bytes: &[u8]| -> Result<(), String> {
+            if send_cancel.load(Ordering::Relaxed) {
+                return Err("Transfer cancelled".into());
+            }
+            writer.write_all(bytes).map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+            Ok(())
+        };
+
+        // recv_fn: drain `count` bytes from the diverted RX buffer (or time out).
+        let recv_cancel = cancel.clone();
+        let recv_buffer = rx_buffer.clone();
+        let recv_fn = move |count: usize, timeout: Duration| -> Option<Vec<u8>> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                if recv_cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                {
+                    let mut buf = recv_buffer.lock().unwrap();
+                    if buf.len() >= count {
+                        return Some(buf.drain(..count).collect());
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // Progress reporters (cloned handles so the engine closure owns them).
+        let block_progress = {
+            let app = app_handle.clone();
+            let store = progress_store.clone();
+            let fname = file_name.clone();
+            move |block: u32, total: u32| {
+                let bytes = total_bytes_send
+                    .map(|t| t.saturating_mul(block as u64) / (total.max(1) as u64))
+                    .unwrap_or((block as u64) * 128);
+                report_transfer_progress(
+                    &app,
+                    &store,
+                    TransferProgress {
+                        protocol: proto,
+                        direction: dir,
+                        state: TransferState::InProgress,
+                        bytes_transferred: bytes,
+                        total_bytes: total_bytes_send,
+                        block_number: block,
+                        total_blocks: if total > 0 { Some(total) } else { None },
+                        file_name: fname.clone(),
+                    },
+                )
+            }
+        };
+        let byte_progress = {
+            let app = app_handle.clone();
+            let store = progress_store.clone();
+            let fname = file_name.clone();
+            move |bytes: u64, total: u64| {
+                report_transfer_progress(
+                    &app,
+                    &store,
+                    TransferProgress {
+                        protocol: proto,
+                        direction: dir,
+                        state: TransferState::InProgress,
+                        bytes_transferred: bytes,
+                        total_bytes: if total > 0 { Some(total) } else { None },
+                        block_number: 0,
+                        total_blocks: None,
+                        file_name: fname.clone(),
+                    },
+                )
+            }
+        };
+
+        // Write a received payload into the destination directory.
+        let write_received = |name: &str, data: &[u8]| -> Result<(), String> {
+            let out = std::path::Path::new(&dest_dir).join(name);
+            std::fs::write(&out, data)
+                .map_err(|e| format!("Failed to write {}: {e}", out.display()))
+        };
+
+        let result: Result<(), String> = match (proto, dir) {
+            (TransferProtocol::Xmodem, TransferDirection::Send) => transfer::xmodem::send_xmodem(
+                &send_data,
+                transfer::xmodem::XmodemMode::Crc,
+                send_fn,
+                recv_fn,
+                block_progress,
+            )
+            .map_err(|e| e.to_string()),
+            (TransferProtocol::Xmodem, TransferDirection::Receive) => {
+                transfer::xmodem::receive_xmodem(
+                    transfer::xmodem::XmodemMode::Crc,
+                    send_fn,
+                    recv_fn,
+                    block_progress,
+                )
+                .map_err(|e| e.to_string())
+                .and_then(|data| write_received("xmodem-received.bin", &data))
+            }
+            (TransferProtocol::Ymodem, TransferDirection::Send) => transfer::ymodem::send_ymodem(
+                &send_data,
+                file_name.as_deref().unwrap_or("file.bin"),
+                send_fn,
+                recv_fn,
+                block_progress,
+            )
+            .map_err(|e| e.to_string()),
+            (TransferProtocol::Ymodem, TransferDirection::Receive) => {
+                transfer::ymodem::receive_ymodem(send_fn, recv_fn, block_progress)
+                    .map_err(|e| e.to_string())
+                    .and_then(|(data, name, _size)| {
+                        let name = if name.is_empty() {
+                            "ymodem-received.bin".to_string()
+                        } else {
+                            name
+                        };
+                        write_received(&name, &data)
+                    })
+            }
+            (TransferProtocol::Zmodem, TransferDirection::Send) => transfer::zmodem::send_zmodem(
+                &send_data,
+                file_name.as_deref().unwrap_or("file.bin"),
+                send_fn,
+                recv_fn,
+                byte_progress,
+            )
+            .map_err(|e| e.to_string()),
+            (TransferProtocol::Zmodem, TransferDirection::Receive) => {
+                transfer::zmodem::receive_zmodem(send_fn, recv_fn, byte_progress)
+                    .map_err(|e| e.to_string())
+                    .and_then(|(data, name, _size)| {
+                        let name = if name.is_empty() {
+                            "zmodem-received.bin".to_string()
+                        } else {
+                            name
+                        };
+                        write_received(&name, &data)
+                    })
+            }
+        };
+
+        // Release the session's RX stream back to the normal pipeline.
+        transfer_active.store(false, Ordering::Relaxed);
+        rx_buffer.lock().unwrap().clear();
+
+        let final_state = if cancel.load(Ordering::Relaxed) {
+            TransferState::Cancelled
+        } else {
+            match &result {
+                Ok(()) => TransferState::Complete,
+                Err(e) => TransferState::Failed(e.clone()),
+            }
+        };
+        report_transfer_progress(
+            &app_handle,
+            &progress_store,
+            TransferProgress {
+                protocol: proto,
+                direction: dir,
+                state: final_state,
+                bytes_transferred: total_bytes_send.unwrap_or(0),
+                total_bytes: total_bytes_send,
+                block_number: 0,
+                total_blocks: None,
+                file_name: file_name.clone(),
+            },
+        );
+    });
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -3052,8 +3367,6 @@ pub fn run() {
             protocol_dict_defs: Arc::new(Mutex::new(protocol_dict_defs)),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
-            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
-            transfer_active: Arc::new(AtomicBool::new(false)),
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
             modbus_clients: Arc::new(Mutex::new(HashMap::new())),
             modbus_servers: Arc::new(Mutex::new(HashMap::new())),
@@ -3107,6 +3420,8 @@ pub fn run() {
             macro_delete,
             macro_run,
             transfer_status,
+            transfer_start,
+            transfer_cancel,
             profile_list,
             profile_save,
             profile_delete,
@@ -3266,8 +3581,6 @@ mod tests {
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
             transfer_cancel: Arc::new(AtomicBool::new(false)),
-            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
-            transfer_active: Arc::new(AtomicBool::new(false)),
             router_engine: Arc::new(Mutex::new(RouterEngine::new())),
             json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
             protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),

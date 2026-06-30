@@ -28,6 +28,7 @@ import {
   Pause,
   Warning,
   ArrowDown,
+  ArrowsDownUp,
   Gear,
   Broadcast,
 } from "@phosphor-icons/react";
@@ -44,6 +45,8 @@ import DecoderPane from "./components/DecoderPane";
 import ScriptPanel from "./components/ScriptPanel";
 import MacroList from "./components/MacroList";
 import MacroEditor from "./components/MacroEditor";
+import TransferProgress from "./components/TransferProgress";
+import TransferDialog from "./components/TransferDialog";
 import RouterView from "./components/RouterView";
 import ModbusClientPanel from "./components/ModbusClientPanel";
 import ResizableSplitter from "./components/ResizableSplitter";
@@ -105,6 +108,7 @@ function App() {
   const [routerShowDecoder, setRouterShowDecoder] = useState(false);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showTransferDialog, setShowTransferDialog] = useState(false);
   const [layout, setLayout] = useState<string>("sidebar");
   const [theme, setTheme] = useState<string>("dark");
   const [keybindings, setKeybindings] = useState<Record<string, string>>(DEFAULT_KEYBINDINGS);
@@ -752,6 +756,17 @@ function App() {
                 <span>{sendingFile ? t("toolbar.sending") : t("toolbar.sendFile")}</span>
               </button>
 
+              <button
+                className="toolbar-btn"
+                onClick={() => setShowTransferDialog(true)}
+                disabled={!connected}
+                title={t("toolbar.fileTransfer")}
+                data-testid="transfer-btn"
+              >
+                <ArrowsDownUp size={14} />
+                <span>{t("toolbar.transfer")}</span>
+              </button>
+
               {sendFileProgress && (
                 <span className="toolbar-progress" data-testid="send-file-progress">
                   {t("toolbar.linesProgress", { sent: sendFileProgress.sent, total: sendFileProgress.total })}
@@ -1113,6 +1128,13 @@ function App() {
           sessionType={sessionType}
         />
       </div>
+
+      <TransferProgress />
+
+      <TransferDialog
+        open={showTransferDialog}
+        onClose={() => setShowTransferDialog(false)}
+      />
 
       <ConnectionDialog
         open={showDialog}

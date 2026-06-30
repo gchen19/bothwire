@@ -22,6 +22,7 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols
 - **Line endings:** Configurable (Raw / CR→CRLF / CR→LF / LF→CRLF) — default CR→CRLF for most embedded devices
+- **File transfer (XMODEM/YMODEM/ZMODEM):** Wired end-to-end (gh #117). Rust engines in `src-tauri/src/transfer/{xmodem,ymodem,zmodem}.rs` are driven by the `transfer_start` command (protocol + send/receive + path) on a background thread; `transfer_cancel` aborts via a shared `AtomicBool`. While a transfer runs, the session's background reader diverts RX into the per-session `SessionEntry.transfer_rx_buffer` (the engine owns the byte stream; terminal/hex/decoder feed is suppressed). Progress is pushed as `transfer-progress` events consumed by `TransferProgress.tsx`; the start flow is `TransferDialog.tsx` (opened from the serial toolbar "Transfer" button). Send picks a file; receive picks a destination folder (XMODEM has no embedded name → `xmodem-received.bin`). XMODEM defaults to CRC mode.
 - **Layout reference:** see `screenshots/Binate_swift.png` — terminal on left, hex+decoder side-by-side on right, script panel spanning bottom
 - **Cross-platform:** builds on macOS, Linux, and **Windows**. Local IPC is abstracted in `src-tauri/src/ipc.rs` (Unix-domain sockets on Unix, named pipes via the `interprocess` crate on Windows) — never import `std::os::unix::net` directly. Windows build/test guide + gotchas: [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)
 - See [docs/TauriMigration.md](docs/TauriMigration.md) for full migration plan
@@ -459,7 +460,7 @@ Persistent defaults are stored in `~/.config/binate/cli.json` via `CLIConfig`. T
 - [x] Modbus RTU decoder (passive binary frame decoding with CRC16)
 - [x] Modbus ASCII decoder (passive text frame decoding with LRC)
 - [x] Router/Sniffer (serial-to-serial bridge with bidirectional forwarding, traffic log, throttling, emergency stop)
-- [x] YMODEM/ZMODEM file transfer
+- [x] YMODEM/ZMODEM file transfer (Tauri: engines wired end-to-end via `transfer_start`/`transfer_cancel` + `TransferDialog`/`TransferProgress`, gh #117)
 - [x] CLI streaming & follow mode (`binate follow`, `--follow` on hex/decoders/receive; subscribe/unsubscribe protocol, StreamingSocketClient, multi-observer dictionaries)
 - [x] Menu bar integration — partial: multi-window support done (File → New Window restores Cmd+N); remaining: Edit → Preferences routing, etc.
 - [x] Terminal title from escape sequences

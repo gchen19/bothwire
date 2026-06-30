@@ -81,7 +81,9 @@
     "stop": "Detener",
     "emergencyStop": "Parada de emergencia",
     "clearTrafficLog": "Limpiar registro de tráfico",
-    "macros": "Macros"
+    "macros": "Macros",
+    "transfer": "Transferir",
+    "fileTransfer": "Transferencia de archivos (XMODEM/YMODEM/ZMODEM)"
   },
   "settings": {
     "title": "Ajustes",
@@ -486,5 +488,17 @@
     "loggingStopped": "Registro detenido.",
     "saveSessionLog": "Guardar registro de sesión",
     "loggingTo": "Registrando en: {{path}}"
+  },
+  "transferDialog": {
+    "title": "Transferencia de archivos",
+    "protocol": "Protocolo",
+    "direction": "Dirección",
+    "send": "Enviar",
+    "receive": "Recibir",
+    "file": "Archivo",
+    "destination": "Carpeta de destino",
+    "chooseFile": "Elegir archivo…",
+    "chooseFolder": "Elegir carpeta…",
+    "start": "Iniciar transferencia"
   }
 }

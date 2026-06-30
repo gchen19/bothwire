@@ -11,7 +11,8 @@ use crate::pty_session::PtySession;
 use crate::rx_coalescer::RxCoalescer;
 use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use crate::serial::SerialSession;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 /// The connection backend — either a serial port or a PTY (shell/SSH).
 pub enum SessionBackend {
@@ -58,6 +59,13 @@ pub struct SessionEntry {
     /// high-baud traffic doesn't emit one frontend event per read chunk. Owns a
     /// flush timer thread; stopped (with a final drain) on shutdown.
     pub rx_coalescer: Option<RxCoalescer>,
+    /// Set while an XMODEM/YMODEM/ZMODEM file transfer is running on this
+    /// session. When set, the background reader diverts all RX bytes into
+    /// `transfer_rx_buffer` (so the protocol engine owns the byte stream) and
+    /// suppresses the normal terminal/hex/decoder feed.
+    pub transfer_active: Arc<AtomicBool>,
+    /// RX bytes captured for the in-flight transfer's protocol engine to drain.
+    pub transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
 }
 
 // Keep backward-compatible `port` accessor for code that references it
@@ -84,6 +92,8 @@ impl SessionEntry {
             script_deps: None,
             receive_buffer: None,
             rx_coalescer: None,
+            transfer_active: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -102,6 +112,8 @@ impl SessionEntry {
             script_deps: None,
             receive_buffer: None,
             rx_coalescer: None,
+            transfer_active: Arc::new(AtomicBool::new(false)),
+            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
         }
     }
 

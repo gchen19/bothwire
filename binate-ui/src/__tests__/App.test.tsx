@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import App from "../App";
 
 // Shared holder so tests can inspect the last-created mock terminal instance.
@@ -107,5 +108,23 @@ describe("App", () => {
     expect(termHolder.current.options.fontFamily).toContain("Fira Code");
     // Falls back to a monospace chain so a missing font still renders mono.
     expect(termHolder.current.options.fontFamily).toContain("monospace");
+  });
+
+  it("mounts TransferProgress (listens for transfer-progress events)", () => {
+    render(<App />);
+    // TransferProgress registers a `transfer-progress` listener on mount; its
+    // presence proves the overlay is wired into the app tree (gh #117).
+    const listened = vi
+      .mocked(listen)
+      .mock.calls.map((c) => c[0]);
+    expect(listened).toContain("transfer-progress");
+  });
+
+  it("does not render the transfer overlay until a transfer-progress event arrives", () => {
+    render(<App />);
+    // The overlay stays hidden with no active transfer.
+    expect(screen.queryByTestId("transfer-progress")).not.toBeInTheDocument();
+    // The transfer dialog is also closed by default.
+    expect(screen.queryByTestId("transfer-dialog")).not.toBeInTheDocument();
   });
 });
