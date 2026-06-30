@@ -760,6 +760,191 @@ describe("ModbusClientPanel", () => {
       expect((stopCall!.args as { serverId: string }).serverId).toBe("srv-1");
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Extra function codes (FC0F / FC10 / FC07) + TcpTunnel transport
+  // -------------------------------------------------------------------------
+
+  it("offers TCP Tunnel as a transport and shows host/port fields", async () => {
+    setInvokeMock((cmd) => {
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") return [];
+      return null;
+    });
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    const tunnelOption = screen.getByRole("option", {
+      name: /TCP Tunnel/,
+    }) as HTMLOptionElement;
+    expect(tunnelOption).toBeInTheDocument();
+    expect(tunnelOption.disabled).toBe(false);
+
+    fireEvent.change(screen.getByLabelText(/Transport/), {
+      target: { value: "tcpTunnel" },
+    });
+    // Same host/port fields as TCP appear; serial-only fields are gone.
+    expect(screen.getByText("Host")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("192.168.1.10")).toBeInTheDocument();
+    expect(screen.queryByText("Baud")).toBeNull();
+  });
+
+  it("connects with transportType tcpTunnel once a host is filled", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") {
+        return Promise.resolve([]);
+      }
+      if (cmd === "modbus_connect") return Promise.resolve("sess-tunnel");
+      return Promise.resolve(null);
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("New Connection");
+
+    fireEvent.change(screen.getByLabelText(/Transport/), {
+      target: { value: "tcpTunnel" },
+    });
+    const connectBtn = screen.getByRole("button", { name: /Connect/ });
+    expect(connectBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByPlaceholderText("192.168.1.10"), {
+      target: { value: "10.0.0.77" },
+    });
+    expect(connectBtn).not.toBeDisabled();
+    fireEvent.click(connectBtn);
+
+    await vi.waitFor(() => {
+      const connectCall = calls.find((c) => c.cmd === "modbus_connect");
+      expect(connectCall).toBeDefined();
+      const args = connectCall!.args as {
+        config: { transportType: string; tcpHost: string };
+      };
+      expect(args.config.transportType).toBe("tcpTunnel");
+      expect(args.config.tcpHost).toBe("10.0.0.77");
+    });
+  });
+
+  it("writes multiple registers (FC10) with a parsed value list", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return Promise.resolve([SEED_SESSION]);
+        case "list_ports":
+        case "modbus_frame_log":
+          return Promise.resolve([]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    fireEvent.change(screen.getByLabelText(/Function/), {
+      target: { value: "16" }, // 0x10
+    });
+    fireEvent.change(screen.getByTestId("modbus-write-values"), {
+      target: { value: "1, 2, 0x00FF" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Write" }));
+
+    await vi.waitFor(() => {
+      const writeCall = calls.find(
+        (c) => c.cmd === "modbus_write_multiple_registers",
+      );
+      expect(writeCall).toBeDefined();
+      const args = writeCall!.args as {
+        sessionId: string;
+        unitId: number;
+        startAddress: number;
+        values: number[];
+      };
+      expect(args.sessionId).toBe("sess-1");
+      expect(args.values).toEqual([1, 2, 0x00ff]);
+    });
+  });
+
+  it("writes multiple coils (FC0F) with a parsed bit list", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return Promise.resolve([SEED_SESSION]);
+        case "list_ports":
+        case "modbus_frame_log":
+          return Promise.resolve([]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    fireEvent.change(screen.getByLabelText(/Function/), {
+      target: { value: "15" }, // 0x0F
+    });
+    fireEvent.change(screen.getByTestId("modbus-write-values"), {
+      target: { value: "1, 0, on, off, true" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Write" }));
+
+    await vi.waitFor(() => {
+      const writeCall = calls.find(
+        (c) => c.cmd === "modbus_write_multiple_coils",
+      );
+      expect(writeCall).toBeDefined();
+      const args = writeCall!.args as {
+        startAddress: number;
+        values: boolean[];
+      };
+      expect(args.values).toEqual([true, false, true, false, true]);
+    });
+  });
+
+  it("reads exception status (FC07) and renders the returned byte", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return Promise.resolve([SEED_SESSION]);
+        case "list_ports":
+        case "modbus_frame_log":
+          return Promise.resolve([]);
+        case "modbus_read_exception_status":
+          return Promise.resolve(0xa5);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} />);
+    await screen.findByText("Request");
+
+    fireEvent.change(screen.getByLabelText(/Function/), {
+      target: { value: "7" }, // 0x07
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Read Exception Status" }),
+    );
+
+    await vi.waitFor(() => {
+      const call = calls.find(
+        (c) => c.cmd === "modbus_read_exception_status",
+      );
+      expect(call).toBeDefined();
+      expect((call!.args as { sessionId: string }).sessionId).toBe("sess-1");
+    });
+
+    const result = await screen.findByTestId("modbus-exception-status");
+    expect(result.textContent).toContain("0xA5");
+    expect(result.textContent).toContain("0b10100101");
+  });
 });
 
 interface ModbusServerConfigShape {

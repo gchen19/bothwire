@@ -18,7 +18,11 @@ import {
 // Types — mirror the Rust IPC shapes in src-tauri/src/modbus/
 // ===========================================================================
 
-export type ModbusTransportType = "serialRtu" | "serialAscii" | "tcp";
+export type ModbusTransportType =
+  | "serialRtu"
+  | "serialAscii"
+  | "tcp"
+  | "tcpTunnel";
 
 export type RegisterDataType =
   | "uint16"
@@ -281,8 +285,9 @@ function configFromProfile(p: ModbusDeviceProfile): ModbusClientConfig {
 
 /** One-line summary of a profile's transport for the list row. */
 function profileSummary(p: ModbusDeviceProfile): string {
-  if (p.transportType === "tcp") {
-    return `TCP ${p.tcpHost || "?"}:${p.tcpPort} · #${p.unitId}`;
+  if (p.transportType === "tcp" || p.transportType === "tcpTunnel") {
+    const label = p.transportType === "tcpTunnel" ? "Tunnel" : "TCP";
+    return `${label} ${p.tcpHost || "?"}:${p.tcpPort} · #${p.unitId}`;
   }
   return `${p.serialPort || "—"} @ ${p.serialConfig.baud_rate} · #${p.unitId}`;
 }
@@ -338,6 +343,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   const [dataType, setDataType] = useState<RegisterDataType>("uint16");
   const [wordOrder, setWordOrder] = useState<WordOrder>("bigEndian");
   const [writeValue, setWriteValue] = useState<string>("0");
+  // Comma-separated list for multi-coil (FC0F) / multi-register (FC10) writes.
+  const [writeValues, setWriteValues] = useState<string>("0, 0");
+  // Result of the last Read Exception Status (FC07), or null if not read yet.
+  const [exceptionStatus, setExceptionStatus] = useState<number | null>(null);
   const [addressBase, setAddressBase] = useState<"zero" | "traditional">("zero");
   const [requestError, setRequestError] = useState<string | null>(null);
   // True while a single-shot read/write/apply request is in flight, so the
@@ -532,6 +541,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
         setRegisters([]);
         setCoils([]);
         setFrameLog([]);
+        setExceptionStatus(null);
         setPolling(false);
         setPollError(null);
       }
@@ -698,6 +708,91 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
         address: startAddress,
         value,
       });
+    } catch (e) {
+      setRequestError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Parse a comma/space-separated list of register values (decimal or 0x hex),
+  // masking each to 16 bits. Throws on an empty list or any unparsable entry.
+  const parseRegisterList = (raw: string): number[] => {
+    const parts = raw
+      .split(/[,\s]+/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    if (parts.length === 0) throw new Error(t("modbusClient.invalidValues"));
+    return parts.map((p) => {
+      const v = parseInt(p, p.startsWith("0x") || p.startsWith("0X") ? 16 : 10);
+      if (Number.isNaN(v)) throw new Error(t("modbusClient.invalidValues"));
+      return v & 0xffff;
+    });
+  };
+
+  // Parse a comma/space-separated list of coil bits. Accepts 1/0, on/off,
+  // true/false (case-insensitive). Throws on an empty list.
+  const parseCoilList = (raw: string): boolean[] => {
+    const parts = raw
+      .split(/[,\s]+/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    if (parts.length === 0) throw new Error(t("modbusClient.invalidValues"));
+    return parts.map((p) => {
+      const low = p.toLowerCase();
+      return low === "1" || low === "on" || low === "true";
+    });
+  };
+
+  const handleWriteMultipleRegisters = async () => {
+    if (!activeId || busy) return;
+    setRequestError(null);
+    setBusy(true);
+    try {
+      const values = parseRegisterList(writeValues);
+      await invoke("modbus_write_multiple_registers", {
+        sessionId: activeId,
+        unitId: reqUnitId,
+        startAddress,
+        values,
+      });
+    } catch (e) {
+      setRequestError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleWriteMultipleCoils = async () => {
+    if (!activeId || busy) return;
+    setRequestError(null);
+    setBusy(true);
+    try {
+      const values = parseCoilList(writeValues);
+      await invoke("modbus_write_multiple_coils", {
+        sessionId: activeId,
+        unitId: reqUnitId,
+        startAddress,
+        values,
+      });
+    } catch (e) {
+      setRequestError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReadExceptionStatus = async () => {
+    if (!activeId || busy) return;
+    setRequestError(null);
+    setExceptionStatus(null);
+    setBusy(true);
+    try {
+      const status = await invoke<number>("modbus_read_exception_status", {
+        sessionId: activeId,
+        unitId: reqUnitId,
+      });
+      setExceptionStatus(status & 0xff);
     } catch (e) {
       setRequestError(String(e));
     } finally {
@@ -928,6 +1023,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     switch (fcCode) {
       case 0x01:
       case 0x05:
+      case 0x0f:
         return 1;
       case 0x02:
         return 10001;
@@ -935,6 +1031,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
         return 30001;
       case 0x03:
       case 0x06:
+      case 0x10:
         return 40001;
       default:
         return 0;
@@ -1038,6 +1135,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 <option value="serialRtu">{t("modbusClient.serialRtu")}</option>
                 <option value="serialAscii">{t("modbusClient.serialAscii")}</option>
                 <option value="tcp">{t("modbusClient.modbusTcp")}</option>
+                <option value="tcpTunnel">{t("modbusClient.tcpTunnel")}</option>
               </select>
             </label>
 
@@ -1105,7 +1203,8 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               </>
             )}
 
-            {config.transportType === "tcp" && (
+            {(config.transportType === "tcp" ||
+              config.transportType === "tcpTunnel") && (
               <>
                 <label>
                   {t("modbusClient.host")}
@@ -1184,7 +1283,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 ((config.transportType === "serialRtu" ||
                   config.transportType === "serialAscii") &&
                   !config.serialPort) ||
-                (config.transportType === "tcp" && !config.tcpHost)
+                ((config.transportType === "tcp" ||
+                  config.transportType === "tcpTunnel") &&
+                  !config.tcpHost)
               }
             >
               <PlugsConnected size={14} /> {t("modbusClient.connect")}
@@ -1331,6 +1432,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   ))}
                   <option value={0x05}>{t("modbusClient.fc05")}</option>
                   <option value={0x06}>{t("modbusClient.fc06")}</option>
+                  <option value={0x0f}>{t("modbusClient.fc0f")}</option>
+                  <option value={0x10}>{t("modbusClient.fc10")}</option>
+                  <option value={0x07}>{t("modbusClient.fc07")}</option>
                 </select>
               </label>
               <label>
@@ -1480,6 +1584,44 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   </button>
                 </>
               )}
+              {(fc === 0x0f || fc === 0x10) && (
+                <>
+                  <label>
+                    {t("modbusClient.values")}
+                    <input
+                      type="text"
+                      data-testid="modbus-write-values"
+                      value={writeValues}
+                      onChange={(e) => setWriteValues(e.target.value)}
+                      placeholder={
+                        fc === 0x0f
+                          ? t("modbusClient.coilValuesPlaceholder")
+                          : t("modbusClient.registerValuesPlaceholder")
+                      }
+                    />
+                  </label>
+                  <button
+                    className="modbus-read-btn"
+                    onClick={
+                      fc === 0x0f
+                        ? handleWriteMultipleCoils
+                        : handleWriteMultipleRegisters
+                    }
+                    disabled={busy}
+                  >
+                    {t("modbusClient.write")}
+                  </button>
+                </>
+              )}
+              {fc === 0x07 && (
+                <button
+                  className="modbus-read-btn"
+                  onClick={handleReadExceptionStatus}
+                  disabled={busy}
+                >
+                  {t("modbusClient.readExceptionStatus")}
+                </button>
+              )}
 
               {(fc === 0x03 ||
                 fc === 0x04 ||
@@ -1520,6 +1662,22 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             )}
             {pollError && <div className="modbus-error">{pollError}</div>}
           </div>
+
+          {/* Exception status result (FC07) */}
+          {fc === 0x07 && exceptionStatus !== null && (
+            <div className="modbus-section">
+              <div className="modbus-section-title">
+                {t("modbusClient.exceptionStatus")}
+              </div>
+              <div className="modbus-server-status">
+                <span className="mono" data-testid="modbus-exception-status">
+                  0x{exceptionStatus.toString(16).toUpperCase().padStart(2, "0")}
+                  {" · "}
+                  0b{exceptionStatus.toString(2).padStart(8, "0")}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Register table */}
           {showRegisters && registers.length > 0 && (
