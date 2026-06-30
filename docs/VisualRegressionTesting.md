@@ -23,6 +23,20 @@ session, so there are no live byte counters, timestamps, or async data to flake
 on. Add session-dependent screens only with `blockOut` masks over the volatile
 regions.
 
+## Covered screens (gh #101)
+
+`home`, `connection-dialog` (serial / SSH / router tabs), `modbus-client`,
+`modbus-server`, `settings`. Port dropdowns reflect attached hardware (real
+adapters + the e2e virtual ports), so they're masked at runtime via `maskOf()` /
+`masksOf()` (computed from the live element rect — no hardcoded coordinates;
+selectors with no match are skipped). The Modbus panel and the Settings button
+live in the toolbar, which only renders once a session exists OR the Modbus
+panel is open — so those screens are reached through the dialog's Modbus tab
+(its "Open Modbus Panel" button) before capturing Settings.
+
+Still to add (need a live serial session + masks over counters/timestamps): the
+hex/decoder panes, the script panel, and the router traffic view.
+
 ## Running
 
 ```bash

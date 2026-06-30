@@ -58,6 +58,23 @@ async function maskOf(selector: string): Promise<Rect> {
   };
 }
 
+// Mask several elements; selectors with no match are skipped (so a screen can
+// list every potentially-volatile region without failing when one is absent).
+async function masksOf(...selectors: string[]): Promise<Rect[]> {
+  const out: Rect[] = [];
+  for (const sel of selectors) {
+    if (await $(sel).isExisting()) out.push(await maskOf(sel));
+  }
+  return out;
+}
+
+// Click an element by selector once it's clickable (small nav helper).
+async function tap(selector: string) {
+  const el = await $(selector);
+  await el.waitForClickable({ timeout: 10_000 });
+  await el.click();
+}
+
 // Baselines are captured on Linux (WebKitWebDriver). Windows runs the WebView2
 // (Edge) backend, whose font rendering differs entirely, so the same baselines
 // would never match — and there are no committed Windows baselines. Restrict
@@ -84,15 +101,72 @@ suite("Binate UI visual regression", () => {
     await check("home");
   });
 
-  it("matches the connection dialog", async () => {
-    const newConn = await $('button[title="New Connection"]');
-    await newConn.click();
+  it("matches the connection dialog (serial tab)", async () => {
+    await tap('button[title="New Connection"]');
     await browser.pause(600);
     // The Serial port dropdown lists attached ports (real adapters + the e2e
     // virtual ports), which vary by machine/hardware, so its rendered text is
     // not deterministic. Mask it; the rest of the dialog is gated strictly.
-    // (#101 generalizes this masking to the other session-dependent screens.)
     const portMask = await maskOf('[data-testid="serial-port-select"]');
     await check("connection-dialog", { blockOut: [portMask] });
+  });
+
+  it("matches the connection dialog (SSH tab)", async () => {
+    // The dialog is still open from the previous test.
+    await tap('[data-testid="tab-ssh"]');
+    await browser.pause(400);
+    // SSH form is host/username/identity inputs — fully deterministic.
+    await check("connection-dialog-ssh");
+  });
+
+  it("matches the connection dialog (router tab)", async () => {
+    await tap('[data-testid="tab-router"]');
+    await browser.pause(400);
+    // Two port dropdowns reflect attached hardware — mask both.
+    const masks = await masksOf(
+      '[data-testid="router-port-a"]',
+      '[data-testid="router-port-b"]',
+    );
+    await check("connection-dialog-router", { blockOut: masks });
+    // Close the dialog so the Modbus screens start from a clean window.
+    await tap("button=Cancel");
+    await browser.pause(300);
+  });
+
+  // The Modbus panel (and the toolbar that holds Settings) is reached via the
+  // dialog's Modbus tab — the toolbar only renders once a session exists OR the
+  // Modbus panel is open, so these must run before the settings screen.
+  it("matches the Modbus client panel", async () => {
+    await tap('button[title="New Connection"]');
+    await tap('[data-testid="tab-modbus"]');
+    await tap('[data-testid="connect-btn"]'); // "Open Modbus Panel"
+    await $('[data-testid="modbus-panel"]').then((el) =>
+      el.waitForExist({ timeout: 10_000 }),
+    );
+    await browser.pause(500);
+    // The serial-RTU port dropdown lists attached ports — mask it.
+    const masks = await masksOf('[data-testid="modbus-serial-port-select"]');
+    await check("modbus-client", { blockOut: masks });
+  });
+
+  it("matches the Modbus server / simulator panel", async () => {
+    await tap('//button[@role="tab" and normalize-space()="Server / Simulator"]');
+    await browser.pause(500);
+    // Start-simulator form is host/port inputs — deterministic.
+    await check("modbus-server");
+    // Switch back to client mode so the toolbar stays and the next screen is clean.
+    await tap('//button[@role="tab" and normalize-space()="Client"]');
+    await browser.pause(300);
+  });
+
+  it("matches the settings panel", async () => {
+    // The toolbar is visible now (Modbus panel is open), so Settings is reachable.
+    await tap('[data-testid="settings-open"]');
+    await browser.pause(500);
+    // Mask any default-serial-config port dropdown if present (hardware-derived).
+    const masks = await masksOf('[data-testid="settings-default-port"]');
+    await check("settings", { blockOut: masks });
+    await tap('[data-testid="settings-close"]');
+    await browser.pause(300);
   });
 });

@@ -886,6 +886,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 <label>
                   {t("modbusClient.port")}
                   <select
+                    data-testid="modbus-serial-port-select"
                     value={config.serialPort}
                     onChange={(e) =>
                       setConfig({ ...config, serialPort: e.target.value })
