@@ -190,4 +190,32 @@ describe("ConnectionDialog", () => {
     await user.click(screen.getByTestId("tab-shell"));
     expect(screen.queryByTestId("save-as-profile-btn")).not.toBeInTheDocument();
   });
+
+  // Modbus tab tests — the Modbus tab is not a real connection; its action opens
+  // the dedicated panel. Regression guard for the bug where it fell through the
+  // connect handler and silently created a Local Shell session.
+  it("Modbus tab Connect opens the panel and does NOT create a shell", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    const onOpenModbus = vi.fn();
+    render(<ConnectionDialog {...defaultProps} onOpenModbus={onOpenModbus} />);
+
+    await user.click(screen.getByTestId("tab-modbus"));
+    expect(screen.getByText("Open Modbus Panel")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("connect-btn"));
+
+    expect(onOpenModbus).toHaveBeenCalledTimes(1);
+    expect(defaultProps.onClose).toHaveBeenCalled();
+    expect(defaultProps.onConnect).not.toHaveBeenCalled();
+  });
+
+  it("hides Save as Profile button on the Modbus tab", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+
+    await user.click(screen.getByTestId("tab-modbus"));
+    expect(screen.queryByTestId("save-as-profile-btn")).not.toBeInTheDocument();
+  });
 });

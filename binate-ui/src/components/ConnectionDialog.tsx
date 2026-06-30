@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowsClockwise,
   ArrowsLeftRight,
+  Broadcast,
   FloppyDisk,
   PlugsConnected,
   Globe,
@@ -20,6 +21,8 @@ interface ConnectionDialogProps {
   open: boolean;
   onClose: () => void;
   onConnect: (config: ConnectionConfig) => void;
+  /** Reveal the dedicated Modbus panel (the Modbus tab is not a real connection). */
+  onOpenModbus?: () => void;
 }
 
 export type ConnectionType = "serial" | "ssh" | "shell" | "router" | "modbus";
@@ -55,7 +58,7 @@ export interface ConnectionConfig {
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
-function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
+function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: ConnectionDialogProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<ConnectionType>("serial");
 
@@ -223,6 +226,11 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
         flowControlA: routerFlowControlA,
         flowControlB: routerFlowControlB,
       });
+    } else if (activeTab === "modbus") {
+      // Modbus is not a terminal session — it lives in the dedicated panel.
+      // Reveal that panel instead of falling through to a shell connect.
+      onOpenModbus?.();
+      onClose();
     } else {
       // shell
       onConnect({
@@ -294,7 +302,7 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             onClick={() => setActiveTab("modbus")}
             data-testid="tab-modbus"
           >
-            <PlugsConnected size={16} />
+            <Broadcast size={16} />
             <span>{t("connectionDialog.tabModbus")}</span>
           </button>
         </div>
@@ -698,7 +706,9 @@ function ConnectionDialog({ open, onClose, onConnect }: ConnectionDialogProps) {
             disabled={isConnectDisabled()}
             data-testid="connect-btn"
           >
-            {t("connectionDialog.connectButton")}
+            {activeTab === "modbus"
+              ? t("connectionDialog.openModbusPanel")
+              : t("connectionDialog.connectButton")}
           </button>
         </div>
       </div>

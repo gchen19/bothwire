@@ -3,6 +3,7 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 e2e/screenshots/
+e2e/modbus-shots/
 e2e/logs/
 # Visual-regression: commit baselines, ignore transient run artifacts.
 e2e/visual/.tmp/

@@ -274,6 +274,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   const [writeValue, setWriteValue] = useState<string>("0");
   const [addressBase, setAddressBase] = useState<"zero" | "traditional">("zero");
   const [requestError, setRequestError] = useState<string | null>(null);
+  // True while a single-shot read/write/apply request is in flight, so the
+  // request buttons can disable and rapid clicks don't queue concurrent invokes.
+  const [busy, setBusy] = useState(false);
 
   // Results
   const [registers, setRegisters] = useState<RegisterValue[]>([]);
@@ -392,6 +395,15 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     };
   }, [activeId]);
 
+  // Keep the local polling flag authoritative with the session's real state.
+  // Without this, re-selecting an already-polling session shows "Start Poll",
+  // and the backend's "already running" no-op (returns false) would leave the
+  // button stuck — the user couldn't stop the poll. Syncing from active.polling
+  // also clears the flag when a session is disconnected/removed.
+  useEffect(() => {
+    setPolling(active?.polling ?? false);
+  }, [activeId, active?.polling]);
+
   // Refresh frame log on a modest interval when a session is active
   useEffect(() => {
     if (!visible || !activeId) return;
@@ -438,6 +450,8 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
         setRegisters([]);
         setCoils([]);
         setFrameLog([]);
+        setPolling(false);
+        setPollError(null);
       }
     } catch (e) {
       console.error("modbus_disconnect failed:", e);
@@ -449,8 +463,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   // -------------------------------------------------------------------------
 
   const handleRead = async () => {
-    if (!activeId) return;
+    if (!activeId || busy) return;
     setRequestError(null);
+    setBusy(true);
     const kind = READ_FCS.find((f) => f.fc === fc)?.kind;
     try {
       if (kind === "register") {
@@ -481,12 +496,15 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       }
     } catch (e) {
       setRequestError(String(e));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleWriteSingleRegister = async () => {
-    if (!activeId) return;
+    if (!activeId || busy) return;
     setRequestError(null);
+    setBusy(true);
     try {
       const value = parseInt(writeValue, writeValue.startsWith("0x") ? 16 : 10);
       if (Number.isNaN(value)) throw new Error(t("modbusClient.invalidValue"));
@@ -498,12 +516,15 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       });
     } catch (e) {
       setRequestError(String(e));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleWriteSingleCoil = async (value: boolean) => {
-    if (!activeId) return;
+    if (!activeId || busy) return;
     setRequestError(null);
+    setBusy(true);
     try {
       await invoke("modbus_write_single_coil", {
         sessionId: activeId,
@@ -513,6 +534,8 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       });
     } catch (e) {
       setRequestError(String(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -533,6 +556,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       }
       return;
     }
+
+    // Coil polls return a bare boolean[] with no addresses, so capture the base
+    // now — otherwise polled coils would be labeled from a stale base address.
+    if (fc === 0x01 || fc === 0x02) setCoilBase(startAddress);
 
     const target: PollTarget = {
       unitId: reqUnitId,
@@ -557,8 +584,12 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
 
   const handleClearFrameLog = async () => {
     if (!activeId) return;
-    await invoke("modbus_clear_frame_log", { sessionId: activeId });
-    setFrameLog([]);
+    try {
+      await invoke("modbus_clear_frame_log", { sessionId: activeId });
+      setFrameLog([]);
+    } catch (e) {
+      setRequestError(String(e));
+    }
   };
 
   // -------------------------------------------------------------------------
@@ -629,8 +660,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   };
 
   const handleApplyTable = async () => {
-    if (!server) return;
+    if (!server || busy) return;
     setTableError(null);
+    setBusy(true);
     try {
       await invoke("modbus_server_set_registers", {
         serverId: server.id,
@@ -642,13 +674,19 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       await readBackTable(server.id, tableKind, tableStart, tableCount);
     } catch (e) {
       setTableError(String(e));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleClearServerFrameLog = async () => {
     if (!server) return;
-    await invoke("modbus_server_clear_frame_log", { serverId: server.id });
-    setServerFrameLog([]);
+    try {
+      await invoke("modbus_server_clear_frame_log", { serverId: server.id });
+      setServerFrameLog([]);
+    } catch (e) {
+      setServerError(String(e));
+    }
   };
 
   const setTableCell = (index: number, raw: string) => {
@@ -714,20 +752,29 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   const selectedFc = READ_FCS.find((f) => f.fc === fc);
   const showRegisters = selectedFc?.kind === "register";
   const showCoils = selectedFc?.kind === "coil";
-  const displayAddress = (addr: number) => {
-    if (addressBase === "zero") return `${addr}`;
-    const base =
-      fc === 0x03
-        ? 40001
-        : fc === 0x04
-          ? 30001
-          : fc === 0x01
-            ? 1
-            : fc === 0x02
-              ? 10001
-              : addr;
-    return `${base + addr}`;
+  // Traditional Modbus address offset for the current function code (0 in
+  // 0-based mode): FC01/05 → 0xxxx (1-based), FC02 → 1xxxx, FC04 → 3xxxx,
+  // FC03/06 → 4xxxx. BOTH the request address input and the result labels apply
+  // this offset so the two stay in one convention — previously the toggle only
+  // relabeled output while the input stayed raw 0-based.
+  const baseOffset = (fcCode: number): number => {
+    if (addressBase === "zero") return 0;
+    switch (fcCode) {
+      case 0x01:
+      case 0x05:
+        return 1;
+      case 0x02:
+        return 10001;
+      case 0x04:
+        return 30001;
+      case 0x03:
+      case 0x06:
+        return 40001;
+      default:
+        return 0;
+    }
   };
+  const displayAddress = (addr: number) => `${addr + baseOffset(fc)}`;
 
   return (
     <div className="modbus-panel" data-testid="modbus-panel">
@@ -987,11 +1034,16 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 {t("modbusClient.address")}
                 <input
                   type="number"
-                  min={0}
-                  max={65535}
-                  value={startAddress}
+                  min={baseOffset(fc)}
+                  max={65535 + baseOffset(fc)}
+                  value={startAddress + baseOffset(fc)}
                   onChange={(e) =>
-                    setStartAddress(parseInt(e.target.value, 10) || 0)
+                    setStartAddress(
+                      Math.max(
+                        0,
+                        (parseInt(e.target.value, 10) || 0) - baseOffset(fc),
+                      ),
+                    )
                   }
                 />
               </label>
@@ -1001,11 +1053,17 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   <input
                     type="number"
                     min={1}
-                    max={125}
+                    max={fc === 0x01 || fc === 0x02 ? 2000 : 125}
                     value={quantity}
-                    onChange={(e) =>
-                      setQuantity(parseInt(e.target.value, 10) || 1)
-                    }
+                    onChange={(e) => {
+                      const max = fc === 0x01 || fc === 0x02 ? 2000 : 125;
+                      setQuantity(
+                        Math.min(
+                          max,
+                          Math.max(1, parseInt(e.target.value, 10) || 1),
+                        ),
+                      );
+                    }}
                   />
                 </label>
               )}
@@ -1021,7 +1079,9 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                     >
                       {DATA_TYPES.map((dt) => (
                         <option key={dt.value} value={dt.value}>
-                          {dt.label}
+                          {t(`modbusClient.dataType.${dt.value}`, {
+                            defaultValue: dt.label,
+                          })}
                         </option>
                       ))}
                     </select>
@@ -1059,7 +1119,11 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                 fc === 0x04 ||
                 fc === 0x01 ||
                 fc === 0x02) && (
-                <button className="modbus-read-btn" onClick={handleRead}>
+                <button
+                  className="modbus-read-btn"
+                  onClick={handleRead}
+                  disabled={busy}
+                >
                   {t("modbusClient.read")}
                 </button>
               )}
@@ -1077,6 +1141,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   <button
                     className="modbus-read-btn"
                     onClick={handleWriteSingleRegister}
+                    disabled={busy}
                   >
                     {t("modbusClient.write")}
                   </button>
@@ -1087,12 +1152,14 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
                   <button
                     className="modbus-read-btn"
                     onClick={() => handleWriteSingleCoil(true)}
+                    disabled={busy}
                   >
                     {t("modbusClient.setOn")}
                   </button>
                   <button
                     className="modbus-read-btn"
                     onClick={() => handleWriteSingleCoil(false)}
+                    disabled={busy}
                   >
                     {t("modbusClient.setOff")}
                   </button>
@@ -1385,7 +1452,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               <button
                 className="modbus-read-btn"
                 onClick={handleApplyTable}
-                disabled={!tableDirty}
+                disabled={!tableDirty || busy}
               >
                 {t("modbusClient.apply")}
               </button>

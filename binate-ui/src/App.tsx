@@ -594,8 +594,11 @@ function App() {
           />
         )}
         {/* Toolbar: session-type-specific, matching Swift architecture.
-            Router has its own toolbar in RouterView. Empty state shows minimal bar. */}
-        {sessions.length > 0 && (
+            Router has its own toolbar in RouterView. Also shown when the Modbus
+            panel is open (even with no sessions) so its toggle stays reachable —
+            otherwise opening Modbus from the empty home screen would trap the
+            user with no way back. */}
+        {(sessions.length > 0 || showModbus) && (
         <div className="toolbar">
           {/* Sidebar toggle — only relevant in sidebar layout */}
           {layout === "sidebar" && (
@@ -931,7 +934,7 @@ function App() {
         )}
 
         <div className="content-area">
-          {sessions.length === 0 && (
+          {sessions.length === 0 && !showModbus && (
             <div className="welcome-screen">
               <div className="welcome-content">
                 <h1>Binate</h1>
@@ -1071,6 +1074,7 @@ function App() {
         open={showDialog}
         onClose={() => setShowDialog(false)}
         onConnect={handleConnect}
+        onOpenModbus={() => setShowModbus(true)}
       />
 
       <MacroEditor

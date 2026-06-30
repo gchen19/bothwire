@@ -167,6 +167,7 @@
     "saveAsProfile": "Save as Profile",
     "saveAsProfileTitle": "Save current settings as a profile",
     "connectButton": "Connect",
+    "openModbusPanel": "Open Modbus Panel",
     "alertPortsDifferent": "Port A and Port B must be different"
   },
   "modbusClient": {
