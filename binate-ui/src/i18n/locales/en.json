@@ -227,6 +227,7 @@
     "off": "OFF",
     "rawFrameLog": "Raw Frame Log",
     "clearLog": "Clear log",
+    "toggleFieldDetails": "Toggle field details",
     "noFramesYet": "No frames yet.",
     "startSimulator": "Start Simulator",
     "bindHost": "Bind Host",

@@ -227,6 +227,7 @@
     "off": "OFF",
     "rawFrameLog": "Registro de tramas raw",
     "clearLog": "Limpiar registro",
+    "toggleFieldDetails": "Alternar detalles de campos",
     "noFramesYet": "Aún no hay tramas.",
     "startSimulator": "Iniciar simulador",
     "bindHost": "Host de enlace",

@@ -238,6 +238,18 @@ suite("Modbus client over real RS485 (two-FTDI bench)", function () {
     await snap("frame-log");
   });
 
+  it("shows the annotated frame-field breakdown when toggled", async () => {
+    const fieldToggle = await $('button[title="Toggle field details"]');
+    await fieldToggle.waitForClickable({ timeout: 10_000 });
+    await fieldToggle.click();
+    await browser.pause(400);
+    // Bring the frame log into view (it sits below the register table).
+    const log = await $(".modbus-frame-log");
+    await log.scrollIntoView({ block: "center" });
+    await browser.pause(400);
+    await snap("frame-log-fields");
+  });
+
   it("shows the server / simulator mode UI", async () => {
     const serverTab = await $('//button[@role="tab" and normalize-space()="Server / Simulator"]');
     await serverTab.click();

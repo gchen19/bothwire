@@ -3207,11 +3207,42 @@ select.form-select {
 }
 
 .modbus-frame {
+  display: flex;
+  flex-direction: column;
+  padding: 1px 0;
+}
+
+.modbus-frame-head {
   display: grid;
   grid-template-columns: 90px 20px 1fr 2fr;
   gap: 6px;
-  padding: 1px 0;
   align-items: baseline;
+}
+
+/* Annotated field breakdown (toggled), aligned under the summary column. */
+.modbus-frame-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 1px 0 3px 116px;
+}
+
+.modbus-frame-field {
+  display: inline-flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.modbus-frame-field-name {
+  color: var(--fg-faint);
+}
+
+.modbus-frame-field-name::after {
+  content: ":";
+}
+
+.modbus-frame-field-value {
+  color: var(--fg-1);
 }
 
 .modbus-frame-ts {

@@ -9,6 +9,7 @@ import {
   Stop,
   Trash,
   ArrowsClockwise,
+  ListBullets,
 } from "@phosphor-icons/react";
 
 // ===========================================================================
@@ -291,6 +292,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   // Frame log
   const [frameLog, setFrameLog] = useState<FrameLogEntry[]>([]);
   const frameLogRef = useRef<HTMLDivElement>(null);
+  // Show the per-frame annotated field breakdown (unit/fc/addr/count/crc …) that
+  // the backend already parses into FrameLogEntry.fields. A single toggle for
+  // both logs — robust against the rolling frame array (no per-row state).
+  const [showFrameFields, setShowFrameFields] = useState(false);
 
   // Mode: client (default) vs server / simulator
   const [mode, setMode] = useState<PanelMode>("client");
@@ -775,6 +780,36 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     }
   };
   const displayAddress = (addr: number) => `${addr + baseOffset(fc)}`;
+
+  // One frame-log row: the summary line, plus the backend-parsed field
+  // breakdown when "field details" is on. Shared by the client and server logs.
+  const renderFrameRow = (f: FrameLogEntry, i: number) => (
+    <div
+      key={`${f.timestamp}-${i}`}
+      className={`modbus-frame modbus-frame-${f.color}`}
+    >
+      <div className="modbus-frame-head">
+        <span className="modbus-frame-ts">{formatTimestamp(f.timestamp)}</span>
+        <span className="modbus-frame-dir">
+          {f.direction === "tx" ? "→" : "←"}
+        </span>
+        <span className="modbus-frame-summary">{f.summary}</span>
+        <span className="modbus-frame-bytes mono">
+          {bytesToHex(f.raw_bytes)}
+        </span>
+      </div>
+      {showFrameFields && f.fields && f.fields.length > 0 && (
+        <div className="modbus-frame-fields">
+          {f.fields.map((fld, j) => (
+            <span key={j} className="modbus-frame-field">
+              <span className="modbus-frame-field-name">{fld.name}</span>
+              <span className="modbus-frame-field-value mono">{fld.value}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="modbus-panel" data-testid="modbus-panel">
@@ -1290,6 +1325,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             <div className="modbus-section-title">
               <span>{t("modbusClient.rawFrameLog")}</span>
               <button
+                className={`icon-button${showFrameFields ? " active" : ""}`}
+                title={t("modbusClient.toggleFieldDetails")}
+                onClick={() => setShowFrameFields((v) => !v)}
+              >
+                <ListBullets size={14} />
+              </button>
+              <button
                 className="icon-button"
                 title={t("modbusClient.clearLog")}
                 onClick={handleClearFrameLog}
@@ -1301,23 +1343,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               {frameLog.length === 0 ? (
                 <div className="modbus-empty">{t("modbusClient.noFramesYet")}</div>
               ) : (
-                frameLog.map((f, i) => (
-                  <div
-                    key={`${f.timestamp}-${i}`}
-                    className={`modbus-frame modbus-frame-${f.color}`}
-                  >
-                    <span className="modbus-frame-ts">
-                      {formatTimestamp(f.timestamp)}
-                    </span>
-                    <span className="modbus-frame-dir">
-                      {f.direction === "tx" ? "→" : "←"}
-                    </span>
-                    <span className="modbus-frame-summary">{f.summary}</span>
-                    <span className="modbus-frame-bytes mono">
-                      {bytesToHex(f.raw_bytes)}
-                    </span>
-                  </div>
-                ))
+                frameLog.map(renderFrameRow)
               )}
             </div>
           </div>
@@ -1516,6 +1542,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
             <div className="modbus-section-title">
               <span>{t("modbusClient.rawFrameLog")}</span>
               <button
+                className={`icon-button${showFrameFields ? " active" : ""}`}
+                title={t("modbusClient.toggleFieldDetails")}
+                onClick={() => setShowFrameFields((v) => !v)}
+              >
+                <ListBullets size={14} />
+              </button>
+              <button
                 className="icon-button"
                 title={t("modbusClient.clearLog")}
                 onClick={handleClearServerFrameLog}
@@ -1527,23 +1560,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
               {serverFrameLog.length === 0 ? (
                 <div className="modbus-empty">{t("modbusClient.noFramesYet")}</div>
               ) : (
-                serverFrameLog.map((f, i) => (
-                  <div
-                    key={`${f.timestamp}-${i}`}
-                    className={`modbus-frame modbus-frame-${f.color}`}
-                  >
-                    <span className="modbus-frame-ts">
-                      {formatTimestamp(f.timestamp)}
-                    </span>
-                    <span className="modbus-frame-dir">
-                      {f.direction === "tx" ? "→" : "←"}
-                    </span>
-                    <span className="modbus-frame-summary">{f.summary}</span>
-                    <span className="modbus-frame-bytes mono">
-                      {bytesToHex(f.raw_bytes)}
-                    </span>
-                  </div>
-                ))
+                serverFrameLog.map(renderFrameRow)
               )}
             </div>
           </div>

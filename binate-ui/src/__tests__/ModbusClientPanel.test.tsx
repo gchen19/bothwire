@@ -194,6 +194,46 @@ describe("ModbusClientPanel", () => {
     expect(screen.queryByText("New Connection")).toBeNull();
   });
 
+  it("renders the annotated frame-field breakdown only when toggled on", async () => {
+    const frame = {
+      timestamp: 1000,
+      direction: "tx",
+      raw_bytes: [1, 3, 0, 0, 0, 2, 0xc4, 0x0b],
+      summary: "FC03 Read Holding Registers",
+      fields: [
+        { name: "Unit", value: "1" },
+        { name: "Function", value: "0x03" },
+        { name: "CRC", value: "0x0BC4" },
+      ],
+      color: "cyan",
+    };
+    setInvokeMock((cmd: string) => {
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return [SEED_SESSION];
+        case "modbus_frame_log":
+          return [frame];
+        default:
+          return null;
+      }
+    });
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ModbusClientPanel visible={true} />);
+
+    // The summary line always renders once the frame log loads.
+    expect(
+      await screen.findByText("FC03 Read Holding Registers"),
+    ).toBeInTheDocument();
+    // Field values are hidden by default (the CRC value is unique to the
+    // breakdown — the raw-bytes span shows "C4 0B", not "0x0BC4").
+    expect(screen.queryByText("0x0BC4")).toBeNull();
+
+    await user.click(screen.getByTitle("Toggle field details"));
+
+    expect(await screen.findByText("0x0BC4")).toBeInTheDocument();
+  });
+
   it("renders registers when a modbus-data-changed event fires for the active session", async () => {
     setInvokeMock(invokeForActiveSession());
     render(<ModbusClientPanel visible={true} />);
