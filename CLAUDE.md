@@ -483,7 +483,7 @@ Persistent defaults are stored in `~/.config/binate/cli.json` via `CLIConfig`. T
 - [ ] MBAP header support (Modbus TCP transport)
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 
-### Phase 5.5 — MCP Server for Agentic Control (v1 DONE, streaming/router deferred to v2)
+### Phase 5.5 — MCP Server for Agentic Control (v1 + v2 DONE)
 
 Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server so AI agents (Claude Code, Claude Desktop, Cursor, etc.) can directly control serial devices and run protocol analysis via structured tool calls.
 
@@ -496,9 +496,9 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 - [x] App-level status: `app_status`
 - [x] Claude Desktop / Claude Code integration config (mcp_servers entry pointing to the binary)
 - [x] Documentation: setup guide + manual test plan with 8 sections covering discovery, data I/O, modem signals, hex, decoders, error paths, workflow composability, headless sessions
-- [x] **(v2)** Headless session tools: `direct_connect` (shell out to `binate direct --background` with PID tracking) + `direct_disconnect` — 20 tools total now
-- [ ] **(v2)** Router tools — requires extending `app_control_server.rs` with a router command set first (design notes in `docs/MCP-Server.md`)
-- [ ] **(v2)** Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` — MCP streaming notifications; needs a persistent subscribe-socket reader per tool call (design notes in `docs/MCP-Server.md`)
+- [x] **(v2)** Headless session tools: `direct_connect` (shell out to `binate direct --background` with PID tracking) + `direct_disconnect`
+- [x] **(v2)** Router tools — `router_*` command set added to the app control socket (`app_control_server.rs` carries an optional `RouterEngine` handle) + 8 `router_*` MCP tools (start/stop/pause/resume/emergency_stop/status/traffic-with-`since`-cursor/clear)
+- [x] **(v2)** Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` — bounded collect-window tools (subscribe → drain events → unsubscribe on the per-session socket; incremental `since`-cursor polling of `router_traffic` for traffic; clamped to 30 s / 1000 events) — 31 tools total now
 
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)

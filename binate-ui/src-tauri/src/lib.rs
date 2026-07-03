@@ -3550,6 +3550,7 @@ pub fn run() {
                 create_shell: Some(create_shell),
                 json_plugin_defs,
                 protocol_dict_defs,
+                router_engine: Some(state.router_engine.clone()),
             });
             let mut server = AppControlServer::new();
             server.start(deps);

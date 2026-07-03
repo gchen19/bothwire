@@ -33,7 +33,7 @@ Add an `mcpServers` entry to your Claude Code config (`~/.claude.json` or projec
 }
 ```
 
-Then restart Claude Code — it discovers and exposes the 18 tools automatically.
+Then restart Claude Code — it discovers and exposes the 31 tools automatically.
 
 ## Claude Desktop integration
 
@@ -51,7 +51,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS 
 
 Restart Claude Desktop.
 
-## Tools reference (20 tools)
+## Tools reference (31 tools)
 
 Every tool returns a JSON string. On success: the underlying socket response (shape documented in `app_control_server.rs` / `script_server.rs`). On failure: `{"ok": false, "error": "..."}`.
 
@@ -103,6 +103,37 @@ bare `binate` on `PATH`. Children are tracked in an in-process registry keyed by
 session id, so `direct_disconnect` can find and reap them. Sessions are also torn
 down when the MCP server process exits.
 
+### Streaming — bounded collect windows (3)
+
+MCP tool calls are request/response, so continuous streams are exposed as
+**bounded collect windows**: each `follow_*` call gathers events for up to
+`duration_ms` (default 2000, capped at 30000) or until `max_events` arrive
+(default 200, capped at 1000), then returns them. Call again to keep tailing.
+The response shape is `{ok, channel, events, count, elapsed_ms, truncated}`.
+
+| Tool | Description |
+|---|---|
+| `follow_hex` | Collect live hex-view events from a session. Opens a second connection to the per-session socket, sends `subscribe {channels:["hex"]}`, drains pushed events, then unsubscribes. Args: optional `session_id`, `duration_ms`, `max_events`. |
+| `follow_decoder` | Same, on the `decoder` channel — live decoded protocol messages. |
+| `follow_traffic` | Collect router/sniffer traffic that arrives *during* the window by incrementally polling the app socket's `router_traffic` command with its `since` cursor (every ~150 ms; there is no push channel for router traffic). Args: optional `duration_ms`, `max_events`. Also returns `next_index` for manual follow-up polling via `router_traffic`. |
+
+### Router / sniffer (8)
+
+App-level tools (no `session_id`) that drive the shared `RouterEngine` — the
+serial-to-serial bridge with traffic logging — via the `router_*` command set
+on `/tmp/binate-app.sock`.
+
+| Tool | Description |
+|---|---|
+| `router_start` | Bridge two ports and start forwarding + logging. Args: `port_a`, `port_b`, optional `baud` (default 115200; both ports run 8N1, no flow control). |
+| `router_stop` | Close both ports and stop forwarding. |
+| `router_pause` | Pause forwarding without closing ports (traffic dropped while paused). |
+| `router_resume` | Resume forwarding after a pause. |
+| `router_emergency_stop` | Immediately halt forwarding and close both ports. |
+| `router_status` | `{ok, status}` — state (Idle/Running/Paused/Stopped/Error), per-direction byte counters, port names/configs, modem signals, connection flags. |
+| `router_traffic` | Traffic-log entries as `{direction, hex, ascii, length, timestamp, index}`. Optional `since` (only entries with `index >= since`) and `limit` (keeps the *earliest* `limit` entries so cursor polling stays contiguous). Response includes `next_index` — the cursor for the next incremental call. |
+| `router_clear` | Clear the traffic log (and the router's hex/decoder stores). |
+
 ### App-level (1)
 
 | Tool | Description |
@@ -111,73 +142,25 @@ down when the MCP server process exits.
 
 ## Implemented in v2
 
-- **`direct_connect` / `direct_disconnect`** — done (see *Headless sessions*
-  above). The MCP server can now bring up a serial session with no GUI running.
-
-## Still deferred
-
-The following roadmap items remain unimplemented — they need more design work
-and/or protocol changes:
-
-| Item | Why deferred | Concrete plan |
-|---|---|---|
-| **Streaming tools** (`follow_hex`/`follow_decoder`/`follow_traffic`) | Need a persistent subscribe-socket reader per tool call; MCP push semantics decision. | See *Design notes — streaming tools* below. |
-| **Router tools** (`router_start`/`_stop`/`_pause`/`_resume`/`_status`/`_traffic`/`_clear`) | No router command set on the app control socket yet. | See *Design notes — router tools* below. |
-
-### Design notes — streaming tools (`follow_hex` / `follow_decoder` / `follow_traffic`)
-
-The wire protocol already exists: the per-session socket accepts a `subscribe`
-command and then pushes newline-delimited JSON *events* (`{"event": ...}`)
-interleaved with normal `{"ok": ...}` responses, until `unsubscribe`/disconnect.
-This is exactly what the Swift/Rust CLI's `StreamingSocketClient` consumes for
-`binate follow`.
-
-The open question is **how to expose a continuous stream over MCP**, since a tool
-call is request/response. Two options, in order of preference:
-
-1. **Bounded "collect window" tool (recommended first cut).** Each `follow_*`
-   tool takes `duration_sec` (and/or `max_events`) and a `session_id`. It opens
-   a second connection to the session socket, sends `subscribe` with the right
-   channel (`hex` / `decoder` / `traffic`), reads events with a line-buffered
-   loop (mirror `read_session_id`'s thread+`mpsc::recv_timeout` pattern, but loop
-   until the deadline or cap), sends `unsubscribe`, and returns the collected
-   events as a JSON array. Fully synchronous-friendly, no new MCP surface, and
-   composes with the agent loop (call again to keep tailing).
-   - Touch-points: new `follow_*` tools + a `collect_events(socket, channel,
-     deadline, cap)` helper in `binate_mcp.rs`; reuse `session_socket()` /
-     `resolve_session()`. Confirm the exact `subscribe` channel argument names in
-     `script_server.rs` / `app_control_server.rs` (`hex`, `decoder`, `traffic`).
-2. **True MCP streaming notifications.** rmcp can emit progress/notification
-   messages mid-call. A `follow_*` tool would spawn a tokio task holding the
-   subscribe socket and forward each event as an MCP notification keyed by a
-   `subscription_id`, with a separate `follow_stop` tool. Heavier: needs a
-   subscription registry (parallel to `DirectRegistry`), lifecycle/cancellation,
-   and care around rmcp's notification API stability. Defer until option 1 is in
-   and the rmcp streaming API is pinned.
-
-### Design notes — router tools
-
-Router/sniffer today is a Tauri-command + GUI feature (`src-tauri/src/router.rs`,
-`RouterEngine`); there is **no app-control-socket command set** for it, so the
-MCP server has nothing to call. Prerequisite work, in order:
-
-1. **Extend `app_control_server.rs`** with a router command family that wraps the
-   existing `RouterEngine`: `router_start` (args: `port_a`, `port_b`, serial
-   configs, `auto_start`), `router_stop`, `router_pause`, `router_resume`,
-   `router_status` (state + byte counters + config-mismatch alerts),
-   `router_traffic` (recent `RouterTrafficStore` entries, hex+ASCII+direction),
-   and `router_clear`. These mirror the methods already on `RouterEngine` /
-   `RouterTrafficStore`, so the handler is mostly marshalling.
-2. **Add matching MCP tools** in `binate_mcp.rs` that forward to those app-socket
-   commands via `send_app_cmd` (router is app-level, not per-session) — a thin
-   layer like the existing session-management tools.
-3. **Stream router traffic** through the streaming mechanism above
-   (`follow_traffic` already targets the router's `traffic` channel).
-
-Touch-points: `src-tauri/src/app_control_server.rs` (new command arm + router
-handle access), `src-tauri/src/router.rs` (expose start/stop/status if not
-already reachable from the control server), `src-tauri/src/bin/binate_mcp.rs`
-(new tools), and the `binate` CLI for parity (`bin/binate.rs`).
+- **`direct_connect` / `direct_disconnect`** — see *Headless sessions* above.
+  The MCP server can bring up a serial session with no GUI running.
+- **Router command set on the app control socket** — `app_control_server.rs`
+  now carries an optional `router_engine` handle (`Arc<Mutex<RouterEngine>>`,
+  wired by `lib.rs` at startup) and dispatches `router_start`, `router_stop`,
+  `router_pause`, `router_resume`, `router_emergency_stop`, `router_status`,
+  `router_traffic` (with `since` cursor + `limit`), and `router_clear`. The
+  handlers are thin marshalling over the same `RouterEngine` methods the Tauri
+  IPC commands use.
+- **Streaming tools** (`follow_hex` / `follow_decoder` / `follow_traffic`) —
+  implemented as bounded collect windows (see *Streaming* above). For
+  hex/decoder this rides the per-session socket's existing
+  `subscribe`/`unsubscribe` protocol (`collect_events` in `binate_mcp.rs`
+  drains the newline-delimited `{"event": ...}` push stream on a dedicated
+  connection). Router traffic has no push channel, so `follow_traffic` polls
+  `router_traffic` incrementally with its `since` cursor (`collect_traffic`).
+  True MCP push notifications (rmcp progress/notification API) remain a
+  possible future refinement, but the collect-window model composes cleanly
+  with agent loops and can't hang the server.
 
 ## Test plan
 
@@ -272,10 +255,47 @@ These work with **no Binate app running** — `direct_connect` shells out to the
 | 4 | "Stop the headless session." | `direct_disconnect` | `{"ok": true, "stopped": true}`. The `binate` child process is gone. |
 | 5 | "Stop session 'bogus'." | `direct_disconnect` | `{"ok": false, "error": "No headless session 'bogus' is tracked by this MCP server"}`. |
 
+### Section 9 — Streaming (bounded collect windows)
+
+Pre-req: a loopback pair with a session open, and something generating traffic
+on the far end (`while true; do echo tick; sleep 0.2; done > /dev/pts/N`).
+
+| # | Agent prompt | Tool(s) used | Pass criteria |
+|---|---|---|---|
+| 1 | "Watch the hex view for 3 seconds and show me what arrives." | `follow_hex` (`duration_ms: 3000`) | `{ok: true, channel: "hex", events: [...], count > 0}`; each event has offset/hex/ascii/direction. Returns at ~3 s. |
+| 2 | "Collect at most 5 hex events." | `follow_hex` (`max_events: 5`) | Returns as soon as 5 events arrive, `truncated: true`. |
+| 3 | "Enable the AT decoder, then watch decoded messages for 5 seconds while I send `AT\r\n` from the far end." | `decoder_enable` → `follow_decoder` | Decoded AT events in `events`. |
+| 4 | "Follow hex on a session that doesn't exist." | `follow_hex` (`session_id: "bogus"`) | `{ok: false, error: "Socket not found ..."}` — no hang. |
+| 5 | Ask for an absurd window ("watch for 10 minutes"). | `follow_hex` | Window is capped at 30 s — returns by then. |
+
+### Section 10 — Router / sniffer
+
+Pre-req: two serial ports (two `socat` pty pairs or two USB-serial adapters)
+plus endpoints generating traffic.
+
+| # | Agent prompt | Tool(s) used | Pass criteria |
+|---|---|---|---|
+| 1 | "What's the router state?" | `router_status` | `{ok: true, status: {state: {state: "Idle"}, ...}}`. |
+| 2 | "Bridge /dev/pts/4 and /dev/pts/6 at 9600 baud." | `router_start` | `ok: true`; `router_status` shows `Running`, both ports connected. |
+| 3 | "Start the router with the same port on both sides." | `router_start` | `{ok: false, error: "Port A and Port B must be different"}`. |
+| 4 | Generate traffic on side A. "Show me the router traffic." | `router_traffic` | Entries with direction `A→B`, hex + ASCII, monotonic `index`; `next_index` present. |
+| 5 | "Show only traffic newer than the last call." | `router_traffic` (`since: next_index`) | Only new entries (or empty). |
+| 6 | "Watch the bridge for 5 seconds and report what crossed." | `follow_traffic` | Only entries that arrived during the window; `count`/`truncated` consistent. |
+| 7 | "Pause the router." Generate traffic. "Resume." | `router_pause`, `router_resume` | While paused, traffic is not forwarded/logged; resumes cleanly. |
+| 8 | "Emergency stop." | `router_emergency_stop` | `ok: true`; `router_status` state `Stopped`, ports disconnected. |
+| 9 | "Clear the traffic log." | `router_clear` | `router_traffic` returns empty, `entry_count` 0. |
+| 10 | (GUI not running) any `router_*` call | e.g. `router_status` | `{ok: false, error: "Socket not found ..."}`. Against an app built without wiring: `"Router engine not available"`. |
+
 ### Known limitations / expected failures
 
-- **Router tools** (not implemented in v1): the agent should fall back to saying "not available" rather than silently hanging.
-- **Streaming** (not implemented in v1): `serial_receive` with `wait_for` is polling-based. There is no push-stream of RX bytes yet.
+- **Streaming is windowed, not push**: `follow_*` tools collect for a bounded
+  window (max 30 s / 1000 events) and return; the agent re-calls to keep
+  tailing. There is no persistent push-stream over MCP yet.
+- **`follow_traffic` is poll-based** (~150 ms granularity): entries are
+  timestamped by the router, so no data is lost between polls, but delivery is
+  not real-time.
+- **Router is app-level**: `router_*` tools need the Binate GUI app running
+  (the headless `binate direct` session has no router engine).
 - **Timeout on `serial_receive`**: the socket read has a 10-second hard ceiling. `wait_for` with `timeout_sec > 10` will return at the 10-second mark regardless.
 
 ## Implementation notes
@@ -285,4 +305,8 @@ These work with **no Binate app running** — `direct_connect` shells out to the
 - Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/binate.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
 - Unit tests (`src/bin/binate_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Binate app. The headless-session tests use a tiny throwaway shell script as a stand-in for the `binate` binary (`BINATE_BIN` override), so they exercise the spawn/parse/kill path without serial hardware.
 - `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc<Mutex<HashMap<session_id, Child>>>` shared across handler clones). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced.
-- Otherwise does **not** modify the app or existing CLI — purely additive.
+- `follow_hex`/`follow_decoder` use `collect_events` (in `binate_mcp.rs`): a dedicated connection that sends `subscribe`, drains newline-delimited events, then sends a best-effort `unsubscribe` and closes (disconnecting also tears the subscription down server-side). `follow_traffic` uses `collect_traffic`: an incremental `router_traffic` poll loop seeded by a cursor probe (`since: u64::MAX` returns no entries but reports `next_index`). Both run under `tokio::task::spawn_blocking` so long windows don't stall the async runtime. Windows are clamped by `follow_window` (30 s / 1000 events hard caps).
+- **Deadlines are enforced with a reader thread + `mpsc::recv_timeout`, never socket read timeouts** — `LocalStream::set_read_timeout` is a documented no-op on Windows (named pipes via the `interprocess` crate have no per-read timeout), so a timeout-based read loop blocks forever on a quiet pipe. `spawn_line_reader` owns the blocking `read_line` loop on a dedicated thread and forwards lines over a channel; `collect_events` and `send_socket_command` (10 s per-request ceiling) only ever block in `recv_timeout` against the remaining deadline. Keep this pattern for any future read-with-deadline code in the MCP server.
+- **Windows split-half gotcha**: `into_split` halves of a named pipe share one handle — the connection only closes once *both* halves drop, so dropping just the send half does **not** EOF the peer (unlike Unix, where `LocalWriter::shutdown` is a real `SHUT_RDWR`). Two consequences baked into the code: (1) `send_socket_command` never splits — the whole stream moves into the one-shot reader thread, which drops it (a real close) after reading the response; (2) `collect_events` teardown drops its channel receiver *first*, then sends `unsubscribe` — the server's `{"ok":true}` response is the line that makes the reader thread's send fail, exit, and release its RecvHalf. Test fakes must likewise close server-side (after answering `unsubscribe`) rather than wait on client EOF, and every socket test runs under a 30 s `with_watchdog` so a regression fails fast instead of stalling CI.
+- The `router_*` tools are thin `send_app_cmd` wrappers over the router command family in `app_control_server.rs`, which holds an optional `Arc<Mutex<RouterEngine>>` (`AppControlDeps.router_engine`; `None` yields a clear "Router engine not available" error).
+- Otherwise does **not** modify the existing CLI — the app-side change is the additive router command set on the control socket.

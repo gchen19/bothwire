@@ -170,6 +170,13 @@ impl TrafficStore {
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }
+
+    /// The index the next appended entry will receive — a cursor for
+    /// incremental polling (`entries_since(next_index)` returns only
+    /// entries appended after this call).
+    pub fn next_index(&self) -> u64 {
+        self.next_index
+    }
 }
 
 /// Router status response sent to the frontend.
@@ -442,6 +449,11 @@ impl RouterEngine {
     /// Get all traffic entries.
     pub fn traffic(&self) -> Vec<TrafficEntry> {
         self.traffic.lock().unwrap().all_entries().to_vec()
+    }
+
+    /// The traffic store's next entry index — cursor for incremental polling.
+    pub fn traffic_next_index(&self) -> u64 {
+        self.traffic.lock().unwrap().next_index()
     }
 
     /// Clear traffic log and hex/decoder stores.

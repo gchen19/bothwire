@@ -14,7 +14,8 @@
 use crate::decoders::json_plugin::JSONDecoderDefinition;
 use crate::decoders::protocol_dictionary::ProtocolDictionaryDefinition;
 use crate::profiles::{ConnectionProfile, ProfileStore};
-use crate::serial::{available_ports, PortInfo};
+use crate::router::{RouterConfig, RouterEngine, TrafficEntry};
+use crate::serial::{available_ports, PortInfo, SerialConfig};
 use crate::session::SessionEntry;
 
 use crate::ipc::{self, LocalListener, LocalStream};
@@ -87,6 +88,12 @@ pub struct AppControlDeps {
     /// picks up the same plugins the GUI has loaded.
     pub json_plugin_defs: Arc<Mutex<Vec<JSONDecoderDefinition>>>,
     pub protocol_dict_defs: Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
+
+    /// Optional: the app's shared router/sniffer engine, so agents can
+    /// drive it over the socket (`router_start`, `router_status`, ...).
+    /// `None` (e.g. read-only test deps) makes every `router_*` command
+    /// return a clear "Router engine not available" error.
+    pub router_engine: Option<Arc<Mutex<RouterEngine>>>,
 }
 
 impl AppControlDeps {
@@ -106,6 +113,7 @@ impl AppControlDeps {
             create_shell: None,
             json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
             protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
+            router_engine: None,
         }
     }
 }
@@ -302,6 +310,32 @@ pub fn dispatch_command(json_str: &str, deps: &AppControlDeps) -> String {
         "select_session" => handle_select_session(&parsed, deps),
         "connect_profile" => handle_connect_profile(&parsed, deps),
         "delete_profile" => handle_delete_profile(&parsed, deps),
+
+        // Router / sniffer commands (thin marshalling over RouterEngine —
+        // same semantics as the Tauri IPC commands in lib.rs)
+        "router_start" => handle_router_start(&parsed, deps),
+        "router_stop" => with_router(deps, |e| {
+            e.stop();
+            ok_response()
+        }),
+        "router_pause" => with_router(deps, |e| {
+            e.pause();
+            ok_response()
+        }),
+        "router_resume" => with_router(deps, |e| {
+            e.resume();
+            ok_response()
+        }),
+        "router_emergency_stop" => with_router(deps, |e| {
+            e.emergency_stop();
+            ok_response()
+        }),
+        "router_status" => handle_router_status(deps),
+        "router_traffic" => handle_router_traffic(&parsed, deps),
+        "router_clear" => with_router(deps, |e| {
+            e.clear_traffic();
+            ok_response()
+        }),
 
         _ => error_response(&format!("Unknown command: {}", cmd)),
     }
@@ -616,7 +650,169 @@ fn handle_connect_profile(parsed: &serde_json::Value, deps: &AppControlDeps) -> 
     }
 }
 
+// ── Router handlers ───────────────────────────────────────────────────────
+
+/// Run `f` against the shared router engine, or return a clear error if no
+/// engine was wired into the deps (read-only/test contexts).
+fn with_router<F>(deps: &AppControlDeps, f: F) -> String
+where
+    F: FnOnce(&RouterEngine) -> String,
+{
+    match &deps.router_engine {
+        Some(engine) => {
+            let engine = engine.lock().unwrap();
+            f(&engine)
+        }
+        None => error_response("Router engine not available"),
+    }
+}
+
+/// Parse an optional partial `SerialConfig` JSON object, filling unset
+/// fields from `SerialConfig::default()` (115200 8N1, no flow control).
+fn parse_serial_config(v: Option<&serde_json::Value>) -> SerialConfig {
+    let mut cfg = SerialConfig::default();
+    if let Some(v) = v {
+        if let Some(x) = v.get("baud_rate").and_then(|x| x.as_u64()) {
+            cfg.baud_rate = x as u32;
+        }
+        if let Some(x) = v.get("data_bits").and_then(|x| x.as_u64()) {
+            cfg.data_bits = x as u8;
+        }
+        if let Some(x) = v.get("stop_bits").and_then(|x| x.as_u64()) {
+            cfg.stop_bits = x as u8;
+        }
+        if let Some(x) = v.get("parity").and_then(|x| x.as_str()) {
+            cfg.parity = x.to_string();
+        }
+        if let Some(x) = v.get("flow_control").and_then(|x| x.as_str()) {
+            cfg.flow_control = x.to_string();
+        }
+    }
+    cfg
+}
+
+/// `router_start` — open both ports and begin bidirectional forwarding.
+///
+/// JSON: `{"cmd":"router_start","config":{"port_a":"/dev/ttyUSB0",`
+/// `"port_b":"/dev/ttyUSB1","config_a":{"baud_rate":9600},...}}`
+/// The `config_a`/`config_b` objects are optional and partial (defaults:
+/// 115200 8N1). Fields may also be given flat on the command itself.
+fn handle_router_start(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
+    // Accept both `{"cmd":..., "config": {...}}` and flat fields.
+    let c = parsed.get("config").unwrap_or(parsed);
+
+    let port_a = match c.get("port_a").and_then(|v| v.as_str()) {
+        Some(p) if !p.is_empty() => p.to_string(),
+        _ => return error_response("Missing 'port_a' field"),
+    };
+    let port_b = match c.get("port_b").and_then(|v| v.as_str()) {
+        Some(p) if !p.is_empty() => p.to_string(),
+        _ => return error_response("Missing 'port_b' field"),
+    };
+
+    let config = RouterConfig {
+        port_a,
+        port_b,
+        config_a: parse_serial_config(c.get("config_a")),
+        config_b: parse_serial_config(c.get("config_b")),
+        auto_start: c
+            .get("auto_start")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+    };
+
+    with_router(deps, move |e| match e.start(config) {
+        Ok(()) => ok_response(),
+        Err(err) => error_response(&err),
+    })
+}
+
+/// `router_status` — engine state, per-direction byte counters, port
+/// names/configs, modem signals, connection flags.
+///
+/// JSON: `{"cmd":"router_status"}` → `{"ok":true,"status":{...}}`
+fn handle_router_status(deps: &AppControlDeps) -> String {
+    with_router(deps, |e| match serde_json::to_value(e.status()) {
+        Ok(status) => serde_json::json!({"ok": true, "status": status}).to_string(),
+        Err(err) => error_response(&format!("Failed to serialize status: {}", err)),
+    })
+}
+
+/// `router_traffic` — recent traffic-log entries (hex + ASCII + direction).
+///
+/// JSON: `{"cmd":"router_traffic","since":<u64>,"limit":<usize>}` — both
+/// optional. `since` returns only entries with `index >= since` (mirrors the
+/// Tauri `router_traffic` command); `limit` caps the result to the *first*
+/// `limit` entries so cursor-based polling stays contiguous. The response's
+/// `next_index` is the cursor to pass as `since` on the next poll.
+fn handle_router_traffic(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
+    let since = parsed.get("since").and_then(|v| v.as_u64());
+    let limit = parsed
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize);
+
+    with_router(deps, |e| {
+        let entries = match since {
+            Some(idx) => e.traffic_since(idx),
+            None => e.traffic(),
+        };
+        traffic_response(entries, e.traffic_next_index(), since, limit)
+    })
+}
+
+/// Build the `router_traffic` JSON response. Pure so it can be unit tested
+/// with hand-built entries.
+///
+/// `next_index` semantics: if the result was truncated by `limit`, it points
+/// just past the last *returned* entry (so a poller doesn't skip entries);
+/// otherwise it is the store's next append index.
+fn traffic_response(
+    entries: Vec<TrafficEntry>,
+    store_next_index: u64,
+    since: Option<u64>,
+    limit: Option<usize>,
+) -> String {
+    let truncated = limit.is_some_and(|l| entries.len() > l);
+    let kept: Vec<TrafficEntry> = match limit {
+        Some(l) => entries.into_iter().take(l).collect(),
+        None => entries,
+    };
+    let next_index = if truncated {
+        kept.last()
+            .map(|e| e.index + 1)
+            .unwrap_or_else(|| since.unwrap_or(0))
+    } else {
+        store_next_index
+    };
+    let list: Vec<serde_json::Value> = kept
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "direction": e.direction,
+                "hex": e.hex_string(),
+                "ascii": e.ascii_string(),
+                "length": e.data.len(),
+                "timestamp": e.timestamp,
+                "index": e.index,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "ok": true,
+        "entries": list,
+        "count": list.len(),
+        "next_index": next_index,
+        "truncated": truncated,
+    })
+    .to_string()
+}
+
 // ── JSON Helpers ──────────────────────────────────────────────────────────
+
+fn ok_response() -> String {
+    serde_json::json!({"ok": true}).to_string()
+}
 
 fn error_response(message: &str) -> String {
     serde_json::json!({"ok": false, "error": message}).to_string()
@@ -1166,6 +1362,224 @@ mod tests {
                 resp
             );
         }
+    }
+
+    // ── Router commands ───────────────────────────────────────────────────
+
+    fn make_deps_with_router() -> AppControlDeps {
+        let mut deps = make_deps();
+        deps.router_engine = Some(Arc::new(Mutex::new(RouterEngine::new())));
+        deps
+    }
+
+    #[test]
+    fn test_router_commands_without_engine_report_clear_error() {
+        let deps = make_deps(); // read_only → no router engine
+        for cmd in &[
+            r#"{"cmd": "router_start", "config": {"port_a": "/dev/a", "port_b": "/dev/b"}}"#,
+            r#"{"cmd": "router_stop"}"#,
+            r#"{"cmd": "router_pause"}"#,
+            r#"{"cmd": "router_resume"}"#,
+            r#"{"cmd": "router_emergency_stop"}"#,
+            r#"{"cmd": "router_status"}"#,
+            r#"{"cmd": "router_traffic"}"#,
+            r#"{"cmd": "router_clear"}"#,
+        ] {
+            let resp = dispatch_command(cmd, &deps);
+            let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(v["ok"], false, "{} expected to fail", cmd);
+            assert!(
+                v["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Router engine not available"),
+                "{} -> {}",
+                cmd,
+                resp
+            );
+        }
+    }
+
+    #[test]
+    fn test_router_status_idle() {
+        let deps = make_deps_with_router();
+        let resp = dispatch_command(r#"{"cmd": "router_status"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true, "resp = {}", resp);
+        assert_eq!(v["status"]["state"]["state"], "Idle");
+        assert_eq!(v["status"]["entry_count"], 0);
+        assert_eq!(v["status"]["bytes_a_to_b"], 0);
+        assert_eq!(v["status"]["connected_a"], false);
+        assert_eq!(v["status"]["connected_b"], false);
+    }
+
+    #[test]
+    fn test_router_traffic_empty() {
+        let deps = make_deps_with_router();
+        let resp = dispatch_command(r#"{"cmd": "router_traffic"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(v["entries"].as_array().unwrap().is_empty());
+        assert_eq!(v["count"], 0);
+        assert_eq!(v["next_index"], 0);
+        assert_eq!(v["truncated"], false);
+    }
+
+    #[test]
+    fn test_router_traffic_since_probe_reports_cursor() {
+        // `since: u64::MAX` is the cursor probe used by follow_traffic —
+        // matches nothing but must still report next_index.
+        let deps = make_deps_with_router();
+        let cmd = format!(r#"{{"cmd": "router_traffic", "since": {}}}"#, u64::MAX);
+        let resp = dispatch_command(&cmd, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["count"], 0);
+        assert_eq!(v["next_index"], 0);
+    }
+
+    #[test]
+    fn test_router_start_missing_ports_errors() {
+        let deps = make_deps_with_router();
+        let resp = dispatch_command(r#"{"cmd": "router_start", "config": {}}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("port_a"));
+
+        let resp = dispatch_command(
+            r#"{"cmd": "router_start", "config": {"port_a": "/dev/a"}}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("port_b"));
+    }
+
+    #[test]
+    fn test_router_start_same_port_rejected_by_engine() {
+        // Engine-level validation errors must propagate over the socket.
+        let deps = make_deps_with_router();
+        let resp = dispatch_command(
+            r#"{"cmd": "router_start", "config": {"port_a": "/dev/x", "port_b": "/dev/x"}}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(
+            v["error"].as_str().unwrap().contains("must be different"),
+            "resp = {}",
+            resp
+        );
+    }
+
+    #[test]
+    fn test_router_start_accepts_flat_fields() {
+        // Fields may be given flat on the command (no nested "config").
+        // Same-port validation firing proves both flat fields were parsed.
+        let deps = make_deps_with_router();
+        let resp = dispatch_command(
+            r#"{"cmd": "router_start", "port_a": "/dev/x", "port_b": "/dev/x"}"#,
+            &deps,
+        );
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("must be different"));
+    }
+
+    #[test]
+    fn test_router_lifecycle_commands_ok_when_idle() {
+        // stop/pause/resume/emergency_stop/clear are all safe no-ops on an
+        // idle engine — they must return ok rather than erroring.
+        let deps = make_deps_with_router();
+        for cmd in &[
+            r#"{"cmd": "router_pause"}"#,
+            r#"{"cmd": "router_resume"}"#,
+            r#"{"cmd": "router_stop"}"#,
+            r#"{"cmd": "router_emergency_stop"}"#,
+            r#"{"cmd": "router_clear"}"#,
+        ] {
+            let resp = dispatch_command(cmd, &deps);
+            let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(v["ok"], true, "{} -> {}", cmd, resp);
+        }
+    }
+
+    #[test]
+    fn test_parse_serial_config_defaults_and_overrides() {
+        // Missing object → full defaults.
+        let cfg = parse_serial_config(None);
+        assert_eq!(cfg.baud_rate, 115200);
+        assert_eq!(cfg.data_bits, 8);
+        assert_eq!(cfg.stop_bits, 1);
+        assert_eq!(cfg.parity, "none");
+        assert_eq!(cfg.flow_control, "none");
+
+        // Partial object → only given fields override.
+        let v = serde_json::json!({"baud_rate": 9600, "parity": "even"});
+        let cfg = parse_serial_config(Some(&v));
+        assert_eq!(cfg.baud_rate, 9600);
+        assert_eq!(cfg.parity, "even");
+        assert_eq!(cfg.data_bits, 8);
+        assert_eq!(cfg.stop_bits, 1);
+    }
+
+    fn make_traffic_entry(index: u64, direction: &str, data: &[u8]) -> TrafficEntry {
+        TrafficEntry {
+            direction: direction.to_string(),
+            data: data.to_vec(),
+            timestamp: 1000.0 + index as f64,
+            index,
+        }
+    }
+
+    #[test]
+    fn test_traffic_response_formats_entries() {
+        let entries = vec![
+            make_traffic_entry(0, "A\u{2192}B", b"AB\x01"),
+            make_traffic_entry(1, "B\u{2192}A", b"C"),
+        ];
+        let resp = traffic_response(entries, 2, None, None);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["count"], 2);
+        assert_eq!(v["next_index"], 2);
+        assert_eq!(v["truncated"], false);
+        let e0 = &v["entries"][0];
+        assert_eq!(e0["direction"], "A\u{2192}B");
+        assert_eq!(e0["hex"], "41 42 01");
+        assert_eq!(e0["ascii"], "AB.");
+        assert_eq!(e0["length"], 3);
+        assert_eq!(e0["index"], 0);
+        assert_eq!(v["entries"][1]["hex"], "43");
+    }
+
+    #[test]
+    fn test_traffic_response_limit_keeps_earliest_and_advances_cursor() {
+        let entries = vec![
+            make_traffic_entry(10, "A\u{2192}B", b"a"),
+            make_traffic_entry(11, "A\u{2192}B", b"b"),
+            make_traffic_entry(12, "A\u{2192}B", b"c"),
+        ];
+        let resp = traffic_response(entries, 13, Some(10), Some(2));
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["count"], 2);
+        assert_eq!(v["truncated"], true);
+        // Keeps the *earliest* two so a since-cursor poller stays contiguous,
+        // and next_index points just past the last returned entry.
+        assert_eq!(v["entries"][0]["index"], 10);
+        assert_eq!(v["entries"][1]["index"], 11);
+        assert_eq!(v["next_index"], 12);
+    }
+
+    #[test]
+    fn test_traffic_response_limit_zero_probe() {
+        // limit 0 with pending entries: nothing returned, cursor unmoved.
+        let entries = vec![make_traffic_entry(5, "A\u{2192}B", b"x")];
+        let resp = traffic_response(entries, 6, Some(5), Some(0));
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["count"], 0);
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["next_index"], 5);
     }
 
     // ── Server lifecycle + socket roundtrip ───────────────────────────────
