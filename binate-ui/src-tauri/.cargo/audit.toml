@@ -1,0 +1,16 @@
+# cargo-audit configuration — temporary advisory ignores.
+#
+# Each entry MUST have a reason and a tracking issue. Remove the entry as soon
+# as the fix is reachable through `cargo update`.
+
+[advisories]
+ignore = [
+    # quick-xml DoS advisories (quadratic duplicate-attribute check; unbounded
+    # NsReader namespace allocation). Fixed in quick-xml >=0.41.0, but our only
+    # path to quick-xml is tauri -> plist, and even plist 1.9.0 (latest) pins
+    # quick_xml ^0.39 — the fix is unreachable until plist bumps. Binate does
+    # not parse untrusted XML at runtime (plist is used by tauri for bundle
+    # metadata), so exposure is build-time only. Tracking: gh issue #132.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]
