@@ -124,7 +124,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         top: "50%",
         left: "50%",
         transform: "translate(-50%, -50%)",
-        background: "var(--surface)",
+        background: "var(--surface-4)",
         border: "1px solid var(--border-strong)",
         borderRadius: "8px",
         padding: "16px 20px",
@@ -161,7 +161,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
             style={{
               background: "none",
               border: "none",
-              color: "var(--fg-muted-3)",
+              color: "var(--fg-muted)",
               cursor: "pointer",
               padding: "2px",
             }}
@@ -177,7 +177,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         <div
           style={{
             marginBottom: "8px",
-            color: "var(--fg-subtle)",
+            color: "var(--fg)",
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -190,7 +190,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
       {/* Progress bar */}
       <div
         style={{
-          background: "var(--surface-darker)",
+          background: "var(--surface-1)",
           borderRadius: "4px",
           height: "8px",
           marginBottom: "8px",
@@ -221,7 +221,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         style={{
           display: "flex",
           justifyContent: "space-between",
-          color: "var(--fg-muted-3)",
+          color: "var(--fg-muted)",
           fontSize: "12px",
           marginBottom: isActive ? "12px" : "0",
         }}
@@ -257,7 +257,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
           style={{
             width: "100%",
             padding: "6px 12px",
-            background: "var(--border-1)",
+            background: "var(--border)",
             border: "1px solid var(--fg-disabled)",
             borderRadius: "4px",
             color: "var(--fg)",

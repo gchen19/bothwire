@@ -8,15 +8,14 @@
   --accent-cyan: #4fc3f7;
   --info-blue: #569cd6;
   --link: #7abaff;
-  --link-bright: #7ec8ff;
   --info-bg: #1e3a52;
-  --info-bg-2: #20344a;
   --info-border: #2d5a8a;
+  /* Kept distinct from --info-border: it is the hover/active tint for
+     Modbus action buttons (bg→border on hover), not a near-dupe. */
   --info-border-2: #3a6aa0;
 
   /* Yellow */
   --warn-amber-glow: #e0c05080;
-  --warn-text: #ffe08a;
   --warn-bright: #ffd450;
   --warn: #ffcc66;
   --warn-amber: #e0c050;
@@ -25,34 +24,31 @@
   --warn-bg: #3a3a1a;
   --warn-bg-soft: #3a2e0e;
 
-  /* Surfaces */
-  --surface-deeper: #161616;
-  --surface-deep: #181818;
-  --surface-darker: #1a1a1a;
+  /* ── Surface scale — semantic neutral ramp (#103) ──────────────────────
+     --surface-1   deepest recessed fills (editor gutter, log/frame panels)
+     --bg          editor / terminal canvas (aliases --terminal-bg)
+     --surface-3   panel & popover chrome (sidebar, toolbars, dialogs' panel)
+     --surface-4   raised panel surface + row hover
+     --surface-5   interactive control fill (inputs, buttons, hairline dividers)
+     --list-active selection tint — kept separate (a blue selection tint in
+                   the light theme, not a neutral)
+     ───────────────────────────────────────────────────────────────────── */
+  --surface-1: #181818;
   --bg: #1e1e1e;
-  --panel: #252526;
-  --surface: #2a2a2a;
-  --row-hover: #2a2d2e;
-  --control: #333;
+  --surface-3: #252526;
+  --surface-4: #2a2a2a;
+  --surface-5: #333;
   --list-active: #37373d;
-  --control-raised: #383838;
 
   /* Borders */
   --border-strong: #555;
-  --border-1: #444;
   --border: #404040;
 
-  /* Text */
+  /* Text — semantic gray scale (bright → disabled) */
   --fg-bright: #fff;
   --fg: #f0f0f0;
-  --fg-1: #e0e0e0;
-  --fg-2b: #d8d8d8;
-  --fg-subtle: #d0d0d0;
   --fg-muted: #bcbcbc;
-  --fg-muted-3: #aaa;
-  --fg-dim: #9a9a9a;
   --fg-faint: #888;
-  --fg-fainter: #777;
   --fg-disabled: #666;
 
   /* Teal-green */
@@ -62,14 +58,11 @@
   --ok-text: #8aff8a;
   --ok-text-bright: #bfffbf;
   --ok-bg: #1a3a2a;
-  --ok-bg-2: #1e3a24;
 
   /* Red */
   --err: #e05050;
   --err-2: #e06c75;
   --err-bright: #ff5050;
-  --err-bright-2: #ff5a5a;
-  --err-bright-3: #ff6b6b;
   --err-text: #ff7676;
   --err-text-2: #ff8a8a;
   --err-text-soft: #ffb0b0;
@@ -78,13 +71,10 @@
   --err-orange-soft: #ffbfa3;
   --warn-orange: #ff9a6b;
   --warn-orange-2: #f0a070;
-  --err-bg-3: #6a3030;
-  --err-bg-2: #6a2828;
-  --err-bg-strong: #5a2020;
+  /* Error-background ramp: strong (borders/emphasis) → fill → soft fill */
+  --err-bg-strong: #6a2828;
   --err-bg: #4a2020;
-  --err-bg-soft: #4a1e1e;
-  --err-bg-softer: #3a1e1e;
-  --err-bg-softest: #3a1a1a;
+  --err-bg-soft: #3a1a1a;
 
   /* Syntax */
   --syntax-keyword: #c586c0;
@@ -145,15 +135,13 @@
   --accent-cyan: #0a7ea4;
   --info-blue: #0070c1;
   --link: #0066bf;
-  --link-bright: #005a9e;
   --info-bg: #e7f3ff;
-  --info-bg-2: #eef5fc;
   --info-border: #b3d4f0;
+  /* Kept distinct — Modbus action button hover/active tint. */
   --info-border-2: #9cc4e8;
 
   /* Yellow / warn — darkened so it reads on white */
   --warn-amber-glow: #b5890080;
-  --warn-text: #7a5c00;
   --warn-bright: #8a6900;
   --warn: #7a5c00;
   --warn-amber: #b58900;
@@ -162,34 +150,24 @@
   --warn-bg: #fbf3d6;
   --warn-bg-soft: #f8eecb;
 
-  /* Surfaces — white editor + light-gray chrome */
-  --surface-deeper: #dcdcdc;
-  --surface-deep: #e2e2e2;
-  --surface-darker: #ececec;
+  /* Surface scale — white editor + light-gray chrome (see dark block for the
+     semantic meaning of each level). */
+  --surface-1: #e2e2e2;
   --bg: #ffffff;
-  --panel: #f3f3f3;
-  --surface: #f5f5f5;
-  --row-hover: #e8e8e8;
-  --control: #ffffff;
+  --surface-3: #f3f3f3;
+  --surface-4: #f5f5f5;
+  --surface-5: #ffffff;
   --list-active: #cfe3fb;
-  --control-raised: #f0f0f0;
 
   /* Borders */
   --border-strong: #b0b0b0;
-  --border-1: #c8c8c8;
   --border: #d4d4d4;
 
-  /* Text — dark on light */
+  /* Text — dark on light (semantic gray scale) */
   --fg-bright: #000000;
   --fg: #1e1e1e;
-  --fg-1: #2a2a2a;
-  --fg-2b: #333333;
-  --fg-subtle: #3a3a3a;
   --fg-muted: #555555;
-  --fg-muted-3: #666666;
-  --fg-dim: #6a6a6a;
   --fg-faint: #767676;
-  --fg-fainter: #888888;
   --fg-disabled: #a0a0a0;
 
   /* Teal-green / accent — darkened for white-bg contrast */
@@ -199,14 +177,11 @@
   --ok-text: #116329;
   --ok-text-bright: #0a5223;
   --ok-bg: #dafbe1;
-  --ok-bg-2: #d2f5da;
 
   /* Red */
   --err: #cf222e;
   --err-2: #d1242f;
   --err-bright: #e5484d;
-  --err-bright-2: #e5484d;
-  --err-bright-3: #d1242f;
   --err-text: #a40e26;
   --err-text-2: #b42318;
   --err-text-soft: #c4361f;
@@ -215,13 +190,10 @@
   --err-orange-soft: #a84300;
   --warn-orange: #bc4c00;
   --warn-orange-2: #a84300;
-  --err-bg-3: #ffe3e0;
-  --err-bg-2: #ffdcd9;
+  /* Error-background ramp: strong (borders/emphasis) → fill → soft fill */
   --err-bg-strong: #ffd5d0;
   --err-bg: #ffe0dd;
-  --err-bg-soft: #ffe6e3;
-  --err-bg-softer: #ffece9;
-  --err-bg-softest: #fff0ee;
+  --err-bg-soft: #ffece9;
 
   /* Syntax — VS Code Light+ */
   --syntax-keyword: #af00db;
@@ -323,7 +295,7 @@ html, body, #root {
 .sidebar {
   width: 220px;
   min-width: 220px;
-  background: var(--panel);
+  background: var(--surface-3);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -363,12 +335,12 @@ html, body, #root {
   gap: 8px;
   padding: 8px 12px;
   cursor: pointer;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
   transition: background 0.15s;
 }
 
 .sidebar-session:hover {
-  background: var(--row-hover);
+  background: var(--surface-4);
 }
 
 .sidebar-session.selected {
@@ -433,7 +405,7 @@ html, body, #root {
 .tab-strip {
   display: flex;
   align-items: stretch;
-  background: var(--panel);
+  background: var(--surface-3);
   border-bottom: 1px solid var(--border);
   min-height: 34px;
 }
@@ -453,15 +425,15 @@ html, body, #root {
   padding: 6px 10px;
   max-width: 200px;
   cursor: pointer;
-  border-right: 1px solid var(--control);
+  border-right: 1px solid var(--surface-5);
   border-bottom: 2px solid transparent;
-  background: var(--surface);
+  background: var(--surface-4);
   transition: background 0.15s, border-color 0.15s;
   user-select: none;
 }
 
 .tab:hover {
-  background: var(--control);
+  background: var(--surface-5);
 }
 
 .tab.selected {
@@ -529,7 +501,7 @@ html, body, #root {
 }
 
 .tab-new:hover {
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg);
 }
 
@@ -539,7 +511,7 @@ html, body, #root {
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
-  background: var(--surface);
+  background: var(--surface-4);
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   flex-wrap: wrap;
@@ -547,7 +519,7 @@ html, body, #root {
 
 .toolbar-minimal {
   padding: 2px 8px;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
 }
 
 .toolbar-btn {
@@ -557,7 +529,7 @@ html, body, #root {
   padding: 4px 8px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
   cursor: pointer;
   font-size: 11px;
@@ -565,7 +537,7 @@ html, body, #root {
 }
 
 .toolbar-btn:hover:not(:disabled) {
-  background: var(--border-1);
+  background: var(--border);
 }
 
 .toolbar-btn:disabled {
@@ -633,7 +605,7 @@ html, body, #root {
   padding: 4px 8px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
   font-size: 11px;
   outline: none;
@@ -668,7 +640,7 @@ html, body, #root {
 }
 
 .icon-button:hover {
-  background: var(--border-1);
+  background: var(--border);
 }
 
 /* ── Terminal ── */
@@ -690,7 +662,7 @@ html, body, #root {
   flex: 1;
   min-width: 100px;
   height: 100%;
-  background: var(--surface-darker);
+  background: var(--surface-1);
   display: flex;
   flex-direction: column;
   font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
@@ -707,8 +679,8 @@ html, body, #root {
   align-items: center;
   justify-content: space-between;
   padding: 3px 8px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--control);
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-5);
   min-height: 24px;
 }
 
@@ -733,7 +705,7 @@ html, body, #root {
   padding: 2px 6px;
   border: 1px solid var(--border-strong);
   border-radius: 3px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
   cursor: pointer;
   font-size: 10px;
@@ -741,7 +713,7 @@ html, body, #root {
 }
 
 .hex-view-btn:hover {
-  background: var(--border-1);
+  background: var(--border);
 }
 
 .hex-view-btn.active {
@@ -811,7 +783,7 @@ html, body, #root {
 }
 
 .hex-ascii {
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   flex-shrink: 0;
   width: 16ch;
   overflow: hidden;
@@ -839,8 +811,8 @@ html, body, #root {
   align-items: center;
   gap: 16px;
   padding: 2px 8px;
-  background: var(--panel);
-  border-top: 1px solid var(--control);
+  background: var(--surface-3);
+  border-top: 1px solid var(--surface-5);
   font-size: 11px;
   color: var(--fg-faint);
   font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
@@ -851,7 +823,7 @@ html, body, #root {
   flex: 1;
   min-width: 100px;
   height: 100%;
-  background: var(--surface-darker);
+  background: var(--surface-1);
   display: flex;
   flex-direction: column;
   font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
@@ -863,8 +835,8 @@ html, body, #root {
   align-items: center;
   justify-content: space-between;
   padding: 3px 8px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--control);
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-5);
   min-height: 24px;
   gap: 6px;
 }
@@ -898,7 +870,7 @@ html, body, #root {
   padding: 2px 6px;
   border: 1px solid var(--border-strong);
   border-radius: 3px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
   font-size: 10px;
   outline: none;
@@ -922,7 +894,7 @@ html, body, #root {
   padding: 2px 6px 2px 20px;
   border: 1px solid var(--border-strong);
   border-radius: 3px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
   font-size: 10px;
   outline: none;
@@ -948,7 +920,7 @@ html, body, #root {
 }
 
 .decoder-message {
-  border-bottom: 1px solid var(--surface);
+  border-bottom: 1px solid var(--surface-4);
 }
 
 .decoder-message-header {
@@ -965,7 +937,7 @@ html, body, #root {
 }
 
 .decoder-message-header:hover {
-  background: var(--panel);
+  background: var(--surface-3);
 }
 
 .decoder-expand-icon {
@@ -1008,7 +980,7 @@ html, body, #root {
 
 .decoder-fields {
   padding: 2px 8px 4px 28px;
-  background: var(--panel);
+  background: var(--surface-3);
 }
 
 .decoder-field {
@@ -1054,7 +1026,7 @@ html, body, #root {
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  background: var(--surface-darker);
+  background: var(--surface-1);
 }
 
 .script-panel-toolbar {
@@ -1062,8 +1034,8 @@ html, body, #root {
   align-items: center;
   justify-content: space-between;
   padding: 3px 8px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--control);
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-5);
   min-height: 24px;
   gap: 8px;
 }
@@ -1084,7 +1056,7 @@ html, body, #root {
   display: inline-block;
   width: 1px;
   height: 16px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   margin: 0 4px;
 }
 
@@ -1103,7 +1075,7 @@ html, body, #root {
 
 .script-panel-filename {
   font-size: 11px;
-  color: var(--fg-muted-3);
+  color: var(--fg-muted);
   font-family: ui-monospace, Menlo, Consolas, monospace;
   margin-left: 4px;
   white-space: nowrap;
@@ -1127,7 +1099,7 @@ html, body, #root {
   animation: scriptPausePulse 1.2s ease-in-out infinite;
 }
 .script-state-indicator.state-finished { background: var(--ok); }
-.script-state-indicator.state-failed { background: var(--err-bright-2); }
+.script-state-indicator.state-failed { background: var(--err-bright); }
 .script-state-indicator.state-stopped { background: var(--warn-amber-2); }
 @keyframes scriptPausePulse {
   0%, 100% { opacity: 1; }
@@ -1141,7 +1113,7 @@ html, body, #root {
   padding: 8px 12px;
   background: var(--warn-bg-soft);
   border-bottom: 1px solid var(--warn-bg-2);
-  color: var(--warn-text);
+  color: var(--warn);
   font-size: 12px;
 }
 .script-breakpoint-banner-text {
@@ -1167,7 +1139,7 @@ html, body, #root {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--fg-muted-3);
+  color: var(--fg-muted);
   font-size: 11px;
   cursor: pointer;
   user-select: none;
@@ -1190,9 +1162,9 @@ html, body, #root {
 
 .script-panel-error {
   padding: 4px 10px;
-  background: var(--err-bg-soft);
+  background: var(--err-bg);
   color: var(--err-text-soft);
-  border-bottom: 1px solid var(--err-bg-2);
+  border-bottom: 1px solid var(--err-bg-strong);
   font-size: 11px;
 }
 
@@ -1218,7 +1190,7 @@ html, body, #root {
 }
 
 .script-panel-placeholder-icon {
-  color: var(--border-1);
+  color: var(--border);
 }
 
 .script-panel-placeholder-text {
@@ -1237,13 +1209,13 @@ html, body, #root {
   margin: 0;
   padding: 6px 10px;
   overflow: auto;
-  background: var(--surface-darker);
+  background: var(--surface-1);
   color: var(--fg);
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.4;
   white-space: pre;
-  border-bottom: 1px solid var(--surface);
+  border-bottom: 1px solid var(--surface-4);
 }
 
 .script-panel-editor-wrap {
@@ -1259,14 +1231,14 @@ html, body, #root {
 .script-panel-editor-gutter {
   flex: 0 0 auto;
   padding: 6px 6px 6px 10px;
-  background: var(--surface-deeper);
+  background: var(--surface-1);
   color: var(--border-strong);
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.4;
   text-align: right;
   user-select: none;
-  border-right: 1px solid var(--surface);
+  border-right: 1px solid var(--surface-4);
   overflow: hidden;
   min-width: 32px;
 }
@@ -1283,7 +1255,7 @@ html, body, #root {
 
 /* Python token colours — match the Swift palette (systemPurple / Green /
    Gray / Orange / Yellow / Teal). Dark-theme shades chosen for legibility
-   against var(--surface-darker). */
+   against var(--surface-1). */
 .py-keyword { color: var(--syntax-keyword); }
 .py-string { color: var(--ok-bright); }
 .py-comment { color: var(--fg-faint); font-style: italic; }
@@ -1316,7 +1288,7 @@ html, body, #root {
 .batch-script-list {
   display: flex;
   flex-direction: column;
-  background: var(--surface-deep);
+  background: var(--surface-1);
   min-height: 0;
   height: 100%;
   width: 100%;
@@ -1328,8 +1300,8 @@ html, body, #root {
   align-items: center;
   gap: 2px;
   padding: 3px 6px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--surface);
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-4);
   min-height: 24px;
 }
 
@@ -1343,14 +1315,14 @@ html, body, #root {
   top: calc(100% + 4px);
   left: 0;
   z-index: 20;
-  background: var(--surface);
-  border: 1px solid var(--control-raised);
+  background: var(--surface-4);
+  border: 1px solid var(--surface-5);
   border-radius: 6px;
   padding: 10px 12px;
   min-width: 220px;
   box-shadow: 0 4px 16px var(--shadow);
   font-size: 11px;
-  color: var(--fg-1);
+  color: var(--fg);
 }
 
 .batch-options-header {
@@ -1362,7 +1334,7 @@ html, body, #root {
 .batch-options-header button {
   background: transparent;
   border: 0;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   cursor: pointer;
   padding: 2px;
 }
@@ -1376,9 +1348,9 @@ html, body, #root {
 }
 .batch-options-row input[type="number"] {
   width: 60px;
-  background: var(--control);
-  color: var(--fg-1);
-  border: 1px solid var(--border-1);
+  background: var(--surface-5);
+  color: var(--fg);
+  border: 1px solid var(--border);
   padding: 2px 4px;
   border-radius: 3px;
 }
@@ -1388,10 +1360,10 @@ html, body, #root {
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
-  color: var(--fg-muted-3);
+  color: var(--fg-muted);
   font-size: 11px;
   font-family: ui-monospace, Menlo, Consolas, monospace;
-  border-bottom: 1px solid var(--surface);
+  border-bottom: 1px solid var(--surface-4);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1399,10 +1371,10 @@ html, body, #root {
 
 .batch-error {
   padding: 4px 8px;
-  background: var(--err-bg-soft);
+  background: var(--err-bg);
   color: var(--err-text-soft);
   font-size: 11px;
-  border-bottom: 1px solid var(--err-bg-2);
+  border-bottom: 1px solid var(--err-bg-strong);
 }
 
 .batch-list-body {
@@ -1431,14 +1403,14 @@ html, body, #root {
   gap: 4px;
   padding: 2px 6px;
   font-size: 11px;
-  color: var(--fg-1);
+  color: var(--fg);
   cursor: grab;
   border-bottom: 1px solid var(--bg);
   user-select: none;
 }
 
 .batch-row:hover {
-  background: var(--panel);
+  background: var(--surface-3);
 }
 
 .batch-row.dragging {
@@ -1446,13 +1418,13 @@ html, body, #root {
 }
 
 .batch-row.status-running {
-  background: var(--info-bg-2);
+  background: var(--info-bg);
 }
 .batch-row.status-passed {
-  background: var(--ok-bg-2);
+  background: var(--ok-bg);
 }
 .batch-row.status-failed {
-  background: var(--err-bg-softer);
+  background: var(--err-bg-soft);
 }
 
 .batch-row-icon {
@@ -1480,7 +1452,7 @@ html, body, #root {
   display: inline-flex;
 }
 .batch-row-remove:hover {
-  color: var(--err-bright-3);
+  color: var(--err-bright);
 }
 
 .batch-status-dot {
@@ -1493,7 +1465,7 @@ html, body, #root {
 }
 .batch-status-dot.status-running { background: var(--state-running); box-shadow: 0 0 4px var(--state-running-glow); }
 .batch-status-dot.status-passed { background: var(--ok); }
-.batch-status-dot.status-failed { background: var(--err-bright-2); }
+.batch-status-dot.status-failed { background: var(--err-bright); }
 .batch-status-dot.status-skipped { background: var(--fg-faint); }
 
 .batch-select-bar {
@@ -1501,9 +1473,9 @@ html, body, #root {
   align-items: center;
   gap: 8px;
   padding: 3px 8px;
-  border-top: 1px solid var(--surface);
+  border-top: 1px solid var(--surface-4);
   font-size: 10px;
-  background: var(--surface-darker);
+  background: var(--surface-1);
 }
 .batch-select-bar button {
   background: transparent;
@@ -1540,8 +1512,8 @@ html, body, #root {
   font-size: 11px;
 }
 .batch-progress-bar {
-  border-top: 1px solid var(--surface);
-  background: var(--surface-deep);
+  border-top: 1px solid var(--surface-4);
+  background: var(--surface-1);
   padding: 3px 10px 4px;
   font-size: 11px;
   color: var(--fg-muted);
@@ -1549,7 +1521,7 @@ html, body, #root {
 
 .batch-progress-track {
   height: 3px;
-  background: var(--surface);
+  background: var(--surface-4);
   border-radius: 2px;
   overflow: hidden;
   margin-bottom: 3px;
@@ -1581,7 +1553,7 @@ html, body, #root {
   width: 100%;
   overflow: auto;
   padding: 4px 10px;
-  background: var(--surface-deeper);
+  background: var(--surface-1);
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.35;
@@ -1596,7 +1568,7 @@ html, body, #root {
 .script-log-line {
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--fg-1);
+  color: var(--fg);
 }
 .script-log-line .script-log-level {
   color: var(--fg-faint);
@@ -1605,14 +1577,14 @@ html, body, #root {
 }
 .script-log-line.level-info .script-log-level { color: var(--link); }
 .script-log-line.level-warning .script-log-level { color: var(--warn-amber); }
-.script-log-line.level-error .script-log-level { color: var(--err-bright-3); }
+.script-log-line.level-error .script-log-level { color: var(--err-bright); }
 .script-log-line.level-error { color: var(--err-text-soft); }
 .script-log-line.level-pass .script-log-level { color: var(--ok-text); }
 .script-log-line.level-pass { color: var(--ok-text-bright); }
 .script-log-line.level-fail .script-log-level { color: var(--err-text); }
 .script-log-line.level-fail { color: var(--err-text-softer); }
 .script-log-line.level-stdout .script-log-level { color: var(--fg-faint); }
-.script-log-line.level-stdout { color: var(--fg-2b); }
+.script-log-line.level-stdout { color: var(--fg); }
 .script-log-line.level-stderr .script-log-level { color: var(--warn-orange); }
 .script-log-line.level-stderr { color: var(--err-orange-soft); }
 
@@ -1686,7 +1658,7 @@ html, body, #root {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--fg-dim);
+  background: var(--fg-muted);
 }
 
 .modem-led.active {
@@ -1710,7 +1682,7 @@ html, body, #root {
 }
 
 .dialog {
-  background: var(--surface);
+  background: var(--surface-4);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   padding: 24px;
@@ -1732,7 +1704,7 @@ html, body, #root {
   display: flex;
   gap: 0;
   margin-bottom: 16px;
-  border-bottom: 1px solid var(--border-1);
+  border-bottom: 1px solid var(--border);
   overflow-x: auto;
   flex-shrink: 0;
 }
@@ -1747,7 +1719,7 @@ html, body, #root {
   flex-shrink: 0;
   border: none;
   border-bottom: 2px solid transparent;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   font-size: 12px;
   white-space: nowrap;
   font-size: 13px;
@@ -1756,7 +1728,7 @@ html, body, #root {
 }
 
 .connection-tab:hover {
-  color: var(--fg-1);
+  color: var(--fg);
 }
 
 .connection-tab.active {
@@ -1769,7 +1741,7 @@ html, body, #root {
 }
 
 .shell-description {
-  color: var(--fg-muted-3);
+  color: var(--fg-muted);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -1778,7 +1750,7 @@ html, body, #root {
   padding: 6px 8px;
   border-radius: 4px;
   border: 1px solid var(--border-strong);
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg);
   font-size: 13px;
   outline: none;
@@ -1789,7 +1761,7 @@ html, body, #root {
 }
 
 .form-input::placeholder {
-  color: var(--fg-fainter);
+  color: var(--fg-faint);
 }
 
 .dialog-form {
@@ -1811,7 +1783,7 @@ html, body, #root {
 .form-row label {
   font-size: 11px;
   font-weight: 500;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
@@ -1830,8 +1802,8 @@ html, body, #root {
   padding: 8px 10px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  background: var(--control);
-  color: var(--fg-1);
+  background: var(--surface-5);
+  color: var(--fg);
   font-size: 13px;
   outline: none;
   transition: border-color 0.15s;
@@ -1840,13 +1812,13 @@ html, body, #root {
 }
 
 select.form-select {
-  background: var(--control) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23999' d='M2 4l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 8px center;
+  background: var(--surface-5) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23999' d='M2 4l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 8px center;
   padding-right: 28px;
 }
 
 .form-select option {
-  background: var(--control);
-  color: var(--fg-1);
+  background: var(--surface-5);
+  color: var(--fg);
 }
 
 .form-select:focus,
@@ -1871,12 +1843,12 @@ select.form-select {
 }
 
 .btn-cancel {
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
 }
 
 .btn-cancel:hover {
-  background: var(--border-1);
+  background: var(--border);
 }
 
 .btn-connect {
@@ -1905,7 +1877,7 @@ select.form-select {
   top: 100%;
   left: 0;
   margin-top: 4px;
-  background: var(--surface);
+  background: var(--surface-4);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   width: 260px;
@@ -1946,12 +1918,12 @@ select.form-select {
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
   transition: background 0.15s;
 }
 
 .macro-list-item:hover {
-  background: var(--control-raised);
+  background: var(--surface-5);
 }
 
 .macro-list-item:last-child {
@@ -1969,7 +1941,7 @@ select.form-select {
 .macro-list-item-name {
   font-size: 12px;
   font-weight: 500;
-  color: var(--fg-1);
+  color: var(--fg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1988,7 +1960,7 @@ select.form-select {
 
 /* ── Macro Editor Dialog ── */
 .macro-editor-dialog {
-  background: var(--surface);
+  background: var(--surface-4);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   width: 700px;
@@ -2028,7 +2000,7 @@ select.form-select {
   align-items: center;
   justify-content: space-between;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
 }
 
 .macro-editor-list-title {
@@ -2056,13 +2028,13 @@ select.form-select {
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
   cursor: pointer;
   transition: background 0.15s;
 }
 
 .macro-editor-item:hover {
-  background: var(--control-raised);
+  background: var(--surface-5);
 }
 
 .macro-editor-item.selected {
@@ -2081,7 +2053,7 @@ select.form-select {
 .macro-editor-item-name {
   font-size: 12px;
   font-weight: 500;
-  color: var(--fg-1);
+  color: var(--fg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2132,7 +2104,7 @@ select.form-select {
 .macro-actions-header label {
   font-size: 11px;
   font-weight: 500;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
@@ -2177,7 +2149,7 @@ select.form-select {
 
 /* ── Profile Manager Dialog ── */
 .profile-manager-dialog {
-  background: var(--surface);
+  background: var(--surface-4);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   width: 540px;
@@ -2202,7 +2174,7 @@ select.form-select {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
 }
 
 .profile-search-wrapper {
@@ -2228,14 +2200,14 @@ select.form-select {
   display: flex;
   align-items: center;
   gap: 4px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .btn-save-profile:hover:not(:disabled) {
-  background: var(--border-1);
+  background: var(--border);
 }
 
 .btn-save-profile:disabled {
@@ -2247,7 +2219,7 @@ select.form-select {
 .profile-save-form {
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--panel);
+  background: var(--surface-3);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2285,12 +2257,12 @@ select.form-select {
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
   transition: background 0.15s;
 }
 
 .profile-item:hover {
-  background: var(--control-raised);
+  background: var(--surface-5);
 }
 
 .profile-item:last-child {
@@ -2308,7 +2280,7 @@ select.form-select {
 .profile-item-name {
   font-size: 13px;
   font-weight: 500;
-  color: var(--fg-1);
+  color: var(--fg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2316,7 +2288,7 @@ select.form-select {
 
 .profile-item-details {
   font-size: 11px;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
 }
 
@@ -2357,7 +2329,7 @@ select.form-select {
 }
 
 .btn-cancel-small {
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
   padding: 2px 8px;
   font-size: 11px;
@@ -2381,7 +2353,7 @@ select.form-select {
 .profile-edit-row label {
   font-size: 10px;
   font-weight: 500;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
@@ -2433,12 +2405,12 @@ select.form-select {
   display: flex;
   align-items: center;
   gap: 4px;
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
 }
 
 .btn-save-as:hover:not(:disabled) {
-  background: var(--border-1);
+  background: var(--border);
 }
 
 .btn-save-as:disabled {
@@ -2459,8 +2431,8 @@ select.form-select {
   display: flex;
   align-items: center;
   padding: 3px 8px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--control);
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-5);
   gap: 6px;
 }
 
@@ -2477,11 +2449,11 @@ select.form-select {
   font-weight: 500;
 }
 
-.router-state-idle { background: var(--control); color: var(--fg-faint); }
+.router-state-idle { background: var(--surface-5); color: var(--fg-faint); }
 .router-state-running { background: var(--ok-bg); color: var(--accent); }
 .router-state-paused { background: var(--warn-bg); color: var(--syntax-function); }
-.router-state-stopped { background: var(--err-bg-softest); color: var(--err-orange); }
-.router-state-error { background: var(--err-bg-softest); color: var(--err-orange); }
+.router-state-stopped { background: var(--err-bg-soft); color: var(--err-orange); }
+.router-state-error { background: var(--err-bg-soft); color: var(--err-orange); }
 
 .router-toolbar-actions {
   display: flex;
@@ -2501,8 +2473,8 @@ select.form-select {
   align-items: center;
   gap: 16px;
   padding: 3px 8px;
-  background: var(--surface-darker);
-  border-bottom: 1px solid var(--control);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--surface-5);
   font-size: 11px;
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
 }
@@ -2519,8 +2491,8 @@ select.form-select {
   align-items: center;
   gap: 6px;
   padding: 3px 8px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--control);
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-5);
 }
 
 .router-search {
@@ -2528,7 +2500,7 @@ select.form-select {
   align-items: center;
   gap: 4px;
   flex: 1;
-  background: var(--control);
+  background: var(--surface-5);
   border-radius: 3px;
   padding: 2px 6px;
 }
@@ -2543,7 +2515,7 @@ select.form-select {
 }
 
 .router-filter-select {
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg);
   border: 1px solid var(--border-strong);
   border-radius: 3px;
@@ -2593,7 +2565,7 @@ select.form-select {
 .router-traffic-table thead {
   position: sticky;
   top: 0;
-  background: var(--panel);
+  background: var(--surface-3);
   z-index: 1;
 }
 
@@ -2609,7 +2581,7 @@ select.form-select {
 
 .router-traffic-table td {
   padding: 2px 6px;
-  border-bottom: 1px solid var(--surface);
+  border-bottom: 1px solid var(--surface-4);
   white-space: nowrap;
   /* Fixed row height — must match TRAFFIC_ROW_HEIGHT in RouterView.tsx for
      list virtualization (nowrap guarantees a single text line per cell). */
@@ -2629,7 +2601,7 @@ select.form-select {
 .dir-b-to-a { color: var(--info-blue); font-weight: 600; }
 
 .traffic-row:hover {
-  background: var(--row-hover);
+  background: var(--surface-4);
 }
 
 /* ── Router Connection Dialog ── */
@@ -2663,7 +2635,7 @@ select.form-select {
   border-radius: 4px;
   padding: 8px 10px;
   margin-bottom: 8px;
-  background: var(--surface);
+  background: var(--surface-4);
 }
 
 .router-port-header {
@@ -2733,7 +2705,7 @@ select.form-select {
   align-items: center;
   gap: 8px;
   padding: 2px 12px;
-  border-bottom: 1px solid var(--control);
+  border-bottom: 1px solid var(--surface-5);
 }
 
 .router-port-dot {
@@ -2858,7 +2830,7 @@ select.form-select {
 .segmented-btn {
   padding: 3px 10px;
   border: none;
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg-faint);
   font-size: 11px;
   cursor: pointer;
@@ -2870,7 +2842,7 @@ select.form-select {
 }
 
 .segmented-btn:hover {
-  background: var(--control-raised);
+  background: var(--surface-5);
   color: var(--fg);
 }
 
@@ -2883,7 +2855,7 @@ select.form-select {
 .context-menu {
   position: fixed;
   z-index: 1000;
-  background: var(--surface);
+  background: var(--surface-4);
   border: 1px solid var(--border-strong);
   border-radius: 4px;
   padding: 4px 0;
@@ -2937,7 +2909,7 @@ select.form-select {
   background: transparent;
 }
 .settings-body::-webkit-scrollbar-thumb {
-  background: var(--border-1);
+  background: var(--border);
   border-radius: 5px;
 }
 .settings-body::-webkit-scrollbar-thumb:hover {
@@ -2947,7 +2919,7 @@ select.form-select {
 .settings-footer {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid var(--border-1);
+  border-top: 1px solid var(--border);
   flex-shrink: 0;
 }
 
@@ -2967,7 +2939,7 @@ select.form-select {
   letter-spacing: 0.04em;
   margin: 0 0 10px 0;
   padding-bottom: 6px;
-  border-bottom: 1px solid var(--control-raised);
+  border-bottom: 1px solid var(--surface-5);
 }
 
 .settings-row {
@@ -2979,7 +2951,7 @@ select.form-select {
 }
 
 .settings-row > label {
-  color: var(--fg-subtle);
+  color: var(--fg);
   font-size: 13px;
   flex-shrink: 0;
 }
@@ -3005,7 +2977,7 @@ select.form-select {
 }
 
 .keybindings-group-title {
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -3026,7 +2998,7 @@ select.form-select {
   font-family: "JetBrains Mono", monospace;
   font-size: 12px;
   color: var(--fg);
-  background: var(--control);
+  background: var(--surface-5);
   border: 1px solid var(--border-strong);
   border-radius: 4px;
   cursor: pointer;
@@ -3039,7 +3011,7 @@ select.form-select {
 .keybinding-key.recording {
   border-color: var(--accent-blue);
   background: var(--info-bg);
-  color: var(--link-bright);
+  color: var(--link);
 }
 
 .keybinding-key.conflict {
@@ -3048,7 +3020,7 @@ select.form-select {
 }
 
 .keybinding-unbound {
-  color: var(--fg-fainter);
+  color: var(--fg-faint);
   font-style: italic;
 }
 
@@ -3067,13 +3039,13 @@ select.form-select {
 }
 
 .settings-hint {
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   font-size: 11px;
   margin: 0 0 8px 0;
 }
 
 .settings-empty {
-  color: var(--fg-fainter);
+  color: var(--fg-faint);
   font-style: italic;
   font-size: 12px;
   margin: 4px 0;
@@ -3106,8 +3078,8 @@ select.form-select {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  background: var(--surface);
-  border: 1px solid var(--control-raised);
+  background: var(--surface-4);
+  border: 1px solid var(--surface-5);
   border-radius: 4px;
 }
 
@@ -3116,8 +3088,8 @@ select.form-select {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  background: var(--surface);
-  border: 1px solid var(--control-raised);
+  background: var(--surface-4);
+  border: 1px solid var(--surface-5);
   border-radius: 4px;
 }
 
@@ -3130,7 +3102,7 @@ select.form-select {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -3143,14 +3115,14 @@ select.form-select {
 }
 
 .settings-hex-rule .hex-rule-dash {
-  color: var(--fg-fainter);
+  color: var(--fg-faint);
 }
 
 .settings-hex-rule .hex-rule-color {
   width: 32px;
   height: 28px;
   padding: 0;
-  border: 1px solid var(--control-raised);
+  border: 1px solid var(--surface-5);
   border-radius: 4px;
   background: var(--bg);
   cursor: pointer;
@@ -3171,7 +3143,7 @@ select.form-select {
 
 .settings-plugin-vendor {
   font-weight: 400;
-  color: var(--fg-dim);
+  color: var(--fg-muted);
   font-size: 12px;
 }
 
@@ -3204,8 +3176,8 @@ select.form-select {
   align-items: center;
   gap: 10px;
   padding: 8px 12px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--control-raised);
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-5);
 }
 
 .modbus-label {
@@ -3215,7 +3187,7 @@ select.form-select {
 }
 
 .modbus-session-select {
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg);
   border: 1px solid var(--border-strong);
   padding: 4px 8px;
@@ -3226,7 +3198,7 @@ select.form-select {
 
 .modbus-section {
   padding: 10px 12px;
-  border-bottom: 1px solid var(--surface);
+  border-bottom: 1px solid var(--surface-4);
 }
 
 .modbus-section-title {
@@ -3258,7 +3230,7 @@ select.form-select {
 
 .modbus-form input,
 .modbus-form select {
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg);
   border: 1px solid var(--border-strong);
   padding: 4px 6px;
@@ -3300,7 +3272,7 @@ select.form-select {
   margin-top: 6px;
   padding: 6px 8px;
   background: var(--err-bg);
-  border: 1px solid var(--err-bg-3);
+  border: 1px solid var(--err-bg-strong);
   color: var(--err-text-soft);
   font-size: 12px;
   border-radius: 3px;
@@ -3309,7 +3281,7 @@ select.form-select {
 .modbus-table-wrap {
   max-height: 260px;
   overflow: auto;
-  border: 1px solid var(--control);
+  border: 1px solid var(--surface-5);
 }
 
 .modbus-table {
@@ -3321,12 +3293,12 @@ select.form-select {
 .modbus-table th,
 .modbus-table td {
   padding: 4px 10px;
-  border-bottom: 1px solid var(--surface);
+  border-bottom: 1px solid var(--surface-4);
   text-align: left;
 }
 
 .modbus-table th {
-  background: var(--panel);
+  background: var(--surface-3);
   color: var(--fg-muted);
   font-weight: 600;
   position: sticky;
@@ -3335,7 +3307,7 @@ select.form-select {
 
 .modbus-table .mono {
   font-family: "Menlo", "Monaco", "Courier New", monospace;
-  color: var(--fg-subtle);
+  color: var(--fg);
 }
 
 .coil-on {
@@ -3357,8 +3329,8 @@ select.form-select {
 .modbus-frame-log {
   flex: 1;
   overflow: auto;
-  background: var(--surface-deep);
-  border: 1px solid var(--surface);
+  background: var(--surface-1);
+  border: 1px solid var(--surface-4);
   padding: 4px 6px;
   font-family: "Menlo", "Monaco", "Courier New", monospace;
   font-size: 11px;
@@ -3400,7 +3372,7 @@ select.form-select {
 }
 
 .modbus-frame-field-value {
-  color: var(--fg-1);
+  color: var(--fg);
 }
 
 .modbus-frame-ts {
@@ -3409,11 +3381,11 @@ select.form-select {
 
 .modbus-frame-dir {
   text-align: center;
-  color: var(--fg-muted-3);
+  color: var(--fg-muted);
 }
 
 .modbus-frame-summary {
-  color: var(--fg-subtle);
+  color: var(--fg);
 }
 
 .modbus-frame-bytes {
@@ -3459,7 +3431,7 @@ select.form-select {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  background: var(--control);
+  background: var(--surface-5);
   border: 1px solid var(--border-strong);
   border-radius: 3px;
 }
@@ -3506,7 +3478,7 @@ select.form-select {
 }
 
 .modbus-mode-btn {
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg-muted);
   border: none;
   padding: 4px 12px;
@@ -3544,7 +3516,7 @@ select.form-select {
 }
 
 .modbus-cell-input {
-  background: var(--control);
+  background: var(--surface-5);
   color: var(--fg);
   border: 1px solid var(--border-strong);
   padding: 2px 6px;

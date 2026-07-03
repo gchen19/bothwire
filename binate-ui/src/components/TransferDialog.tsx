@@ -82,7 +82,7 @@ export default function TransferDialog({ open, onClose }: TransferDialogProps) {
               value={protocol}
               onChange={(e) => setProtocol(e.target.value as Protocol)}
               data-testid="transfer-protocol"
-              style={{ background: "var(--control)" }}
+              style={{ background: "var(--surface-5)" }}
             >
               <option value="xmodem">XMODEM</option>
               <option value="ymodem">YMODEM</option>
@@ -136,7 +136,7 @@ export default function TransferDialog({ open, onClose }: TransferDialogProps) {
               className="form-row"
               data-testid="transfer-path"
               style={{
-                color: "var(--fg-subtle)",
+                color: "var(--fg)",
                 fontSize: 12,
                 wordBreak: "break-all",
               }}
