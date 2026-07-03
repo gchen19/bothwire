@@ -172,8 +172,15 @@ suite("Binate UI visual regression", () => {
       el.waitForExist({ timeout: 10_000 }),
     );
     await browser.pause(500);
-    // The serial-RTU port dropdown lists attached ports — mask it.
-    const masks = await masksOf('[data-testid="modbus-serial-port-select"]');
+    // The serial-RTU port dropdown lists attached ports, and — being an
+    // auto-width <select> — its rendered width tracks the longest port name.
+    // On this bench the attached hardware genuinely changes between runs (USB
+    // devices come and go), which shifts every sibling field in the connection
+    // row. Mask the whole .modbus-form row (a full-width flex container whose
+    // own rect is layout-stable) rather than just the dropdown, so hardware
+    // churn can't move gated pixels. blockOut is applied to baseline AND
+    // actual at compare time, so this needs no baseline refresh.
+    const masks = await masksOf(".modbus-form");
     await check("modbus-client", { blockOut: masks });
   });
 
@@ -191,10 +198,84 @@ suite("Binate UI visual regression", () => {
     // The toolbar is visible now (Modbus panel is open), so Settings is reachable.
     await tap('[data-testid="settings-open"]');
     await browser.pause(500);
-    // Mask any default-serial-config port dropdown if present (hardware-derived).
-    const masks = await masksOf('[data-testid="settings-default-port"]');
+    // Mask any default-serial-config port dropdown if present (hardware-derived),
+    // plus the Modbus connection row visible behind the modal — its port
+    // dropdown auto-sizes to the attached hardware and shifts its siblings
+    // (see the modbus-client screen above).
+    const masks = await masksOf(
+      '[data-testid="settings-default-port"]',
+      ".modbus-form",
+    );
     await check("settings", { blockOut: masks });
     await tap('[data-testid="settings-close"]');
     await browser.pause(300);
+  });
+
+  // ---- Connected-session screens (gh #92) ----
+  // These need a live serial session, so they use the e2e virtual serial port
+  // pool (BINATE_E2E_PORTS, created by scripts/e2e.sh). Index 3 is reserved for
+  // this spec — 0/1/2 belong to batch-debug / interactive-debug / scripting.
+  //
+  // A freshly connected session is deterministic: the virtual port drains and
+  // never transmits, so TX/RX stay at 0 and the hex + decoder panes stay empty.
+  // Two regions still get masked:
+  //  - .terminal-container: the xterm cursor is canvas-drawn with
+  //    cursorBlink:true, so disableCSSAnimation can't freeze it, and its
+  //    rendering also depends on focus state.
+  //  - .modem-signals: the CTS/DSR/DCD LEDs reflect the pty's modem-line state,
+  //    which is driver-dependent and polled on a 1s timer.
+  // The port path itself (/tmp/binate-e2e-tty-3, in the sidebar + status bar)
+  // is fixed by scripts/e2e.sh, so it needs no mask.
+
+  it("matches a connected session with hex + decoder panes", async () => {
+    // Close the Modbus panel (left open by the earlier screens) so the
+    // terminal layout is visible again, then connect to the virtual port.
+    await tap('[data-testid="modbus-toggle"]');
+    await browser.pause(300);
+
+    await tap('button[title="New Connection"]');
+    // The dialog keeps its last-used tab (the Modbus screens left it on the
+    // Modbus tab) — switch back to Serial explicitly.
+    await tap('[data-testid="tab-serial"]');
+    await browser.pause(300);
+    const e2ePort = (process.env.BINATE_E2E_PORTS || "")
+      .split(",")
+      .filter(Boolean)[3];
+    if (e2ePort) {
+      const portSel = await $('[data-testid="serial-port-select"]');
+      await portSel.waitForExist({ timeout: 10_000 });
+      await portSel.selectByAttribute("value", e2ePort);
+    }
+    await tap('[data-testid="connect-btn"]');
+
+    // The serial toolbar renders once the session is up; reveal both panes.
+    const hexToggle = await $('[data-testid="hex-view-toggle"]');
+    await hexToggle.waitForClickable({ timeout: 15_000 });
+    await tap('[data-testid="hex-view-toggle"]');
+    await tap('[data-testid="decoder-toggle"]');
+    await $('[data-testid="hex-view"]').then((el) =>
+      el.waitForExist({ timeout: 10_000 }),
+    );
+    await $('[data-testid="decoder-pane"]').then((el) =>
+      el.waitForExist({ timeout: 10_000 }),
+    );
+    await browser.pause(800);
+
+    const masks = await masksOf(".terminal-container", ".modem-signals");
+    await check("hex-decoder", { blockOut: masks });
+  });
+
+  it("matches the script panel", async () => {
+    // The session (and its hex + decoder panes) stays open from the previous
+    // test; the script panel spans the bottom, matching the reference layout.
+    await tap('[data-testid="script-toggle"]');
+    await $('[data-testid="script-panel"]').then((el) =>
+      el.waitForExist({ timeout: 10_000 }),
+    );
+    await browser.pause(500);
+
+    // Recompute masks — opening the bottom panel resizes the terminal above.
+    const masks = await masksOf(".terminal-container", ".modem-signals");
+    await check("script-panel", { blockOut: masks });
   });
 });
