@@ -12,6 +12,7 @@ import RouterStatusBar from "./RouterStatusBar";
 import type { RouterStatusData } from "./RouterStatusBar";
 import AlertBanner from "./AlertBanner";
 import SegmentedControl from "./SegmentedControl";
+import { fixedWindow } from "../virtualWindow";
 
 interface TrafficEntry {
   direction: string;
@@ -28,6 +29,18 @@ interface RouterViewProps {
   showHex: boolean;
   showDecoder: boolean;
 }
+
+/**
+ * Fixed pixel height of one `.router-traffic-table` body row (kept in sync
+ * with the `td` height rule in styles.css). Used to window the traffic log so
+ * only on-screen rows are mounted regardless of how many thousands exist.
+ */
+const TRAFFIC_ROW_HEIGHT = 20;
+
+/** Extra rows rendered above/below the viewport to avoid blank edges on
+ *  scroll. Also absorbs the sticky ~20px `thead` offset that the simple
+ *  scrollTop → row-index division does not model. */
+const OVERSCAN = 20;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -68,6 +81,8 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
   const [search, setSearch] = useState("");
   const [directionFilter, setDirectionFilter] = useState<string>("all");
   const [dismissedAlerts, setDismissedAlerts] = useState<Set<string>>(new Set());
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(0);
   const logRef = useRef<HTMLDivElement>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastIndexRef = useRef<number>(0);
@@ -114,6 +129,19 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
     };
   }, [visible, pollTraffic]);
 
+  // Track the scroll viewport height so we can window the traffic table.
+  // The `.router-log` element remounts when the hex/decoder side panes toggle
+  // (different JSX branch), so re-attach the observer on those props too.
+  useEffect(() => {
+    const el = logRef.current;
+    if (!el) return;
+    const update = () => setViewportH(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [visible, showHex, showDecoder]);
+
   // Auto-scroll
   useEffect(() => {
     if (autoScroll && logRef.current) {
@@ -140,6 +168,56 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
   if (!visible) return null;
 
   const stateName = status ? getRouterStateName(status.state) : "Idle";
+
+  // Windowing: only mount the traffic rows visible in the viewport (plus
+  // overscan); spacer rows stand in for the rest so the scrollbar geometry is
+  // unchanged. When the viewport height is unknown (0 — before layout, or
+  // under jsdom in tests) fixedWindow falls back to rendering every row.
+  const slice = fixedWindow(
+    filteredTraffic.length,
+    TRAFFIC_ROW_HEIGHT,
+    scrollTop,
+    viewportH,
+    OVERSCAN
+  );
+  const visibleTraffic = filteredTraffic.slice(slice.start, slice.end);
+  const spacerStyle = (height: number) => ({ height, padding: 0, border: "none" });
+
+  // Single definition used by both layout branches (with/without side panes).
+  const trafficLog = (
+    <div
+      className="router-log"
+      ref={logRef}
+      data-testid="router-traffic-log"
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+    >
+      {filteredTraffic.length === 0 ? (
+        <div className="router-log-empty">
+          {isIdle ? t("routerView.emptyIdle") : t("routerView.emptyNoTraffic")}
+        </div>
+      ) : (
+        <table className="router-traffic-table">
+          <thead><tr><th className="col-time">{t("routerView.colTime")}</th><th className="col-dir">{t("routerView.colDir")}</th><th className="col-hex">{t("routerView.colHex")}</th><th className="col-ascii">{t("routerView.colAscii")}</th></tr></thead>
+          <tbody>
+            {slice.padTop > 0 && (
+              <tr aria-hidden="true"><td colSpan={4} style={spacerStyle(slice.padTop)} /></tr>
+            )}
+            {visibleTraffic.map((entry) => (
+              <tr key={entry.index} className="traffic-row">
+                <td className="col-time traffic-time">{formatTimestamp(entry.timestamp)}</td>
+                <td className={`col-dir traffic-dir ${entry.direction.includes("A") ? "dir-a-to-b" : "dir-b-to-a"}`}>{entry.direction}</td>
+                <td className="col-hex traffic-hex">{bytesToHex(entry.data)}</td>
+                <td className="col-ascii traffic-ascii">{bytesToAscii(entry.data)}</td>
+              </tr>
+            ))}
+            {slice.padBottom > 0 && (
+              <tr aria-hidden="true"><td colSpan={4} style={spacerStyle(slice.padBottom)} /></tr>
+            )}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
 
   return (
     <div className="router-view" data-testid="router-view">
@@ -203,27 +281,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
       <div className="router-content-area">
         {(showHex || showDecoder) ? (
           <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200} defaultFirstPaneSize={500}>
-            <div className="router-log" ref={logRef} data-testid="router-traffic-log">
-              {filteredTraffic.length === 0 ? (
-                <div className="router-log-empty">
-                  {isIdle ? t("routerView.emptyIdle") : t("routerView.emptyNoTraffic")}
-                </div>
-              ) : (
-                <table className="router-traffic-table">
-                  <thead><tr><th className="col-time">{t("routerView.colTime")}</th><th className="col-dir">{t("routerView.colDir")}</th><th className="col-hex">{t("routerView.colHex")}</th><th className="col-ascii">{t("routerView.colAscii")}</th></tr></thead>
-                  <tbody>
-                    {filteredTraffic.map((entry) => (
-                      <tr key={entry.index} className="traffic-row">
-                        <td className="col-time traffic-time">{formatTimestamp(entry.timestamp)}</td>
-                        <td className={`col-dir traffic-dir ${entry.direction.includes("A") ? "dir-a-to-b" : "dir-b-to-a"}`}>{entry.direction}</td>
-                        <td className="col-hex traffic-hex">{bytesToHex(entry.data)}</td>
-                        <td className="col-ascii traffic-ascii">{bytesToAscii(entry.data)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+            {trafficLog}
             <div className="router-side-panes">
               {showHex && showDecoder ? (
                 <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
@@ -238,27 +296,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
             </div>
           </ResizableSplitter>
         ) : (
-          <div className="router-log" ref={logRef} data-testid="router-traffic-log">
-            {filteredTraffic.length === 0 ? (
-              <div className="router-log-empty">
-                {isIdle ? t("routerView.emptyIdle") : t("routerView.emptyNoTraffic")}
-              </div>
-            ) : (
-              <table className="router-traffic-table">
-                <thead><tr><th className="col-time">{t("routerView.colTime")}</th><th className="col-dir">{t("routerView.colDir")}</th><th className="col-hex">{t("routerView.colHex")}</th><th className="col-ascii">{t("routerView.colAscii")}</th></tr></thead>
-                <tbody>
-                  {filteredTraffic.map((entry) => (
-                    <tr key={entry.index} className="traffic-row">
-                      <td className="col-time traffic-time">{formatTimestamp(entry.timestamp)}</td>
-                      <td className={`col-dir traffic-dir ${entry.direction.includes("A") ? "dir-a-to-b" : "dir-b-to-a"}`}>{entry.direction}</td>
-                      <td className="col-hex traffic-hex">{bytesToHex(entry.data)}</td>
-                      <td className="col-ascii traffic-ascii">{bytesToAscii(entry.data)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
+          trafficLog
         )}
       </div>
 

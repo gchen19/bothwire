@@ -12,6 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { readToken } from "../theme";
 import useThemeSignal from "../hooks/useThemeSignal";
+import { fixedWindow, variableWindow, type WindowSlice } from "../virtualWindow";
 
 interface DecodedField {
   name: string;
@@ -45,6 +46,23 @@ interface DecoderPaneProps {
  */
 const MAX_DECODER_MESSAGES = 10_000;
 
+/**
+ * Fixed pixel height of one collapsed message row: the 23px
+ * `.decoder-message-header` plus the 1px `.decoder-message` border-bottom
+ * (kept in sync with styles.css). Used to window the list so only on-screen
+ * rows are mounted regardless of how many thousands of messages exist.
+ */
+const COLLAPSED_ROW_HEIGHT = 24;
+
+/** Vertical padding of the `.decoder-fields` block (2px top + 4px bottom). */
+const FIELDS_VPAD = 6;
+
+/** Estimated height of one `.decoder-field` line (10px font x 1.6 line-height). */
+const FIELD_ROW_HEIGHT = 16;
+
+/** Extra rows rendered above/below the viewport to avoid blank edges on scroll. */
+const OVERSCAN = 20;
+
 export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const { t } = useTranslation();
   // Re-render (and thus rebuild colorMap from tokens) on theme change.
@@ -54,8 +72,15 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const [autoScroll, setAutoScroll] = useState(true);
   const [searchText, setSearchText] = useState("");
   const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set());
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fetchTimestampRef = useRef<number>(0);
+  // Measured pixel heights of expanded rows (keyed by messageKey). Expanded
+  // rows have variable height (field count, wrapped values), so the estimate
+  // from field count is replaced by the real DOM height once rendered.
+  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
+  const [, setMeasureTick] = useState(0);
 
   // Fetch decoder list on mount, refresh on decoders-changed event from
   // the backend (fired on import/delete), and keep a 5s safety poll.
@@ -111,6 +136,17 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     poll();
     const interval = setInterval(poll, 500);
     return () => clearInterval(interval);
+  }, []);
+
+  // Track the scroll viewport height so we can window the message list.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setViewportH(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
 
   // Auto-scroll
@@ -192,6 +228,47 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
       )
     : messages;
 
+  /**
+   * Height of one row for windowing: collapsed rows are a fixed
+   * COLLAPSED_ROW_HEIGHT; expanded rows use the measured DOM height when
+   * available, otherwise an estimate from the field count.
+   */
+  const rowHeight = (m: DecodedMessage, key: string): number => {
+    if (m.fields.length === 0 || !expandedMessages.has(key)) {
+      return COLLAPSED_ROW_HEIGHT;
+    }
+    return (
+      measuredHeightsRef.current.get(key) ??
+      COLLAPSED_ROW_HEIGHT + FIELDS_VPAD + m.fields.length * FIELD_ROW_HEIGHT
+    );
+  };
+
+  /** Ref callback that records the real height of an expanded row. */
+  const measureRow = (key: string) => (el: HTMLDivElement | null) => {
+    if (!el) return;
+    const h = el.offsetHeight;
+    if (h > 0 && measuredHeightsRef.current.get(key) !== h) {
+      measuredHeightsRef.current.set(key, h);
+      // Re-render so spacer math picks up the corrected height.
+      setMeasureTick((t) => t + 1);
+    }
+  };
+
+  // Windowing: only mount the rows visible in the viewport (plus overscan).
+  // Fast path — no expanded rows — is pure fixed-height division; with
+  // expanded rows the per-row heights feed a prefix-sum window. When the
+  // viewport height is unknown (0 — before layout, or under jsdom in tests)
+  // both fall back to rendering every row so behavior is unchanged.
+  const total = filteredMessages.length;
+  let slice: WindowSlice;
+  if (expandedMessages.size === 0) {
+    slice = fixedWindow(total, COLLAPSED_ROW_HEIGHT, scrollTop, viewportH, OVERSCAN);
+  } else {
+    const heights = filteredMessages.map((m) => rowHeight(m, messageKey(m)));
+    slice = variableWindow(heights, scrollTop, viewportH, OVERSCAN);
+  }
+  const visibleMessages = filteredMessages.slice(slice.start, slice.end);
+
   return (
     <div className="decoder-pane" data-testid="decoder-pane">
       <div className="decoder-pane-toolbar">
@@ -249,18 +326,31 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           </button>
         </div>
       </div>
-      <div className="decoder-pane-content" ref={scrollRef} data-testid="decoder-pane-content">
+      <div
+        className="decoder-pane-content"
+        ref={scrollRef}
+        data-testid="decoder-pane-content"
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      >
         {filteredMessages.length === 0 ? (
           <div className="decoder-pane-empty">
             {messages.length === 0 ? t("decoderPane.noMessages") : t("decoderPane.noMatches")}
           </div>
         ) : (
-          filteredMessages.map((msg, idx) => {
+          <>
+          {slice.padTop > 0 && <div style={{ height: slice.padTop }} aria-hidden="true" />}
+          {visibleMessages.map((msg, i) => {
+            const idx = slice.start + i;
             const key = messageKey(msg);
             const isExpanded = expandedMessages.has(key);
             const msgColor = colorMap[msg.color] || colorMap.white;
             return (
-              <div className="decoder-message" key={`${key}-${idx}`} data-testid="decoder-message">
+              <div
+                className="decoder-message"
+                key={`${key}-${idx}`}
+                data-testid="decoder-message"
+                ref={isExpanded && msg.fields.length > 0 ? measureRow(key) : undefined}
+              >
                 <div
                   className="decoder-message-header"
                   onClick={() => msg.fields.length > 0 && toggleExpand(key)}
@@ -299,7 +389,9 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
                 )}
               </div>
             );
-          })
+          })}
+          {slice.padBottom > 0 && <div style={{ height: slice.padBottom }} aria-hidden="true" />}
+          </>
         )}
       </div>
     </div>

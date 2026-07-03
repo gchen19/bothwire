@@ -958,6 +958,10 @@ html, body, #root {
   padding: 3px 8px;
   font-size: 11px;
   line-height: 1.5;
+  /* Fixed height — with the 1px .decoder-message border this must total
+     COLLAPSED_ROW_HEIGHT in DecoderPane.tsx for list virtualization. */
+  height: 23px;
+  box-sizing: border-box;
 }
 
 .decoder-message-header:hover {
@@ -2607,6 +2611,10 @@ select.form-select {
   padding: 2px 6px;
   border-bottom: 1px solid var(--surface);
   white-space: nowrap;
+  /* Fixed row height — must match TRAFFIC_ROW_HEIGHT in RouterView.tsx for
+     list virtualization (nowrap guarantees a single text line per cell). */
+  height: 20px;
+  box-sizing: border-box;
 }
 
 .col-time { width: 100px; }
