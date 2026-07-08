@@ -39,6 +39,27 @@ fn session_socket(session_id: &str) -> String {
 /// CLI's behavior).
 const SOCKET_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Connect to a local socket, mapping a missing endpoint to a friendly
+/// "Is Binate running?" error.
+///
+/// This replaces a pre-flight `ipc::socket_available()` probe, which is racy on
+/// Windows: the `\\.\pipe\` namespace does not enumerate reliably (a
+/// just-created pipe may be missed), so the probe could report "not found" for
+/// a live socket. Connecting directly is race-free — `LocalStream::connect`
+/// already surfaces a missing endpoint as `ErrorKind::NotFound` on both Unix
+/// (ENOENT) and Windows (ERROR_FILE_NOT_FOUND) — and it consumes exactly the
+/// one pipe instance we are about to use rather than a throwaway probe instance.
+fn connect_socket(socket_path: &str) -> Result<LocalStream, String> {
+    match LocalStream::connect(socket_path) {
+        Ok(stream) => Ok(stream),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "Socket not found at {}. Is Binate running?",
+            socket_path
+        )),
+        Err(e) => Err(format!("Connect {}: {}", socket_path, e)),
+    }
+}
+
 /// Read newline-delimited lines from `reader` on a dedicated thread, sending
 /// each complete line through the returned channel.
 ///
@@ -85,14 +106,7 @@ fn spawn_line_reader(reader: ipc::LocalReader) -> mpsc::Receiver<String> {
 /// Windows named pipe open while the other half lives), so the server's
 /// per-client handler always sees EOF promptly after each one-shot command.
 fn send_socket_command(socket_path: &str, cmd: Value) -> Result<Value, String> {
-    if !ipc::socket_available(socket_path) {
-        return Err(format!(
-            "Socket not found at {}. Is Binate running?",
-            socket_path
-        ));
-    }
-    let mut stream =
-        LocalStream::connect(socket_path).map_err(|e| format!("Connect {}: {}", socket_path, e))?;
+    let mut stream = connect_socket(socket_path)?;
 
     let mut line = cmd.to_string();
     line.push('\n');
@@ -221,14 +235,7 @@ fn collect_events(
     duration: Duration,
     max_events: usize,
 ) -> Result<Value, String> {
-    if !ipc::socket_available(socket_path) {
-        return Err(format!(
-            "Socket not found at {}. Is Binate running?",
-            socket_path
-        ));
-    }
-    let stream =
-        LocalStream::connect(socket_path).map_err(|e| format!("Connect {}: {}", socket_path, e))?;
+    let stream = connect_socket(socket_path)?;
     let (reader, mut writer) = stream
         .into_split()
         .map_err(|e| format!("split {}: {}", socket_path, e))?;

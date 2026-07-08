@@ -16,10 +16,46 @@ covers *how to wire up a runner that builds it*.
 
 ---
 
-## 0. Path coupling — read this first
+## 0. Two Windows runners — read this first
 
-The CI workflow currently hardcodes two absolute paths in the
-`Tauri (Windows)` / `E2E (Windows)` jobs:
+As of the `binate-win-build` split, the two Windows CI jobs run on **different
+boxes**, targeted by different labels:
+
+| Job | `runs-on` label | Box | Runner mode | Rust location |
+|-----|-----------------|-----|-------------|---------------|
+| `Tauri (Windows)` (build/clippy/cargo test) | `binate-win-build` | **windows-runner** | **service** (`NT AUTHORITY\NETWORK SERVICE`) | `C:\rust\{cargo,rustup}` (machine-level, ACL'd) |
+| `E2E (Windows)` (WebdriverIO) | `binate-win-e2e` | windows-runner-2 / windows-runner-3 | **interactive** (AutoLogon as `user`) | `C:\Users\user\.rustup` |
+
+Why the difference:
+
+- The **build box** runs the runner as a Windows **service** for
+  unattended reliability. A service account has **no interactive user profile**,
+  so `$USERPROFILE` points at the service profile — a per-user
+  `C:\Users\<you>\.cargo` install would be both wrong and inaccessible. Install
+  Rust to a **machine-level** dir instead and grant the service account access:
+
+  ```powershell
+  New-Item -ItemType Directory -Force C:\rust | Out-Null
+  icacls C:\rust /grant "NETWORK SERVICE:(OI)(CI)M"
+  $env:CARGO_HOME='C:\rust\cargo'; $env:RUSTUP_HOME='C:\rust\rustup'
+  # then run rustup-init with those env vars (see §1)
+  ```
+
+  The `windows` job sets `CARGO_HOME: C:\rust\cargo` / `RUSTUP_HOME: C:\rust\rustup`.
+
+- The **E2E box** must run the runner **interactively** (WebView2 can't init in
+  session 0 — see §4), so it has a real user profile and keeps the
+  `C:\Users\user\.rustup` install. Its `windows-e2e` job still hardcodes those
+  paths + `C:\Users\user\tools\msedgedriver`.
+
+`binate-win-build` must live on **exactly one box**. Transitioning E2E + the
+vitest unit tests onto windows-runner is tracked in follow-up issues.
+
+---
+
+## 0b. Path coupling for the E2E box
+
+The `E2E (Windows)` job hardcodes these absolute paths:
 
 ```yaml
 env:
@@ -246,20 +282,29 @@ $token = (& gh api -X POST repos/gchen19/Binate/actions/runners/registration-tok
   --replace --unattended
 ```
 
-**Labels — and why E2E uses a dedicated one.** Both Windows jobs (`Tauri
-(Windows)` and `E2E (Windows)`) target `runs-on: [self-hosted, windows,
-binate-win-e2e]`. The dedicated `binate-win-e2e` label (rather than the broad
-`binate-win`) pins build + E2E to the **same** fully-provisioned box, which (1)
-lets the E2E job reuse the build job's prebuilt `binate-ui.exe` instead of a
-cold rebuild, and (2) means the com0com / msedgedriver / Python prereqs only
-have to exist where E2E actually runs.
+**Labels — build vs E2E are now split across two boxes.** The two Windows jobs
+target **different** labels (see §0):
 
-Give `binate-win-e2e` to **exactly one box at first** — and only add it to a
-second box after that box has been provisioned identically (run
-`binate-ui/scripts/provision-e2e.ps1` on it; see §2.6). A box that carries the
-label but lacks com0com/Python will fail E2E whenever GitHub happens to pick it.
-Keeping plain `binate-win` on the other box lets it serve as a build-only/spare
-runner without being eligible for E2E.
+- `Tauri (Windows)` (build/clippy/cargo test) → `runs-on: [self-hosted, windows,
+  binate-win-build]` → **windows-runner** (runner as a **service**; needs
+  only the Rust MSVC toolchain + VS Build Tools, §1).
+- `E2E (Windows)` (WebdriverIO) → `runs-on: [self-hosted, windows,
+  binate-win-e2e]` → windows-runner-2 / windows-runner-3 (runner **interactive**,
+  §4; needs the full E2E toolchain — tauri-driver / msedgedriver / com0com /
+  Python, §2–§2.6).
+
+So a **build-only** box (this section's outcome for windows-runner)
+registers with just `--labels windows,binate-win-build` and can run as a
+service — skip §2/§2.5/§2.6 (E2E toolchain) and §4 (interactive mode). An
+**E2E** box registers with `--labels windows,binate-win,binate-win-e2e` and
+does the full guide.
+
+Give **each** of `binate-win-build` and `binate-win-e2e` to **exactly one box**
+— jobs pin there, and a box carrying a label but missing that job's toolchain
+will fail whenever GitHub picks it. Consolidating both jobs onto one box (so
+E2E can reuse the build's prebuilt `binate-ui.exe` again) is tracked as a
+follow-up; it requires provisioning the E2E toolchain + interactive mode on the
+build box first.
 
 ---
 

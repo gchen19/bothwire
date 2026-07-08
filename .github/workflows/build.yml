@@ -183,29 +183,35 @@ jobs:
         run: xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
 
   # ── Tauri on Windows (Rust + TypeScript) ──
-  # Runs on the self-hosted 'binate-win-e2e' runner (a Windows 11 x64 box).
-  # Mirrors the Linux `tauri` job, but its real value is exercising the
-  # Windows-only local IPC backend — named pipes via the `interprocess` crate in
-  # binate-ui/src-tauri/src/ipc.rs. That code is behind `#[cfg(windows)]`, so
-  # the Linux/macOS clippy + test jobs never compile it; only this job does.
+  # Runs on the dedicated `binate-win-build` runner (windows-runner, a
+  # Windows 11 x64 box). Mirrors the Linux `tauri` job, but its real value is
+  # exercising the Windows-only local IPC backend — named pipes via the
+  # `interprocess` crate in binate-ui/src-tauri/src/ipc.rs. That code is behind
+  # `#[cfg(windows)]`, so the Linux/macOS clippy + test jobs never compile it;
+  # only this job does.
   #
-  # Label note: build + E2E share the dedicated `binate-win-e2e` label (not the
-  # broader `binate-win`) so they always land on the SAME fully-provisioned box.
-  # That keeps two things working: (1) the E2E job reuses this job's prebuilt
-  # binate-ui.exe (clean:false + wdio mtime-skip) instead of a cold rebuild, and
-  # (2) com0com / Python / driver prereqs only need to exist on the E2E box.
-  # Add the `binate-win-e2e` label to a second box only after provisioning it
-  # identically (see binate-ui/scripts/provision-e2e.ps1).
+  # Label note: this build job runs on `binate-win-build`, which is scoped to the
+  # windows-runner box ALONE. The `E2E (Windows)` job below keeps the
+  # separate `binate-win-e2e` label (windows-runner-2 / windows-runner-3) because it
+  # needs an interactive desktop session for WebView2 + the com0com / msedgedriver
+  # / Python E2E prereqs, none of which this build box carries. Consequence of the
+  # split: E2E can no longer reuse this job's prebuilt binate-ui.exe — it does its
+  # own (mtime-gated) build. Transitioning E2E + the vitest unit tests onto this
+  # box is tracked separately (see the CI transition issues). Because build + E2E
+  # now land on different boxes, `binate-win-build` must live on exactly ONE box;
+  # only add it elsewhere after provisioning that box identically (Rust MSVC
+  # toolchain + VS Build Tools — see docs/WindowsRunnerSetup.md §1).
   windows:
     name: Tauri (Windows)
-    runs-on: [self-hosted, windows, binate-win-e2e]
+    runs-on: [self-hosted, windows, binate-win-build]
     timeout-minutes: 45  # backstop: never let a hung build/test wedge the single Windows runner
-    # rustup is installed per-user, but the runner service account doesn't load
-    # the interactive user profile (so $USERPROFILE isn't reliable). Point cargo
-    # and rustup at the known install on this self-hosted box explicitly.
+    # The runner runs as a service under NETWORK SERVICE, which doesn't load any
+    # interactive user profile (so $USERPROFILE points at the service profile, not
+    # where Rust is installed). Point cargo + rustup at the machine-level install
+    # (C:\rust\{cargo,rustup}, ACL'd for NETWORK SERVICE — see WindowsRunnerSetup.md).
     env:
-      CARGO_HOME: C:\Users\user\.cargo
-      RUSTUP_HOME: C:\Users\user\.rustup
+      CARGO_HOME: C:\rust\cargo
+      RUSTUP_HOME: C:\rust\rustup
     defaults:
       run:
         # Bypass execution policy: this self-hosted runner defaults to Restricted,
