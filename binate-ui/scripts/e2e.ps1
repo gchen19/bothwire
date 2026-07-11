@@ -42,6 +42,37 @@ $ErrorActionPreference = "Stop"
 # cd to binate-ui (scripts/.. ), matching `cd "$(dirname "$0")/.."` in e2e.sh.
 Set-Location (Join-Path $PSScriptRoot "..")
 
+# -- Per-run isolation (gh #134) -------------------------------------------
+# Dynamic WebDriver port so a local run and a CI job on the same box don't fight
+# over one tauri-driver (the old fixed 4444 silently reused whichever driver was
+# already up). wdio.conf.ts reads BINATE_WDIO_PORT. Bind port 0 to have the OS
+# pick a free port, then release it for tauri-driver to claim.
+function Get-FreePort {
+    $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $l.Start()
+    $p = $l.LocalEndpoint.Port
+    $l.Stop()
+    return $p
+}
+if (-not $env:BINATE_WDIO_PORT) { $env:BINATE_WDIO_PORT = [string](Get-FreePort) }
+if (-not $env:BINATE_WDIO_NATIVE_PORT) { $env:BINATE_WDIO_NATIVE_PORT = [string](Get-FreePort) }
+Write-Host "BINATE_WDIO_PORT=$($env:BINATE_WDIO_PORT) BINATE_WDIO_NATIVE_PORT=$($env:BINATE_WDIO_NATIVE_PORT)"
+
+# Reset the app's persisted config/data so e2e instances never read or clobber
+# the real app's settings (or a prior run's). Tauri v2 keys these dirs by the
+# bundle identifier. We delete just those dirs rather than redirecting %APPDATA%
+# wholesale -- the latter would also relocate the tauri build cache and
+# msedgedriver, forcing re-downloads and risking breakage.
+$appId = "com.georgechen.binate"
+function Reset-AppState {
+    foreach ($base in @($env:APPDATA, $env:LOCALAPPDATA)) {
+        if ($base) {
+            $dir = Join-Path $base $appId
+            if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+
 # -- Parse the com0com pair list ("A=B;A=B;...") ----------------------------
 $pairsSpec = if ($env:BINATE_E2E_COM_PAIRS) {
     $env:BINATE_E2E_COM_PAIRS
@@ -73,6 +104,7 @@ function Stop-Strays {
 
 # Pre-flight cleanup, then ensure cleanup on any exit path.
 Stop-Strays
+Reset-AppState
 Start-Sleep -Seconds 1
 
 # -- Ensure the com0com A-side ports exist ----------------------------------

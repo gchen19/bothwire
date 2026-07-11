@@ -23,6 +23,53 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# -- Per-run isolation (gh #134) -------------------------------------------
+# 1. Dynamic WebDriver port so a local run and a CI job on the same box don't
+#    fight over one tauri-driver (the old fixed 4444 silently reused whichever
+#    driver was already up). wdio.conf.ts reads BINATE_WDIO_PORT.
+free_port() {
+  python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'
+}
+if [[ -z "${BINATE_WDIO_PORT:-}" ]]; then
+  BINATE_WDIO_PORT="$(free_port)"
+fi
+if [[ -z "${BINATE_WDIO_NATIVE_PORT:-}" ]]; then
+  BINATE_WDIO_NATIVE_PORT="$(free_port)"
+fi
+export BINATE_WDIO_PORT BINATE_WDIO_NATIVE_PORT
+echo "BINATE_WDIO_PORT=$BINATE_WDIO_PORT BINATE_WDIO_NATIVE_PORT=$BINATE_WDIO_NATIVE_PORT"
+
+# NOTE: On Linux we deliberately do NOT redirect XDG_CONFIG_HOME/XDG_DATA_HOME/
+# XDG_CACHE_HOME to a throwaway dir here (as the Windows runner resets the app's
+# per-identifier state, gh #134). Doing so cold-starts WebKit's glyph/render
+# cache and gives the app first-run defaults, which shifts font anti-aliasing
+# just enough to break the 0%-tolerance visual spec against baselines captured
+# without isolation. Isolating app state on Linux additionally requires
+# re-capturing those baselines under the isolated env on the Linux CI box —
+# tracked as a follow-up so this hardening PR stays green. The recurring E2E
+# wedge this issue is really about (driver port / readiness) is fixed above and
+# is unaffected by app state.
+
+# 3. Font-environment fingerprint. Visual baselines are only valid for the exact
+#    font set they were captured against; an unrelated package install can shift
+#    WebKit's fontconfig fallback and break the visual spec with a cryptic pixel
+#    diff (gh #134). Log the fingerprint every run so drift is visible in CI
+#    logs, and — if a reference has been captured (e2e/fonts.fingerprint) — warn
+#    (or fail under BINATE_E2E_STRICT_FONTS=1) when it changes.
+if command -v fc-list >/dev/null 2>&1; then
+  FONT_FP="$(fc-list : family file 2>/dev/null | sort | sha256sum | cut -d' ' -f1)"
+  echo "[e2e] font fingerprint: $FONT_FP"
+  REF="e2e/fonts.fingerprint"
+  if [[ -f "$REF" ]] && [[ "$(cat "$REF")" != "$FONT_FP" ]]; then
+    MSG="font environment changed (fingerprint $(cat "$REF") -> $FONT_FP) — visual baselines may be invalid"
+    if [[ "${BINATE_E2E_STRICT_FONTS:-0}" == "1" ]]; then
+      echo "[e2e] ERROR: $MSG" >&2; exit 1
+    else
+      echo "[e2e] WARNING: $MSG" >&2
+    fi
+  fi
+fi
+
 if ! command -v tauri-driver >/dev/null; then
   echo "tauri-driver not found on PATH. Run: cargo install tauri-driver" >&2
   exit 1

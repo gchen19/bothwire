@@ -1,10 +1,54 @@
 import { spawn, spawnSync, ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { browser } from "@wdio/globals";
 import type { Options } from "@wdio/types";
 import { cargoTargetDir } from "./cargoTarget";
+
+// WebDriver port for tauri-driver. Fixed 4444 by default, but overridable via
+// BINATE_WDIO_PORT so a local e2e run and a CI job on the same box (or two local
+// runs) don't collide on one driver — scripts/e2e.{sh,ps1} allocate a free port
+// per run and export it. Both the tauri-driver we spawn and the wdio client below
+// use this one value. (gh #134)
+const WDIO_PORT = Number(process.env.BINATE_WDIO_PORT) || 4444;
+// The port tauri-driver runs the underlying native WebDriver (msedgedriver /
+// WebKitWebDriver) on. Also per-run so concurrent runs don't collide on the
+// fixed 4445 default. scripts/e2e.{sh,ps1} allocate it; otherwise derive it.
+const WDIO_NATIVE_PORT =
+  Number(process.env.BINATE_WDIO_NATIVE_PORT) || WDIO_PORT + 1;
+
+// Poll until tauri-driver is actually accepting TCP connections on `port`,
+// instead of a fixed sleep. The old `await delay(1500)` raced the driver's
+// startup under CI load — when the driver wasn't up yet, every spec died with
+// "Unable to connect to http://127.0.0.1:4444" (gh #134, #136). Resolve as soon
+// as one connection succeeds; throw a clear message if it never comes up.
+async function waitForPort(port: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    const ok = await new Promise<boolean>((res) => {
+      const sock = new Socket();
+      const done = (v: boolean, err?: unknown) => {
+        lastErr = err ?? lastErr;
+        sock.destroy();
+        res(v);
+      };
+      sock.setTimeout(1000);
+      sock.once("connect", () => done(true));
+      sock.once("timeout", () => done(false));
+      sock.once("error", (e) => done(false, e));
+      sock.connect(port, "127.0.0.1");
+    });
+    if (ok) return;
+    await delay(250);
+  }
+  throw new Error(
+    `tauri-driver did not start listening on 127.0.0.1:${port} within ` +
+      `${timeoutMs}ms${lastErr ? ` (last error: ${String(lastErr)})` : ""}`,
+  );
+}
 
 // The local origin the embedded app serves from on Windows (WebView2). Tauri v2
 // maps the bundled frontend to this virtual host; on Linux/macOS it's
@@ -81,7 +125,7 @@ export const config: Options.Testrunner = {
   connectionRetryTimeout: 120_000,
   connectionRetryCount: 3,
   hostname: "127.0.0.1",
-  port: 4444,
+  port: WDIO_PORT,
   framework: "mocha",
   reporters: ["spec"],
   // Visual-regression service (used by specs/visual.e2e.ts). Baselines live in
@@ -166,10 +210,25 @@ export const config: Options.Testrunner = {
       throw new Error(`tauri build failed with status ${result.status}`);
     }
     if (!process.env.SKIP_TAURI_DRIVER) {
-      tauriDriver = spawn("tauri-driver", [], {
-        stdio: [null, process.stdout, process.stderr],
+      tauriDriver = spawn(
+        "tauri-driver",
+        [
+          "--port",
+          String(WDIO_PORT),
+          "--native-port",
+          String(WDIO_NATIVE_PORT),
+        ],
+        { stdio: [null, process.stdout, process.stderr] },
+      );
+      // If the driver exits early (e.g. the port is already taken by an orphan
+      // from an aborted run), surface it instead of hanging until the poll's
+      // timeout with a vague message.
+      tauriDriver.once("exit", (code) => {
+        if (code != null && code !== 0) {
+          console.error(`[wdio] tauri-driver exited early with code ${code}`);
+        }
       });
-      await delay(1500);
+      await waitForPort(WDIO_PORT, 30_000);
     }
   },
 
