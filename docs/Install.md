@@ -138,7 +138,7 @@ Add this to `~/.claude.json` (or a project-scoped `.mcp.json`):
 }
 ```
 
-Restart Claude Code. The 18 `mcp__binate__*` tools should appear in `/mcp`.
+Restart Claude Code. The `mcp__binate__*` tools should appear in `/mcp` (31 in the current v2 build — see [MCP-Server.md](MCP-Server.md) for the full list).
 
 ### Claude Desktop
 
