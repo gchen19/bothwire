@@ -43,7 +43,11 @@ fn drive_hex(store: &mut HexStore, total_bytes: usize) -> (f64, usize, usize) {
         store.append_rx(&chunk);
         pushed += CHUNK;
     }
-    (start.elapsed().as_secs_f64(), store.entry_count(), store.total_seen())
+    (
+        start.elapsed().as_secs_f64(),
+        store.entry_count(),
+        store.total_seen(),
+    )
 }
 
 #[test]
@@ -55,7 +59,7 @@ fn stress_hex_store_bounded_and_lossless_at_high_baud() {
     let (elapsed, entry_count, total_seen) = drive_hex(&mut store, total);
 
     let expected_lines = total / 16; // hex store packs 16 bytes per line
-    // Bounded memory: never exceeds the ring-buffer cap.
+                                     // Bounded memory: never exceeds the ring-buffer cap.
     assert!(
         entry_count <= 50_000,
         "hex store exceeded its cap: {entry_count} > 50000"
@@ -133,13 +137,20 @@ fn stress_full_pipeline_bounded_under_sustained_overload() {
     let elapsed = start.elapsed().as_secs_f64();
 
     // Memory stays bounded on both paths regardless of volume.
-    assert!(hex.entry_count() <= 50_000, "hex unbounded: {}", hex.entry_count());
+    assert!(
+        hex.entry_count() <= 50_000,
+        "hex unbounded: {}",
+        hex.entry_count()
+    );
     // Lossless accounting on the hex path across heavy eviction.
     assert_eq!(hex.total_seen(), total / 16);
 
     let mb = total as f64 / (1024.0 * 1024.0);
     let mbps = mb / elapsed;
-    assert!(mbps > 2.0, "full pipeline slower than expected: {mbps:.1} MB/s");
+    assert!(
+        mbps > 2.0,
+        "full pipeline slower than expected: {mbps:.1} MB/s"
+    );
     eprintln!(
         "[stress full] {mb:.0} MB (hex+decoder) in {elapsed:.3}s = {mbps:.0} MB/s \
          ({:.0}x 2Mbps); hex retained={}",
