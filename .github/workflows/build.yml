@@ -260,14 +260,16 @@ jobs:
         working-directory: binate-ui/src-tauri
         run: cargo test
 
-      # NOTE: the vitest TypeScript unit tests are intentionally NOT run here.
-      # They're platform-agnostic (React components; nothing Windows-specific)
-      # and run on the Linux `tauri` job. This self-hosted Windows runner is too
-      # slow to boot a vitest worker within vitest's hardcoded 60s start budget
-      # ("Timeout waiting for worker to respond"), which isn't configurable. The
-      # frontend is still type-checked + built below via `tauri build` (tsc +
-      # vite), which uses no worker pool. This job's Windows-specific value is
-      # clippy + cargo test on the named-pipe IPC backend, plus the app build.
+      # TypeScript unit tests (vitest) — extra Windows platform coverage (path
+      # handling, CRLF/line endings) on top of the Linux `tauri` job, which
+      # stays the primary gate. windows-runner-2 couldn't boot a vitest worker within
+      # vitest's ~60s worker-start budget; windows-runner is faster, and VITEST_SINGLE_FORK
+      # makes vite.config.ts use a single forked worker (no many-worker RPC
+      # contention) so the boot stays well inside the budget. See gh #150.
+      - name: TypeScript tests (vitest, single-fork)
+        env:
+          VITEST_SINGLE_FORK: "1"
+        run: npm run test
 
       # --no-bundle: build the .exe but skip the WiX/NSIS installer toolchains
       # (not needed to prove the app compiles + links on Windows).

@@ -32,5 +32,17 @@ export default defineConfig({
     // every attempt). Proper fix is to make those tests await event delivery
     // deterministically rather than rely on the default findBy timeout.
     retry: 2,
+    // On the slow self-hosted Windows runner (windows-runner), spawning the default
+    // multi-worker pool can exceed vitest's ~60s worker-start budget ("Timeout
+    // waiting for worker to respond", not configurable). Setting
+    // VITEST_SINGLE_FORK (the Windows CI step does) disables file parallelism so
+    // all test files run sequentially in a single forked worker — no many-worker
+    // RPC contention — which boots well inside the budget. Linux CI leaves this
+    // unset and keeps the fast parallel pool. (#150)
+    // NB: `poolOptions.forks.singleFork` was removed in Vitest 4; `fileParallelism`
+    // is the supported knob (see the v4 pool-rework migration guide).
+    ...(process.env.VITEST_SINGLE_FORK
+      ? { pool: "forks" as const, fileParallelism: false }
+      : {}),
   },
 });
