@@ -40,6 +40,9 @@ jobs:
       - name: Install npm deps
         run: npm install
 
+      - name: Version consistency (gating — package.json vs Cargo.toml, tauri.conf single-sourced)
+        run: node scripts/check-version.mjs
+
       - name: Rust lint (clippy — gating, warnings are errors)
         working-directory: binate-ui/src-tauri
         run: cargo clippy --all-targets -- -D warnings

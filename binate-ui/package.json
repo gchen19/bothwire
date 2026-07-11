@@ -1,6 +1,6 @@
 {
   "name": "binate-ui",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "",
   "main": "index.js",
   "scripts": {
@@ -12,6 +12,7 @@
     "e2e:visual:update": "UPDATE_VISUAL_BASELINE=1 bash scripts/e2e.sh --spec e2e/specs/visual.e2e.ts",
     "e2e:win": "wdio run e2e/wdio.conf.ts --spec e2e/specs/smoke.e2e.ts",
     "e2e:win:full": "powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1",
+    "check-version": "node scripts/check-version.mjs",
     "tauri": "tauri"
   },
   "keywords": [],

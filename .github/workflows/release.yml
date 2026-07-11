@@ -29,6 +29,12 @@ jobs:
     name: Create GitHub Release
     runs-on: [self-hosted, binate]
     steps:
+      - uses: actions/checkout@v5
+
+      - name: Verify tag matches configured version (gating)
+        working-directory: binate-ui
+        run: node scripts/check-version.mjs --tag "${{ github.event.inputs.tag || github.ref_name }}"
+
       - name: Create release if absent
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

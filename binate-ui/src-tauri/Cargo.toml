@@ -1,5 +1,10 @@
 [package]
 name = "binate-ui"
+# Single source of truth for the app version (gh #145). The binate/binate-mcp
+# CLIs read it via CARGO_PKG_VERSION; tauri.conf.json omits `version` so the
+# bundle derives it from here; package.json is kept in lockstep and both are
+# enforced by scripts/check-version.mjs in CI. Bump here (and package.json)
+# before tagging a release.
 version = "0.1.0"
 description = "Binate — Serial Terminal UI"
 authors = ["George Chen"]
