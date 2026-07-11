@@ -4,13 +4,9 @@
 # as the fix is reachable through `cargo update`.
 
 [advisories]
-ignore = [
-    # quick-xml DoS advisories (quadratic duplicate-attribute check; unbounded
-    # NsReader namespace allocation). Fixed in quick-xml >=0.41.0, but our only
-    # path to quick-xml is tauri -> plist, and even plist 1.9.0 (latest) pins
-    # quick_xml ^0.39 — the fix is unreachable until plist bumps. Binate does
-    # not parse untrusted XML at runtime (plist is used by tauri for bundle
-    # metadata), so exposure is build-time only. Tracking: gh issue #132.
-    "RUSTSEC-2026-0194",
-    "RUSTSEC-2026-0195",
-]
+# No active ignores. The quick-xml DoS advisories (RUSTSEC-2026-0194/0195) that
+# were temporarily ignored here are now fixed via plist 1.10.0 -> quick-xml
+# 0.41.0 (reachable through `cargo update`), so the ignores were removed
+# (gh issue #132). Keep this list empty rather than deleting the file so a
+# future temporary ignore has a documented, reviewed home.
+ignore = []
