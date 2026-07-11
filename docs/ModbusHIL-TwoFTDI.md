@@ -63,6 +63,11 @@ so the client sees only the server's replies.
 That's it — no termination resistors needed for a short bench jumper, no
 transceiver wiring (each adapter has its own).
 
+Optional, for the wire-level sniffer suite (see
+[RX-only sniffer](#rx-only-sniffer--wire-level-ground-truth-issue-77)): a
+**third** identical FTDI USB-RS485 adapter (~$8) Y'd onto the same `A+`/`B-`
+pair.
+
 ## Setup
 
 ### 1. pymodbus venv
@@ -145,6 +150,7 @@ The target glob `modbus_serial_hil_*` runs the suites below, each mapping onto
 | `modbus_serial_hil_registers` | Register interpretation (u16/i16/u32/i32/float32, word order) round-tripped over the wire | §8 (data interpretation) |
 | `modbus_serial_hil_faults` | Fault injection + recovery (bad CRC/LRC, truncation, timeout, no-response) | §4 (frame integrity), §5 (timeouts), §12 (recovery) |
 | `modbus_serial_hil_unplug` | USB unplug mid-session → prompt transport error (no hang); replug → reconnect with same config | §7.1 (disconnect/reconnect) |
+| `modbus_serial_hil_sniffer` | Wire-level ground truth via a third RX-only adapter: request/response PDUs physically on the bus, corrupted-CRC frame really transmitted, passive-decoder round-trip | §4 (frame integrity, wire side) |
 
 ## USB unplug / reconnect (`uhubctl`)
 
@@ -181,6 +187,69 @@ The test connects the RTU client, reads a baseline, powers the port **off**
 (asserts the by-id path vanishes and an in-flight read returns a transport error
 in <3 s rather than hanging), then powers **on**, waits for re-enumeration on the
 stable by-id path, and asserts a fresh client reconnects and resumes reads.
+
+## RX-only sniffer — wire-level ground truth (issue #77)
+
+The suites above assert *client behavior* only; they can't independently confirm
+what actually crossed the wire. `modbus_serial_hil_sniffer` closes that gap with
+a **third FTDI USB-RS485 adapter** used purely as a receiver.
+
+### Wiring
+
+Y the third adapter's `A+`/`B-` onto the existing bus and **never write to its
+port** — the harness's `SnifferCapture` helper exposes no write path, so the
+adapter never asserts its driver and stays a high-impedance stub, invisible to
+the DUT and server:
+
+```
+  A+ ───────────────┬───────────────┬───────────────┐
+                    │               │               │
+               ┌─────────┐    ┌─────────┐    ┌─────────┐
+               │  DUT     │    │ Server   │    │ SNIFFER  │  ← 3rd FTDI
+               │ (Binate) │    │(pymodbus)│    │ RX only  │
+               └─────────┘    └─────────┘    └─────────┘
+                    │               │               │
+  B- ───────────────┴───────────────┴───────────────┘
+```
+
+No extra termination at the sniffer — it taps mid-bus as a short stub. Because
+the bus is half-duplex, the one tap captures the request *and* the response
+interleaved.
+
+### Running
+
+The suite needs a third env var, `BINATE_HIL_PORT_SNIFFER`, and skips cleanly
+(with a `SKIP:` notice) when it is unset — so the two-adapter bench is
+unaffected:
+
+```bash
+cd binate-ui/src-tauri
+BINATE_HIL_PORT_DUT=…/usb-FTDI_FT232R_USB_UART_SERIAL1-if00-port0 \
+BINATE_HIL_PORT_SERVER=…/usb-FTDI_FT232R_USB_UART_SERIAL2-if00-port0 \
+BINATE_HIL_PORT_SNIFFER=…/usb-FTDI_FT232R_USB_UART_SERIAL3-if00-port0 \
+BINATE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
+  cargo test --test modbus_serial_hil_sniffer -- --ignored --test-threads 1
+```
+
+### What it asserts
+
+- A normal FC03 read puts the **exact request PDU** (`unit, fc, addr, qty` +
+  CRC) and the exact response on the wire — ground truth the client-only tests
+  can't give.
+- The `crc_bad` fault confirms the **corrupted frame was physically
+  transmitted** (and the well-formed one was not) — decoupling "what the client
+  reported" from "what was on the wire".
+- Captured wire bytes round-trip through Binate's passive `ModbusRTUDecoder`.
+
+The capture helper itself (`SnifferCapture` in `tests/common/hil.rs`) is
+validated without hardware by the non-ignored `sniffer_capture_works_on_pty`
+test, which runs in the normal `cargo test` sweep.
+
+### Limitations
+
+Still host-USB + FTDI: this gives **byte/CRC ground truth, not timing
+fidelity** — the 16 ms FTDI latency timer batches RX, so precise inter-frame
+gaps cannot be asserted here. That's what the Tier-4 firmware board is for.
 
 ## What this does NOT cover
 

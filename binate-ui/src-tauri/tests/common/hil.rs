@@ -32,7 +32,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_lib::modbus::ascii_transport::SerialASCIITransport;
@@ -74,6 +74,44 @@ macro_rules! hil_ports_or_skip {
             None => {
                 eprintln!(
                     "SKIP: set BINATE_HIL_PORT_DUT and BINATE_HIL_PORT_SERVER to run HIL tests"
+                );
+                return;
+            }
+        }
+    }};
+}
+
+/// The RX-only sniffer serial device path, or `None` if the env var is unset.
+///
+/// `BINATE_HIL_PORT_SNIFFER` is the third FTDI adapter Y'd onto the same
+/// A+/B- pair with its driver never asserted — the harness never writes to it,
+/// so it is a high-impedance stub that observes both directions of the
+/// half-duplex bus (issue #77).
+pub fn hil_sniffer_port() -> Option<String> {
+    std::env::var("BINATE_HIL_PORT_SNIFFER")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+/// Skip-guard macro for wire-level sniffer tests: like `hil_ports_or_skip!`,
+/// but additionally requires `BINATE_HIL_PORT_SNIFFER`. Returns
+/// `(dut, srv, sniffer, _bus)` or returns early when the three-adapter bench
+/// isn't attached, so the sniffer suite skips clean on the two-adapter bench.
+#[macro_export]
+macro_rules! hil_sniffer_or_skip {
+    () => {{
+        match (
+            $crate::common::hil::hil_ports(),
+            $crate::common::hil::hil_sniffer_port(),
+        ) {
+            (Some((dut, srv)), Some(sniffer)) => {
+                let bus = $crate::common::hil::bus_lock();
+                (dut, srv, sniffer, bus)
+            }
+            _ => {
+                eprintln!(
+                    "SKIP: set BINATE_HIL_PORT_DUT, BINATE_HIL_PORT_SERVER and \
+                     BINATE_HIL_PORT_SNIFFER to run sniffer HIL tests"
                 );
                 return;
             }
@@ -368,3 +406,89 @@ pub fn ascii_client(dut_port: &str, params: LineParams) -> Arc<ModbusClient> {
 
 /// Unit id the fixtures respond to (`single=True` ignores it, but we set 1).
 pub const UNIT: u8 = 1;
+
+// =========================================================================
+// RX-only bus sniffer (issue #77)
+// =========================================================================
+//
+// The third FTDI adapter taps the half-duplex A+/B- pair as a passive stub, so
+// one capture sees requests *and* responses interleaved. It gives byte/CRC
+// ground truth ("what was physically on the wire"), decoupled from what the
+// client under test *reported* — but not timing fidelity: the FTDI latency
+// timer batches RX, so inter-frame gaps cannot be asserted here.
+
+/// Passive capture of every byte crossing the RS485 bus.
+///
+/// Opens the sniffer port and accumulates RX on a background reader. The
+/// struct exposes no write path on purpose — the sniffer must never drive the
+/// bus, otherwise it stops being invisible to the DUT and server.
+pub struct SnifferCapture {
+    session: Arc<SerialSession>,
+    captured: Arc<Mutex<Vec<u8>>>,
+}
+
+impl SnifferCapture {
+    /// Open the sniffer port with the same line parameters as the bus under
+    /// test and start capturing. Call *before* spawning the server / issuing
+    /// the request so the whole exchange is observed.
+    pub fn start(sniffer_port: &str, params: LineParams) -> Self {
+        // Reuse the DUT open helper: same config mapping + busy-retry.
+        let session = open_dut_session(sniffer_port, params);
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        session.start_reader(move |data| {
+            sink.lock().unwrap().extend_from_slice(data);
+        });
+        Self { session, captured }
+    }
+
+    /// Snapshot of everything captured so far.
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.captured.lock().unwrap().clone()
+    }
+
+    /// Poll until `needle` appears in the capture (as a contiguous byte run)
+    /// or `timeout` elapses. Returns whether it was seen. Polling (rather than
+    /// a one-shot sleep) keeps the common case fast while riding out the FTDI
+    /// latency-timer batching.
+    pub fn wait_for(&self, needle: &[u8], timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if contains_subslice(&self.snapshot(), needle) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Stop capturing and return the full capture.
+    pub fn stop(self) -> Vec<u8> {
+        self.session.close();
+        let bytes = self.captured.lock().unwrap().clone();
+        bytes
+    }
+}
+
+impl Drop for SnifferCapture {
+    fn drop(&mut self) {
+        self.session.close();
+    }
+}
+
+/// True if `haystack` contains `needle` as a contiguous subslice.
+pub fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Build a complete RTU frame: `body` + CRC16 (lo, hi) — the exact byte string
+/// expected on the wire.
+pub fn rtu_frame(body: &[u8]) -> Vec<u8> {
+    let crc = app_lib::decoders::modbus_pdu::crc16(body);
+    let mut frame = body.to_vec();
+    frame.push((crc & 0xFF) as u8);
+    frame.push((crc >> 8) as u8);
+    frame
+}

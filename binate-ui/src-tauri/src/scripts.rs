@@ -50,10 +50,7 @@ pub fn find_binate_python_parent(script_path: &Path) -> Option<PathBuf> {
         if candidate.is_file() {
             return Some(cur);
         }
-        cur = match cur.parent() {
-            Some(p) => p.to_path_buf(),
-            None => return None,
-        };
+        cur = cur.parent()?.to_path_buf();
     }
     None
 }

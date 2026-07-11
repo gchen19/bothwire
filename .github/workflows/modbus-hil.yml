@@ -21,6 +21,10 @@ on:
         description: "Server FTDI adapter (the one the pymodbus/fault server drives)"
         required: true
         default: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0
+      sniffer_port:
+        description: "RX-only sniffer FTDI adapter (issue #77; empty = skip sniffer suite)"
+        required: false
+        default: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0
 
 jobs:
   modbus-hil:
@@ -58,5 +62,6 @@ jobs:
         env:
           BINATE_HIL_PORT_DUT: ${{ inputs.dut_port }}
           BINATE_HIL_PORT_SERVER: ${{ inputs.server_port }}
+          BINATE_HIL_PORT_SNIFFER: ${{ inputs.sniffer_port }}
           BINATE_PYMODBUS_PYTHON: ${{ github.workspace }}/.venv-pymodbus/bin/python
         run: cargo test --test 'modbus_serial_hil_*' -- --ignored --test-threads 1
