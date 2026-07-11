@@ -71,6 +71,13 @@ pub struct HexStore {
     /// was hit and front entries started dropping (the `since_index` could never
     /// exceed `entries.len()` again).
     dropped: usize,
+    /// Physical index into `entries` of the logical front. Eviction advances
+    /// this in O(1) instead of shifting the whole Vec on every append once the
+    /// cap is hit (the old `drain(..excess)` was O(n) per append at cap — the
+    /// dominant cost in the RX-stress profile, gh #32). The dead prefix
+    /// `entries[..start]` is reclaimed in bulk by `evict_if_needed` only once it
+    /// exceeds `max_entries`, so the O(n) shift amortizes to O(1) per append.
+    start: usize,
     /// Observers called with newly-emitted HexEntry lines. Multi-subscriber
     /// dictionary (keyed by UUID) mirrors Swift's `linesFlushedObservers`.
     pub lines_flushed_observers: HashMap<Uuid, LinesFlushedObserver>,
@@ -94,6 +101,7 @@ impl HexStore {
             tx_bytes: 0,
             max_entries: 50_000,
             dropped: 0,
+            start: 0,
             lines_flushed_observers: HashMap::new(),
         }
     }
@@ -210,16 +218,29 @@ impl HexStore {
     }
 
     fn evict_if_needed(&mut self) {
-        if self.entries.len() > self.max_entries {
-            let excess = self.entries.len() - self.max_entries;
-            self.entries.drain(..excess);
+        // Logical length excludes the dead prefix `entries[..start]`.
+        let logical = self.entries.len() - self.start;
+        if logical > self.max_entries {
+            // O(1): just advance the logical front. The evicted entries are
+            // still physically present in `entries[..start]` but no longer
+            // visible; they're reclaimed in the bulk drain below.
+            let excess = logical - self.max_entries;
+            self.start += excess;
             self.dropped += excess;
+        }
+        // Reclaim the dead prefix in one shot once it grows past the cap, so the
+        // O(n) Vec shift runs at most once per `max_entries` evictions rather
+        // than on every append. This bounds physical memory to <= 2*max_entries
+        // while keeping per-append eviction amortized O(1).
+        if self.start > self.max_entries {
+            self.entries.drain(..self.start);
+            self.start = 0;
         }
     }
 
-    /// Return all entries.
+    /// Return all (logically live) entries.
     pub fn entries(&self) -> &[HexEntry] {
-        &self.entries
+        &self.entries[self.start..]
     }
 
     /// Return entries added since a given absolute index (for incremental
@@ -230,19 +251,23 @@ impl HexStore {
     /// the new entries (any entries evicted in between are simply skipped, per
     /// the documented ring-buffer drop policy — never re-sent or reordered).
     pub fn entries_since(&self, index: usize) -> &[HexEntry] {
-        let start = index.saturating_sub(self.dropped).min(self.entries.len());
-        &self.entries[start..]
+        // `index` is absolute (counts entries ever produced); `dropped` is the
+        // absolute index of the logical front. Translate to a physical offset
+        // past the dead prefix, clamped to the live range.
+        let logical = index.saturating_sub(self.dropped);
+        let phys = self.start.saturating_add(logical).min(self.entries.len());
+        &self.entries[phys..]
     }
 
     /// Total number of entries currently stored (after eviction).
     pub fn entry_count(&self) -> usize {
-        self.entries.len()
+        self.entries.len() - self.start
     }
 
     /// Monotonic count of all entries ever produced (including evicted ones).
     /// Use this as the `since_index` for the next incremental poll.
     pub fn total_seen(&self) -> usize {
-        self.dropped + self.entries.len()
+        self.dropped + (self.entries.len() - self.start)
     }
 
     /// Clear all entries and reset offsets/counters.
@@ -255,6 +280,7 @@ impl HexStore {
         self.rx_bytes = 0;
         self.tx_bytes = 0;
         self.dropped = 0;
+        self.start = 0;
     }
 
     pub fn rx_bytes(&self) -> u64 {

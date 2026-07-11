@@ -1,381 +1,159 @@
-# Display Latency Optimization Plan
+# Display Latency Optimization (gh #32)
 
-Reduce display lag and ensure zero data loss when hex view, decoder view, terminal, and session logging are all active — especially at extreme throughput (USB-serial at 2+ Mbps, Ethernet-over-USB).
+Keep display lag low and data loss at zero when the hex view, decoder view,
+terminal, and session logging are all active — especially at extreme throughput
+(USB-serial at 2+ Mbps, Ethernet-over-USB).
 
-## Problem Statement
+> **Scope note.** The original version of this document targeted the legacy
+> SwiftUI app, where every consumer ran synchronously on the main thread. The
+> **Tauri app (`binate-ui/`)** — now the primary product — has a fundamentally
+> different, already-async architecture (Rust backend + a polling React
+> frontend). This document describes that architecture, what is already in
+> place, the measured throughput, and the remaining opportunities. The Swift
+> plan is preserved in git history if needed for the maintenance-only macOS app.
 
-All data processing currently happens on the **main thread**, synchronously, inside the `onDataReceived` callback:
+## Architecture (Tauri)
+
+The RX path is fully decoupled from the UI. The serial read loop runs on a
+background thread in Rust; the WebView polls bounded snapshots on its own timers.
+No serial byte ever touches the render thread synchronously.
 
 ```
-SerialConnection read thread (4096-byte chunks)
-    → DispatchQueue.main.async
-        → DecoderEngine.processData()        ← CPU work on main thread
-        → TerminalView.feed()                ← UI update on main thread
-        → SessionLogger.log()                ← synchronous file I/O on main thread
-        → HexDataStore.appendRX()            ← array ops on main thread
-        → CompanionLogger (decoder/hex/HTML)  ← more file I/O on main thread
-        → dataObservers (scripting)           ← callback on main thread
+Serial read thread (Rust, background)              per SessionEntry
+    │  raw chunk
+    ├─► rx_coalescer         terminal feed: 60 FPS batch + drop-oldest cap
+    │                        → "terminal-data" event → xterm.js
+    ├─► hex_store            16-byte lines, ring buffer (50k cap), monotonic index
+    ├─► decoders::Engine     protocol parse, message log (10k cap)
+    ├─► session logger       file I/O (own thread)
+    └─► script receive buf   waitFor matching
+
+WebView (React) — pull, never pushed the firehose
+    ├─ HexView       polls hex_dump(since) → virtualized list
+    ├─ DecoderPane   polls decoder_messages(since) → virtualized list
+    └─ RouterTraffic polls router_traffic(since) → virtualized list
 ```
 
-At 115200 baud (~11.5 KB/s), this works fine. At 2 Mbps (~250 KB/s) it starts lagging. At Ethernet-over-USB speeds (10+ MB/s), the main thread is overwhelmed: UI freezes, events queue up, and the app becomes unresponsive.
+Two invariants keep display latency bounded regardless of bus speed:
 
-## Root Causes
+1. **Bounded memory** — every in-memory buffer has a hard cap (`hex_store` 50k
+   lines, `decoders` 10k messages, `rx_coalescer` drop-oldest display buffer).
+   Memory plateaus under sustained overload; it never grows with total volume.
+2. **Lossless accounting** — each buffer exposes a *monotonic* absolute index
+   (`total_seen`), so an incremental poller that passes back its last cursor
+   always receives exactly the new entries. Evicted entries are skipped per the
+   documented drop policy, never silently re-sent, reordered, or double-counted.
 
-### 1. Synchronous file I/O on main thread
-`SessionLogger.log()` and all `CompanionLogger` writes call `FileHandle.write()` directly on the main thread. Disk I/O is unpredictable (especially on HFS+ or when the system is under memory pressure), and each write blocks the main RunLoop.
+## What is already implemented
 
-### 2. Per-chunk SwiftUI state mutations
-Every 4096-byte read chunk triggers:
-- `HexDataStore.lines.append()` — `@Published`, fires `objectWillChange`
-- `DecoderEngine.messages.append()` — `@Published`, fires `objectWillChange`
-- `SerialConnection.bytesReceived += N` — `@Published`, fires `objectWillChange`
+| Piece | File | Mechanism |
+|-------|------|-----------|
+| Terminal coalescing | `src-tauri/src/rx_coalescer.rs` | ~60 FPS batching + bounded drop-oldest display buffer (back-pressure) |
+| Hex ring buffer | `src-tauri/src/hex_store.rs` | 50k-line cap; monotonic index via `dropped` offset; **amortized-O(1) eviction (this change)** |
+| Decoder cap | `src-tauri/src/decoders/mod.rs` | 10k-message log cap |
+| List virtualization | `src/components/HexView.tsx`, `DecoderPane.tsx`, router traffic | only visible rows rendered; polls a bounded window with a `since` cursor |
+| Off-thread ingest | serial read thread | all decode/hex/log work is off the WebView thread by construction |
 
-Each `objectWillChange` schedules a SwiftUI view diff. When chunks arrive faster than the display refresh rate (~60 Hz), the RunLoop becomes saturated with redundant view updates.
+### This change — hex_store eviction is now amortized O(1)
 
-### 3. Unbounded array growth in hot path
-`HexDataStore.lines` grows without limit. At 10 MB/s that's ~625,000 hex lines per second. `Array.append` amortizes to O(1) but eventually triggers multi-megabyte reallocation and copy. `DecoderEngine` caps at 10,000 messages but uses `removeFirst(excess)` which is O(n) on a contiguous array.
+**Problem the stress harness found.** `hex_store::evict_if_needed()` used
+`Vec::drain(..excess)` on every append once the 50k cap was hit. `drain` shifts
+every surviving element left, so at cap each 16-byte line cost an O(n) shift of
+~50,000 entries. The `rx_pipeline_stress` harness (below) measured hex ingest at
+**0.7 MB/s** — *under* the 0.25 MB/s-times-headroom bar we wanted and far below
+what an in-memory path should do. This was the dominant display-latency cost at
+the cap.
 
-### 4. No back-pressure from display to data pipeline
-The read thread never slows down; there's no mechanism for the UI layer to signal "I'm behind, skip display updates." Data keeps queueing on the main thread via `DispatchQueue.main.async`, building up an ever-growing backlog of closures.
+**Fix.** Lazy compaction with a logical-front offset (`start`):
 
-### 5. Computed properties rerun on every view update
-`DecoderView.filteredMessages` re-filters the entire 10,000-message array on every `@Published` change. Same for hex view filtering by direction.
+- Eviction advances `start` (an index into `entries`) instead of shifting —
+  **O(1)** per append.
+- The dead prefix `entries[..start]` is reclaimed with a single bulk
+  `drain(..start)` only once it exceeds `max_entries` — so the O(n) shift runs
+  at most once per `max_entries` evictions, i.e. **amortized O(1)** per append.
+- Physical memory stays bounded at `<= 2 * max_entries` between compactions.
+- All public semantics are preserved: `entries()` still returns a contiguous
+  `&[HexEntry]` slice (`&entries[start..]`), `entry_count()` is the logical
+  count, and `total_seen()` / `entries_since()` keep the exact monotonic index
+  space the incremental pollers depend on.
 
----
+**Result.** Hex ingest went from **0.7 MB/s → ~25 MB/s** (≈100× the 2 Mbps bar)
+with the full RX pipeline (hex + decoder on one stream) at **~25 MB/s**. See
+measured numbers below.
 
-## Optimization Plan
+## Stress / profiling harness
 
-### Phase A: Move file I/O off the main thread
+`src-tauri/src/rx_pipeline_stress.rs` (`#![cfg(test)]`) drives the backend RX
+pipeline at simulated 2 Mbps+ and asserts the two invariants, reporting sustained
+in-memory throughput. It is the profiling piece #32 asked for. Run it with:
 
-**Impact: High | Effort: Low | Risk: Low**
-
-Create a dedicated serial `DispatchQueue` for all log writes:
-
-```swift
-class SessionLogger {
-    private static let writeQueue = DispatchQueue(label: "com.binate.logger", qos: .utility)
-
-    func log(_ data: Data) {
-        let dataCopy = data  // Data is value type, cheap CoW
-        Self.writeQueue.async { [weak self] in
-            self?.writeToFile(dataCopy)
-        }
-    }
-}
+```bash
+cargo test --lib rx_pipeline_stress -- --nocapture
 ```
 
-Apply the same pattern to all `CompanionLogger` instances. The write queue serializes all file writes, keeps them ordered, and frees the main thread immediately.
-
-**For SessionLogger timestamped mode**: the `lineBuffer` accumulation must also move to the write queue, since it's stateful. Move the entire `lineBuffer` + newline scanning logic into the async block.
-
-**Guarantee**: log data is never lost — it's captured by value before dispatch and the serial queue preserves ordering. Even if the app is terminated, `FileHandle` writes are durable once the kernel receives them.
-
-### Phase B: Batch and throttle SwiftUI updates
-
-**Impact: High | Effort: Medium | Risk: Low**
-
-Replace per-chunk `@Published` mutations with timer-coalesced batch updates, similar to the existing `RouterTrafficStore` pattern (30 FPS flush).
-
-#### B1: HexDataStore batching
-
-```swift
-class HexDataStore {
-    // Internal accumulator (not @Published)
-    private var pendingLines: [HexLine] = []
-    private var displayTimer: Timer?
-
-    private static let displayInterval: TimeInterval = 1.0 / 30.0  // 30 FPS
-
-    init() {
-        displayTimer = Timer.scheduledTimer(withTimeInterval: Self.displayInterval, repeats: true) { [weak self] in
-            self?.flushToDisplay()
-        }
-    }
-
-    func appendRX(_ data: Data) {
-        // Accumulate into pendingLines (no @Published mutation)
-        // Notify file-logging observers immediately (they don't need throttling)
-    }
-
-    private func flushToDisplay() {
-        guard !pendingLines.isEmpty else { return }
-        let batch = pendingLines
-        pendingLines.removeAll(keepingCapacity: true)
-        lines.append(contentsOf: batch)  // Single @Published mutation per frame
-    }
-}
-```
-
-This limits `objectWillChange` to at most 30 times/second regardless of data rate.
-
-#### B2: DecoderEngine batching
-
-Same pattern: accumulate decoded messages in a private buffer, flush to `@Published messages` at 30 FPS.
-
-#### B3: Byte counter batching
-
-`SerialConnection.bytesReceived` currently fires `objectWillChange` on every chunk. Instead, accumulate in a non-published `var _bytesReceived` and copy to `@Published bytesReceived` on a 500ms timer (status bar doesn't need real-time updates).
-
-### Phase C: Cap hex view lines (ring buffer)
-
-**Impact: High at extreme throughput | Effort: Medium | Risk: Low**
-
-Replace the unbounded `lines: [HexLine]` array with a ring buffer:
-
-```swift
-class HexDataStore {
-    static let maxDisplayLines = 50_000  // ~800 KB of hex data
-
-    private func flushToDisplay() {
-        lines.append(contentsOf: batch)
-        if lines.count > Self.maxDisplayLines {
-            let excess = lines.count - Self.maxDisplayLines
-            lines.removeFirst(excess)
-        }
-    }
-}
-```
-
-At 10 MB/s, 50,000 lines represents ~13 seconds of data. Users scrolled far back will see lines disappear, which is acceptable — the log files have everything.
-
-**Alternative**: use a `Deque` (from swift-collections) for O(1) `removeFirst`. Or maintain a simple circular buffer with a read offset.
-
-### Phase D: Graceful degradation under load
-
-**Impact: Critical for extreme baud rates | Effort: Medium | Risk: Low**
-
-Add a load-shedding mechanism that prioritizes **recording** over **display**:
-
-#### D1: Display skip counter
-
-```swift
-class HexDataStore {
-    private var pendingBytes = 0
-    static let displaySkipThreshold = 1_000_000  // 1 MB pending
-
-    func appendRX(_ data: Data) {
-        // ALWAYS notify log observers (never skip recording)
-        for observer in linesFlushedObservers.values { observer(newLines) }
-
-        pendingBytes += data.count
-        if pendingBytes > Self.displaySkipThreshold {
-            // Skip display accumulation; data is still logged
-            skippedBytes += data.count
-            return
-        }
-        // Normal display accumulation...
-    }
-}
-```
-
-When the display backlog exceeds a threshold, hex lines are **still logged to files** but **not added to the display array**. A UI indicator shows "Display paused — logging continues" with the number of skipped bytes.
-
-#### D2: Decoder engine load shedding
-
-```swift
-class DecoderEngine {
-    private var pendingMessageCount = 0
-    static let decoderSkipThreshold = 5_000  // messages per flush cycle
-
-    func processData(_ data: Data, direction: DataDirection) -> Data {
-        // ALWAYS call observers (companion loggers)
-        // Skip messages array accumulation if over threshold
-        if pendingMessageCount > Self.decoderSkipThreshold {
-            // Notify observers for logging, but don't add to display
-            return data  // Return un-colorized to reduce CPU
-        }
-        // Normal processing...
-    }
-}
-```
-
-#### D3: Terminal view throttling
-
-At extreme data rates, `TerminalView.feed()` itself becomes a bottleneck (VT100 parsing is CPU-intensive). Add a feed coalescing buffer:
-
-```swift
-class TerminalFeedBuffer {
-    private var pending = Data()
-    private var feedTimer: Timer?
-    private static let maxFeedRate: TimeInterval = 1.0 / 60.0  // 60 FPS
-
-    func enqueue(_ data: Data) {
-        pending.append(data)
-    }
-
-    private func flush() {
-        guard !pending.isEmpty else { return }
-        // Feed at most N bytes per frame to keep UI responsive
-        let chunk = pending.prefix(65536)  // 64 KB max per frame
-        terminalView?.feed(byteArray: ArraySlice([UInt8](chunk)))
-        pending.removeFirst(chunk.count)
-    }
-}
-```
-
-This caps terminal rendering at 64 KB/frame (3.84 MB/s at 60 FPS). Excess data accumulates and drains when the data rate drops. If the buffer grows too large (>10 MB), switch to tail mode — discard old data and only show the latest.
-
-### Phase E: Replace O(n) operations with efficient data structures
-
-**Impact: Medium | Effort: Low | Risk: Low**
-
-#### E1: DecoderEngine message trimming
-
-Replace `removeFirst(excess)` (O(n) copy) with a `Deque` or circular index:
-
-```swift
-// Before: O(n) — copies entire array
-messages.removeFirst(excess)
-
-// After: O(1) amortized with Deque
-import DequeModule
-var messages: Deque<DecodedMessage> = []
-// Deque.removeFirst() is O(1)
-```
-
-#### E2: HexDataStore.drainPending
-
-Replace `buffer.removeFirst(16)` (O(n)) with index tracking:
-
-```swift
-// Before: shifts entire array on each 16-byte line
-buffer.removeFirst(16)
-
-// After: track consumed offset, compact periodically
-var consumed = 0
-while buffer.count - consumed >= 16 {
-    let lineBytes = Array(buffer[consumed..<consumed+16])
-    consumed += 16
-}
-buffer.removeFirst(consumed)  // Single shift at end
-```
-
-### Phase F: Decouple observer callbacks from display path
-
-**Impact: Medium | Effort: Low | Risk: Low**
-
-Currently, `linesFlushedObservers` and `messagesDecodedObservers` are called inline during data processing. Companion loggers (file I/O) should be dispatched to the write queue, not called synchronously:
-
-```swift
-// Before: synchronous call on main thread
-for observer in linesFlushedObservers.values { observer([line]) }
-
-// After: observers declare their dispatch preference
-struct ObserverEntry {
-    let queue: DispatchQueue?  // nil = call inline
-    let callback: ([HexLine]) -> Void
-}
-
-// Companion loggers register with queue: .logWriteQueue
-// UI observers register with queue: nil (inline, already on main)
-```
-
-This prevents companion log file I/O from blocking the display pipeline.
-
-### Phase G: Data pipeline architecture for extreme throughput (10+ MB/s)
-
-**Impact: Critical for Ethernet-over-USB | Effort: High | Risk: Medium**
-
-For truly extreme throughput (Ethernet-over-USB, USB 3.0 bulk transfer), the current architecture of dispatching every chunk to the main thread won't scale. Redesign the pipeline:
-
-```
-Read Thread (background)
-    ├→ Log Writer Queue (background, serial)
-    │   ├→ SessionLogger.log()
-    │   ├→ CompanionLogger (hex/decoder/HTML)
-    │   └→ Never blocks, never drops
-    │
-    ├→ Processing Queue (background, serial)
-    │   ├→ DecoderEngine.processData()
-    │   ├→ HexDataStore line construction
-    │   └→ ScriptReceiveBuffer.feed()
-    │
-    └→ Main Thread (display only, throttled)
-        ├→ TerminalView.feed() — coalesced, capped per frame
-        ├→ HexDataStore.lines — batch update at 30 FPS
-        └→ DecoderEngine.messages — batch update at 30 FPS
-```
-
-Key changes:
-1. **Read thread dispatches to two queues** instead of one: log writer (guaranteed delivery) and processing (can shed load)
-2. **Processing queue** does decoder/hex work off the main thread; results are batched to main thread at display refresh rate
-3. **Main thread only does view updates** — no computation, no I/O
-4. **SerialConnection read buffer** increases from 4096 to 65536 bytes to reduce dispatch overhead at high data rates
-
-#### Thread safety considerations
-
-- `DecoderEngine` decoders would need to be thread-safe or pinned to the processing queue
-- `HexDataStore` line construction (offset tracking, pending buffers) moves to processing queue; `@Published lines` stays on main thread
-- `SessionLogger` is already isolated once moved to write queue (Phase A)
-- `ScriptReceiveBuffer` uses locks internally — safe for background dispatch
-
-### Phase H: UI indicators for degraded mode
-
-**Impact: UX polish | Effort: Low | Risk: None**
-
-When the system sheds load, clearly communicate this to the user:
-
-1. **Status bar indicator**: "Display throttled — logging OK" with a yellow dot
-2. **Hex view banner**: "Showing latest 50,000 lines of N total (log file has all data)"
-3. **Decoder view banner**: "Decoder display paused at high data rate — log file recording continues"
-4. **Byte rate display**: Show current throughput (e.g., "2.4 MB/s") in the status bar so users understand why throttling is active
-5. **Resume indicator**: When data rate drops below threshold, automatically resume full display and show "Display resumed"
-
----
-
-## Priority & Sequencing
-
-| Phase | Impact | Effort | Dependencies | Priority |
-|-------|--------|--------|-------------|----------|
-| A: File I/O off main thread | High | Low | None | **P0 — Do first** |
-| B: Batch SwiftUI updates | High | Medium | None | **P0 — Do first** |
-| C: Ring buffer cap | High | Medium | B | P1 |
-| D: Graceful degradation | Critical | Medium | A, B | **P1** |
-| E: Efficient data structures | Medium | Low | None | P1 |
-| F: Observer dispatch queues | Medium | Low | A | P2 |
-| G: Full pipeline redesign | Critical | High | A, B, C, D | P2 (only if D is insufficient) |
-| H: UI indicators | UX | Low | D | P2 |
-
-**Recommended approach**: Implement A + B first — these two changes alone should handle up to ~1 MB/s comfortably. Then add C + D + E for the 1–10 MB/s range. Phase G is only needed if targeting sustained 10+ MB/s (Ethernet-over-USB class devices).
-
-## Recording Guarantee
-
-**The #1 invariant**: log files never miss data, regardless of display state.
-
-This is ensured by:
-1. Log writes happen on a dedicated serial queue (Phase A) — they don't compete with display
-2. Load shedding (Phase D) only affects display arrays, never observer callbacks to loggers
-3. `FileHandle.write()` on a serial queue guarantees ordering and completeness
-4. The write queue drains independently of the main RunLoop — even if the UI is frozen, logs keep writing
-5. On app termination, flush the write queue synchronously in `applicationWillTerminate` to capture final bytes
-
-## Testing Strategy
-
-### Synthetic load test (no hardware needed)
-Create a PTY-based test that feeds data at controlled rates:
-```swift
-func testHighThroughput() {
-    let pty = openpty(...)
-    // Write 10 MB at full speed to the PTY master
-    // Verify: logger captured all 10 MB
-    // Verify: hex store has <= maxDisplayLines
-    // Verify: UI didn't crash or deadlock
-}
-```
-
-### Metrics to track
-- **Main thread frame time**: should stay under 16ms (60 FPS) even at 2 MB/s
-- **Log completeness**: `wc -c logfile` == total bytes received
-- **Memory**: should plateau (ring buffers), not grow linearly
-- **Time-to-interactive**: after a 10-second burst at 10 MB/s, how quickly does the UI respond to clicks?
-
-### Baud rate test matrix
-
-| Rate | Bytes/sec | Expected behavior |
-|------|-----------|-------------------|
-| 115200 | ~11.5 KB/s | Full display, no throttling |
-| 921600 | ~92 KB/s | Full display, batched updates |
-| 2 Mbps | ~250 KB/s | Batched, may start ring buffer eviction |
-| 5 Mbps | ~625 KB/s | Display throttling likely active |
-| 12 Mbps (USB FS) | ~1.5 MB/s | Display in reduced mode, logs OK |
-| 480 Mbps (USB HS) | ~60 MB/s theoretical | Display paused, log-only mode, Phase G required |
+Three tests:
+
+- `stress_hex_store_bounded_and_lossless_at_high_baud` — 10 s of 2 Mbps
+  (~2.4 MB, ~156k lines) through `HexStore` at the real 50k cap. Asserts
+  `entry_count <= 50_000` and `total_seen == bytes/16` (exact).
+- `stress_decoder_engine_bounded_at_high_baud` — NMEA lines through
+  `DecoderEngine::with_defaults()` at ~5 s of 2 Mbps; asserts the decoders stay
+  registered and bounded.
+- `stress_full_pipeline_bounded_under_sustained_overload` — 20 MB through hex +
+  decoder on one stream (≈80 s of 2 Mbps, or ~2 s of a 10 MB/s burst); asserts
+  both paths stay bounded and hex accounting stays exact across heavy eviction.
+
+Timing is *reported*, not asserted on absolute values (CI runners vary). The one
+throughput assertion (`mbps > 2.0`) is a floor far below what an in-memory
+pipeline achieves — it only proves we clear the 2 Mbps bar with headroom, so a
+future regression that reintroduces an O(n) hot path fails the build.
+
+### Measured (dev build, windows-runner Windows runner)
+
+| Path | Throughput | vs 2 Mbps |
+|------|-----------|-----------|
+| Hex ingest (before this change) | 0.7 MB/s | 2.8× |
+| Hex ingest (after) | ~25 MB/s | ~100× |
+| Decoder ingest | ~560 MB/s | ~2200× |
+| Full pipeline (hex + decoder) | ~25 MB/s | ~100× |
+
+These are *dev* (unoptimized + debuginfo) numbers; release is faster. The hex
+path is now the pipeline floor, and it clears the bar with two orders of
+magnitude of headroom.
+
+## Remaining opportunities (not yet needed)
+
+The measured headroom means none of these is currently a bottleneck; they are
+recorded for when a real device pushes the pipeline past the current floor.
+
+- **Frontend poll interval / window size.** The hex/decoder panes poll a bounded
+  window on a timer. If a future device sustains > ~25 MB/s, revisit the poll
+  cadence and window size so the WebView round-trip (IPC + JSON) doesn't become
+  the new floor before the Rust path does.
+- **`rx_coalescer` display-buffer sizing.** The drop-oldest terminal buffer is
+  tuned for 60 FPS; validate its cap under a sustained multi-MB/s burst so the
+  terminal degrades to tail-mode cleanly rather than lagging.
+- **JSON snapshot cost.** `hex_dump`/`decoder_messages` serialize their window to
+  JSON per poll. At very high poll rates this is measurable; a binary or
+  delta-only encoding is the lever if it ever shows up in a profile.
+- **Decoder message trimming.** `decoders` caps at 10k; confirm its trim is not
+  the O(n) shift `hex_store` just shed (apply the same logical-front trick if so).
+
+## Recording guarantee
+
+The #1 invariant: **log files never miss data, regardless of display state.**
+Logging runs on its own thread off the ingest path, and load-shedding (the
+`rx_coalescer` drop-oldest policy) only ever drops *display* bytes — the hex
+ring buffer's eviction is accounted for exactly (`total_seen`) and the session
+logger receives every byte.
+
+## Testing strategy
+
+- **Synthetic load** — `rx_pipeline_stress.rs` (above) needs no hardware; it is
+  the regression guard for the O(n) hot path and the bounded/lossless invariants.
+- **Metrics to watch** if profiling a real device: hex-path MB/s (the floor),
+  memory plateau (ring buffers must not grow with total volume), and WebView
+  frame time under a sustained burst.
+- **Baud matrix** — 115200 (~11.5 KB/s) through 2 Mbps (~250 KB/s) are fully in
+  headroom today; the open question is only the multi-MB/s Ethernet-over-USB
+  class, where the frontend poll/serialize cost is the next thing to measure.

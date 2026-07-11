@@ -11,6 +11,8 @@ pub mod profiles;
 pub mod pty_session;
 pub mod router;
 pub mod rx_coalescer;
+#[cfg(test)]
+mod rx_pipeline_stress;
 pub mod script_server;
 pub mod scripts;
 pub mod serial;
