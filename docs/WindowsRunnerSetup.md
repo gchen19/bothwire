@@ -16,90 +16,51 @@ covers *how to wire up a runner that builds it*.
 
 ---
 
-## 0. Two Windows runners — read this first
+## 0. Windows CI topology — read this first
 
-As of the `binate-win-build` split, the two Windows CI jobs run on **different
-boxes**, targeted by different labels:
+All **gating** Windows CI runs on **one** fully-provisioned box —
+**windows-runner** — whose runner is **interactive** (AutoLogon) so it
+can run both the headless build and the WebView2-driven E2E suite on the same
+machine. The windows-runner-2/3 boxes are demoted to a **non-gating** build smoke job.
 
-| Job | `runs-on` label | Box | Runner mode | Rust location |
-|-----|-----------------|-----|-------------|---------------|
-| `Tauri (Windows)` (build/clippy/cargo test) | `binate-win-build` | **windows-runner** | **service** (`NT AUTHORITY\NETWORK SERVICE`) | `C:\rust\{cargo,rustup}` (machine-level, ACL'd) |
-| `E2E (Windows)` (WebdriverIO) | `binate-win-e2e` | windows-runner-2 / windows-runner-3 | **interactive** (AutoLogon as `user`) | `C:\Users\user\.rustup` |
+| Job | `runs-on` label | Box | Runner mode | Gating? |
+|-----|-----------------|-----|-------------|---------|
+| `Tauri (Windows)` (build/clippy/cargo test) | `binate-win-build` | **windows-runner** | interactive (AutoLogon) | yes |
+| `E2E (Windows)` (WebdriverIO) | `binate-win-e2e` | **windows-runner** | interactive (AutoLogon) | yes |
+| `Windows build smoke` (clippy/cargo test) | `binate-win-smoke` | windows-runner-2 / windows-runner-3 | interactive | **no** (`continue-on-error`) |
 
-Why the difference:
+Key points:
 
-- The **build box** runs the runner as a Windows **service** for
-  unattended reliability. A service account has **no interactive user profile**,
-  so `$USERPROFILE` points at the service profile — a per-user
-  `C:\Users\<you>\.cargo` install would be both wrong and inaccessible. Install
-  Rust to a **machine-level** dir instead and grant the service account access:
+- **windows-runner runs the runner interactively, not as a service.** `E2E (Windows)`
+  needs WebView2, which cannot initialize in session 0 (a Windows service has no
+  desktop — see §4). The same interactive runner also runs the build job, so both
+  land on one machine and E2E reuses the build's freshly-built `binate-ui.exe`
+  (`clean: false` + wdio mtime-skip) instead of a cold rebuild.
+
+- **Rust lives machine-level at `C:\rust\{cargo,rustup}`** on windows-runner, ACL'd for
+  the interactive user *and* `NETWORK SERVICE`, so the paths hold no matter how
+  the runner is launched. All E2E tooling (tauri-driver, msedgedriver) also lives
+  under `C:\rust` (see §2). Both the `windows` and `windows-e2e` jobs set
+  `CARGO_HOME: C:\rust\cargo` / `RUSTUP_HOME: C:\rust\rustup`.
 
   ```powershell
   New-Item -ItemType Directory -Force C:\rust | Out-Null
-  icacls C:\rust /grant "NETWORK SERVICE:(OI)(CI)M"
+  # grant BOTH the interactive user and the service account access
+  icacls C:\rust /grant "NETWORK SERVICE:(OI)(CI)M" "$env:USERNAME`:(OI)(CI)M"
   $env:CARGO_HOME='C:\rust\cargo'; $env:RUSTUP_HOME='C:\rust\rustup'
   # then run rustup-init with those env vars (see §1)
   ```
 
-  The `windows` job sets `CARGO_HOME: C:\rust\cargo` / `RUSTUP_HOME: C:\rust\rustup`.
+- **windows-runner-2 / windows-runner-3** carry `binate-win-smoke` and run only the
+  advisory `windows-smoke` job (headless clippy + cargo test). They proved flaky
+  for interactive WebView2 E2E (gh #136); `continue-on-error: true` means a flake
+  there never reds the required gate. They keep their own per-user Rust at
+  `C:\Users\user\.cargo` (matching the `windows-smoke` job's env).
 
-- The **E2E box** must run the runner **interactively** (WebView2 can't init in
-  session 0 — see §4), so it has a real user profile and keeps the
-  `C:\Users\user\.rustup` install. Its `windows-e2e` job still hardcodes those
-  paths + `C:\Users\user\tools\msedgedriver`.
-
-`binate-win-build` must live on **exactly one box**. Transitioning E2E + the
-vitest unit tests onto windows-runner is tracked in follow-up issues.
-
----
-
-## 0b. Path coupling for the E2E box
-
-The `E2E (Windows)` job hardcodes these absolute paths:
-
-```yaml
-env:
-  CARGO_HOME: C:\Users\user\.cargo
-  RUSTUP_HOME: C:\Users\user\.rustup
-# ...and later:
-Add-Content -Path $env:GITHUB_PATH -Value "C:\Users\user\tools\msedgedriver"
-```
-
-Pick one of these strategies before you start:
-
-**A. Match the paths (simplest, zero workflow changes).** Create a local
-Windows account named **`user`** on the new box, do all subsequent steps
-while signed in as that account. Both runners then share the same paths —
-nothing else needs to change.
-
-**B. Use your own username, make the workflow portable (one small PR).**
-Pick whatever username you want, then swap the hardcoded paths in
-`.github/workflows/build.yml` for `$env:USERPROFILE`-derived equivalents.
-Example diff:
-
-```diff
--    env:
--      CARGO_HOME: C:\Users\user\.cargo
--      RUSTUP_HOME: C:\Users\user\.rustup
-+    # Each runner sets CARGO_HOME/RUSTUP_HOME/MSEDGEDRIVER_DIR in its
-+    # .env file before the Listener starts — see WindowsRunnerSetup.md §3.
-```
-
-…and in the runner's `.env`:
-
-```
-CARGO_HOME=C:\Users\<user>\.cargo
-RUSTUP_HOME=C:\Users\<user>\.rustup
-MSEDGEDRIVER_DIR=C:\Users\<user>\tools\msedgedriver
-```
-
-…with the workflow's "Put X on PATH" step reading `MSEDGEDRIVER_DIR` instead
-of a literal. This is the right long-term shape if you're ever going to
-have more than two runners.
-
-The rest of this guide assumes strategy **A** for concreteness. Strategy B
-is the same flow with `<user>` substituted everywhere and the workflow
-change applied first.
+Keep `binate-win-build` + `binate-win-e2e` on **exactly one box** (windows-runner).
+To add a second build/E2E box, provision it identically (this guide) and mirror
+the `C:\rust` layout — or parametrize the job paths via the runner's `.env`
+(`CARGO_HOME` / `RUSTUP_HOME` / `MSEDGEDRIVER_DIR`) if you outgrow a single box.
 
 ---
 
@@ -312,61 +273,68 @@ build box first.
 
 Why interactive instead of a Windows service: the `E2E (Windows)` job needs
 WebView2, which can't initialize in session 0 (services don't have a
-desktop). The standard fix is to run the runner as a console process in a
-logged-in user session with AutoLogon.
+desktop). The fix is to run the runner in the logged-in desktop session
+instead of under the service account.
 
-Two helper scripts live in the repo at [`scripts/`](../scripts/). They're
-pure PowerShell and prompt for the Windows password interactively — the
-password never leaves the box.
-
-- [`scripts/set-runner-interactive.ps1`](../scripts/set-runner-interactive.ps1)
-- [`scripts/harden-runner.ps1`](../scripts/harden-runner.ps1) (used in §5)
+One idempotent helper does the whole conversion —
+[`binate-ui/scripts/convert-runner-interactive.ps1`](../binate-ui/scripts/convert-runner-interactive.ps1).
+Run it **once, elevated**, from a checkout of the repo:
 
 ```powershell
-# Elevated PowerShell, from a checkout of the repo
-Set-ExecutionPolicy Bypass -Scope Process -Force
-
-# 4a. Configures AutoLogon (Sysinternals Autologon64.exe, encrypted in
-#     registry) and adds a Startup-folder shortcut to run.cmd.
-#     Prompts once for your Windows password.
-& <repo>\scripts\set-runner-interactive.ps1
+powershell -ExecutionPolicy Bypass -File <repo>\binate-ui\scripts\convert-runner-interactive.ps1
 ```
 
-**What this changes:** the box will sign in as `user` automatically on
-every boot, and a `cmd.exe` window running the runner appears in the
-desktop session.
+**What it does (mirrors this box's existing `other-project E2E Runner`
+interactive task):**
+
+1. **Stops + disables** the `actions.runner.gchen19-Binate.windows-runner`
+   Windows service, so the service and the interactive task never both try to
+   claim the same runner agent.
+2. **Registers a scheduled task** `Binate E2E Runner (interactive)` with
+   `LogonType = Interactive`, an *at-logon* trigger for the desktop user, and
+   action `cmd.exe /c C:\actions-runner-Binate\run.cmd` (restart 3×/1 min,
+   no time limit). `LogonType=Interactive` means **no password is stored** —
+   the task attaches to whatever desktop session the user is already logged
+   into, which is where WebView2 works.
+3. **Starts it immediately** (you're already logged in) and reports whether
+   `Runner.Listener` came up.
+4. Sets AC sleep/hibernate to **Never** so the box can't sleep out from under
+   a CI run.
+
+**Reboot caveat (no AutoLogon):** this deliberately does *not* configure
+AutoLogon, matching the other-project runner already on the box. After a reboot,
+someone must log in as the desktop user for the at-logon trigger to fire and
+the runner to come back. If you want it to survive reboots unattended, add
+AutoLogon separately (Sysinternals `Autologon64.exe` stores the password as an
+encrypted LSA secret) — but that stores a credential, so it's opt-in.
 
 ---
 
-## 5. Harden the box
+## 5. Harden the box (optional)
 
-```powershell
-# Same elevated PowerShell as §4.
-
-# Disables hibernate, USB selective suspend (AC+DC), NIC power management,
-# and installs a restart-loop wrapper so run.cmd auto-relaunches if it ever
-# exits (interactive mode loses the SCM's failure-recovery actions).
-& <repo>\scripts\harden-runner.ps1
-```
+`convert-runner-interactive.ps1` already covers the essentials CI needs — the
+scheduled task auto-restarts the runner 3× on exit, and AC sleep/hibernate are
+set to Never. For a long-lived box you may additionally want to disable USB
+selective suspend and NIC power management (Device Manager → each device →
+Power Management), which can otherwise perturb a com0com/serial E2E run.
 
 ---
 
-## 6. Start the runner
+## 6. Verify the runner is listening
+
+The conversion script starts the runner for you; confirm it interactively:
 
 ```powershell
-# Open a regular (NON-elevated) PowerShell — this is what AutoLogon would
-# use too. The Startup shortcut now points at run-loop.cmd from §5.
-Set-Location C:\actions-runner
-.\run-loop.cmd
+# Service should be Stopped + Disabled; the task should be Running.
+Get-Service actions.runner.gchen19-Binate.windows-runner | Select Status,StartType
+Get-ScheduledTask -TaskName 'Binate E2E Runner (interactive)' | Select State
+Get-Process Runner.Listener -ErrorAction SilentlyContinue | Select Id,StartTime
 ```
 
-You should see version info, then `Connected to GitHub`, then
-`Listening for Jobs`. Leave the window open (or minimised); closing it
-stops the runner.
-
-For a true unattended verification, **reboot**. AutoLogon will sign you
-in, the Startup shortcut launches `run-loop.cmd`, and the runner should
-reach `Listening for Jobs` on its own.
+On GitHub (Settings → Actions → Runners) `windows-runner` should show
+**Idle/online**. For a true unattended check, **reboot**, log back in as the
+desktop user, and confirm the runner returns to `Listening for Jobs` on its
+own (see the reboot caveat in §4).
 
 ---
 

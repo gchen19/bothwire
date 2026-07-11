@@ -183,35 +183,38 @@ jobs:
         run: xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
 
   # ── Tauri on Windows (Rust + TypeScript) ──
-  # Runs on the dedicated `binate-win-build` runner (windows-runner, a
-  # Windows 11 x64 box). Mirrors the Linux `tauri` job, but its real value is
-  # exercising the Windows-only local IPC backend — named pipes via the
-  # `interprocess` crate in binate-ui/src-tauri/src/ipc.rs. That code is behind
-  # `#[cfg(windows)]`, so the Linux/macOS clippy + test jobs never compile it;
-  # only this job does.
+  # Runs on the `binate-win-build` runner (windows-runner, a Windows 11
+  # x64 box). Mirrors the Linux `tauri` job, but its real value is exercising the
+  # Windows-only local IPC backend — named pipes via the `interprocess` crate in
+  # binate-ui/src-tauri/src/ipc.rs. That code is behind `#[cfg(windows)]`, so the
+  # Linux/macOS clippy + test jobs never compile it; only this job does.
   #
-  # Label note: this build job runs on `binate-win-build`, which is scoped to the
-  # windows-runner box ALONE. The `E2E (Windows)` job below keeps the
-  # separate `binate-win-e2e` label (windows-runner-2 / windows-runner-3) because it
-  # needs an interactive desktop session for WebView2 + the com0com / msedgedriver
-  # / Python E2E prereqs, none of which this build box carries. Consequence of the
-  # split: E2E can no longer reuse this job's prebuilt binate-ui.exe — it does its
-  # own (mtime-gated) build. Transitioning E2E + the vitest unit tests onto this
-  # box is tracked separately (see the CI transition issues). Because build + E2E
-  # now land on different boxes, `binate-win-build` must live on exactly ONE box;
-  # only add it elsewhere after provisioning that box identically (Rust MSVC
-  # toolchain + VS Build Tools — see docs/WindowsRunnerSetup.md §1).
+  # Topology: windows-runner is the one fully-provisioned Windows box and
+  # runs BOTH this build job (`binate-win-build`) and the `E2E (Windows)` job
+  # (`binate-win-e2e`) below. Its runner is interactive (AutoLogon), which E2E
+  # needs for WebView2. Because both jobs land on the same single runner, E2E
+  # reuses this job's freshly-built binate-ui.exe (clean:false + wdio mtime-skip)
+  # rather than doing a cold rebuild. windows-runner-2 / windows-runner-3 no longer
+  # run E2E — they carry `binate-win-smoke` and run only the non-gating
+  # `windows-smoke` job below (they proved flaky for interactive WebView2 E2E,
+  # gh #136). Keep `binate-win-build` + `binate-win-e2e` on exactly ONE box;
+  # provision a second identically (docs/WindowsRunnerSetup.md) before adding it.
   windows:
     name: Tauri (Windows)
     runs-on: [self-hosted, windows, binate-win-build]
     timeout-minutes: 45  # backstop: never let a hung build/test wedge the single Windows runner
-    # The runner runs as a service under NETWORK SERVICE, which doesn't load any
-    # interactive user profile (so $USERPROFILE points at the service profile, not
-    # where Rust is installed). Point cargo + rustup at the machine-level install
-    # (C:\rust\{cargo,rustup}, ACL'd for NETWORK SERVICE — see WindowsRunnerSetup.md).
+    # The runner is interactive (AutoLogon user), but Rust is installed
+    # machine-level at C:\rust\{cargo,rustup} (ACL'd for the interactive user and
+    # NETWORK SERVICE alike) so the build + E2E jobs share one toolchain no matter
+    # which account the runner runs as. See docs/WindowsRunnerSetup.md.
     env:
       CARGO_HOME: C:\rust\cargo
       RUSTUP_HOME: C:\rust\rustup
+      # Pin the target dir to a Binate-specific tree. windows-runner is a shared box with
+      # a machine-level CARGO_TARGET_DIR (another project's) that would otherwise
+      # capture our binaries; both the build and E2E jobs must agree on this path
+      # so E2E finds the binate-ui/binate/binate-mcp exes the build just produced.
+      CARGO_TARGET_DIR: C:\cargo-target\binate
     defaults:
       run:
         # Bypass execution policy: this self-hosted runner defaults to Restricted,
@@ -291,20 +294,29 @@ jobs:
   # race is gone and all four specs run here.
   #
   # Prereqs on this runner (installed once, like Rust/Node) — provision them all
-  # idempotently with binate-ui/scripts/provision-e2e.ps1 (run elevated):
-  #   - `cargo install tauri-driver`           → %CARGO_HOME%\bin
-  #   - msedgedriver matching the box's Edge   → C:\Users\user\tools\msedgedriver
+  # idempotently with binate-ui/scripts/provision-e2e.ps1 (run elevated). On
+  # windows-runner everything lives under the machine-level C:\rust tree so
+  # build + E2E share paths regardless of the runner account:
+  #   - `cargo install tauri-driver`           → C:\rust\cargo\bin
+  #   - msedgedriver matching the box's Edge   → C:\rust\tools\msedgedriver
   #   - com0com null-modem driver + COM pairs  → see docs/WindowsRunnerSetup.md §2.5
   #     (default pairs: COM91/COM92 COM93/COM94 COM95/COM96 COM97/COM98)
   #   - Python 3 on PATH                       → for the `scripting` spec
   windows-e2e:
     name: E2E (Windows)
     runs-on: [self-hosted, windows, binate-win-e2e]
-    needs: windows  # gate on clippy+cargo test; no point E2E'ing a broken build
+    needs: windows  # gate on clippy+cargo test; no point E2E'ing a broken build.
+                    # Same single runner as `windows`, so this also serializes
+                    # after it and inherits the freshly-built binate-ui.exe.
     timeout-minutes: 45
     env:
-      CARGO_HOME: C:\Users\user\.cargo
-      RUSTUP_HOME: C:\Users\user\.rustup
+      CARGO_HOME: C:\rust\cargo
+      RUSTUP_HOME: C:\rust\rustup
+      # Pin the target dir to a Binate-specific tree. windows-runner is a shared box with
+      # a machine-level CARGO_TARGET_DIR (another project's) that would otherwise
+      # capture our binaries; both the build and E2E jobs must agree on this path
+      # so E2E finds the binate-ui/binate/binate-mcp exes the build just produced.
+      CARGO_TARGET_DIR: C:\cargo-target\binate
     defaults:
       run:
         shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
@@ -327,10 +339,10 @@ jobs:
       - name: Put Rust + tauri-driver + msedgedriver on PATH
         run: |
           Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\Users\user\tools\msedgedriver"
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\rust\tools\msedgedriver"
           & "$env:CARGO_HOME\bin\cargo.exe" --version
           & "$env:CARGO_HOME\bin\tauri-driver.exe" --help 2>&1 | Select-Object -First 1
-          & "C:\Users\user\tools\msedgedriver\msedgedriver.exe" --version
+          & "C:\rust\tools\msedgedriver\msedgedriver.exe" --version
 
       - name: Install npm deps
         run: npm install
@@ -339,3 +351,50 @@ jobs:
       # specs in e2e/specs/ (smoke + the three serial/scripting specs).
       - name: Run full E2E (com0com virtual serial)
         run: npm run e2e:win:full
+
+  # ── Windows build smoke (non-gating spare: windows-runner-2 / windows-runner-3) ──
+  # A lightweight, NON-GATING mirror of the `windows` build job that runs on the
+  # windows-runner-2/3 boxes (label `binate-win-smoke`). Those were the old
+  # `binate-win-e2e` runners; they proved flaky for the interactive WebView2 E2E
+  # suite (gh #136), so E2E moved to windows-runner and these are demoted
+  # to headless build coverage. `continue-on-error: true` makes this job
+  # advisory — a transient windows-runner-2 flake shows red on the job but never fails
+  # the run or blocks a PR; windows-runner's `windows` job is the required Windows gate.
+  # These boxes keep their own per-user Rust at C:\Users\user\.cargo.
+  windows-smoke:
+    name: Windows build smoke (non-gating)
+    runs-on: [self-hosted, windows, binate-win-smoke]
+    continue-on-error: true  # advisory only — never blocks a PR
+    timeout-minutes: 45
+    env:
+      CARGO_HOME: C:\Users\user\.cargo
+      RUSTUP_HOME: C:\Users\user\.rustup
+    defaults:
+      run:
+        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
+        working-directory: binate-ui
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          clean: false  # persistent runner: keep target/ + node_modules incremental
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Put Rust on PATH
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
+          & "$env:CARGO_HOME\bin\cargo.exe" --version
+
+      - name: Install npm deps
+        run: npm install
+
+      - name: Rust lint (clippy — warnings are errors)
+        working-directory: binate-ui/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust tests
+        working-directory: binate-ui/src-tauri
+        run: cargo test

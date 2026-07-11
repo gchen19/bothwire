@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { browser } from "@wdio/globals";
 import type { Options } from "@wdio/types";
+import { cargoTargetDir } from "./cargoTarget";
 
 // The local origin the embedded app serves from on Windows (WebView2). Tauri v2
 // maps the bundled frontend to this virtual host; on Linux/macOS it's
@@ -15,34 +16,13 @@ const uiRoot = resolve(__dirname, "..");
 const tauriRoot = resolve(uiRoot, "src-tauri");
 const isWin = process.platform === "win32";
 
-// The cargo target dir is NOT always `src-tauri/target`: a runner may redirect
-// it via CARGO_TARGET_DIR or a `.cargo/config.toml` `build.target-dir` (the
-// Windows e2e box points cargo at a shared `C:\cargo-target\...`). `tauri build`
-// then writes the binary there, so a hardcoded `src-tauri/target` path makes
-// tauri-driver launch a *stale* binary from a previous run — which surfaced as
-// Tauri's "asset not found: index.html" empty page (gh #92). Ask cargo for the
-// authoritative target dir so we always drive the binary we just built.
-function cargoTargetDir(): string {
-  try {
-    const out = spawnSync(
-      "cargo",
-      ["metadata", "--no-deps", "--format-version", "1"],
-      { cwd: tauriRoot, encoding: "utf8", shell: isWin, maxBuffer: 64 * 1024 * 1024 },
-    );
-    if (out.status === 0 && out.stdout) {
-      const dir = JSON.parse(out.stdout).target_directory;
-      if (dir) return dir;
-    }
-  } catch {
-    /* fall through to defaults */
-  }
-  if (process.env.CARGO_TARGET_DIR) return resolve(process.env.CARGO_TARGET_DIR);
-  return resolve(tauriRoot, "target");
-}
-
+// The cargo target dir is NOT always `src-tauri/target` (a runner may redirect it
+// via CARGO_TARGET_DIR / `.cargo/config.toml`), so resolve the binary from the
+// authoritative location cargo reports — shared with the coexistence spec so both
+// agree. See e2e/cargoTarget.ts for the full rationale (gh #92).
 // Cargo emits `binate-ui.exe` on Windows, `binate-ui` everywhere else.
 const tauriBinary = resolve(
-  cargoTargetDir(),
+  cargoTargetDir(tauriRoot),
   "debug",
   isWin ? "binate-ui.exe" : "binate-ui",
 );

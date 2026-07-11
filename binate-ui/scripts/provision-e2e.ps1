@@ -29,9 +29,11 @@
 
 .PARAMETER CargoHome
   CARGO_HOME on this runner (where tauri-driver lands). Must match build.yml.
+  Defaults to the machine-level C:\rust\cargo used by windows-runner.
 
 .PARAMETER ToolsDir
   Directory msedgedriver is installed into. Must match build.yml's PATH entry.
+  Defaults to C:\rust\tools\msedgedriver (under the shared machine-level tree).
 
 .PARAMETER InstallPython
   Also winget-install Python 3 if it's missing (off by default - Python installs
@@ -48,8 +50,8 @@
 [CmdletBinding()]
 param(
     [string]$Pairs = "COM91=COM92;COM93=COM94;COM95=COM96;COM97=COM98",
-    [string]$CargoHome = "C:\Users\user\.cargo",
-    [string]$ToolsDir  = "C:\Users\user\tools\msedgedriver",
+    [string]$CargoHome = "C:\rust\cargo",
+    [string]$ToolsDir  = "C:\rust\tools\msedgedriver",
     [switch]$InstallPython
 )
 
@@ -105,8 +107,12 @@ if ((-not (Test-Path $setupc)) -and $isAdmin) {
     }
 
     # 3. Download the SIGNED build from SourceForge and run its silent installer.
-    #    The signed (cross-signed, pre-2015) driver is what loads on Win11 without
-    #    test-signing; setup.exe is NSIS, so /S installs headless.
+    #    The signed (cross-signed) driver is what loads on Win11 without
+    #    test-signing. NOTE: the signed zip does NOT contain a plain "setup.exe" —
+    #    it ships Setup_com0com_v3.0.0.0_W7_x64_signed.exe (an NSIS installer, so
+    #    /S installs headless). Also use curl -fL, not Invoke-WebRequest: the SF
+    #    download redirects to a mirror, and IWR -UseBasicParsing saves the HTML
+    #    interstitial instead of the binary ("End of Central Directory" on unzip).
     if (-not (Test-Path $setupc)) {
         Write-Host "Downloading signed com0com from SourceForge..."
         try {
@@ -115,17 +121,24 @@ if ((-not (Test-Path $setupc)) -and $isAdmin) {
             $zip = Join-Path $tmp "com0com-signed.zip"
             $urls = @(
                 "https://downloads.sourceforge.net/project/com0com/com0com/3.0.0.0/com0com-3.0.0.0-i386-and-x64-signed.zip",
-                "https://sourceforge.net/projects/com0com/files/com0com/3.0.0.0/com0com-3.0.0.0-i386-and-x64-signed.zip/download"
+                "https://master.dl.sourceforge.net/project/com0com/com0com/3.0.0.0/com0com-3.0.0.0-i386-and-x64-signed.zip?viasf=1"
             )
             $got = $false
-            foreach ($u in $urls) { try { Invoke-WebRequest -Uri $u -OutFile $zip -UseBasicParsing; $got = $true; break } catch {} }
-            if (-not $got) { throw "could not download the signed com0com zip" }
+            foreach ($u in $urls) {
+                & curl.exe -fLsS -o $zip $u
+                # A real zip starts with the PK magic (0x50 0x4B); a saved HTML page won't.
+                if (($LASTEXITCODE -eq 0) -and (Test-Path $zip) -and ((Get-Item $zip).Length -gt 100000)) {
+                    $magic = [IO.File]::ReadAllBytes($zip)[0..1]
+                    if ($magic[0] -eq 0x50 -and $magic[1] -eq 0x4B) { $got = $true; break }
+                }
+            }
+            if (-not $got) { throw "could not download a valid signed com0com zip" }
             Expand-Archive -Force $zip -DestinationPath $tmp
-            $setupExe = Get-ChildItem $tmp -Recurse -Filter "setup.exe" | Select-Object -First 1
-            if (-not $setupExe) { throw "setup.exe not found inside the com0com zip ($tmp) - run the installer manually" }
+            $setupExe = Get-ChildItem $tmp -Recurse -Filter "Setup_com0com_*_x64_signed.exe" | Select-Object -First 1
+            if (-not $setupExe) { throw "x64 signed installer not found inside the com0com zip ($tmp) - run the installer manually" }
             Write-Host "Running $($setupExe.FullName) /S (silent)..."
             Start-Process -FilePath $setupExe.FullName -ArgumentList "/S" -Wait
-            Start-Sleep -Seconds 3
+            Start-Sleep -Seconds 4
         } catch {
             Write-Warning "Automatic com0com install failed: $($_.Exception.Message)"
         }
@@ -199,49 +212,64 @@ if (Test-Path $tauriDriver) {
     Add-Result "tauri-driver" "FAIL" "cargo.exe not found at $cargoExe - install the Rust MSVC toolchain first (see WindowsRunnerSetup.md section 1b), then re-run."
 }
 
-# -- 3. msedgedriver matching installed Edge -------------------------------
-Write-Section "3. msedgedriver (must match Edge major version)"
+# -- 3. msedgedriver matching the WebView2 RUNTIME -------------------------
+# tauri-driver drives the app's embedded WebView2, NOT the Edge *browser*, so
+# msedgedriver must match the WebView2 Evergreen runtime version. Keying off the
+# Edge browser (as an earlier version of this script did) is wrong on boxes where
+# the browser and the runtime have drifted apart (e.g. an old msedge.exe reporting
+# 100.x while the runtime is 150.x) — you'd fetch a mismatched or nonexistent driver.
+Write-Section "3. msedgedriver (must match the WebView2 runtime version)"
+function Get-WebView2Version {
+    # Evergreen WebView2 runtime client GUID.
+    $guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    foreach ($root in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients',
+                        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients')) {
+        try { $v = (Get-ItemProperty "$root\$guid" -ErrorAction Stop).pv; if ($v) { return $v } } catch {}
+    }
+    return $null
+}
 function Get-EdgeVersion {
     $exe = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
     if (Test-Path $exe) { return (Get-Item $exe).VersionInfo.ProductVersion }
     try { return (Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Edge\BLBeacon" -ErrorAction Stop).version } catch { return $null }
 }
-$edgeVer = Get-EdgeVersion
+# Prefer the WebView2 runtime; fall back to the Edge browser only if it's absent.
+$targetVer = Get-WebView2Version
+$targetSrc = "WebView2 runtime"
+if (-not $targetVer) { $targetVer = Get-EdgeVersion; $targetSrc = "Edge browser (WebView2 runtime not found)" }
 $driverExe = Join-Path $ToolsDir "msedgedriver.exe"
 $driverVer = $null
 if (Test-Path $driverExe) {
     try { $driverVer = (& $driverExe --version) -replace '^.*?(\d+\.\d+\.\d+\.\d+).*$', '$1' } catch {}
 }
-$edgeMajor   = if ($edgeVer)   { $edgeVer.Split('.')[0] }   else { $null }
-$driverMajor = if ($driverVer) { $driverVer.Split('.')[0] } else { $null }
 
-if (-not $edgeVer) {
-    Add-Result "msedgedriver" "WARN" "Could not determine Edge version; cannot verify match. Driver present: $([bool](Test-Path $driverExe))."
-} elseif ($driverMajor -eq $edgeMajor) {
-    Add-Result "msedgedriver" "OK" "driver $driverVer matches Edge $edgeVer (major $edgeMajor)"
+if (-not $targetVer) {
+    Add-Result "msedgedriver" "WARN" "Could not determine WebView2/Edge version; cannot verify match. Driver present: $([bool](Test-Path $driverExe))."
+} elseif ($driverVer -eq $targetVer) {
+    Add-Result "msedgedriver" "OK" "driver $driverVer matches $targetSrc $targetVer"
 } else {
-    Write-Host "msedgedriver missing or outdated (driver=$driverVer edge=$edgeVer) - downloading matching driver..."
+    Write-Host "msedgedriver missing or mismatched (driver=$driverVer target=$targetVer from $targetSrc) - downloading exact match..."
     try {
         New-Item -ItemType Directory -Force $ToolsDir | Out-Null
         $zip = Join-Path $env:TEMP "edgedriver_win64.zip"
         $urls = @(
-            "https://msedgedriver.microsoft.com/$edgeVer/edgedriver_win64.zip",
-            "https://msedgedriver.azureedge.net/$edgeVer/edgedriver_win64.zip"
+            "https://msedgedriver.microsoft.com/$targetVer/edgedriver_win64.zip",
+            "https://msedgedriver.azureedge.net/$targetVer/edgedriver_win64.zip"
         )
         $ok = $false
         foreach ($u in $urls) {
             try { Invoke-WebRequest -Uri $u -OutFile $zip -UseBasicParsing; $ok = $true; break } catch {}
         }
-        if (-not $ok) { throw "no download URL worked for Edge $edgeVer" }
+        if (-not $ok) { throw "no download URL worked for version $targetVer" }
         Expand-Archive -Force $zip -DestinationPath $ToolsDir
         $newVer = (& $driverExe --version) -replace '^.*?(\d+\.\d+\.\d+\.\d+).*$', '$1'
-        if ($newVer.Split('.')[0] -eq $edgeMajor) {
-            Add-Result "msedgedriver" "FIXED" "installed $newVer to match Edge $edgeVer"
+        if ($newVer -eq $targetVer) {
+            Add-Result "msedgedriver" "FIXED" "installed $newVer to match $targetSrc $targetVer"
         } else {
-            Add-Result "msedgedriver" "WARN" "downloaded $newVer but major still differs from Edge $edgeVer"
+            Add-Result "msedgedriver" "WARN" "downloaded $newVer but it differs from $targetSrc $targetVer"
         }
     } catch {
-        Add-Result "msedgedriver" "FAIL" "could not auto-install matching driver: $($_.Exception.Message). Download manually for Edge $edgeVer into $ToolsDir."
+        Add-Result "msedgedriver" "FAIL" "could not auto-install matching driver: $($_.Exception.Message). Download manually for version $targetVer into $ToolsDir."
     }
 }
 

@@ -13,10 +13,15 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import assert from "node:assert";
 import { browser, $ } from "@wdio/globals";
+import { cargoTargetDir } from "../cargoTarget";
 
 const tauriRoot = resolve(__dirname, "..", "..", "src-tauri");
+// Resolve from the SAME target dir cargo actually wrote to (a runner may redirect
+// it via CARGO_TARGET_DIR), matching wdio.conf's app-binary resolution — a
+// hardcoded `target/debug` misses the bins when the box redirects the target dir.
+const binDir = resolve(cargoTargetDir(tauriRoot), "debug");
 const binPath = (name: string) =>
-  resolve(tauriRoot, "target", "debug", process.platform === "win32" ? `${name}.exe` : name);
+  resolve(binDir, process.platform === "win32" ? `${name}.exe` : name);
 
 // Minimal MCP stdio client: spawn the server, do the initialize handshake, call
 // one tool, return its result. rmcp's stdio transport is newline-delimited
