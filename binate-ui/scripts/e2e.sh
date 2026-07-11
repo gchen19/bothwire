@@ -39,16 +39,17 @@ fi
 export BINATE_WDIO_PORT BINATE_WDIO_NATIVE_PORT
 echo "BINATE_WDIO_PORT=$BINATE_WDIO_PORT BINATE_WDIO_NATIVE_PORT=$BINATE_WDIO_NATIVE_PORT"
 
-# NOTE: On Linux we deliberately do NOT redirect XDG_CONFIG_HOME/XDG_DATA_HOME/
-# XDG_CACHE_HOME to a throwaway dir here (as the Windows runner resets the app's
-# per-identifier state, gh #134). Doing so cold-starts WebKit's glyph/render
-# cache and gives the app first-run defaults, which shifts font anti-aliasing
-# just enough to break the 0%-tolerance visual spec against baselines captured
-# without isolation. Isolating app state on Linux additionally requires
-# re-capturing those baselines under the isolated env on the Linux CI box —
-# tracked as a follow-up so this hardening PR stays green. The recurring E2E
-# wedge this issue is really about (driver port / readiness) is fixed above and
-# is unaffected by app state.
+# 2. Isolate the app's persisted config/data in a throwaway dir so e2e instances
+#    never read or clobber the real app's settings (or each other's). Tauri v2
+#    stores under $XDG_CONFIG_HOME/$XDG_DATA_HOME keyed by the bundle identifier.
+#    NB: we intentionally do NOT touch XDG_CACHE_HOME — WebKit keeps its glyph/
+#    render cache there, and cold-starting it shifts font anti-aliasing enough to
+#    trip the 0%-tolerance visual spec. Only config + data (the actual app state)
+#    are isolated, exactly as gh #134 specifies.
+E2E_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/binate-e2e-state.XXXXXX")"
+export XDG_CONFIG_HOME="$E2E_STATE_DIR/config"
+export XDG_DATA_HOME="$E2E_STATE_DIR/data"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 
 # 3. Font-environment fingerprint. Visual baselines are only valid for the exact
 #    font set they were captured against; an unrelated package install can shift
@@ -103,11 +104,17 @@ prekill() {
   pkill -u "$USER" -f 'e2e/virtual-serial.py' 2>/dev/null || true
   sleep 1
 }
+cleanup() {
+  prekill
+  # Drop the throwaway app-state dir created for this run (gh #134).
+  [[ -n "${E2E_STATE_DIR:-}" ]] && rm -rf "$E2E_STATE_DIR" 2>/dev/null || true
+}
+# Pre-flight kills strays only — must NOT remove the state dir we just created.
 prekill
-# And once more on exit — wdio's onComplete usually handles this, but if the
-# script is Ctrl-C'd, tauri-driver/WKWD/app would otherwise orphan and block
-# the next run.
-trap prekill EXIT INT TERM
+# And once more on exit — wdio's onComplete usually handles the process kills,
+# but if the script is Ctrl-C'd, tauri-driver/WKWD/app would otherwise orphan
+# and block the next run; also drop the temp state dir.
+trap cleanup EXIT INT TERM
 
 # Create a POOL of virtual serial ports (pty pairs) so each spec that opens a
 # session gets its own. The app opens the port exclusively and configures
