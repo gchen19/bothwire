@@ -264,11 +264,14 @@ transactional bus-master API mirroring the existing `ModbusTransport` pattern.
       `set_on_transfer` `FrameObserver` seam matching `ModbusTransport`)
 - [ ] `src/bus/spi.rs` — `SpiMaster` (MPSSE SPI modes 0–3, configurable clock)
 - [ ] `src/bus/i2c.rs` — `I2cMaster` (7-bit addr, write / read / write-read)
-- [ ] `src/bus/discovery.rs` — libusb FTDI VID/PID enumeration → `BusDeviceInfo`
+- [x] `src/bus/discovery.rs` — FTDI VID/PID enumeration → `BusDeviceInfo` (pure-Rust
+      `nusb` scan, MPSSE-capable parts only; hardware-free classifier + tests)
 - [ ] `SessionBackend::Bus(BusSession)` variant — owns `Box<dyn BusMaster>` and
       re-emits each transfer into the session `HexStore` + `DecoderEngine` via the
       observer seam (hex/decoder/log/script subsystems unchanged)
-- [ ] `bus_devices_list` Tauri command + "Bus (SPI/I²C)" tab in the connection sheet
+- [x] `list_bus_devices` Tauri command (parallel to `list_ports`) — done
+- [ ] "Bus (SPI/I²C)" tab in the connection sheet (frontend; needs the MPSSE
+      backend to actually connect)
 - [ ] CLI: `binate bus list | spi | i2c read | i2c write` (socket protocol, same
       shape as `binate direct`)
 - [ ] MCP: `bus_spi_transfer`, `bus_i2c_read`, `bus_i2c_write` tools in `binate_mcp.rs`
@@ -321,8 +324,12 @@ serial/PTY paths; all existing tests stay green.
   - `i2c.rs` — `I2cConfig` + `I2cMaster` trait (with `write` / `read` /
     `write_read` defaults).
   - `mpsse.rs` — `MpsseDevice` stub (`open` returns `BusError::Unsupported`).
-  - `discovery.rs` — `BusDeviceInfo` + `available_bus_devices()` stub
-    (returns empty until the libusb scan lands).
+  - `discovery.rs` — `BusDeviceInfo` + **real** `available_bus_devices()`: a
+    pure-Rust `nusb` USB scan filtered to MPSSE-capable FTDI VID/PIDs
+    (FT2232H/FT4232H/FT232H/FT4232HA → channel count), with a hardware-free
+    unit-tested classifier. Returns empty when no adapter is attached.
+  - `list_bus_devices` Tauri command (parallel to `list_ports`) exposes the
+    scan to the frontend.
   - Unit tests: a mock `BusMaster` exercises the SPI/I²C default helpers and
     the observer fan-out; serde round-trips for the config/device types.
 
@@ -333,8 +340,9 @@ These are **not** in this PR — they require physical FTDI hardware
 
 1. **FTDI MPSSE backing impls** — flesh out `mpsse.rs` over libftdi /
    `ftdi-mpsse` (or `ftdi-embedded-hal`); concrete `SpiMaster` / `I2cMaster`
-   structs implementing `BusMaster`; implement `discovery::available_bus_devices`
-   as a libusb FTDI VID/PID scan.
+   structs implementing `BusMaster`. (Device *discovery* is already implemented —
+   `discovery::available_bus_devices` does a real `nusb` FTDI VID/PID scan; only
+   *opening/driving* a discovered device still needs the MPSSE backend + hardware.)
 2. **`SessionBackend::Bus(BusSession)` variant** — owns a `Box<dyn BusMaster>`
    and installs a `set_on_transfer` observer that re-emits each transfer's bytes
    into the session `HexStore` + `DecoderEngine` + logger. Downstream

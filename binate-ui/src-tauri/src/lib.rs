@@ -445,6 +445,14 @@ fn list_ports() -> Result<Vec<PortInfo>, String> {
     available_ports()
 }
 
+/// Enumerate FTDI MPSSE-capable bus adapters (SPI/I²C), which do not appear as
+/// serial ports. Parallels [`list_ports`]; backs the connection sheet's
+/// "Bus (SPI/I²C)" tab. Returns an empty list when no adapter is attached.
+#[tauri::command]
+fn list_bus_devices() -> Result<Vec<bus::BusDeviceInfo>, String> {
+    bus::available_bus_devices().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri command: args mirror the frontend connect form
 fn connect(
@@ -3378,6 +3386,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_ports,
+            list_bus_devices,
             connect,
             connect_shell,
             connect_ssh,

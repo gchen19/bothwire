@@ -16,13 +16,15 @@
 //!
 //! ## Status
 //!
-//! This first increment lands trait + type **definitions** only. The FTDI
-//! MPSSE hardware backends are **DEFERRED** — they need libftdi/libusb plus
-//! physical hardware (FT2232H / FT232H) to develop and test:
+//! This increment lands the trait + type **definitions** plus real USB
+//! [`discovery`]. The FTDI MPSSE hardware backends that actually *drive* a bus
+//! are **DEFERRED** — they need libftdi/`ftdi-mpsse` plus physical hardware
+//! (FT2232H / FT232H) to develop and test:
 //!
-//! - [`mpsse`] — libftdi/`ftdi-mpsse` device wrapper (stub)
-//! - [`discovery`] — libusb FTDI VID/PID enumeration (stub, returns empty)
-//! - concrete `SpiMaster` / `I2cMaster` impls backed by MPSSE
+//! - [`discovery`] — **done:** pure-Rust USB scan for MPSSE-capable FTDI parts
+//!   (returns empty when none attached; no hardware needed to enumerate).
+//! - [`mpsse`] — libftdi/`ftdi-mpsse` device wrapper (stub, needs hardware)
+//! - concrete `SpiMaster` / `I2cMaster` impls backed by MPSSE (needs hardware)
 //!
 //! See the "Deferred" section of the tracking issue (#28) for the full plan.
 
