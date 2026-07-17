@@ -246,6 +246,8 @@ fn create_serial_session_impl(
             breakpoint_gate: breakpoint_gate.clone(),
             step_gate: step_gate.clone(),
             current_run_id: current_run_id.clone(),
+            // GUI-hosted: never expose a killable pid to `direct_disconnect`.
+            host_pid: None,
         });
         entry.script_deps = Some(deps.clone());
         script_server.start(deps);

@@ -40,6 +40,28 @@ pub fn session_socket_path(id: &str) -> String {
     socket_path(id)
 }
 
+/// True if `id` is a Binate session id (a UUID). Session sockets are
+/// `/tmp/binate-<uuid>.sock`; anything else under the `binate-` prefix (test
+/// fixtures like `pair-<pid>-<n>`, unrelated files) is not a session and must
+/// not be treated as one. Shared by the CLI's auto-discovery and the MCP's
+/// session probing so a leftover non-UUID socket can never be latched onto
+/// (gh #172).
+pub fn looks_like_session_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok()
+}
+
+/// Both `NotFound` (no socket file / pipe) and `ConnectionRefused` (a socket
+/// file lingers but nothing is listening — the server crashed or quit) mean the
+/// same thing to a client: nothing is serving this address. Shared by the CLI
+/// and MCP so a lingering socket maps to a friendly "not running" instead of a
+/// raw errno (gh #164, gh #172).
+pub fn error_means_not_running(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+    )
+}
+
 /// True if a server appears to be listening at `addr`.
 pub fn socket_available(addr: &str) -> bool {
     #[cfg(not(windows))]
@@ -60,8 +82,9 @@ pub fn socket_available(addr: &str) -> bool {
     }
 }
 
-/// Enumerate active per-session socket ids (excludes the app socket).
-/// Used by the CLI's headless-discovery fallback.
+/// Enumerate active per-session socket ids (excludes the app socket and any
+/// non-UUID sockets under the `binate-` prefix — see [`looks_like_session_id`]).
+/// Used by the CLI's headless-discovery fallback and the MCP's probing.
 pub fn list_session_ids() -> Vec<String> {
     #[cfg(not(windows))]
     let (dir, suffix) = ("/tmp", ".sock");
@@ -83,7 +106,7 @@ pub fn list_session_ids() -> Vec<String> {
                     None => continue,
                 }
             };
-            if !id.is_empty() && id != "app" {
+            if !id.is_empty() && id != "app" && looks_like_session_id(id) {
                 ids.push(id.to_string());
             }
         }

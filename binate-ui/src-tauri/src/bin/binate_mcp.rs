@@ -1089,20 +1089,30 @@ fn stop_direct_session(registry: &DirectRegistry, session_id: &str) -> Result<Va
         }
     }
 
-    // Adopted path: kill by persisted pid.
-    let record = registry.peek(session_id).ok_or_else(|| {
-        format!(
-            "No headless session '{}' is tracked by this MCP server. \
-             Call `sessions_discover` to list live sessions and orphans.",
-            session_id
-        )
-    })?;
-    let pid = record.pid;
+    // Adopted path: kill by pid. The pid comes from either a persisted registry
+    // record (a session a sibling/previous MCP spawned) or, failing that, from
+    // the session's own `session_info` when it advertises `host: "direct"` —
+    // i.e. a headless session started entirely outside any MCP, e.g. a user's
+    // shell `binate direct --background` (gh #172).
+    let (pid, socket) = match registry.peek(session_id) {
+        Some(record) => (record.pid, record.socket),
+        None => match adoptable_direct_pid(session_id) {
+            Some(pid) => (pid, session_socket(session_id)),
+            None => {
+                return Err(format!(
+                    "No headless session '{}' is tracked by this MCP server, and it does not \
+                     report an adoptable pid (it may be a GUI session, or already gone). \
+                     Call `sessions_discover` to list live sessions and orphans.",
+                    session_id
+                ));
+            }
+        },
+    };
 
     if !pid_alive(pid) {
         // Already gone — reap the leftovers.
         registry.remove(session_id);
-        sweep_socket_file(&record.socket);
+        sweep_socket_file(&socket);
         return Ok(json!({
             "ok": true,
             "session_id": session_id,
@@ -1119,7 +1129,7 @@ fn stop_direct_session(registry: &DirectRegistry, session_id: &str) -> Result<Va
             // with a surviving registry file). Never kill it; the record is
             // provably stale, so prune it.
             registry.remove(session_id);
-            sweep_socket_file(&record.socket);
+            sweep_socket_file(&socket);
             return Err(format!(
                 "Session '{}' record is stale: pid {} now belongs to a different process \
                  (pid recycled). Pruned the registry entry; nothing was killed.",
@@ -1136,7 +1146,7 @@ fn stop_direct_session(registry: &DirectRegistry, session_id: &str) -> Result<Va
     }
     kill_adopted_pid(pid).map_err(|e| format!("Failed to stop session {}: {}", session_id, e))?;
     registry.remove(session_id);
-    sweep_socket_file(&record.socket);
+    sweep_socket_file(&socket);
     Ok(json!({
         "ok": true,
         "session_id": session_id,
@@ -1168,9 +1178,24 @@ fn pid_alive(pid: u32) -> bool {
 
 /// Binate session sockets are UUID-named (`/tmp/binate-<uuid>.sock`); anything
 /// else under the prefix is not a session (e.g. test fixtures, unrelated
-/// files) and must not be probed.
+/// files) and must not be probed. Delegates to the shared [`ipc`] filter so the
+/// CLI and MCP agree on what counts as a session (gh #172).
 fn looks_like_session_id(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok()
+    ipc::looks_like_session_id(id)
+}
+
+/// If `session_id` is a live headless `binate direct` session, return the pid
+/// it reports in `session_info` (`host == "direct"`). Returns `None` for a GUI
+/// session (which must never be killed via `direct_disconnect`) or an
+/// unreachable socket. Lets the MCP adopt and stop a headless session started
+/// outside any MCP — e.g. a user's own shell `binate direct` (gh #172).
+fn adoptable_direct_pid(session_id: &str) -> Option<u32> {
+    let info = probe_session(session_id).ok()?;
+    if info.get("host").and_then(|v| v.as_str()) == Some("direct") {
+        info.get("pid").and_then(|v| v.as_u64()).map(|p| p as u32)
+    } else {
+        None
+    }
 }
 
 /// Probe one session socket for liveness with a short deadline, returning the
@@ -1303,16 +1328,29 @@ fn discover_sessions(registry: &DirectRegistry) -> (Vec<Value>, Vec<String>) {
 
     for (id, outcome) in probe_sessions_parallel(&ids) {
         match outcome {
-            Ok(info) => sessions.push(json!({
-                "session_id": id,
-                "alive": true,
-                "port": info.get("port").cloned().unwrap_or(Value::Null),
-                "connected": info.get("connected").cloned().unwrap_or(Value::Null),
-                "bytes_sent": info.get("bytes_sent").cloned().unwrap_or(Value::Null),
-                "bytes_received": info.get("bytes_received").cloned().unwrap_or(Value::Null),
-                "source": source_of(&id),
-                "socket": session_socket(&id),
-            })),
+            Ok(info) => {
+                // An untracked, non-app session that reports `host: "direct"`
+                // with a pid is a headless session started outside any MCP —
+                // adoptable via `direct_disconnect` (gh #172). Label it as such
+                // rather than the opaque "unknown".
+                let mut source = source_of(&id);
+                if source == json!("unknown")
+                    && info.get("host").and_then(|v| v.as_str()) == Some("direct")
+                    && info.get("pid").and_then(|v| v.as_u64()).is_some()
+                {
+                    source = json!("headless (external)");
+                }
+                sessions.push(json!({
+                    "session_id": id,
+                    "alive": true,
+                    "port": info.get("port").cloned().unwrap_or(Value::Null),
+                    "connected": info.get("connected").cloned().unwrap_or(Value::Null),
+                    "bytes_sent": info.get("bytes_sent").cloned().unwrap_or(Value::Null),
+                    "bytes_received": info.get("bytes_received").cloned().unwrap_or(Value::Null),
+                    "source": source,
+                    "socket": session_socket(&id),
+                }));
+            }
             Err(err) => {
                 // A timeout means the single-client server may just be busy
                 // (long wait_for) or paused — report that honestly and never
@@ -3333,6 +3371,92 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(30));
         stop
+    }
+
+    /// Fake session server that advertises `host: "direct"` + `pid`, like a
+    /// headless `binate direct` session (gh #172).
+    fn spawn_fake_direct_session_server(
+        session_id: &str,
+        port: &str,
+        pid: u32,
+    ) -> Arc<std::sync::atomic::AtomicBool> {
+        let path = session_socket(session_id);
+        let listener = ipc::LocalListener::bind(&path).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let port = port.to_string();
+        std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok(stream) => {
+                        let _ = stream.set_nonblocking(false);
+                        let (reader, mut writer) = stream.into_split().unwrap();
+                        let mut reader = BufReader::new(reader);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                            continue;
+                        }
+                        let resp = json!({
+                            "ok": true, "connected": true, "port": port,
+                            "bytes_sent": 0, "bytes_received": 0,
+                            "host": "direct", "pid": pid,
+                        });
+                        let mut out = resp.to_string();
+                        out.push('\n');
+                        let _ = writer.write_all(out.as_bytes());
+                        let _ = writer.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        stop
+    }
+
+    #[test]
+    fn test_discover_sessions_labels_external_headless() {
+        with_watchdog(|| {
+            // A live UUID session that reports host:"direct" but is in neither
+            // the registry nor the app's session list → "headless (external)".
+            let id = "7e57ec70-0000-4000-8000-abcdefabcdef";
+            let stop = spawn_fake_direct_session_server(id, "/dev/fake-ext", std::process::id());
+            let registry = DirectRegistry::default();
+
+            let (sessions, _pruned) = discover_sessions(&registry);
+            let found = sessions
+                .iter()
+                .find(|s| s["session_id"] == json!(id))
+                .unwrap_or_else(|| panic!("session {} not discovered in {:?}", id, sessions));
+            assert_eq!(found["alive"], true);
+            assert_eq!(found["source"], "headless (external)");
+
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(session_socket(id));
+        });
+    }
+
+    #[test]
+    fn test_adoptable_direct_pid_reports_direct_but_not_gui() {
+        with_watchdog(|| {
+            // host:"direct" → returns the advertised pid.
+            let direct_id = "d1dec700-0000-4000-8000-000000000001";
+            let stop_d = spawn_fake_direct_session_server(direct_id, "/dev/fake-d", 4242);
+            assert_eq!(adoptable_direct_pid(direct_id), Some(4242));
+            stop_d.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(session_socket(direct_id));
+
+            // A session with no host field (GUI / older) → not adoptable.
+            let gui_id = "6a100000-0000-4000-8000-000000000002";
+            let stop_g = spawn_fake_session_server(gui_id, "/dev/fake-g", "");
+            assert_eq!(adoptable_direct_pid(gui_id), None);
+            stop_g.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(session_socket(gui_id));
+        });
     }
 
     #[test]

@@ -82,8 +82,21 @@ fn send_socket_command(
     socket_path: &str,
     cmd: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let mut stream =
-        LocalStream::connect(socket_path).map_err(|e| format!("Socket connect error: {}", e))?;
+    let mut stream = LocalStream::connect(socket_path).map_err(|e| {
+        // A lingering socket file with no listener yields ECONNREFUSED, not
+        // ENOENT — map both to a clear "not running" message instead of a raw
+        // errno (gh #172, shared with the MCP via `ipc::error_means_not_running`).
+        if ipc::error_means_not_running(e.kind()) {
+            format!(
+                "Nothing is listening at {} — the Binate app or session isn't running \
+                 (the socket file may be stale). Start the app, or a headless session \
+                 with 'binate direct <port>'.",
+                socket_path
+            )
+        } else {
+            format!("Socket connect error: {}", e)
+        }
+    })?;
     stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
 
     let mut msg = serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
@@ -1525,6 +1538,9 @@ fn run_direct(args: &DirectArgs) {
         breakpoint_gate: Arc::new(app_lib::script_server::BreakpointGate::new()),
         step_gate: Arc::new(app_lib::script_server::StepGate::new()),
         current_run_id: Arc::new(Mutex::new(None)),
+        // A headless `binate direct` session: report our own pid so the MCP can
+        // adopt and stop it even when it didn't spawn us (gh #172).
+        host_pid: Some(std::process::id()),
     });
     let mut script_server = ScriptServer::new(&session_id);
     script_server.start(deps);
@@ -5151,6 +5167,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         });
         let mut server = ScriptServer::new(&session_id);
         server.start(deps);

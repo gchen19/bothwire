@@ -185,6 +185,12 @@ pub struct ScriptDeps {
     /// Set by the GUI's `script_run` command before spawn; cleared on exit.
     /// Included in emitted events so the frontend can filter by run.
     pub current_run_id: Arc<Mutex<Option<String>>>,
+    /// PID of the process hosting this session, reported in `session_info` as
+    /// `pid` + `host: "direct"` so an external supervisor (the MCP) can adopt
+    /// and stop a headless `binate direct` session it did not itself spawn
+    /// (gh #172). `None` for GUI-hosted sessions — whose process must never be
+    /// killed via `direct_disconnect` — which report `host: "gui"` and no pid.
+    pub host_pid: Option<u32>,
 }
 
 /// Callback invoked for script-initiated events (log messages, breakpoints).
@@ -976,6 +982,13 @@ fn handle_get_buffer(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
 }
 
 fn handle_session_info(deps: &ScriptDeps) -> String {
+    // `host` / `pid` let an external supervisor (the MCP) adopt a headless
+    // `binate direct` session it didn't spawn, and never mistake a GUI session
+    // for a killable one (gh #172).
+    let (host, pid) = match deps.host_pid {
+        Some(pid) => ("direct", Some(pid)),
+        None => ("gui", None),
+    };
     let guard = deps.session.lock().unwrap();
     match guard.as_ref() {
         Some(session) => {
@@ -986,6 +999,8 @@ fn handle_session_info(deps: &ScriptDeps) -> String {
                 "port": status.port,
                 "bytes_sent": status.bytes_sent,
                 "bytes_received": status.bytes_received,
+                "host": host,
+                "pid": pid,
             })
             .to_string()
         }
@@ -995,6 +1010,8 @@ fn handle_session_info(deps: &ScriptDeps) -> String {
             "port": "",
             "bytes_sent": 0,
             "bytes_received": 0,
+            "host": host,
+            "pid": pid,
         })
         .to_string(),
     }
@@ -1534,6 +1551,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         });
 
         server.start(deps);
@@ -1563,6 +1581,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         }
     }
 
@@ -1895,6 +1914,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         };
         let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -1916,6 +1936,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         };
 
         // Enable
@@ -1953,6 +1974,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         };
 
         // Enable AT decoder and process data
@@ -2246,6 +2268,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         });
 
         server.start(deps);
@@ -2317,6 +2340,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            host_pid: None,
         })
     }
 
