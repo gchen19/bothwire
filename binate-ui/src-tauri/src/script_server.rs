@@ -1,9 +1,16 @@
 //! Python scripting bridge — Unix domain socket server.
 //!
-//! Listens on `/tmp/binate-{session-id}.sock`, accepts one client at a time,
-//! reads newline-delimited JSON commands, and dispatches them. This implements
+//! Listens on `/tmp/binate-{session-id}.sock`, accepts multiple concurrent
+//! clients (one handler thread each, like `app_control_server.rs`), reads
+//! newline-delimited JSON commands, and dispatches them. This implements
 //! the same wire protocol as the Swift `ScriptServer.swift` so the existing
 //! Python `binate` client works unchanged.
+//!
+//! Concurrency: `ScriptDeps` is entirely `Arc`-shared, so a per-client thread
+//! needs no extra synchronization beyond the locks already guarding each field.
+//! Serving clients concurrently means a long `wait_for` on one connection no
+//! longer blocks a status probe (`session_info`, `health`) on another — the
+//! property the MCP's per-session liveness pre-flight relies on (gh #171).
 
 use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
 use crate::hex_store::{HexEntry, HexStore};
@@ -473,8 +480,18 @@ impl ScriptServer {
                         log::info!("ScriptServer: client connected");
                         // Set blocking mode for the client stream
                         stream.set_nonblocking(false).ok();
-                        handle_client(stream, &deps, &running);
-                        log::info!("ScriptServer: client disconnected");
+
+                        // Spawn a per-client handler thread so multiple clients
+                        // are served concurrently — a long `wait_for` on one
+                        // connection must not block a status probe on another
+                        // (gh #171). `ScriptDeps` is Arc-shared, so cloning the
+                        // handle is all that's needed.
+                        let client_deps = deps.clone();
+                        let client_running = running.clone();
+                        std::thread::spawn(move || {
+                            handle_client(stream, &client_deps, &client_running);
+                            log::info!("ScriptServer: client disconnected");
+                        });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         // No pending connection — sleep and retry
@@ -619,6 +636,18 @@ fn write_raw(writer: &Arc<Mutex<LocalWriter>>, line: &str) {
     }
 }
 
+/// Commands that bypass the pause gate: read-only introspection plus `log`.
+/// These never mutate the device or block on serial I/O, so answering them
+/// while a run is paused (or while another client holds a long `wait_for`) is
+/// safe and lets an external liveness probe distinguish "paused/busy but alive"
+/// from "wedged" (gh #171).
+fn is_pause_exempt(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "log" | "session_info" | "modem_status" | "hex_dump" | "decoder_list" | "config_get"
+    )
+}
+
 /// Parse a JSON command line and dispatch to the appropriate handler.
 fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
     let parsed: serde_json::Value = match serde_json::from_str(json_str) {
@@ -631,10 +660,13 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         None => return error_response("Missing 'cmd' field"),
     };
 
-    // Pause gate: every command except `log` blocks here if the UI has
-    // paused the run. `log` bypasses so progress/info lines still reach
-    // the panel while paused.
-    if cmd != "log" && deps.step_gate.wait_if_paused() == WaitResult::Aborted {
+    // Pause gate: mutating / blocking commands block here if the UI has paused
+    // the run. Read-only introspection commands (`is_pause_exempt`) bypass it so
+    // a paused *or* busy session still answers a liveness probe — the property
+    // the MCP's per-session pre-flight relies on to tell "paused/busy but alive"
+    // apart from "wedged" (gh #171). `log` bypasses so progress/info lines still
+    // reach the panel while paused.
+    if !is_pause_exempt(cmd) && deps.step_gate.wait_if_paused() == WaitResult::Aborted {
         return serde_json::json!({
             "ok": false,
             "error": "Script aborted",
@@ -2323,6 +2355,122 @@ mod tests {
         // server.stop() on the listener-thread join.
         drop(reader);
         drop(writer);
+        server.stop();
+    }
+
+    // ── Concurrency / pause-gate tests (gh #171) ──────────────────────
+
+    #[test]
+    fn test_is_pause_exempt_covers_readonly_commands() {
+        for cmd in [
+            "log",
+            "session_info",
+            "modem_status",
+            "hex_dump",
+            "decoder_list",
+            "config_get",
+        ] {
+            assert!(is_pause_exempt(cmd), "{} should bypass the pause gate", cmd);
+        }
+        for cmd in [
+            "send",
+            "send_hex",
+            "wait_for",
+            "sleep",
+            "set_dtr",
+            "breakpoint",
+        ] {
+            assert!(!is_pause_exempt(cmd), "{} should be pause-gated", cmd);
+        }
+    }
+
+    #[test]
+    fn test_paused_session_still_answers_session_info() {
+        // A paused run must still answer a read-only liveness probe (gh #171):
+        // session_info bypasses the gate; a mutating command stays blocked.
+        let deps = Arc::new(make_deps());
+        deps.step_gate.pause();
+
+        // session_info returns promptly even while paused.
+        let deps_a = deps.clone();
+        let probe =
+            std::thread::spawn(move || dispatch_command(r#"{"cmd":"session_info"}"#, &deps_a));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !probe.is_finished() {
+            if std::time::Instant::now() > deadline {
+                panic!("session_info blocked on a paused gate");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v: serde_json::Value = serde_json::from_str(&probe.join().unwrap()).unwrap();
+        assert_eq!(v["ok"], true);
+
+        // A mutating command (sleep) blocks until the run resumes.
+        let deps_b = deps.clone();
+        let gated =
+            std::thread::spawn(move || dispatch_command(r#"{"cmd":"sleep","seconds":0}"#, &deps_b));
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            !gated.is_finished(),
+            "a gated command must block while the run is paused"
+        );
+        deps.step_gate.resume();
+        let vg: serde_json::Value = serde_json::from_str(&gated.join().unwrap()).unwrap();
+        assert_eq!(vg["ok"], true);
+    }
+
+    #[test]
+    fn test_concurrent_clients_probe_during_long_wait_for() {
+        // A long `wait_for` on one connection must not block a status probe on
+        // another — the per-client-thread fix (gh #171). On the old inline
+        // handler, client B's session_info would queue behind A's 2 s wait_for.
+        let socket_path = ipc::socket_path(&format!("test-concurrent-{}", std::process::id()));
+        let mut server = ScriptServer::with_path(&socket_path);
+        server.start(make_arc_deps());
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Client A: a wait_for that never matches, blocking its handler ~2 s.
+        let path_a = socket_path.clone();
+        let client_a = std::thread::spawn(move || {
+            let stream = LocalStream::connect(&path_a).expect("connect A");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (r, mut w) = stream.into_split().expect("split A");
+            let mut reader = BufReader::new(r);
+            w.write_all(b"{\"cmd\":\"wait_for\",\"pattern\":\"NEVERMATCH\",\"timeout\":2.0}\n")
+                .unwrap();
+            let mut resp = String::new();
+            let _ = reader.read_line(&mut resp);
+        });
+
+        // Let A connect and enter its wait_for.
+        std::thread::sleep(Duration::from_millis(300));
+
+        // Client B: session_info must return well before A's wait_for finishes.
+        let start = std::time::Instant::now();
+        let stream = LocalStream::connect(&socket_path).expect("connect B");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let (r, mut w) = stream.into_split().expect("split B");
+        let mut reader = BufReader::new(r);
+        w.write_all(b"{\"cmd\":\"session_info\"}\n").unwrap();
+        let mut resp = String::new();
+        reader.read_line(&mut resp).unwrap();
+        let elapsed = start.elapsed();
+
+        let v: serde_json::Value = serde_json::from_str(resp.trim()).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "session_info took {:?} — it was serialized behind the wait_for",
+            elapsed
+        );
+
+        drop(reader);
+        drop(w);
+        let _ = client_a.join();
         server.stop();
     }
 
