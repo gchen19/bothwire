@@ -58,15 +58,21 @@ if [ ! -f "$BINARY" ]; then
 fi
 
 # 2. Install binary to the stable path.
+#    Remove the destination first so the copy lands on a FRESH inode: on
+#    macOS (Apple Silicon), overwriting a signed binary in place leaves the
+#    kernel's code-signature cache stale and every subsequent exec is killed
+#    with SIGKILL — Claude Code then shows "✘ Failed to connect" with zero
+#    tools, the exact failure this installer exists to prevent (gh #163).
 DEST="$INSTALL_DIR/binate-mcp"
 echo ""
 echo "Installing binary to $DEST..."
 mkdir -p "$INSTALL_DIR"
 # The destination may be root-owned (e.g. /usr/local/bin); fall back to sudo.
-if cp "$BINARY" "$DEST" 2>/dev/null; then
+if rm -f "$DEST" 2>/dev/null && cp "$BINARY" "$DEST" 2>/dev/null; then
     chmod 755 "$DEST"
 elif command -v sudo >/dev/null 2>&1; then
     echo "  (need elevated permissions to write $INSTALL_DIR)"
+    sudo rm -f "$DEST"
     sudo cp "$BINARY" "$DEST"
     sudo chmod 755 "$DEST"
 else
@@ -75,6 +81,19 @@ else
     exit 1
 fi
 echo "  Installed: $DEST"
+
+# 2b. Smoke-check: the installed copy must actually execute. Exit >= 126
+#     means it couldn't run at all (e.g. 137 = SIGKILL from the stale
+#     code-signature cache above); a clean binate-mcp fed empty stdin exits
+#     with a normal error instead.
+RC=0
+echo '' | "$DEST" >/dev/null 2>&1 || RC=$?
+if [ "$RC" -ge 126 ]; then
+    echo "Error: installed binary at $DEST does not execute (exit $RC)." >&2
+    echo "       On macOS this usually means a stale code-signature; try" >&2
+    echo "       removing the file and re-running this installer." >&2
+    exit 1
+fi
 
 # 3. (Re)register with Claude Code at User scope, pointing at the stable path.
 #    Best-effort: skipped cleanly if the `claude` CLI isn't on PATH.
