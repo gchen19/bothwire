@@ -6,21 +6,42 @@ The MCP server is a thin translation layer over the existing Unix-domain socket 
 
 ## Build & install
 
+The one-step installer builds the release binary, copies it to a **stable**
+location (`/usr/local/bin` by default), and registers it with Claude Code at
+user scope:
+
+```bash
+./scripts/install-mcp.sh
+# → /usr/local/bin/binate-mcp, registered as MCP server "binate"
+```
+
+> **Why a stable path matters.** Do **not** register Claude Code against the
+> build path `binate-ui/src-tauri/target/release/binate-mcp` directly. A
+> `cargo clean` or `target/` wipe deletes that file, and Claude Code then
+> reports `binate ✘ Failed to connect` — the agent silently loses every
+> `mcp__binate__*` tool (gh #163). Installing to `/usr/local/bin` gives the
+> config a path that survives rebuilds.
+
+Options: `--prefix <dir>` (or `PREFIX=`) to install elsewhere, `SKIP_BUILD=1`
+to reuse an existing `target/` binary, `REGISTER=0` to skip Claude Code
+registration. Uninstall with `./scripts/uninstall-mcp.sh`.
+
+Manual build, if you prefer:
+
 ```bash
 cd binate-ui/src-tauri
 cargo build --release --bin binate-mcp
-# Binary lands at target/release/binate-mcp
-```
-
-Install somewhere on your PATH, e.g.:
-
-```bash
+# Binary lands at target/release/binate-mcp — copy it to a stable path yourself.
 cp target/release/binate-mcp /usr/local/bin/
 ```
 
 ## Claude Code integration
 
-Add an `mcpServers` entry to your Claude Code config (`~/.claude.json` or project-scoped `.mcp.json`):
+`install-mcp.sh` registers the server for you (equivalent to
+`claude mcp add binate -s user -- /usr/local/bin/binate-mcp`). To do it by
+hand, add an `mcpServers` entry to your Claude Code config (`~/.claude.json` or
+project-scoped `.mcp.json`) — always pointing at the **installed** path, never
+the `target/` build path:
 
 ```json
 {
