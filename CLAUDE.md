@@ -506,7 +506,15 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 - [x] Documentation: setup guide + manual test plan with 8 sections covering discovery, data I/O, modem signals, hex, decoders, error paths, workflow composability, headless sessions
 - [x] **(v2)** Headless session tools: `direct_connect` (shell out to `binate direct --background` with PID tracking) + `direct_disconnect`
 - [x] **(v2)** Router tools — `router_*` command set added to the app control socket (`app_control_server.rs` carries an optional `RouterEngine` handle) + 8 `router_*` MCP tools (start/stop/pause/resume/emergency_stop/status/traffic-with-`since`-cursor/clear)
-- [x] **(v2)** Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` — bounded collect-window tools (subscribe → drain events → unsubscribe on the per-session socket; incremental `since`-cursor polling of `router_traffic` for traffic; clamped to 30 s / 1000 events) — 31 tools total now
+- [x] **(v2)** Streaming support: `follow_hex`, `follow_decoder`, `follow_traffic` — bounded collect-window tools (subscribe → drain events → unsubscribe on the per-session socket; incremental `since`-cursor polling of `router_traffic` for traffic; clamped to 30 s / 1000 events)
+- [x] **(v3 — robustness, gh #168)** Make the MCP the path of least resistance so agents stop falling back to bash/pyserial:
+  - `serial_probe` — one-call open/send/collect (reuses a live session on the port, else spawns headless; `keep_open` to continue with other tools) (gh #167)
+  - `sessions_discover` — probe every session socket (GUI/headless/orphan), reap dead socket files, prune dead registry entries (gh #167)
+  - `health` — ~0.5 s liveness report: app up/down + latency, per-session probes, tracked headless sessions, `binate` CLI presence (gh #166)
+  - Headless direct-session registry persisted to `~/.config/binate/mcp-sessions.json` — a restarted MCP *adopts* prior sessions and can stop them by pid, so `direct_connect` children never orphan (gh #165)
+  - Actionable errors: stale-socket `ECONNREFUSED` now maps to "Binate isn't running" + steers to `serial_probe`/`direct_connect`; `sessions_discover` reaps session socket files it confirms dead (gh #164)
+  - Liveness pre-flight (~500 ms) before every **app** command — a wedged app fails in ~0.5 s, not 10 s per call (session sockets are single-client, so they get a timed-out-means-busy-paused-or-wedged diagnosis instead of a pre-flight); request ceiling env-tunable via `BINATE_MCP_TIMEOUT_SECS`; `wait_for` ceilings auto-extend past the requested wait (gh #166)
+  - `ports_list` enumerates locally (no app needed); `serial_connect` auto-falls back to a headless session when the app is down — 34 tools total now
 
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)

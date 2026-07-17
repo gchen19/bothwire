@@ -15,7 +15,7 @@ use rmcp::{
     ServerHandler, ServiceExt,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -35,12 +35,76 @@ fn session_socket(session_id: &str) -> String {
     ipc::session_socket_path(session_id)
 }
 
-/// Per-request ceiling for one-shot socket commands (matches the `binate`
-/// CLI's behavior).
+/// Default per-request ceiling for one-shot socket commands (matches the
+/// `binate` CLI's behavior). Override with `BINATE_MCP_TIMEOUT_SECS`.
 const SOCKET_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Connect to a local socket, mapping a missing endpoint to a friendly
-/// "Is Binate running?" error.
+/// Deadline for the liveness pre-flight probe (see [`preflight`]) and for
+/// per-session liveness probes during discovery.
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Extra headroom added to a server-side wait (`wait_for`'s `timeout`) so the
+/// socket-level deadline always expires *after* the server had its chance to
+/// answer — otherwise a long `wait_for` would be killed by the transport.
+const SLOW_COMMAND_GRACE: Duration = Duration::from_secs(5);
+
+/// Per-request ceiling, honoring the `BINATE_MCP_TIMEOUT_SECS` env override.
+fn default_request_timeout() -> Duration {
+    std::env::var("BINATE_MCP_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| *s > 0.0)
+        // try_ rejects the values from_secs_f64 would panic on (inf, huge).
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+        .unwrap_or(SOCKET_REQUEST_TIMEOUT)
+}
+
+/// `NotFound` (no socket file / pipe) and `ConnectionRefused` (a socket file
+/// lingers but nothing is listening — the app crashed or quit) both mean the
+/// same thing to the caller: nothing is serving this address.
+fn error_kind_means_not_running(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+    )
+}
+
+/// Actionable "nothing is listening" message, steering the agent to the
+/// headless tools instead of leaving it with a raw errno (gh #164).
+fn not_running_hint(socket_path: &str) -> String {
+    if socket_path == app_socket() {
+        format!(
+            "Binate isn't running (nothing is listening at {}). You don't need the GUI: call \
+             `serial_probe` (one-call open/send/read) or `direct_connect` with a port from \
+             `ports_list` to start a headless session. Or launch the Binate app.",
+            socket_path
+        )
+    } else {
+        format!(
+            "No session is listening at {} — that session has exited. Call `sessions_discover` \
+             to list live sessions, or `serial_probe`/`direct_connect` to start a new one.",
+            socket_path
+        )
+    }
+}
+
+/// `true` if `err` is a [`not_running_hint`] produced by [`connect_socket`] —
+/// used by tools that fall back to a headless session when the app is down.
+fn is_not_running_error(err: &str) -> bool {
+    err.contains("Binate isn't running") || err.contains("No session is listening")
+}
+
+/// Connect to a local socket, mapping "nothing is serving this address"
+/// (missing socket *or* stale socket file with no listener) to an actionable
+/// error.
+///
+/// Deliberately does **not** touch the filesystem: on macOS `ECONNREFUSED`
+/// can also mean "live listener, backlog momentarily full", so unlinking here
+/// could delete a healthy server's socket. Stale *session* socket files are
+/// reaped by `discover_sessions` instead (session paths are UUID-named and
+/// never rebound, so a confirmed-refused file there really is dead); the app
+/// socket self-heals because `LocalListener::bind` clears the stale file on
+/// the next app start.
 ///
 /// This replaces a pre-flight `ipc::socket_available()` probe, which is racy on
 /// Windows: the `\\.\pipe\` namespace does not enumerate reliably (a
@@ -52,10 +116,7 @@ const SOCKET_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 fn connect_socket(socket_path: &str) -> Result<LocalStream, String> {
     match LocalStream::connect(socket_path) {
         Ok(stream) => Ok(stream),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
-            "Socket not found at {}. Is Binate running?",
-            socket_path
-        )),
+        Err(e) if error_kind_means_not_running(e.kind()) => Err(not_running_hint(socket_path)),
         Err(e) => Err(format!("Connect {}: {}", socket_path, e)),
     }
 }
@@ -95,9 +156,9 @@ fn spawn_line_reader(reader: ipc::LocalReader) -> mpsc::Receiver<String> {
 }
 
 /// Connect, write one JSON command line, read one JSON response line.
-/// Bounded by `SOCKET_REQUEST_TIMEOUT` on every platform: the blocking read
-/// runs on a worker thread and we wait with `recv_timeout` (socket read
-/// timeouts are a no-op on Windows — see [`spawn_line_reader`]).
+/// Bounded by `timeout` on every platform: the blocking read runs on a worker
+/// thread and we wait with `recv_timeout` (socket read timeouts are a no-op
+/// on Windows — see [`spawn_line_reader`]).
 ///
 /// The stream is deliberately **not** split: after writing the command, the
 /// whole `LocalStream` moves into the worker thread, which reads exactly one
@@ -105,7 +166,11 @@ fn spawn_line_reader(reader: ipc::LocalReader) -> mpsc::Receiver<String> {
 /// stream closes the connection on both platforms (a split half would keep a
 /// Windows named pipe open while the other half lives), so the server's
 /// per-client handler always sees EOF promptly after each one-shot command.
-fn send_socket_command(socket_path: &str, cmd: Value) -> Result<Value, String> {
+fn send_socket_command_timeout(
+    socket_path: &str,
+    cmd: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let mut stream = connect_socket(socket_path)?;
 
     let mut line = cmd.to_string();
@@ -128,7 +193,7 @@ fn send_socket_command(socket_path: &str, cmd: Value) -> Result<Value, String> {
         // `stream` (inside `reader`) drops here → connection fully closed.
     });
 
-    match rx.recv_timeout(SOCKET_REQUEST_TIMEOUT) {
+    match rx.recv_timeout(timeout) {
         Ok(Ok(resp_line)) => {
             let text = resp_line.trim();
             serde_json::from_str::<Value>(text).map_err(|e| format!("parse {}: {}", e, text))
@@ -137,19 +202,78 @@ fn send_socket_command(socket_path: &str, cmd: Value) -> Result<Value, String> {
         // The worker thread lingers until the server responds or closes;
         // this call, however, returns now — bounded on every platform.
         Err(_) => Err(format!(
-            "Timed out after {}s waiting for a response from {}",
-            SOCKET_REQUEST_TIMEOUT.as_secs(),
+            "Timed out after {:.1}s waiting for a response from {}",
+            timeout.as_secs_f64(),
             socket_path
         )),
     }
 }
 
+fn send_socket_command(socket_path: &str, cmd: Value) -> Result<Value, String> {
+    send_socket_command_timeout(socket_path, cmd, default_request_timeout())
+}
+
+/// Cheap liveness pre-flight for the **app socket only** (gh #166): round-trip
+/// `app_status` with a ~500 ms deadline so a wedged app (accepts connections
+/// but never replies) fails fast with a diagnosis instead of burning the full
+/// request timeout on *every* tool call.
+///
+/// This is safe for the app socket because `AppControlServer` handles clients
+/// on a thread each — a busy sibling command can't starve the probe. It must
+/// **never** be applied to session sockets: `ScriptServer` serves one client
+/// at a time and gates commands behind the script pause gate, so a session
+/// that is merely busy (a long `wait_for` on another connection) or paused
+/// would be misdiagnosed as wedged. Session commands instead get a diagnosis
+/// appended when the real command times out (see [`send_session_cmd_timeout`]).
+fn preflight_app() -> Result<(), String> {
+    let path = app_socket();
+    match send_socket_command_timeout(&path, json!({"cmd": "app_status"}), PREFLIGHT_TIMEOUT) {
+        Ok(_) => Ok(()),
+        Err(e) if e.starts_with("Timed out") => Err(format!(
+            "{} accepted a connection but did not answer a liveness probe within {}ms — the \
+             Binate app looks wedged. Restart it, or use `serial_probe`/`direct_connect` for a \
+             GUI-free session.",
+            path,
+            PREFLIGHT_TIMEOUT.as_millis()
+        )),
+        Err(e) => Err(e),
+    }
+}
+
 fn send_app_cmd(cmd: Value) -> Result<Value, String> {
+    preflight_app()?;
     send_socket_command(&app_socket(), cmd)
 }
 
 fn send_session_cmd(session_id: &str, cmd: Value) -> Result<Value, String> {
-    send_socket_command(&session_socket(session_id), cmd)
+    send_session_cmd_timeout(session_id, cmd, default_request_timeout())
+}
+
+/// Session command with a caller-chosen ceiling — used for commands that
+/// legitimately block server-side (`wait_for`), where the transport deadline
+/// must outlive the server's own timeout. A timeout gets a diagnosis appended:
+/// the per-session server is single-client, so from outside we cannot tell
+/// "wedged" from "busy with a long command on another connection" — say so
+/// instead of guessing.
+fn send_session_cmd_timeout(
+    session_id: &str,
+    cmd: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let path = session_socket(session_id);
+    send_socket_command_timeout(&path, cmd, timeout).map_err(|e| {
+        if e.starts_with("Timed out") {
+            format!(
+                "{} The session served no response in time — it may be busy (a long `wait_for` \
+                 or file transfer on another connection), paused by the GUI's script gate, or \
+                 wedged. Check `health`/`sessions_discover`, retry later, or start a fresh \
+                 session with `serial_probe`/`direct_connect`.",
+                e
+            )
+        } else {
+            e
+        }
+    })
 }
 
 /// Pick the active session if the caller didn't specify one.
@@ -426,14 +550,313 @@ fn router_start_cmd(port_a: &str, port_b: &str, baud: u32) -> Value {
 /// before giving up and killing the child.
 const DIRECT_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// One persisted headless session: everything a *future* MCP process needs to
+/// find, probe, and stop it (gh #165).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct DirectSessionRecord {
+    session_id: String,
+    pid: u32,
+    port: String,
+    baud: u32,
+    socket: String,
+}
+
+/// A headless session tracked by the registry. `child` is present only for
+/// sessions spawned by *this* MCP process; sessions adopted from the on-disk
+/// registry after a restart are managed by pid.
+struct TrackedSession {
+    record: DirectSessionRecord,
+    child: Option<Child>,
+}
+
 /// Tracks headless `binate direct` child processes spawned by `direct_connect`,
 /// keyed by the session id the child reports on stdout. Held behind an `Arc` so
 /// every clone of the tool handler shares one registry — the child must outlive
 /// the tool call that created it, and `direct_disconnect` (a later, separate
 /// call) needs to find and kill it.
+///
+/// The registry is mirrored to disk (`registry_path`) on every change and
+/// loaded at startup, so sessions survive MCP restarts instead of orphaning
+/// (gh #165): a fresh MCP process *adopts* persisted entries and can stop them
+/// by pid.
 #[derive(Default)]
 struct DirectRegistry {
-    children: Mutex<HashMap<String, Child>>,
+    sessions: Mutex<HashMap<String, TrackedSession>>,
+    /// Where to persist; `None` disables persistence (unit tests).
+    registry_path: Option<PathBuf>,
+}
+
+/// Default on-disk location: `~/.config/binate/mcp-sessions.json`, next to the
+/// CLI's `cli.json`. `BINATE_MCP_REGISTRY` overrides (useful for tests and
+/// isolated environments).
+fn default_registry_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("BINATE_MCP_REGISTRY") {
+        if !p.is_empty() {
+            return Some(PathBuf::from(p));
+        }
+    }
+    dirs::config_dir().map(|d| d.join("binate").join("mcp-sessions.json"))
+}
+
+impl DirectRegistry {
+    /// Create a registry backed by `path`, adopting any sessions a previous
+    /// MCP process persisted there. No liveness probing happens here — dead
+    /// entries are pruned lazily (`sessions_discover`, `stop`) so startup
+    /// stays instant.
+    fn load(path: Option<PathBuf>) -> Self {
+        let mut sessions = HashMap::new();
+        if let Some(p) = &path {
+            if let Ok(text) = std::fs::read_to_string(p) {
+                if let Ok(records) = serde_json::from_str::<Vec<DirectSessionRecord>>(&text) {
+                    for record in records {
+                        sessions.insert(
+                            record.session_id.clone(),
+                            TrackedSession {
+                                record,
+                                child: None,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Self {
+            sessions: Mutex::new(sessions),
+            registry_path: path,
+        }
+    }
+
+    /// Apply one mutation to the *on-disk* record set with read-modify-write
+    /// under an advisory file lock. Never dumps this process's full in-memory
+    /// state: several MCP instances (parallel Claude Code sessions) share one
+    /// registry file, and a whole-file overwrite would silently drop entries
+    /// another instance just added — re-creating the very orphans this file
+    /// exists to prevent.
+    fn persist_mutation<R>(
+        &self,
+        f: impl FnOnce(&mut HashMap<String, DirectSessionRecord>) -> R,
+    ) -> Option<R> {
+        let Some(path) = &self.registry_path else {
+            return None;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Advisory lock on a sibling .lock file; released when `lock` drops.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"));
+        #[cfg(unix)]
+        if let Ok(lock_file) = &lock {
+            use std::os::fd::AsRawFd;
+            // SAFETY: flock on an owned, open fd.
+            unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+        }
+
+        let mut records: HashMap<String, DirectSessionRecord> = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<DirectSessionRecord>>(&text).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.session_id.clone(), r))
+            .collect();
+        let result = f(&mut records);
+
+        let mut list: Vec<&DirectSessionRecord> = records.values().collect();
+        list.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        if let Ok(text) = serde_json::to_string_pretty(&list) {
+            let _ = std::fs::write(path, text);
+        }
+        drop(lock);
+        Some(result)
+    }
+
+    fn insert(&self, record: DirectSessionRecord, child: Child) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.insert(
+            record.session_id.clone(),
+            TrackedSession {
+                record: record.clone(),
+                child: Some(child),
+            },
+        );
+        drop(sessions);
+        self.persist_mutation(move |m| {
+            m.insert(record.session_id.clone(), record);
+        });
+    }
+
+    /// Remove a session's registry entry (persisting the removal) and return
+    /// it for the caller to kill/reap. Falls back to the on-disk record when
+    /// this process never held the session in memory — e.g. a sibling MCP
+    /// instance spawned it after we loaded — so *any* instance can stop *any*
+    /// headless session.
+    fn remove(&self, session_id: &str) -> Option<TrackedSession> {
+        let tracked = self.sessions.lock().unwrap().remove(session_id);
+        let id = session_id.to_string();
+        let disk_record = self.persist_mutation(move |m| m.remove(&id)).flatten();
+        tracked.or_else(|| {
+            disk_record.map(|record| TrackedSession {
+                record,
+                child: None,
+            })
+        })
+    }
+
+    /// Remove several entries in one persisted read-modify-write (used by
+    /// discovery pruning — one file cycle instead of one per dead session).
+    fn remove_many(&self, session_ids: &[String]) {
+        if session_ids.is_empty() {
+            return;
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        for id in session_ids {
+            sessions.remove(id);
+        }
+        drop(sessions);
+        let ids: Vec<String> = session_ids.to_vec();
+        self.persist_mutation(move |m| {
+            for id in &ids {
+                m.remove(id);
+            }
+        });
+    }
+
+    /// Look up a session's record without removing it — in-memory first, then
+    /// the on-disk registry (sessions from sibling/previous MCP instances).
+    fn peek(&self, session_id: &str) -> Option<DirectSessionRecord> {
+        if let Some(t) = self.sessions.lock().unwrap().get(session_id) {
+            return Some(t.record.clone());
+        }
+        let path = self.registry_path.as_ref()?;
+        let text = std::fs::read_to_string(path).ok()?;
+        let records: Vec<DirectSessionRecord> = serde_json::from_str(&text).ok()?;
+        records.into_iter().find(|r| r.session_id == session_id)
+    }
+
+    /// Snapshot of tracked records with whether each was spawned by this
+    /// process (`true`) or adopted (`false`). Merges in on-disk records this
+    /// process doesn't hold in memory (sessions from sibling/previous MCP
+    /// instances), so discovery sees everything.
+    fn snapshot(&self) -> Vec<(DirectSessionRecord, bool)> {
+        let sessions = self.sessions.lock().unwrap();
+        let mut out: Vec<(DirectSessionRecord, bool)> = sessions
+            .values()
+            .map(|t| (t.record.clone(), t.child.is_some()))
+            .collect();
+        if let Some(path) = &self.registry_path {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(records) = serde_json::from_str::<Vec<DirectSessionRecord>>(&text) {
+                    for r in records {
+                        if !sessions.contains_key(&r.session_id) {
+                            out.push((r, false));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What the OS says is currently running under a pid, for the identity check
+/// before killing an *adopted* session by number.
+enum PidIdentity {
+    /// Command line mentions binate (or our test stand-ins) — safe to kill.
+    Binate,
+    /// A different process — the pid was recycled; killing it would hit an
+    /// innocent bystander.
+    Other,
+    /// Could not determine (tooling failure) — do not kill, do not prune.
+    Unknown,
+}
+
+fn pid_identity(pid: u32) -> PidIdentity {
+    #[cfg(unix)]
+    let probe = Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output();
+    #[cfg(not(unix))]
+    let probe = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/NH", "/FO", "CSV"])
+        .output();
+    match probe {
+        Ok(out) if out.status.success() => {
+            if String::from_utf8_lossy(&out.stdout)
+                .to_lowercase()
+                .contains("binate")
+            {
+                PidIdentity::Binate
+            } else {
+                PidIdentity::Other
+            }
+        }
+        _ => PidIdentity::Unknown,
+    }
+}
+
+/// Terminate an *adopted* session process (no `Child` handle) and wait for it
+/// to actually die.
+///
+/// Unix: SIGINT first — `binate direct` traps SIGINT (via `ctrlc`, which does
+/// **not** trap SIGTERM without its `termination` feature) and shuts down
+/// cleanly, unlinking its socket; escalate to SIGKILL if it lingers. The
+/// orphan's parent is init, which reaps it, so `pid_alive` flips false on
+/// exit. Windows: `taskkill /T /F`, with the exit status actually checked.
+fn kill_adopted_pid(pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        // "Gone" includes zombies: a dead process whose parent hasn't reaped
+        // it yet still answers kill(pid, 0). Real orphans are reaped by init
+        // almost instantly, so the ps fallback rarely runs.
+        let gone = |pid: u32| {
+            if !pid_alive(pid) {
+                return true;
+            }
+            Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .map(|o| {
+                    let stat = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    !o.status.success() || stat.is_empty() || stat.starts_with('Z')
+                })
+                .unwrap_or(false)
+        };
+        // SAFETY: plain syscalls; no memory is touched.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) };
+        for _ in 0..40 {
+            if gone(pid) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        for _ in 0..20 {
+            if gone(pid) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(format!("process {} survived SIGINT and SIGKILL", pid))
+    }
+    #[cfg(not(unix))]
+    {
+        let out = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output()
+            .map_err(|e| format!("taskkill {}: {}", pid, e))?;
+        if out.status.success() || !pid_alive(pid) {
+            Ok(())
+        } else {
+            Err(format!(
+                "taskkill {} failed: {}",
+                pid,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
 }
 
 /// Locate the `binate` CLI binary to shell out to.
@@ -567,16 +990,20 @@ fn spawn_direct_session(
     match read_session_id(stdout, timeout) {
         Ok(session_id) => {
             let pid = child.id();
-            registry
-                .children
-                .lock()
-                .unwrap()
-                .insert(session_id.clone(), child);
+            let record = DirectSessionRecord {
+                session_id: session_id.clone(),
+                pid,
+                port: port.to_string(),
+                baud,
+                socket: session_socket(&session_id),
+            };
+            let socket = record.socket.clone();
+            registry.insert(record, child);
             Ok(json!({
                 "ok": true,
                 "session_id": session_id,
                 "pid": pid,
-                "socket": session_socket(&session_id),
+                "socket": socket,
                 "port": port,
                 "baud": baud,
             }))
@@ -600,29 +1027,566 @@ fn spawn_direct_session(
     }
 }
 
-/// Kill and reap a headless session previously started by `direct_connect`.
+/// Sweep a session's socket file after its process died hard (clean shutdown
+/// unlinks it itself). Unix only — Windows pipes vanish with their process.
+fn sweep_socket_file(_socket: &str) {
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(_socket);
+    }
+}
+
+/// Kill and reap a headless session previously started by `direct_connect` —
+/// including sessions adopted from a previous or sibling MCP process
+/// (gh #165), which are stopped by their persisted pid after an identity
+/// check. The registry entry is removed only once the process is confirmed
+/// gone (or confirmed not-ours), so a failed kill never strands an untracked
+/// orphan.
 fn stop_direct_session(registry: &DirectRegistry, session_id: &str) -> Result<Value, String> {
-    let mut child = registry
-        .children
-        .lock()
-        .unwrap()
-        .remove(session_id)
-        .ok_or_else(|| {
-            format!(
-                "No headless session '{}' is tracked by this MCP server",
-                session_id
-            )
-        })?;
-    let pid = child.id();
-    child
-        .kill()
-        .map_err(|e| format!("Failed to stop session {}: {}", session_id, e))?;
-    let _ = child.wait();
+    // Fast path: a child this process spawned and still owns.
+    {
+        let mut sessions = registry.sessions.lock().unwrap();
+        if let Some(tracked) = sessions.get_mut(session_id) {
+            if let Some(child) = tracked.child.as_mut() {
+                let pid = tracked.record.pid;
+                let socket = tracked.record.socket.clone();
+                // SIGINT first for a clean shutdown (binate direct traps it);
+                // fall back to a hard kill. try_wait-poll because we are the
+                // parent — wait() also reaps the zombie.
+                #[cfg(unix)]
+                // SAFETY: plain syscall; no memory is touched.
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGINT)
+                };
+                let mut exited = false;
+                // No SIGINT on Windows — skip straight to the hard kill.
+                if cfg!(unix) {
+                    for _ in 0..40 {
+                        if matches!(child.try_wait(), Ok(Some(_))) {
+                            exited = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                if !exited {
+                    child
+                        .kill()
+                        .map_err(|e| format!("Failed to stop session {}: {}", session_id, e))?;
+                    let _ = child.wait();
+                }
+                drop(sessions);
+                registry.remove(session_id);
+                sweep_socket_file(&socket);
+                return Ok(json!({
+                    "ok": true,
+                    "session_id": session_id,
+                    "pid": pid,
+                    "stopped": true,
+                    "adopted": false,
+                }));
+            }
+        }
+    }
+
+    // Adopted path: kill by persisted pid.
+    let record = registry.peek(session_id).ok_or_else(|| {
+        format!(
+            "No headless session '{}' is tracked by this MCP server. \
+             Call `sessions_discover` to list live sessions and orphans.",
+            session_id
+        )
+    })?;
+    let pid = record.pid;
+
+    if !pid_alive(pid) {
+        // Already gone — reap the leftovers.
+        registry.remove(session_id);
+        sweep_socket_file(&record.socket);
+        return Ok(json!({
+            "ok": true,
+            "session_id": session_id,
+            "pid": pid,
+            "stopped": true,
+            "adopted": true,
+            "already_dead": true,
+        }));
+    }
+    match pid_identity(pid) {
+        PidIdentity::Binate => {}
+        PidIdentity::Other => {
+            // The pid was recycled by an unrelated process (e.g. a reboot
+            // with a surviving registry file). Never kill it; the record is
+            // provably stale, so prune it.
+            registry.remove(session_id);
+            sweep_socket_file(&record.socket);
+            return Err(format!(
+                "Session '{}' record is stale: pid {} now belongs to a different process \
+                 (pid recycled). Pruned the registry entry; nothing was killed.",
+                session_id, pid
+            ));
+        }
+        PidIdentity::Unknown => {
+            return Err(format!(
+                "Could not verify that pid {} still runs binate (process inspection failed); \
+                 refusing to kill it. Retry, or stop the process manually.",
+                pid
+            ));
+        }
+    }
+    kill_adopted_pid(pid).map_err(|e| format!("Failed to stop session {}: {}", session_id, e))?;
+    registry.remove(session_id);
+    sweep_socket_file(&record.socket);
     Ok(json!({
         "ok": true,
         "session_id": session_id,
         "pid": pid,
         "stopped": true,
+        "adopted": true,
+    }))
+}
+
+// ── Discovery / health / probe (gh #166, #167) ──────────────────────────────
+
+/// `true` if `pid` refers to a live process.
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 probes existence without delivering anything.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+#[cfg(not(unix))]
+fn pid_alive(pid: u32) -> bool {
+    match Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+        .output()
+    {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()),
+        Err(_) => true, // can't tell — err on the side of "alive" (never kill blindly)
+    }
+}
+
+/// Binate session sockets are UUID-named (`/tmp/binate-<uuid>.sock`); anything
+/// else under the prefix is not a session (e.g. test fixtures, unrelated
+/// files) and must not be probed.
+fn looks_like_session_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok()
+}
+
+/// Probe one session socket for liveness with a short deadline, returning the
+/// `session_info` response.
+fn probe_session(session_id: &str) -> Result<Value, String> {
+    let resp = send_socket_command_timeout(
+        &session_socket(session_id),
+        json!({"cmd": "session_info"}),
+        PREFLIGHT_TIMEOUT,
+    )?;
+    ensure_ok(&resp)?;
+    Ok(resp)
+}
+
+/// The set of session ids worth probing: every UUID-named session socket plus
+/// every registry-tracked session (whose socket the scan may have missed —
+/// Windows pipe enumeration is unreliable, or the file is already gone).
+fn probe_candidates(registry: &DirectRegistry) -> Vec<String> {
+    let mut ids: Vec<String> = ipc::list_session_ids()
+        .into_iter()
+        .filter(|id| looks_like_session_id(id))
+        .collect();
+    for (record, _) in registry.snapshot() {
+        if !ids.contains(&record.session_id) {
+            ids.push(record.session_id);
+        }
+    }
+    ids
+}
+
+/// Probe many session sockets concurrently (each bounded by
+/// `PREFLIGHT_TIMEOUT`), so N dead/busy sockets cost ~max(500 ms), not the
+/// sum. Returns `(id, probe_result)` in input order.
+fn probe_sessions_parallel(ids: &[String]) -> Vec<(String, Result<Value, String>)> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = ids
+            .iter()
+            .map(|id| scope.spawn(move || (id.clone(), probe_session(id))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| ("?".into(), Err("probe thread panicked".into())))
+            })
+            .collect()
+    })
+}
+
+/// Reap a session's socket *file* only when it is provably dead: the file
+/// exists and a fresh connect is refused (nothing listening). A busy
+/// single-client server times out instead of refusing, and session paths are
+/// UUID-named and never rebound, so this cannot hit a live server. Unix only —
+/// Windows pipes vanish with their process.
+fn reap_dead_session_socket(session_id: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let path = session_socket(session_id);
+        if !std::path::Path::new(&path).exists() {
+            return false;
+        }
+        let dead = match LocalStream::connect(&path) {
+            Err(e) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+            // macOS quirk: connecting shortly after the listener closed can
+            // still succeed and then EOF immediately. Instant EOF == nothing
+            // alive behind the file; a live-but-busy server holds the
+            // connection open (read times out) and is left alone.
+            Ok(mut stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let mut byte = [0u8; 1];
+                matches!(stream.read(&mut byte), Ok(0))
+            }
+        };
+        dead && std::fs::remove_file(&path).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = session_id;
+        false
+    }
+}
+
+/// Scan for binate sessions: every UUID-named session socket plus every
+/// registry-tracked headless session, probed concurrently. Provably-dead
+/// socket files are reaped, and registry entries are pruned in one batch —
+/// but only when the recorded process is confirmed dead, so a just-spawned
+/// or merely-busy session is never dropped.
+///
+/// Returns `(sessions, pruned_session_ids)`.
+fn discover_sessions(registry: &DirectRegistry) -> (Vec<Value>, Vec<String>) {
+    let tracked: HashMap<String, (DirectSessionRecord, bool)> = registry
+        .snapshot()
+        .into_iter()
+        .map(|(r, spawned)| (r.session_id.clone(), (r, spawned)))
+        .collect();
+
+    // Ask the app (if it's up) which sessions it owns, to label sources.
+    let app_ids: Vec<String> = send_socket_command_timeout(
+        &app_socket(),
+        json!({"cmd": "list_sessions"}),
+        PREFLIGHT_TIMEOUT,
+    )
+    .ok()
+    .and_then(|resp| {
+        resp.get("sessions").and_then(|s| s.as_array()).map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.get("id").and_then(|v| v.as_str()).map(String::from))
+                .collect()
+        })
+    })
+    .unwrap_or_default();
+
+    let source_of = |id: &str| -> Value {
+        if let Some((_, spawned_here)) = tracked.get(id) {
+            if *spawned_here {
+                json!("headless (this MCP)")
+            } else {
+                json!("headless (adopted)")
+            }
+        } else if app_ids.iter().any(|a| a == id) {
+            json!("app")
+        } else {
+            json!("unknown")
+        }
+    };
+
+    let ids = probe_candidates(registry);
+    let mut sessions: Vec<Value> = Vec::new();
+    let mut prune: Vec<String> = Vec::new();
+
+    for (id, outcome) in probe_sessions_parallel(&ids) {
+        match outcome {
+            Ok(info) => sessions.push(json!({
+                "session_id": id,
+                "alive": true,
+                "port": info.get("port").cloned().unwrap_or(Value::Null),
+                "connected": info.get("connected").cloned().unwrap_or(Value::Null),
+                "bytes_sent": info.get("bytes_sent").cloned().unwrap_or(Value::Null),
+                "bytes_received": info.get("bytes_received").cloned().unwrap_or(Value::Null),
+                "source": source_of(&id),
+                "socket": session_socket(&id),
+            })),
+            Err(err) => {
+                // A timeout means the single-client server may just be busy
+                // (long wait_for) or paused — report that honestly and never
+                // reap or prune on it. Anything else (refused / not found)
+                // means nothing is listening.
+                let unresponsive = err.starts_with("Timed out");
+                let mut reaped = false;
+                if !unresponsive {
+                    reaped = reap_dead_session_socket(&id);
+                    // Prune the registry entry only when the recorded
+                    // process is confirmed gone.
+                    if let Some((record, _)) = tracked.get(&id) {
+                        if !pid_alive(record.pid) {
+                            prune.push(id.clone());
+                        }
+                    }
+                }
+                sessions.push(json!({
+                    "session_id": id,
+                    "alive": false,
+                    "state": if unresponsive {
+                        "unresponsive (busy, paused, or wedged)"
+                    } else {
+                        "no listener"
+                    },
+                    "source": source_of(&id),
+                    "socket_reaped": reaped,
+                    "error": err,
+                }));
+            }
+        }
+    }
+
+    registry.remove_many(&prune);
+    (sessions, prune)
+}
+
+/// One-call health report (gh #166): app liveness + latency, per-session
+/// liveness, tracked headless sessions, and whether the `binate` CLI the
+/// headless path shells out to actually exists.
+fn run_health(registry: &DirectRegistry) -> Value {
+    let started = std::time::Instant::now();
+    let app = match send_socket_command_timeout(
+        &app_socket(),
+        json!({"cmd": "app_status"}),
+        PREFLIGHT_TIMEOUT,
+    ) {
+        Ok(resp) => json!({
+            "running": true,
+            "latency_ms": started.elapsed().as_millis() as u64,
+            "status": resp,
+        }),
+        Err(e) => json!({"running": false, "error": e}),
+    };
+
+    let (sessions, pruned) = discover_sessions(registry);
+    let alive = sessions
+        .iter()
+        .filter(|s| s["alive"] == json!(true))
+        .count();
+
+    let binary = resolve_binate_binary();
+    // A bare name means "resolved via PATH at spawn time" — actually search
+    // PATH instead of vacuously reporting it found.
+    let found = if binary.is_absolute() || binary.components().count() > 1 {
+        binary.exists()
+    } else {
+        std::env::var_os("PATH")
+            .map(|paths| {
+                std::env::split_paths(&paths).any(|dir| {
+                    let cand = dir.join(&binary);
+                    cand.is_file() || cand.with_extension("exe").is_file()
+                })
+            })
+            .unwrap_or(false)
+    };
+    json!({
+        "ok": true,
+        "app": app,
+        "sessions": sessions,
+        "sessions_alive": alive,
+        "pruned_sessions": pruned,
+        "binate_cli": {
+            "path": binary.display().to_string(),
+            "found": found,
+        },
+    })
+}
+
+/// Ceilings for `serial_probe`'s read window and wait timeout.
+const PROBE_MAX_READ_MS: u64 = 30_000;
+const PROBE_MAX_WAIT_SEC: f64 = 120.0;
+
+struct ProbeIo {
+    matched: Option<bool>,
+    buffer: String,
+}
+
+/// The I/O phase of `serial_probe` against an already-open session: establish
+/// a read window, optionally send, then collect RX (pattern-wait or timed
+/// window).
+///
+/// `owned` is true when the probe spawned this session itself. Only then is
+/// the receive buffer cleared — a *reused* session's buffer may be feeding a
+/// concurrent script or `wait_for` on another connection, and destroying it
+/// would break that consumer. On reused sessions the timed-read path returns
+/// only the delta that arrived during the window (by offsetting against the
+/// buffer length at the start); the `wait_for` path may match data that was
+/// already buffered.
+fn probe_io(session_id: &str, args: &SerialProbeArgs, owned: bool) -> Result<ProbeIo, String> {
+    let mut start_offset = 0usize;
+    if owned {
+        // Fresh window — drop whatever was buffered before the probe.
+        let resp = send_session_cmd(session_id, json!({"cmd": "get_buffer", "clear": true}))?;
+        ensure_ok(&resp)?;
+    } else {
+        let resp = send_session_cmd(session_id, json!({"cmd": "get_buffer"}))?;
+        ensure_ok(&resp)?;
+        start_offset = resp
+            .get("buffer")
+            .and_then(|b| b.as_str())
+            .map(|b| b.len())
+            .unwrap_or(0);
+    }
+
+    if let Some(data) = &args.send {
+        let cmd = if args.hex {
+            json!({"cmd": "send_hex", "data": data})
+        } else {
+            json!({"cmd": "send", "data": app_lib::escapes::interpret_escapes(data)})
+        };
+        let resp = send_session_cmd(session_id, cmd)?;
+        ensure_ok(&resp)?;
+    }
+
+    if let Some(pattern) = &args.wait_for {
+        let wait = args
+            .timeout_sec
+            .unwrap_or(5.0)
+            .clamp(0.1, PROBE_MAX_WAIT_SEC);
+        let ceiling =
+            default_request_timeout().max(Duration::from_secs_f64(wait) + SLOW_COMMAND_GRACE);
+        let resp = send_session_cmd_timeout(
+            session_id,
+            json!({"cmd": "wait_for", "pattern": pattern, "timeout": wait}),
+            ceiling,
+        )?;
+        let buffer = resp
+            .get("buffer")
+            .and_then(|b| b.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if resp.get("ok") == Some(&json!(true)) {
+            Ok(ProbeIo {
+                matched: Some(true),
+                buffer,
+            })
+        } else if resp.get("error").and_then(|e| e.as_str()) == Some("timeout") {
+            // No match inside the window is a *result*, not a failure.
+            Ok(ProbeIo {
+                matched: Some(false),
+                buffer,
+            })
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("wait_for failed")
+                .to_string())
+        }
+    } else {
+        let read_ms = args.read_ms.unwrap_or(1_000).min(PROBE_MAX_READ_MS);
+        std::thread::sleep(Duration::from_millis(read_ms));
+        let resp = send_session_cmd(session_id, json!({"cmd": "get_buffer"}))?;
+        ensure_ok(&resp)?;
+        let full = resp
+            .get("buffer")
+            .and_then(|b| b.as_str())
+            .unwrap_or_default();
+        // On a reused session, return only what arrived during the window.
+        // If the buffer shrank (someone cleared it concurrently), fall back
+        // to the whole thing; `get` keeps a mid-char offset from panicking.
+        let buffer = full.get(start_offset..).unwrap_or(full).to_string();
+        Ok(ProbeIo {
+            matched: None,
+            buffer,
+        })
+    }
+}
+
+/// Hex rendering of the probe buffer (first `cap` bytes).
+fn buffer_hex(buffer: &str, cap: usize) -> String {
+    buffer
+        .as_bytes()
+        .iter()
+        .take(cap)
+        .map(|b| format!("{:02X}", b))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Find a live, connected session already on `port`. Registry-tracked
+/// sessions whose record names the port are probed first (they survive
+/// Windows' unreliable pipe enumeration); the remaining candidates are probed
+/// concurrently.
+fn find_live_session_on_port(registry: &DirectRegistry, port: &str) -> Option<String> {
+    let on_port = |info: &Value| {
+        info.get("port").and_then(|p| p.as_str()) == Some(port)
+            && info.get("connected") == Some(&json!(true))
+    };
+    let mut candidates = probe_candidates(registry);
+    // Registry records that claim this port go to the front of the line.
+    candidates.sort_by_key(|id| match registry.peek(id) {
+        Some(record) if record.port == port => 0,
+        _ => 1,
+    });
+    probe_sessions_parallel(&candidates)
+        .into_iter()
+        .find(|(_, outcome)| matches!(outcome, Ok(info) if on_port(info)))
+        .map(|(id, _)| id)
+}
+
+/// One-call "open this port and give me data" (gh #167): reuse a live session
+/// already on `port`, else spawn a headless one; optionally send; collect RX;
+/// auto-close what we opened unless `keep_open`.
+fn run_serial_probe(registry: &DirectRegistry, args: SerialProbeArgs) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let baud = args.baud.unwrap_or(115_200);
+
+    // 1. Reuse: a live, connected session already on this port.
+    let mut session_id = find_live_session_on_port(registry, &args.port);
+    let reused = session_id.is_some();
+
+    // 2. Otherwise open the port headless (works with or without the GUI).
+    if session_id.is_none() {
+        let binary = resolve_binate_binary();
+        let resp = spawn_direct_session(
+            registry,
+            &binary,
+            &args.port,
+            baud,
+            false,
+            DIRECT_STARTUP_TIMEOUT,
+        )?;
+        session_id = resp
+            .get("session_id")
+            .and_then(|s| s.as_str())
+            .map(String::from);
+    }
+    let id = session_id.ok_or("serial_probe: no session id after connect")?;
+    let spawned = !reused;
+
+    let io = probe_io(&id, &args, spawned);
+
+    // 3. Teardown: close only what we opened, unless asked to keep it.
+    let keep_open = args.keep_open || reused;
+    if !keep_open {
+        let _ = stop_direct_session(registry, &id);
+    }
+
+    let io = io?;
+    Ok(json!({
+        "ok": true,
+        "port": args.port,
+        "baud": baud,
+        "reused_existing_session": reused,
+        "spawned_headless": spawned,
+        "session_open": keep_open,
+        "session_id": if keep_open { json!(id) } else { Value::Null },
+        "matched": io.matched,
+        "bytes_received": io.buffer.len(),
+        "data": io.buffer,
+        "data_hex": buffer_hex(&io.buffer, 256),
+        "elapsed_ms": started.elapsed().as_millis() as u64,
     }))
 }
 
@@ -699,6 +1663,37 @@ struct DecoderIdArgs {
     decoder_id: String,
     #[serde(default)]
     session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SerialProbeArgs {
+    /// Serial port path (e.g., `/dev/ttyUSB0`). Get candidates from `ports_list`.
+    port: String,
+    /// Baud rate. Defaults to 115200 if omitted.
+    #[serde(default)]
+    baud: Option<u32>,
+    /// Optional data to send after opening. Backslash escapes
+    /// (`\r \n \t \0 \\ \xNN`) are decoded unless `hex` is true.
+    #[serde(default)]
+    send: Option<String>,
+    /// When true, `send` is a hex byte string (e.g., `"FF 01 02"`).
+    #[serde(default)]
+    hex: bool,
+    /// Optional literal pattern to wait for in the response. When set, the
+    /// probe returns as soon as it matches (or `timeout_sec` elapses).
+    #[serde(default)]
+    wait_for: Option<String>,
+    /// Timeout in seconds for `wait_for` (default 5, max 120).
+    #[serde(default)]
+    timeout_sec: Option<f64>,
+    /// When `wait_for` is not set: how long to collect RX data, in
+    /// milliseconds (default 1000, max 30000).
+    #[serde(default)]
+    read_ms: Option<u64>,
+    /// Keep the session open and return its `session_id` for follow-up tool
+    /// calls (default: close what the probe opened).
+    #[serde(default)]
+    keep_open: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -780,8 +1775,36 @@ impl BinateTools {
     fn new() -> Self {
         Self {
             tool_router: Self::tool_router(),
-            direct_registry: Arc::new(DirectRegistry::default()),
+            // Adopt any headless sessions a previous MCP process persisted,
+            // so they stay stoppable across restarts (gh #165).
+            direct_registry: Arc::new(DirectRegistry::load(default_registry_path())),
         }
+    }
+
+    /// Spawn a headless `binate direct` session off the async runtime.
+    /// Shared by `direct_connect` and `serial_connect`'s app-down fallback so
+    /// the two paths can't drift.
+    async fn spawn_direct(
+        &self,
+        port: String,
+        baud: u32,
+        reconnect: bool,
+    ) -> Result<Value, String> {
+        let registry = self.direct_registry.clone();
+        tokio::task::spawn_blocking(move || {
+            let binary = resolve_binate_binary();
+            spawn_direct_session(
+                &registry,
+                &binary,
+                &port,
+                baud,
+                reconnect,
+                DIRECT_STARTUP_TIMEOUT,
+            )
+        })
+        .await
+        .map_err(|e| format!("spawn task failed: {}", e))
+        .and_then(|r| r)
     }
 }
 
@@ -789,22 +1812,56 @@ impl BinateTools {
 impl BinateTools {
     // ── Core serial tools ────────────────────────────────────────────────
 
-    #[tool(description = "List available serial ports on the host.")]
+    #[tool(
+        description = "List available serial ports on the host. Works with or without the \
+                          Binate app running (ports are enumerated locally). Start here, then \
+                          use `serial_probe` for a one-call open/send/read."
+    )]
     async fn ports_list(&self) -> String {
-        json_tool_result(send_app_cmd(json!({"cmd": "list_ports"})))
+        // Enumerated in-process (same backend the apps uses) so the
+        // entry-point tool never depends on the app being up (gh #167).
+        // PortInfo's Serialize derive is the same wire shape the app's
+        // list_ports emits, so the two stay in lockstep by construction.
+        json_tool_result(match app_lib::serial::available_ports() {
+            Ok(ports) => serde_json::to_value(&ports)
+                .map(|list| json!({"ok": true, "ports": list}))
+                .map_err(|e| format!("serialize ports: {}", e)),
+            Err(e) => Err(format!("Port enumeration failed: {}", e)),
+        })
     }
 
     #[tool(
-        description = "Open a new serial session in the running Binate app. Returns the session_id to use for subsequent tool calls."
+        description = "Open a new serial session. Uses the running Binate app when available; \
+                          automatically falls back to a headless session (like `direct_connect`) \
+                          when the app isn't running. Returns the session_id for subsequent \
+                          tool calls."
     )]
     async fn serial_connect(&self, Parameters(args): Parameters<SerialConnectArgs>) -> String {
         let baud = args.baud.unwrap_or(115200);
-        json_tool_result(send_app_cmd(json!({
+        match send_app_cmd(json!({
             "cmd": "create_session",
             "type": "serial",
             "port": args.port,
             "baud": baud,
-        })))
+        })) {
+            Ok(v) => json_tool_result(Ok(v)),
+            // App down → the natural tool name still works: open headless.
+            Err(e) if is_not_running_error(&e) => {
+                let res = self
+                    .spawn_direct(args.port, baud, false)
+                    .await
+                    .map(|mut v| {
+                        v["mode"] = json!("headless");
+                        v["note"] = json!(
+                            "Binate app not running — opened a headless session instead. \
+                         Stop it with direct_disconnect or session_disconnect."
+                        );
+                        v
+                    });
+                json_tool_result(res)
+            }
+            Err(e) => json_tool_result(Err(e)),
+        }
     }
 
     #[tool(
@@ -839,16 +1896,30 @@ impl BinateTools {
             Ok(v) => v,
             Err(e) => return json!({"ok": false, "error": e}).to_string(),
         };
-        let cmd = if let Some(pattern) = args.wait_for {
-            json!({
-                "cmd": "wait_for",
-                "pattern": pattern,
-                "timeout": args.timeout_sec.unwrap_or(5.0),
+        if let Some(pattern) = args.wait_for {
+            // The transport deadline must outlive the server-side wait, or a
+            // long `wait_for` would be killed at the socket layer. Runs off
+            // the async runtime — the blocking wait can last minutes.
+            let wait = args
+                .timeout_sec
+                .unwrap_or(5.0)
+                .clamp(0.0, PROBE_MAX_WAIT_SEC);
+            let ceiling =
+                default_request_timeout().max(Duration::from_secs_f64(wait) + SLOW_COMMAND_GRACE);
+            let res = tokio::task::spawn_blocking(move || {
+                send_session_cmd_timeout(
+                    &id,
+                    json!({"cmd": "wait_for", "pattern": pattern, "timeout": wait}),
+                    ceiling,
+                )
             })
+            .await
+            .map_err(|e| format!("wait task failed: {}", e))
+            .and_then(|r| r);
+            json_tool_result(res)
         } else {
-            json!({"cmd": "get_buffer"})
-        };
-        json_tool_result(send_session_cmd(&id, cmd))
+            json_tool_result(send_session_cmd(&id, json!({"cmd": "get_buffer"})))
+        }
     }
 
     #[tool(
@@ -862,15 +1933,33 @@ impl BinateTools {
         json_tool_result(send_session_cmd(&id, json!({"cmd": "session_info"})))
     }
 
-    #[tool(description = "Close a session. The session_id must be specified explicitly.")]
+    #[tool(
+        description = "Close a session. The session_id must be specified explicitly. Works on \
+                          both app sessions and headless ones (falls back to stopping the \
+                          tracked headless process when the app isn't running)."
+    )]
     async fn session_disconnect(
         &self,
         Parameters(args): Parameters<SessionDisconnectArgs>,
     ) -> String {
-        json_tool_result(send_app_cmd(json!({
+        match send_app_cmd(json!({
             "cmd": "close_session",
             "session_id": args.session_id,
-        })))
+        })) {
+            Ok(v) => json_tool_result(Ok(v)),
+            // App down but the id names a tracked headless session → the
+            // natural tool name still works.
+            Err(e) if is_not_running_error(&e) => {
+                let registry = self.direct_registry.clone();
+                let id = args.session_id.clone();
+                let res = tokio::task::spawn_blocking(move || stop_direct_session(&registry, &id))
+                    .await
+                    .map_err(|e| format!("stop task failed: {}", e))
+                    .and_then(|r| r);
+                json_tool_result(res)
+            }
+            Err(e) => json_tool_result(Err(e)),
+        }
     }
 
     // ── Session management ──────────────────────────────────────────────
@@ -1003,15 +2092,7 @@ impl BinateTools {
     )]
     async fn direct_connect(&self, Parameters(args): Parameters<DirectConnectArgs>) -> String {
         let baud = args.baud.unwrap_or(115200);
-        let binary = resolve_binate_binary();
-        json_tool_result(spawn_direct_session(
-            &self.direct_registry,
-            &binary,
-            &args.port,
-            baud,
-            args.reconnect,
-            DIRECT_STARTUP_TIMEOUT,
-        ))
+        json_tool_result(self.spawn_direct(args.port, baud, args.reconnect).await)
     }
 
     #[tool(
@@ -1022,7 +2103,14 @@ impl BinateTools {
         &self,
         Parameters(args): Parameters<DirectDisconnectArgs>,
     ) -> String {
-        json_tool_result(stop_direct_session(&self.direct_registry, &args.session_id))
+        // Off the runtime: the kill path polls for process exit (seconds).
+        let registry = self.direct_registry.clone();
+        let res =
+            tokio::task::spawn_blocking(move || stop_direct_session(&registry, &args.session_id))
+                .await
+                .map_err(|e| format!("stop task failed: {}", e))
+                .and_then(|r| r);
+        json_tool_result(res)
     }
 
     #[tool(
@@ -1030,6 +2118,61 @@ impl BinateTools {
     )]
     async fn app_status(&self) -> String {
         json_tool_result(send_app_cmd(json!({"cmd": "app_status"})))
+    }
+
+    #[tool(
+        description = "Fast health check (~0.5s even when everything is down or wedged): \
+                          Binate app liveness + latency, every session socket probed, tracked \
+                          headless sessions, and whether the `binate` CLI is installed. Call \
+                          this first when tools error or before starting a workflow."
+    )]
+    async fn health(&self) -> String {
+        let registry = self.direct_registry.clone();
+        let res = tokio::task::spawn_blocking(move || run_health(&registry))
+            .await
+            .map_err(|e| format!("health task failed: {}", e));
+        json_tool_result(res)
+    }
+
+    #[tool(
+        description = "Discover every live binate session — GUI-owned, headless (this MCP or \
+                          a previous one), or orphaned — by probing each session socket. Dead \
+                          socket files are reaped and dead registry entries pruned. Use this \
+                          to find, reuse, or clean up sessions instead of failing on a busy port."
+    )]
+    async fn sessions_discover(&self) -> String {
+        let registry = self.direct_registry.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let (sessions, pruned) = discover_sessions(&registry);
+            json!({
+                "ok": true,
+                "sessions": sessions,
+                "count": sessions.len(),
+                "pruned_sessions": pruned,
+            })
+        })
+        .await
+        .map_err(|e| format!("discover task failed: {}", e));
+        json_tool_result(res)
+    }
+
+    #[tool(
+        description = "One-call serial I/O — the fastest way to talk to a device: opens `port` \
+                          (reusing a live session if one is already on it, else starting a \
+                          headless session — no GUI needed), optionally sends `send` (escapes \
+                          decoded; hex with `hex: true`), then collects the response until \
+                          `wait_for` matches or for `read_ms` (default 1000). Returns the data \
+                          as text + hex. Closes what it opened unless `keep_open` is true \
+                          (then returns `session_id` for follow-up calls). Note: resets the \
+                          session's receive buffer to give the probe a clean window."
+    )]
+    async fn serial_probe(&self, Parameters(args): Parameters<SerialProbeArgs>) -> String {
+        let registry = self.direct_registry.clone();
+        let res = tokio::task::spawn_blocking(move || run_serial_probe(&registry, args))
+            .await
+            .map_err(|e| format!("probe task failed: {}", e))
+            .and_then(|r| r);
+        json_tool_result(res)
     }
 
     // ── Streaming (bounded collect windows) ─────────────────────────────
@@ -1168,7 +2311,11 @@ impl ServerHandler for BinateTools {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(
-                "Drive Binate serial sessions as tool calls. The Binate app (or `binate direct` headless session) must be running; tool calls talk to `/tmp/binate-app.sock` and `/tmp/binate-{session-id}.sock`.",
+                "Drive serial devices as tool calls — no GUI required. Quick start: `ports_list` \
+                 to find the device, then `serial_probe` for one-call open/send/read (it starts a \
+                 headless session automatically; pass `keep_open: true` to keep using the session \
+                 with the other tools). The Binate GUI app, when running, is reachable through the \
+                 same tools; `health` and `sessions_discover` diagnose and clean up app/session state.",
             );
         info.server_info = Implementation::new("binate-mcp", env!("CARGO_PKG_VERSION"));
         info
@@ -1245,7 +2392,150 @@ mod tests {
     fn test_send_socket_command_missing_socket() {
         let err = send_socket_command(&ipc::socket_path("definitely-not-a-socket"), json!({}))
             .unwrap_err();
-        assert!(err.contains("Socket not found"), "got: {}", err);
+        assert!(err.contains("No session is listening"), "got: {}", err);
+        assert!(err.contains("sessions_discover"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_missing_app_socket_names_the_headless_path() {
+        // The app-socket hint must steer the agent to the headless tools, not
+        // just report the failure (gh #164).
+        let hint = not_running_hint(&app_socket());
+        assert!(hint.contains("Binate isn't running"), "got: {}", hint);
+        assert!(hint.contains("serial_probe"), "got: {}", hint);
+        assert!(hint.contains("direct_connect"), "got: {}", hint);
+        assert!(is_not_running_error(&hint));
+        assert!(is_not_running_error(&not_running_hint(&session_socket(
+            "x"
+        ))));
+        assert!(!is_not_running_error("Connect /tmp/x: permission denied"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_stale_socket_refused_maps_to_hint() {
+        with_watchdog(|| {
+            // Bind a listener then drop it: the socket *file* lingers with no
+            // listener behind it → ECONNREFUSED (the crashed-app case).
+            let path = fake_socket_path("stale");
+            let listener = ipc::LocalListener::bind(&path).unwrap();
+            drop(listener);
+            assert!(std::path::Path::new(&path).exists());
+            // macOS quirk: a connect racing the listener close (µs window)
+            // can still succeed and then EOF. Production stale sockets are
+            // long-dead; give the kernel a beat so we test that case.
+            std::thread::sleep(Duration::from_millis(50));
+
+            let err = send_socket_command(&path, json!({"cmd": "ping"})).unwrap_err();
+            assert!(err.contains("No session is listening"), "got: {}", err);
+            // connect_socket must NOT touch the filesystem (a refused connect
+            // can also mean backlog-full on macOS) — reaping is discovery's
+            // job, with its own confirmation.
+            assert!(
+                std::path::Path::new(&path).exists(),
+                "connect must not unlink socket files"
+            );
+            let _ = std::fs::remove_file(&path);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_reap_dead_session_socket_only_when_refused() {
+        with_watchdog(|| {
+            // Dead socket (refused) → reaped.
+            let id = "0dead001-1111-4000-8000-00000000aaaa";
+            let path = session_socket(id);
+            let listener = ipc::LocalListener::bind(&path).unwrap();
+            drop(listener);
+            std::thread::sleep(Duration::from_millis(50));
+            // A concurrently-running discover test may legitimately reap this
+            // dead UUID socket first (discovery is global); either way the
+            // file must be gone afterwards.
+            let reaped_by_us = reap_dead_session_socket(id);
+            assert!(
+                reaped_by_us || !std::path::Path::new(&path).exists(),
+                "dead socket must be reaped"
+            );
+            assert!(!std::path::Path::new(&path).exists());
+
+            // Live-but-unresponsive socket (accepts, never replies) → left alone.
+            let busy = "0bbbb002-2222-4000-8000-00000000bbbb";
+            let busy_path = session_socket(busy);
+            let stop = spawn_silent_session_server(busy);
+            assert!(!reap_dead_session_socket(busy), "live socket must survive");
+            assert!(std::path::Path::new(&busy_path).exists());
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(&busy_path);
+
+            // No file at all → nothing to do.
+            assert!(!reap_dead_session_socket(
+                "0cccc003-3333-4000-8000-00000000cccc"
+            ));
+        });
+    }
+
+    /// A session server that accepts every connection and never replies (the
+    /// busy/wedged case). Keeps its listener and all accepted streams alive
+    /// until the returned flag is set, so concurrent tests probing this
+    /// UUID-named socket always see it as live-but-silent, never as dead.
+    fn spawn_silent_session_server(session_id: &str) -> Arc<std::sync::atomic::AtomicBool> {
+        let listener = ipc::LocalListener::bind(&session_socket(session_id)).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            let mut held: Vec<LocalStream> = Vec::new();
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok(stream) => held.push(stream),
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        stop
+    }
+
+    #[test]
+    fn test_wedged_session_timeout_gets_busy_or_wedged_diagnosis() {
+        with_watchdog(|| {
+            // A session server that accepts but never replies. The command
+            // times out at its ceiling and the error must say the session may
+            // be busy/paused/wedged — never a false "restart the app".
+            let id = "0eeee004-4444-4000-8000-00000000eeee";
+            let path = session_socket(id);
+            let stop = spawn_silent_session_server(id);
+
+            let start = std::time::Instant::now();
+            let err = send_session_cmd_timeout(
+                id,
+                json!({"cmd": "session_info"}),
+                Duration::from_millis(300),
+            )
+            .unwrap_err();
+            let elapsed = start.elapsed();
+
+            assert!(err.contains("Timed out"), "got: {}", err);
+            assert!(err.contains("busy"), "got: {}", err);
+            assert!(err.contains("sessions_discover"), "got: {}", err);
+            assert!(elapsed < Duration::from_secs(3), "took {:?}", elapsed);
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(&path);
+        });
+    }
+
+    #[test]
+    fn test_default_request_timeout_env_override() {
+        // SAFETY: no other test reads BINATE_MCP_TIMEOUT_SECS.
+        std::env::set_var("BINATE_MCP_TIMEOUT_SECS", "2.5");
+        assert_eq!(default_request_timeout(), Duration::from_secs_f64(2.5));
+        std::env::set_var("BINATE_MCP_TIMEOUT_SECS", "not-a-number");
+        assert_eq!(default_request_timeout(), SOCKET_REQUEST_TIMEOUT);
+        std::env::set_var("BINATE_MCP_TIMEOUT_SECS", "0");
+        assert_eq!(default_request_timeout(), SOCKET_REQUEST_TIMEOUT);
+        std::env::remove_var("BINATE_MCP_TIMEOUT_SECS");
+        assert_eq!(default_request_timeout(), SOCKET_REQUEST_TIMEOUT);
     }
 
     #[test]
@@ -1574,7 +2864,7 @@ mod tests {
                 10,
             )
             .unwrap_err();
-            assert!(err.contains("Socket not found"), "got: {}", err);
+            assert!(err.contains("No session is listening"), "got: {}", err);
         });
     }
 
@@ -1675,9 +2965,13 @@ mod tests {
         assert_eq!(parse_direct_session_id("Session:   "), None);
     }
 
+    /// Serializes tests that mutate `BINATE_BIN` (env vars are process-global
+    /// and cargo runs tests in parallel threads).
+    static BINATE_BIN_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn test_resolve_binate_binary_env_override() {
-        // SAFETY: single-threaded test scope; no other test reads BINATE_BIN.
+        let _guard = BINATE_BIN_LOCK.lock().unwrap();
         std::env::set_var("BINATE_BIN", "/custom/path/to/binate");
         assert_eq!(
             resolve_binate_binary(),
@@ -1743,13 +3037,14 @@ mod tests {
         assert_eq!(resp["port"], "/dev/fake");
         assert_eq!(resp["baud"], 115200);
         assert!(resp["pid"].as_u64().unwrap() > 0);
-        assert_eq!(registry.children.lock().unwrap().len(), 1);
+        assert_eq!(registry.sessions.lock().unwrap().len(), 1);
 
         // Stopping it removes it from the registry and reports the pid.
         let stop = stop_direct_session(&registry, "fake-sess-42").unwrap();
         assert_eq!(stop["ok"], true);
         assert_eq!(stop["stopped"], true);
-        assert!(registry.children.lock().unwrap().is_empty());
+        assert_eq!(stop["adopted"], false);
+        assert!(registry.sessions.lock().unwrap().is_empty());
 
         // Stopping an unknown session errors.
         let err = stop_direct_session(&registry, "nope").unwrap_err();
@@ -1785,8 +3080,412 @@ mod tests {
             err
         );
         assert!(err.contains("open failed"), "got: {}", err);
-        assert!(registry.children.lock().unwrap().is_empty());
+        assert!(registry.sessions.lock().unwrap().is_empty());
 
         let _ = std::fs::remove_file(&fake);
+    }
+
+    // ── Persistent registry (gh #165) ─────────────────────────────────────
+
+    fn temp_registry_path(tag: &str) -> PathBuf {
+        static N: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "mcp-registry-{}-{}-{}.json",
+            tag,
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_registry_persists_and_adopts_across_restart() {
+        let path = temp_registry_path("adopt");
+        let fake = write_fake_binate(
+            "#!/bin/sh\n\
+             echo \"Session: 11111111-2222-3333-4444-555555555555\"\n\
+             while true; do sleep 1; done\n",
+        );
+
+        // First "MCP process": spawn and persist.
+        let registry = DirectRegistry::load(Some(path.clone()));
+        let resp = spawn_direct_session(
+            &registry,
+            &fake,
+            "/dev/fake-adopt",
+            9600,
+            false,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pid = resp["pid"].as_u64().unwrap() as u32;
+        assert!(path.exists(), "registry file must be written on spawn");
+
+        // Second "MCP process": a fresh registry adopts the persisted entry —
+        // no Child handle, but full record.
+        let adopted = DirectRegistry::load(Some(path.clone()));
+        let snapshot = adopted.snapshot();
+        assert_eq!(snapshot.len(), 1);
+        let (record, spawned_here) = &snapshot[0];
+        assert_eq!(record.session_id, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(record.pid, pid);
+        assert_eq!(record.port, "/dev/fake-adopt");
+        assert_eq!(record.baud, 9600);
+        assert!(!spawned_here, "adopted sessions have no Child handle");
+        assert!(pid_alive(pid), "fake session should still be running");
+
+        // The adopted registry can *stop* the orphan by pid (the #165 fix).
+        let stop = stop_direct_session(&adopted, "11111111-2222-3333-4444-555555555555").unwrap();
+        assert_eq!(stop["ok"], true);
+        assert_eq!(stop["adopted"], true);
+        assert!(adopted.snapshot().is_empty());
+
+        // In production the orphan's parent (init) auto-reaps it after the
+        // SIGTERM. Here the *test process* is still the parent (the first
+        // registry holds the Child), so reap the zombie explicitly before
+        // asserting death — `kill(pid, 0)` counts zombies as alive.
+        if let Some(TrackedSession {
+            child: Some(mut child),
+            ..
+        }) = registry.remove("11111111-2222-3333-4444-555555555555")
+        {
+            let _ = child.wait();
+        }
+        assert!(!pid_alive(pid), "adopted orphan must actually be killed");
+
+        // The removal was persisted too.
+        let third = DirectRegistry::load(Some(path.clone()));
+        assert!(third.snapshot().is_empty());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&fake);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_registry_sibling_instances_do_not_clobber_each_other() {
+        // Two live MCP instances share one registry file (parallel Claude
+        // Code sessions). Each instance's writes must merge, not overwrite.
+        let path = temp_registry_path("sibling");
+        let spawn_sleeper = || {
+            Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let record = |id: &str, pid: u32| DirectSessionRecord {
+            session_id: id.into(),
+            pid,
+            port: format!("/dev/{}", id),
+            baud: 115200,
+            socket: session_socket(id),
+        };
+
+        let a = DirectRegistry::load(Some(path.clone()));
+        let b = DirectRegistry::load(Some(path.clone())); // loaded before A inserts
+        let child_x = spawn_sleeper();
+        let (pid_x, pid_y);
+        pid_x = child_x.id();
+        a.insert(record("sess-x", pid_x), child_x);
+        let child_y = spawn_sleeper();
+        pid_y = child_y.id();
+        b.insert(record("sess-y", pid_y), child_y);
+
+        // B's insert must not have clobbered A's on-disk record.
+        let c = DirectRegistry::load(Some(path.clone()));
+        let mut ids: Vec<String> = c
+            .snapshot()
+            .into_iter()
+            .map(|(r, _)| r.session_id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec!["sess-x".to_string(), "sess-y".to_string()]);
+
+        // A's snapshot merges B's disk entry (as not-spawned-here)...
+        let a_snap = a.snapshot();
+        let y_in_a = a_snap.iter().find(|(r, _)| r.session_id == "sess-y");
+        assert!(
+            matches!(y_in_a, Some((_, false))),
+            "got: {:?}",
+            a_snap.len()
+        );
+
+        // ...and A can *remove* (→ stop) B's session it never held in memory.
+        let removed = a.remove("sess-y").expect("cross-instance remove");
+        assert!(removed.child.is_none());
+        assert_eq!(removed.record.pid, pid_y);
+
+        // Clean up: kill both sleepers, remove A's entry too.
+        // SAFETY: plain syscall on our own spawned sleeper.
+        unsafe { libc::kill(pid_y as libc::pid_t, libc::SIGKILL) };
+        if let Some(TrackedSession {
+            child: Some(mut ch),
+            ..
+        }) = a.remove("sess-x")
+        {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+        assert!(DirectRegistry::load(Some(path.clone()))
+            .snapshot()
+            .is_empty());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("lock"));
+    }
+
+    #[test]
+    fn test_registry_load_tolerates_missing_and_corrupt_files() {
+        let path = temp_registry_path("corrupt");
+        // Missing file → empty registry.
+        assert!(DirectRegistry::load(Some(path.clone()))
+            .snapshot()
+            .is_empty());
+        // Corrupt file → empty registry, no panic.
+        std::fs::write(&path, "not json at all {{{").unwrap();
+        assert!(DirectRegistry::load(Some(path.clone()))
+            .snapshot()
+            .is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_pid_alive_self_and_bogus() {
+        assert!(pid_alive(std::process::id()));
+        // A pid far above any real pid space.
+        assert!(!pid_alive(0x7FFF_FF00));
+    }
+
+    // ── Discovery / probe (gh #167) ───────────────────────────────────────
+
+    #[test]
+    fn test_looks_like_session_id() {
+        assert!(looks_like_session_id(
+            "f5005046-1234-5678-9abc-def012345678"
+        ));
+        assert!(!looks_like_session_id("app"));
+        assert!(!looks_like_session_id("mcp-fake-123-4"));
+        assert!(!looks_like_session_id(""));
+    }
+
+    #[test]
+    fn test_buffer_hex_caps_and_formats() {
+        assert_eq!(buffer_hex("PONG", 256), "50 4F 4E 47");
+        assert_eq!(buffer_hex("ABC", 2), "41 42");
+        assert_eq!(buffer_hex("", 256), "");
+    }
+
+    /// Spawn a fake *session* server at the given session id's socket that
+    /// serves one-shot JSON commands forever (new connection per command,
+    /// like the real script server sees from `send_socket_command`). Replies
+    /// are chosen by `cmd`. Returns a shutdown flag; the server also dies
+    /// with its socket file.
+    fn spawn_fake_session_server(
+        session_id: &str,
+        port: &str,
+        buffer: &str,
+    ) -> Arc<std::sync::atomic::AtomicBool> {
+        let path = session_socket(session_id);
+        let listener = ipc::LocalListener::bind(&path).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let (port, buffer) = (port.to_string(), buffer.to_string());
+        std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok(stream) => {
+                        let _ = stream.set_nonblocking(false);
+                        let (reader, mut writer) = stream.into_split().unwrap();
+                        let mut reader = BufReader::new(reader);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                            continue;
+                        }
+                        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                            continue;
+                        };
+                        let resp = match v.get("cmd").and_then(|c| c.as_str()) {
+                            Some("session_info") => json!({
+                                "ok": true, "connected": true, "port": port,
+                                "bytes_sent": 4, "bytes_received": buffer.len(),
+                            }),
+                            Some("get_buffer") => json!({"ok": true, "buffer": buffer}),
+                            Some("send") | Some("send_hex") => json!({"ok": true}),
+                            Some("wait_for") => json!({
+                                "ok": true,
+                                "match": v.get("pattern").cloned().unwrap_or(Value::Null),
+                                "buffer": buffer,
+                            }),
+                            _ => json!({"ok": false, "error": "unknown cmd"}),
+                        };
+                        let mut out = resp.to_string();
+                        out.push('\n');
+                        let _ = writer.write_all(out.as_bytes());
+                        let _ = writer.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        stop
+    }
+
+    #[test]
+    fn test_discover_sessions_finds_live_uuid_session() {
+        with_watchdog(|| {
+            let id = "9a8b7c6d-0000-4000-8000-1234567890ab";
+            let stop = spawn_fake_session_server(id, "/dev/fake-disc", "");
+            let registry = DirectRegistry::default();
+
+            let (sessions, _pruned) = discover_sessions(&registry);
+            let found = sessions
+                .iter()
+                .find(|s| s["session_id"] == json!(id))
+                .unwrap_or_else(|| panic!("session {} not discovered in {:?}", id, sessions));
+            assert_eq!(found["alive"], true);
+            assert_eq!(found["port"], "/dev/fake-disc");
+            assert_eq!(found["connected"], true);
+            assert_eq!(found["source"], "unknown");
+
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(session_socket(id));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_discover_sessions_reaps_dead_socket_and_prunes_registry() {
+        with_watchdog(|| {
+            // A dead socket file with a UUID name and a matching registry
+            // record whose pid is long gone.
+            let id = "0dead000-0000-4000-8000-000000000000";
+            let path = session_socket(id);
+            let listener = ipc::LocalListener::bind(&path).unwrap();
+            drop(listener); // file lingers, nothing listening
+            std::thread::sleep(Duration::from_millis(50)); // macOS close settle
+
+            let registry = DirectRegistry::default();
+            registry.sessions.lock().unwrap().insert(
+                id.to_string(),
+                TrackedSession {
+                    record: DirectSessionRecord {
+                        session_id: id.to_string(),
+                        pid: 0x7FFF_FF00, // definitely dead
+                        port: "/dev/gone".into(),
+                        baud: 115200,
+                        socket: path.clone(),
+                    },
+                    child: None,
+                },
+            );
+
+            let (sessions, pruned) = discover_sessions(&registry);
+            let found = sessions
+                .iter()
+                .find(|s| s["session_id"] == json!(id))
+                .unwrap();
+            assert_eq!(found["alive"], false);
+            assert_eq!(found["source"], "headless (adopted)");
+            assert_eq!(pruned, vec![id.to_string()]);
+            assert!(registry.snapshot().is_empty(), "dead entry must be pruned");
+            assert!(
+                !std::path::Path::new(&path).exists(),
+                "dead socket file must be reaped"
+            );
+        });
+    }
+
+    #[test]
+    fn test_serial_probe_reuses_live_session_on_same_port() {
+        with_watchdog(|| {
+            let id = "5e0f1a2b-1111-4222-8333-abcdefabcdef";
+            let stop = spawn_fake_session_server(id, "/dev/probe-reuse", "AT\r\nOK\r\n");
+            let registry = DirectRegistry::default();
+
+            let resp = run_serial_probe(
+                &registry,
+                SerialProbeArgs {
+                    port: "/dev/probe-reuse".into(),
+                    baud: None,
+                    send: Some("AT\\r\\n".into()),
+                    hex: false,
+                    wait_for: Some("OK".into()),
+                    timeout_sec: Some(2.0),
+                    read_ms: None,
+                    keep_open: false,
+                },
+            )
+            .unwrap();
+
+            assert_eq!(resp["ok"], true);
+            assert_eq!(resp["reused_existing_session"], true);
+            assert_eq!(resp["spawned_headless"], false);
+            // A reused session is never closed, even without keep_open.
+            assert_eq!(resp["session_open"], true);
+            assert_eq!(resp["session_id"], json!(id));
+            assert_eq!(resp["matched"], true);
+            assert_eq!(resp["data"], "AT\r\nOK\r\n");
+
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(session_socket(id));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_serial_probe_spawns_headless_and_autocloses() {
+        with_watchdog(|| {
+            // The "binate" child just announces a session id; the actual
+            // session server is pre-bound here at that id's socket. Its
+            // session_info reports a *different* port, so the reuse scan
+            // can't match it — the probe must take the spawn path.
+            let id = "7b1c9d3e-2222-4333-8444-fedcba987654";
+            let stop = spawn_fake_session_server(id, "/dev/other-port", "PONG");
+            let fake = write_fake_binate(&format!(
+                "#!/bin/sh\n\
+                 echo \"Session: {}\"\n\
+                 while true; do sleep 1; done\n",
+                id
+            ));
+            let registry = DirectRegistry::default();
+
+            let guard = BINATE_BIN_LOCK.lock().unwrap();
+            std::env::set_var("BINATE_BIN", &fake);
+            let resp = run_serial_probe(
+                &registry,
+                SerialProbeArgs {
+                    port: "/dev/probe-spawn".into(),
+                    baud: Some(9600),
+                    send: None,
+                    hex: false,
+                    wait_for: None,
+                    timeout_sec: None,
+                    read_ms: Some(50),
+                    keep_open: false,
+                },
+            );
+            std::env::remove_var("BINATE_BIN");
+            drop(guard);
+            let resp = resp.unwrap();
+
+            assert_eq!(resp["ok"], true);
+            assert_eq!(resp["spawned_headless"], true);
+            assert_eq!(resp["reused_existing_session"], false);
+            assert_eq!(resp["session_open"], false);
+            assert_eq!(resp["session_id"], Value::Null);
+            assert_eq!(resp["data"], "PONG");
+            assert_eq!(resp["data_hex"], "50 4F 4E 47");
+            // Auto-close killed the child and dropped the registry entry.
+            assert!(registry.snapshot().is_empty());
+
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(session_socket(id));
+            let _ = std::fs::remove_file(&fake);
+        });
     }
 }

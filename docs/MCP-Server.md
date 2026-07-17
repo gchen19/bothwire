@@ -54,7 +54,7 @@ the `target/` build path:
 }
 ```
 
-Then restart Claude Code — it discovers and exposes the 31 tools automatically.
+Then restart Claude Code — it discovers and exposes the 34 tools automatically.
 
 ## Claude Desktop integration
 
@@ -72,18 +72,19 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS 
 
 Restart Claude Desktop.
 
-## Tools reference (31 tools)
+## Tools reference (34 tools)
 
 Every tool returns a JSON string. On success: the underlying socket response (shape documented in `app_control_server.rs` / `script_server.rs`). On failure: `{"ok": false, "error": "..."}`.
 
-### Core serial (6)
+### Core serial (7)
 
 | Tool | Description |
 |---|---|
-| `ports_list` | List available serial ports on the host. |
-| `serial_connect` | Open a new serial session. Args: `port`, optional `baud` (default 115200). Returns `session_id`. |
+| `ports_list` | List available serial ports on the host. Enumerated **locally** — works with or without the app running. |
+| `serial_probe` | **One-call serial I/O** (gh #167): open `port` (reusing a live session already on it, else spawning a headless one), optionally `send` data (escapes decoded; `hex: true` for hex), then collect the response until `wait_for` matches or for `read_ms` (default 1000, max 30000). Returns `{ok, data, data_hex, matched, bytes_received, reused_existing_session, spawned_headless, session_open, session_id, elapsed_ms}`. Closes what it opened unless `keep_open: true`; a *reused* session is never closed. Resets the session's receive buffer for a clean window. |
+| `serial_connect` | Open a new serial session in the app. Args: `port`, optional `baud` (default 115200). Returns `session_id`. **Falls back to a headless session automatically** when the app isn't running (response carries `mode: "headless"`). |
 | `serial_send` | Send text (or hex bytes when `hex: true`) to a session. Args: `data`, optional `hex`, optional `session_id`. |
-| `serial_receive` | Return buffered RX data, or wait for a literal pattern if `wait_for` is provided. Args: optional `wait_for`, `timeout_sec` (default 5), `session_id`. |
+| `serial_receive` | Return buffered RX data, or wait for a literal pattern if `wait_for` is provided. Args: optional `wait_for`, `timeout_sec` (default 5, max 120; the socket deadline auto-extends past it), `session_id`. |
 | `session_info` | Return session metadata (port, baud, byte counters, connection state). Args: optional `session_id`. |
 | `session_disconnect` | Close a session. Args: `session_id` (required). |
 
@@ -116,13 +117,26 @@ CLI and manage the child process inside the MCP server.
 | Tool | Description |
 |---|---|
 | `direct_connect` | Start a standalone headless serial session via `binate direct --background`. Args: `port`, optional `baud` (default 115200), optional `reconnect` (bool). Returns `{ok, session_id, pid, socket, port, baud}`. The reported `session_id` works with every other per-session tool. |
-| `direct_disconnect` | Kill a session started by `direct_connect`. Args: `session_id`. Returns `{ok, session_id, pid, stopped}`. Errors if the id isn't tracked by this server. |
+| `direct_disconnect` | Kill a session started by `direct_connect` — **including one started by a previous MCP process** (gh #165). Args: `session_id`. Returns `{ok, session_id, pid, stopped, adopted}`. |
 
 `direct_connect` locates the `binate` binary via `BINATE_BIN` (env override) →
 sibling of the `binate-mcp` executable (both land in the same `target/` dir) →
-bare `binate` on `PATH`. Children are tracked in an in-process registry keyed by
-session id, so `direct_disconnect` can find and reap them. Sessions are also torn
-down when the MCP server process exits.
+bare `binate` on `PATH`.
+
+Children are tracked in a registry keyed by session id **and persisted to
+`~/.config/binate/mcp-sessions.json`** (gh #165). Claude Code restarts the MCP
+server on every new session, which used to orphan the children (still holding
+the serial port, unkillable via MCP). Now a fresh MCP process *adopts* the
+persisted entries: `direct_disconnect` stops them by pid (SIGINT → SIGKILL /
+`taskkill`), and `sessions_discover` prunes entries whose process is confirmed
+dead.
+
+### Health / discovery (2)
+
+| Tool | Description |
+|---|---|
+| `health` | Fast (~0.5 s worst case) liveness report: `{app: {running, latency_ms, status}, sessions: [...], sessions_alive, pruned_sessions, binate_cli: {path, found}}`. Call it first when tools error. |
+| `sessions_discover` | Probe every UUID-named session socket **plus** every registry-tracked headless session: `{session_id, alive, port, connected, bytes_*, source, socket}` where `source` ∈ `app` / `headless (this MCP)` / `headless (adopted)` / `unknown`. Dead socket files are reaped and dead registry entries pruned (returned as `pruned_sessions`). |
 
 ### Streaming — bounded collect windows (3)
 
@@ -305,7 +319,7 @@ plus endpoints generating traffic.
 | 7 | "Pause the router." Generate traffic. "Resume." | `router_pause`, `router_resume` | While paused, traffic is not forwarded/logged; resumes cleanly. |
 | 8 | "Emergency stop." | `router_emergency_stop` | `ok: true`; `router_status` state `Stopped`, ports disconnected. |
 | 9 | "Clear the traffic log." | `router_clear` | `router_traffic` returns empty, `entry_count` 0. |
-| 10 | (GUI not running) any `router_*` call | e.g. `router_status` | `{ok: false, error: "Socket not found ..."}`. Against an app built without wiring: `"Router engine not available"`. |
+| 10 | (GUI not running) any `router_*` call | e.g. `router_status` | `{ok: false, error: "Binate isn't running ..."}` steering to the headless tools. Against an app built without wiring: `"Router engine not available"`. |
 
 ### Known limitations / expected failures
 
@@ -317,7 +331,37 @@ plus endpoints generating traffic.
   not real-time.
 - **Router is app-level**: `router_*` tools need the Binate GUI app running
   (the headless `binate direct` session has no router engine).
-- **Timeout on `serial_receive`**: the socket read has a 10-second hard ceiling. `wait_for` with `timeout_sec > 10` will return at the 10-second mark regardless.
+
+### Error behavior & timeouts (v3, gh #164 / #166)
+
+- **"Not running" is detected and actionable**: both a missing socket and a
+  stale socket file with no listener (`ECONNREFUSED` — the app crashed or
+  quit) map to a message that steers the agent to `serial_probe` /
+  `direct_connect` / `sessions_discover`. Connecting never mutates the
+  filesystem (on macOS `ECONNREFUSED` can also mean backlog-full on a live
+  server); `sessions_discover` reaps a session socket file only after
+  confirming nothing is behind it, and the app socket self-heals on the next
+  app start (`bind` clears the stale file).
+- **Liveness pre-flight (app socket only)**: every app command is preceded by
+  a ~500 ms `app_status` round-trip on a fresh connection, so a *wedged* app
+  (accepts, never replies) fails each call in ~0.5 s with a "looks wedged"
+  diagnosis instead of the full request timeout. This is safe because the app
+  server handles clients on a thread each. Session sockets get **no**
+  pre-flight — the per-session server is single-client and pause-gated, so a
+  busy (long `wait_for`) or paused session would be misdiagnosed; instead, a
+  session command that times out gets a "busy, paused, or wedged" diagnosis
+  appended, and `sessions_discover` reports such sessions as
+  `unresponsive (busy, paused, or wedged)` rather than dead.
+- **Request ceiling**: 10 s per command by default, overridable with the
+  `BINATE_MCP_TIMEOUT_SECS` env var. `serial_receive` / `serial_probe` with
+  `wait_for` automatically extend the socket deadline past `timeout_sec`
+  (plus 5 s grace), so long waits are no longer cut off at 10 s
+  (`timeout_sec` itself is clamped to 120 s).
+- **Killing adopted sessions is identity-checked**: `direct_disconnect` on a
+  session adopted from the registry verifies the pid still runs binate before
+  signalling (a recycled pid is never killed — the stale record is pruned
+  instead), sends SIGINT for a clean shutdown (escalating to SIGKILL), and
+  removes the registry entry only once the process is confirmed gone.
 
 ## Implementation notes
 
@@ -325,7 +369,8 @@ plus endpoints generating traffic.
 - Uses `rmcp 1.5` with `#[tool_router]` + `#[tool]` macros, `stdio` transport, tokio multi-thread runtime.
 - Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/binate.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
 - Unit tests (`src/bin/binate_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Binate app. The headless-session tests use a tiny throwaway shell script as a stand-in for the `binate` binary (`BINATE_BIN` override), so they exercise the spawn/parse/kill path without serial hardware.
-- `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc<Mutex<HashMap<session_id, Child>>>` shared across handler clones). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced.
+- `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc`-shared map of `session_id → TrackedSession {record, Option<Child>}`, mirrored to `~/.config/binate/mcp-sessions.json` on every change). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced. On MCP startup, persisted records are adopted with `child: None` and stopped by pid (`kill_adopted_pid`: SIGINT — which `binate direct` traps for a clean shutdown — escalating to SIGKILL; `taskkill /T /F` with its exit status checked on Windows) after a `pid_identity` check so a recycled pid is never killed; `sessions_discover` prunes an adopted entry only after `pid_alive` confirms the process is gone (never on a socket probe alone), so a just-spawned or merely-busy child can't be dropped.
+- `serial_probe` (`run_serial_probe`) = reuse-scan (probe every UUID-named session socket for a matching connected port) → else `spawn_direct_session` → `probe_io` (buffer reset via `get_buffer {clear:true}`, optional send, `wait_for` or timed `get_buffer`) → auto-teardown of what it opened. `wait_for` timing out is reported as `matched: false`, not an error. Session-socket scans filter on UUID-shaped names (`looks_like_session_id`) so unrelated `binate-*` sockets are never probed.
 - `follow_hex`/`follow_decoder` use `collect_events` (in `binate_mcp.rs`): a dedicated connection that sends `subscribe`, drains newline-delimited events, then sends a best-effort `unsubscribe` and closes (disconnecting also tears the subscription down server-side). `follow_traffic` uses `collect_traffic`: an incremental `router_traffic` poll loop seeded by a cursor probe (`since: u64::MAX` returns no entries but reports `next_index`). Both run under `tokio::task::spawn_blocking` so long windows don't stall the async runtime. Windows are clamped by `follow_window` (30 s / 1000 events hard caps).
 - **Deadlines are enforced with a reader thread + `mpsc::recv_timeout`, never socket read timeouts** — `LocalStream::set_read_timeout` is a documented no-op on Windows (named pipes via the `interprocess` crate have no per-read timeout), so a timeout-based read loop blocks forever on a quiet pipe. `spawn_line_reader` owns the blocking `read_line` loop on a dedicated thread and forwards lines over a channel; `collect_events` and `send_socket_command` (10 s per-request ceiling) only ever block in `recv_timeout` against the remaining deadline. Keep this pattern for any future read-with-deadline code in the MCP server.
 - **Windows split-half gotcha**: `into_split` halves of a named pipe share one handle — the connection only closes once *both* halves drop, so dropping just the send half does **not** EOF the peer (unlike Unix, where `LocalWriter::shutdown` is a real `SHUT_RDWR`). Two consequences baked into the code: (1) `send_socket_command` never splits — the whole stream moves into the one-shot reader thread, which drops it (a real close) after reading the response; (2) `collect_events` teardown drops its channel receiver *first*, then sends `unsubscribe` — the server's `{"ok":true}` response is the line that makes the reader thread's send fail, exit, and release its RecvHalf. Test fakes must likewise close server-side (after answering `unsubscribe`) rather than wait on client EOF, and every socket test runs under a 30 s `with_watchdog` so a regression fails fast instead of stalling CI.
