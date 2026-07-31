@@ -27,6 +27,95 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
 - **Cross-platform:** builds on macOS, Linux, and **Windows**. Local IPC is abstracted in `src-tauri/src/ipc.rs` (Unix-domain sockets on Unix, named pipes via the `interprocess` crate on Windows) — never import `std::os::unix::net` directly. Windows build/test guide + gotchas: [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md)
 - See [docs/TauriMigration.md](docs/TauriMigration.md) for full migration plan
 
+## Workflow — Issue → Branch → PR
+
+**Every non-trivial change starts as a GitHub issue and ends as a pull request.** The issue is
+where the context lives: the problem statement, the investigation notes, the decisions made, and
+the links to anything that informed them. Commit messages and PR descriptions reference the issue
+number so the trail survives long after the conversation is gone.
+
+### 1. Open the issue first — before writing code
+
+```bash
+# gh's active account sometimes flips away from gchen19 and every API call 404s.
+gh auth status || gh auth switch --user gchen19
+
+gh issue create \
+  --title "fix(mcp): stale socket makes every tool call hang for 10s" \
+  --body "$(cat <<'EOF'
+## Problem
+What's broken / what's missing, with a concrete repro or the user-visible symptom.
+
+## Context
+Relevant files, prior issues/PRs, why the obvious fix doesn't work.
+
+## Proposed approach
+Bullet the plan. Enough that someone else could pick it up.
+
+## Acceptance criteria
+- [ ] Observable behavior that proves it's done
+- [ ] Tests added/updated (say which suite — `swift test`, `cargo test`, `BinateCLITests`)
+EOF
+)"
+```
+
+**Keep the issue updated as work proceeds.** When investigation turns up something surprising, a
+plan changes, or an approach is abandoned — `gh issue comment <n> --body "..."`. A dead end
+recorded in the issue is worth more than a clean history that hides it. Do this *during* the work,
+not as a write-up at the end.
+
+Skip the issue only for trivia: typo fixes, comment wording, a one-line doc tweak. If it needs a
+test, it needs an issue.
+
+### 2. Branch named after the issue
+
+Branch naming is `<type>/<issue-number>-<short-slug>`, matching existing branches
+(`feat/117-file-transfer-ui`, `fix/114-apply-settings-live`, `docs/…`, `ci/…`, `chore/…`):
+
+```bash
+git worktree add -b fix/164-mcp-stale-socket .claude/worktrees/fix-164-mcp-stale-socket main
+cd .claude/worktrees/fix-164-mcp-stale-socket
+```
+
+Never commit directly to `main` — branch first, always (see [Parallel Work — Git
+Worktree](#parallel-work--git-worktree) for the worktree rules).
+
+Commit messages use conventional-commit style with the issue number, e.g.
+`fix(mcp): map stale-socket ECONNREFUSED to an actionable error (#164)`. Use `Refs #164` in the
+body for partial progress; save `Fixes #164` for the commit or PR that actually closes it.
+
+### 3. PR for review when the work is done
+
+Open the PR only after the relevant tests pass locally — say which ones ran in the PR body.
+
+```bash
+git push -u origin fix/164-mcp-stale-socket
+gh pr create --base main --title "fix(mcp): actionable error for stale session sockets (#164)" \
+  --body "$(cat <<'EOF'
+Fixes #164
+
+## What changed
+Short prose, not a file list — the diff already lists the files.
+
+## Why
+Link back to the issue's reasoning; note anything you decided differently and why.
+
+## Testing
+- `cargo test -p binate` — 558 passed
+- Manual: `binate-mcp` against a killed app, error now names the fix
+
+## Risk / follow-ups
+Anything deliberately left out, plus the issue number tracking it.
+EOF
+)"
+```
+
+- `Fixes #<n>` / `Closes #<n>` in the PR body so the issue auto-closes on merge.
+- One issue per PR where practical. If a PR grows past its issue, file the follow-up issue and
+  link it rather than widening the PR silently.
+- Leave the PR for the user to review and merge — don't merge your own PR unless asked.
+- After merge, clean up the worktree and branch (see below).
+
 ## Parallel Work — Git Worktree
 
 **Always use a git worktree** for implementation tasks. This ensures:
@@ -36,6 +125,7 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
 
 ```bash
 # Create an isolated worktree for your task
+# <branch-name> follows the issue convention above: <type>/<issue-number>-<slug>
 git worktree add -b <branch-name> .claude/worktrees/<branch-name> HEAD
 
 # Do all work (edits, xcodegen, builds, tests) inside the worktree
@@ -52,6 +142,9 @@ git branch -D <branch-name>   # if branch is no longer needed
 - Never modify files directly in `/Users/user/Binate` — always work in the worktree
 - Run `xcodegen generate`, `xcodebuild build`, and `xcodebuild test` from inside the worktree
 - Copy or merge results back only when the user asks
+- The path back to `main` is a PR, not a local merge — push the branch and open a PR (see
+  [Workflow — Issue → Branch → PR](#workflow--issue--branch--pr)); only remove the worktree once
+  the PR is merged or abandoned
 
 ## Build & Run
 
