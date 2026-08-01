@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import type { AppSettings } from "../components/SettingsPanel";
+import { persistSettings, setCachedSettings } from "../settingsSync";
 import i18n from "../i18n";
 
 export interface SerialControlsState {
@@ -52,27 +53,17 @@ export default function useSerialControls(
   const [logging, setLogging] = useState(false);
   const [logTimestamped, setLogTimestamped] = useState(false);
   const localEchoRef = useRef(false);
-  // Cache of the last-known full settings so toolbar-originated changes can be
-  // persisted as a whole-struct `update_settings` (the backend replaces the
-  // whole struct) without clobbering unrelated fields. Kept in sync both here
-  // and via `applyAppSettings` when the Settings panel saves.
-  const settingsRef = useRef<AppSettings | null>(null);
 
-  // Persist a partial change to disk, merged onto the cached settings. This is
-  // the single write path for toolbar controls (font size, line ending, local
-  // echo) so they survive restart and stay in sync with the Settings panel.
-  // `update_settings` also applies the relevant fields to the backend's live
-  // state (line ending, local echo, font size), so no narrow command is needed.
-  const persistSettings = useCallback((patch: Partial<AppSettings>) => {
-    const base = settingsRef.current;
-    if (!base) return;
-    const next = { ...base, ...patch };
-    settingsRef.current = next;
-    invoke("update_settings", { settings: next }).catch(() => {});
-  }, []);
+  // Toolbar-originated changes are persisted as a whole-struct
+  // `update_settings` (the backend replaces the whole struct) merged onto the
+  // process-wide cache in `settingsSync`. The cache is shared with the other
+  // settings writers (notably panel visibility, gh #193) so neither clobbers
+  // the other's fields. `update_settings` also applies the relevant fields to
+  // the backend's live state (line ending, local echo, font size), so no
+  // narrow command is needed.
 
   const applyAppSettings = useCallback((s: AppSettings) => {
-    settingsRef.current = s;
+    setCachedSettings(s);
     if (typeof s.line_ending === "string") setLineEnding(s.line_ending);
     if (typeof s.local_echo === "boolean") {
       setLocalEcho(s.local_echo);
@@ -121,14 +112,14 @@ export default function useSerialControls(
   const handleLineEndingChange = useCallback(async (mode: string) => {
     setLineEnding(mode);
     persistSettings({ line_ending: mode });
-  }, [persistSettings]);
+  }, []);
 
   const handleToggleEcho = useCallback(async () => {
     const newVal = !localEcho;
     setLocalEcho(newVal);
     localEchoRef.current = newVal;
     persistSettings({ local_echo: newVal });
-  }, [localEcho, persistSettings]);
+  }, [localEcho]);
 
   const handleFontSizeChange = useCallback((delta: number) => {
     setFontSize((prev) => {
@@ -141,7 +132,7 @@ export default function useSerialControls(
       persistSettings({ font_size: next });
       return next;
     });
-  }, [terminalRef, persistSettings]);
+  }, [terminalRef]);
 
   const handleSendFile = useCallback(async () => {
     try {

@@ -4,6 +4,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { ArrowCounterClockwise, Plus, Trash, X, Warning } from "@phosphor-icons/react";
 import { SUPPORTED_LOCALES, setLanguage } from "../i18n";
+import { flushSettings, setCachedSettings } from "../settingsSync";
 import {
   KEY_ACTIONS,
   KEY_CATEGORIES,
@@ -122,7 +123,11 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
 
   useEffect(() => {
     if (open) {
-      invoke<AppSettings>("get_settings")
+      // Flush any debounced write (e.g. a panel toggle from a keybinding a
+      // moment ago) before reading, so the panel never loads a stale struct and
+      // then saves it back over the newer values (gh #193).
+      flushSettings()
+        .then(() => invoke<AppSettings>("get_settings"))
         .then(setSettings)
         .catch(() => {});
       refreshPlugins();
@@ -179,6 +184,9 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   const save = useCallback(
     (updated: AppSettings) => {
       setSettings(updated);
+      // Keep the shared write cache in step, so a later toolbar/panel write
+      // merges onto what the panel just saved instead of an older struct.
+      setCachedSettings(updated);
       invoke("update_settings", { settings: updated })
         .then(() => onSettingsChanged(updated))
         .catch(() => {});
@@ -221,6 +229,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
     try {
       const defaults = await invoke<AppSettings>("reset_settings");
       setSettings(defaults);
+      setCachedSettings(defaults);
       setLanguage(defaults.language);
       onSettingsChanged(defaults);
     } catch {

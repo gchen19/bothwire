@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import App from "../App";
+import { __resetSettingsSync } from "../settingsSync";
 
 // Shared holder so tests can inspect the last-created mock terminal instance.
 const termHolder = vi.hoisted(() => ({ current: null as any }));
@@ -39,9 +40,34 @@ vi.mock("@xterm/addon-fit", () => {
   return { FitAddon: MockFitAddon };
 });
 
+/** A realistic persisted `AppSettings` payload for `get_settings` mocks. */
+const PERSISTED_SETTINGS = {
+  font_size: 14,
+  font_family: "JetBrains Mono",
+  line_ending: "cr_to_crlf",
+  local_echo: false,
+  echo_tx_gray: false,
+  scrollback: 10000,
+  theme: "dark",
+  language: "en",
+  show_sidebar: true,
+  layout: "sidebar",
+  show_hex_view: false,
+  show_decoder: false,
+  show_script: false,
+  default_baud: 115200,
+  default_data_bits: 8,
+  default_stop_bits: 1,
+  default_parity: "none",
+  default_flow_control: "none",
+  hex_color_rules: [],
+  keybindings: {},
+};
+
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetSettingsSync();
   });
 
   it("renders without crashing", () => {
@@ -108,6 +134,82 @@ describe("App", () => {
     expect(termHolder.current.options.fontFamily).toContain("Fira Code");
     // Falls back to a monospace chain so a missing font still renders mono.
     expect(termHolder.current.options.fontFamily).toContain("monospace");
+  });
+
+  it("restores persisted panel visibility on startup (gh #193)", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") {
+        return Promise.resolve({
+          ...PERSISTED_SETTINGS,
+          show_script: true,
+          show_sidebar: false,
+        } as any);
+      }
+      return Promise.resolve([] as any);
+    });
+
+    render(<App />);
+
+    // The script panel spans the bottom regardless of session type, so it is
+    // the panel observable with no active session.
+    await waitFor(() =>
+      expect(screen.getByTestId("script-panel-splitter")).toBeInTheDocument()
+    );
+    // Sidebar was collapsed when the app was last closed.
+    expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
+  });
+
+  it("Reset to Defaults restores default panel visibility (gh #193)", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") {
+        return Promise.resolve({ ...PERSISTED_SETTINGS, show_script: true } as any);
+      }
+      if (cmd === "reset_settings") {
+        return Promise.resolve({ ...PERSISTED_SETTINGS, show_script: false } as any);
+      }
+      return Promise.resolve([] as any);
+    });
+
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByTestId("script-panel-splitter")).toBeInTheDocument()
+    );
+
+    // Open Settings via its keybinding — the toolbar is hidden with no session.
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-reset")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByTestId("settings-reset"));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("script-panel-splitter")).not.toBeInTheDocument()
+    );
+  });
+
+  it("persists a panel toggled from a keybinding (gh #193)", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+      return Promise.resolve([] as any);
+    });
+
+    render(<App />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_settings"));
+
+    // Cmd+Shift+P — the default `toggle_script` binding.
+    fireEvent.keyDown(window, { key: "P", metaKey: true, shiftKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("script-panel-splitter")).toBeInTheDocument()
+    );
+
+    await waitFor(() => {
+      const write = vi
+        .mocked(invoke)
+        .mock.calls.filter((c) => c[0] === "update_settings")
+        .pop();
+      expect(write).toBeDefined();
+      expect((write![1] as any).settings.show_script).toBe(true);
+    });
   });
 
   it("mounts TransferProgress (listens for transfer-progress events)", () => {

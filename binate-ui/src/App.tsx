@@ -112,6 +112,7 @@ function App() {
     showRouter, setShowRouter,
     showModbus, setShowModbus,
     toggleHexView, toggleDecoder, toggleScript, toggleMacroList,
+    applyPanelSettings,
   } = panels;
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
 
@@ -129,8 +130,8 @@ function App() {
   const [theme, setTheme] = useState<string>("dark");
   const [keybindings, setKeybindings] = useState<Record<string, string>>(DEFAULT_KEYBINDINGS);
 
-  // Load persisted settings once on mount (layout is the only one read here;
-  // panel toggles are managed by usePanelVisibility).
+  // Load persisted settings once on mount. Panel visibility is seeded by
+  // usePanelVisibility, which owns both halves of that round trip (gh #193).
   useEffect(() => {
     invoke<AppSettings>("get_settings")
       .then((s) => {
@@ -167,7 +168,11 @@ function App() {
     // individual Settings changes and Reset to Defaults.
     applyTerminalSettings(s);
     applyAppSettings(s);
-  }, [applyTerminalSettings, applyAppSettings]);
+    // Panel visibility too, so Settings → Reset to Defaults puts the workspace
+    // back to the default layout instead of leaving the live panels stale
+    // against what was just written to disk (gh #193).
+    applyPanelSettings(s);
+  }, [applyTerminalSettings, applyAppSettings, applyPanelSettings]);
 
   // Apply the active theme to <html data-theme>, push it to the live xterm
   // canvas, and (in "system" mode) follow OS light/dark changes. Token-driven

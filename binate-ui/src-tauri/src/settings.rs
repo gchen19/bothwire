@@ -701,4 +701,41 @@ mod tests {
 
         cleanup(&path);
     }
+
+    /// The frontend seeds its panel layout from these four fields on startup
+    /// and writes them back on every toggle (gh #193), so a save/load round
+    /// trip has to preserve all of them — including the non-default `false`
+    /// for `show_sidebar`, which a missing-field `serde(default)` would flip
+    /// back to `true`.
+    #[test]
+    fn test_panel_visibility_round_trip() {
+        let path = temp_path("panels");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        let mut settings = store.get();
+        settings.show_sidebar = false;
+        settings.show_hex_view = true;
+        settings.show_decoder = true;
+        settings.show_script = true;
+        store.update(settings).unwrap();
+
+        let store2 = SettingsStore::load(path.clone());
+        let loaded = store2.get();
+        assert!(!loaded.show_sidebar);
+        assert!(loaded.show_hex_view);
+        assert!(loaded.show_decoder);
+        assert!(loaded.show_script);
+
+        // Reset restores the default layout the frontend then re-applies.
+        let mut store3 = SettingsStore::load(path.clone());
+        store3.reset().unwrap();
+        let defaults = SettingsStore::load(path.clone()).get();
+        assert!(defaults.show_sidebar);
+        assert!(!defaults.show_hex_view);
+        assert!(!defaults.show_decoder);
+        assert!(!defaults.show_script);
+
+        cleanup(&path);
+    }
 }

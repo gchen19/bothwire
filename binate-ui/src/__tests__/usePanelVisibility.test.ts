@@ -1,0 +1,174 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { renderHook, act, waitFor } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
+import usePanelVisibility from "../hooks/usePanelVisibility";
+import { __resetSettingsSync } from "../settingsSync";
+import type { AppSettings } from "../components/SettingsPanel";
+
+const mockInvoke = vi.mocked(invoke);
+
+const baseSettings: AppSettings = {
+  font_size: 14,
+  font_family: "JetBrains Mono",
+  line_ending: "cr_to_crlf",
+  local_echo: false,
+  echo_tx_gray: false,
+  scrollback: 10000,
+  theme: "dark",
+  language: "en",
+  show_sidebar: true,
+  layout: "sidebar",
+  show_hex_view: false,
+  show_decoder: false,
+  show_script: false,
+  default_baud: 115200,
+  default_data_bits: 8,
+  default_stop_bits: 1,
+  default_parity: "none",
+  default_flow_control: "none",
+  hex_color_rules: [],
+  keybindings: {},
+};
+
+/** Install a `get_settings` response for the next mount. */
+function mockSettings(overrides: Partial<AppSettings> = {}) {
+  const settings = { ...baseSettings, ...overrides };
+  mockInvoke.mockImplementation((cmd: string) => {
+    if (cmd === "get_settings") return Promise.resolve(settings as never);
+    return Promise.resolve(undefined as never);
+  });
+  return settings;
+}
+
+/** The `settings` payload of the last `update_settings` call. */
+function lastWrite(): AppSettings | undefined {
+  const calls = mockInvoke.mock.calls.filter((c) => c[0] === "update_settings");
+  return calls.length
+    ? ((calls[calls.length - 1][1] as { settings: AppSettings }).settings)
+    : undefined;
+}
+
+function writeCount(): number {
+  return mockInvoke.mock.calls.filter((c) => c[0] === "update_settings").length;
+}
+
+describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    __resetSettingsSync();
+  });
+
+  it("seeds panel visibility from persisted settings on mount", async () => {
+    mockSettings({
+      show_sidebar: false,
+      show_hex_view: true,
+      show_decoder: true,
+      show_script: true,
+    });
+
+    const { result } = renderHook(() => usePanelVisibility());
+
+    await waitFor(() => expect(result.current.showHexView).toBe(true));
+    expect(result.current.showSidebar).toBe(false);
+    expect(result.current.showDecoder).toBe(true);
+    expect(result.current.showScript).toBe(true);
+  });
+
+  it("does not write settings back on mount", async () => {
+    mockSettings({ show_hex_view: true });
+
+    const { result } = renderHook(() => usePanelVisibility());
+    await waitFor(() => expect(result.current.showHexView).toBe(true));
+    // Give the debounce window a chance to fire.
+    await new Promise((r) => setTimeout(r, 300));
+
+    expect(writeCount()).toBe(0);
+  });
+
+  it("persists a hex toggle (as a toolbar button or keybinding would fire it)", async () => {
+    mockSettings();
+    const { result } = renderHook(() => usePanelVisibility());
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_settings"));
+
+    act(() => result.current.toggleHexView());
+
+    await waitFor(() => expect(lastWrite()?.show_hex_view).toBe(true));
+    // Unrelated fields survive the whole-struct write.
+    expect(lastWrite()?.font_family).toBe("JetBrains Mono");
+    expect(lastWrite()?.theme).toBe("dark");
+  });
+
+  it("persists decoder, script and sidebar visibility", async () => {
+    mockSettings();
+    const { result } = renderHook(() => usePanelVisibility());
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_settings"));
+
+    act(() => result.current.toggleDecoder());
+    await waitFor(() => expect(lastWrite()?.show_decoder).toBe(true));
+
+    act(() => result.current.toggleScript());
+    await waitFor(() => expect(lastWrite()?.show_script).toBe(true));
+
+    act(() => result.current.setShowSidebar(false));
+    await waitFor(() => expect(lastWrite()?.show_sidebar).toBe(false));
+
+    // Each field kept its value across the later writes.
+    expect(lastWrite()?.show_decoder).toBe(true);
+    expect(lastWrite()?.show_script).toBe(true);
+  });
+
+  it("coalesces rapid toggling into a single write", async () => {
+    mockSettings();
+    const { result } = renderHook(() => usePanelVisibility());
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_settings"));
+
+    act(() => {
+      result.current.toggleHexView();
+      result.current.toggleDecoder();
+      result.current.toggleScript();
+    });
+
+    await waitFor(() => expect(writeCount()).toBe(1));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(writeCount()).toBe(1);
+    expect(lastWrite()).toMatchObject({
+      show_hex_view: true,
+      show_decoder: true,
+      show_script: true,
+    });
+  });
+
+  it("applyPanelSettings (Settings save / Reset to Defaults) re-applies without re-persisting", async () => {
+    mockSettings({ show_hex_view: true, show_decoder: true, show_script: true });
+    const { result } = renderHook(() => usePanelVisibility());
+    await waitFor(() => expect(result.current.showHexView).toBe(true));
+
+    // Reset to Defaults hands back the default struct.
+    act(() => result.current.applyPanelSettings({ ...baseSettings }));
+
+    await waitFor(() => expect(result.current.showHexView).toBe(false));
+    expect(result.current.showDecoder).toBe(false);
+    expect(result.current.showScript).toBe(false);
+    expect(result.current.showSidebar).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 300));
+    expect(writeCount()).toBe(0); // the caller already wrote it
+  });
+
+  it("does not write anything when settings failed to load", async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.reject(new Error("nope"));
+      return Promise.resolve(undefined as never);
+    });
+
+    const { result } = renderHook(() => usePanelVisibility());
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_settings"));
+
+    act(() => result.current.toggleHexView());
+    await new Promise((r) => setTimeout(r, 300));
+
+    // No cached base struct, so a partial write is never guessed at.
+    expect(writeCount()).toBe(0);
+    expect(result.current.showHexView).toBe(true);
+  });
+});
