@@ -102,4 +102,38 @@ describe("TabStrip", () => {
     expect(screen.getByText("Sensor Board")).toBeInTheDocument();
     expect(screen.queryByText("/dev/ttyUSB0")).not.toBeInTheDocument();
   });
+
+  // gh #179 — same treatment as the sidebar, so the tabs layout doesn't lose
+  // the signal.
+  describe("disconnected sessions", () => {
+    const dropped: SessionInfo[] = [
+      { id: "1", sessionType: "serial", portName: "/dev/ttyUSB0", baudRate: 115200, connected: false },
+    ];
+
+    it("marks the tab disconnected", () => {
+      render(<TabStrip {...defaultProps} sessions={dropped} />);
+      const tab = screen.getByTestId("tab-1");
+      expect(tab).toHaveAttribute("data-connected", "false");
+      expect(tab).toHaveClass("disconnected");
+    });
+
+    it("says so in the tooltip alongside the label", () => {
+      render(<TabStrip {...defaultProps} sessions={dropped} />);
+      expect(screen.getByTestId("tab-1")).toHaveAttribute(
+        "title",
+        "/dev/ttyUSB0 — Disconnected"
+      );
+    });
+
+    it("leaves connected tabs unmarked", () => {
+      const live: SessionInfo[] = [
+        { id: "1", sessionType: "serial", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+      ];
+      render(<TabStrip {...defaultProps} sessions={live} />);
+      const tab = screen.getByTestId("tab-1");
+      expect(tab).toHaveAttribute("data-connected", "true");
+      expect(tab).not.toHaveClass("disconnected");
+      expect(tab).toHaveAttribute("title", "/dev/ttyUSB0");
+    });
+  });
 });

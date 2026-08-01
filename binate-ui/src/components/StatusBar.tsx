@@ -57,16 +57,20 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
     return `${(n / (1024 * 1024)).toFixed(1)}M`;
   };
 
+  // Keep showing which port the session belongs to even after it drops — that
+  // is exactly when the user needs to know *which* device went away (gh #179).
+  // Styled as stale rather than hidden.
   const portDisplay = () => {
-    if (!connected) return null;
+    const cls = `status-port${connected ? "" : " stale"}`;
     if (sessionType === "shell") {
-      return <span className="status-port">{t("statusBar.localShell")}</span>;
+      return <span className={cls}>{t("statusBar.localShell")}</span>;
     }
     if (sessionType === "ssh") {
-      return <span className="status-port">{portName}</span>;
+      return <span className={cls}>{portName}</span>;
     }
+    if (!portName) return null;
     return (
-      <span className="status-port">
+      <span className={cls}>
         {portName} @ {baudRate}
       </span>
     );
@@ -75,7 +79,11 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
   return (
     <div className="status-bar">
       <div className="status-bar-left">
-        <span className={`status-indicator ${connected ? "connected" : ""}`}>
+        <span
+          className={`status-indicator ${connected ? "connected" : "disconnected"}`}
+          data-testid="connection-indicator"
+          data-connected={connected ? "true" : "false"}
+        >
           {connected ? t("statusBar.connected") : t("statusBar.disconnected")}
         </span>
         {portDisplay()}

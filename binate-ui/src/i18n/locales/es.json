@@ -23,7 +23,8 @@
     "baud": "{{rate}} baudios",
     "saveAsProfile": "Guardar como perfil",
     "close": "Cerrar",
-    "closeSession": "Cerrar sesión"
+    "closeSession": "Cerrar sesión",
+    "sessionDisconnected": "Desconectado"
   },
   "statusBar": {
     "connected": "Conectado",
@@ -467,7 +468,8 @@
     "closeSession": "Cerrar sesión",
     "newConnection": "Nueva conexión",
     "rename": "Renombrar",
-    "saveAsProfile": "Guardar como perfil"
+    "saveAsProfile": "Guardar como perfil",
+    "sessionDisconnected": "Desconectado"
   },
   "transferProgress": {
     "send": "Enviar",

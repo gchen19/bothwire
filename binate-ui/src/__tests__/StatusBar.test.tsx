@@ -53,4 +53,46 @@ describe("StatusBar", () => {
     expect(screen.getByText("DSR")).toBeInTheDocument();
     expect(screen.getByText("DCD")).toBeInTheDocument();
   });
+
+  // gh #179 — a dropped session must be legible at a glance, and must not take
+  // the port name down with it.
+  describe("disconnected state", () => {
+    it("marks the indicator disconnected without relying on text alone", () => {
+      render(<StatusBar {...defaultProps} portName="/dev/ttyUSB0" />);
+      const indicator = screen.getByTestId("connection-indicator");
+      expect(indicator).toHaveAttribute("data-connected", "false");
+      expect(indicator).toHaveClass("disconnected");
+      expect(indicator).not.toHaveClass("connected");
+    });
+
+    it("keeps showing which port dropped", () => {
+      render(
+        <StatusBar {...defaultProps} portName="/dev/ttyUSB0" baudRate={9600} />
+      );
+      const port = screen.getByText("/dev/ttyUSB0 @ 9600");
+      expect(port).toBeInTheDocument();
+      expect(port).toHaveClass("stale");
+    });
+
+    it("does not mark the port stale while connected", () => {
+      render(
+        <StatusBar
+          {...defaultProps}
+          connected={true}
+          portName="/dev/ttyUSB0"
+          baudRate={9600}
+        />
+      );
+      expect(screen.getByText("/dev/ttyUSB0 @ 9600")).not.toHaveClass("stale");
+      expect(screen.getByTestId("connection-indicator")).toHaveAttribute(
+        "data-connected",
+        "true"
+      );
+    });
+
+    it("renders no port element when there is no port to name", () => {
+      render(<StatusBar {...defaultProps} />);
+      expect(screen.queryByText(/@/)).not.toBeInTheDocument();
+    });
+  });
 });

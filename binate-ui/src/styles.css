@@ -343,6 +343,18 @@ html, body, #root {
   background: var(--surface-4);
 }
 
+/* Dropped session: the row recedes and its label goes italic, on top of the
+   unplugged icon swap done in Sidebar.tsx (gh #179). Deliberately not
+   color-only. The row stays clickable — scrollback is still worth reading. */
+.sidebar-session.disconnected .session-port {
+  font-style: italic;
+  opacity: 0.7;
+}
+
+.sidebar-session.disconnected .session-baud {
+  opacity: 0.6;
+}
+
 .sidebar-session.selected {
   background: var(--list-active);
 }
@@ -450,6 +462,12 @@ html, body, #root {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Matches the sidebar treatment for a dropped session (gh #179). */
+.tab.disconnected .tab-label {
+  font-style: italic;
+  opacity: 0.7;
 }
 
 .tab-rename-input {
@@ -1612,12 +1630,34 @@ html, body, #root {
   font-weight: 500;
 }
 
+/* Connection state is carried by a glyph, not by color alone — the status bar
+   sits on --accent-blue in both themes, so a color-only cue would be both
+   low-contrast and invisible to a colorblind user (gh #179). */
+.status-indicator::before {
+  margin-right: 5px;
+}
+
+.status-indicator.connected::before {
+  content: "\25CF"; /* ● filled */
+}
+
+.status-indicator.disconnected::before {
+  content: "\25CB"; /* ○ hollow */
+}
+
 .status-indicator:not(.connected) {
   opacity: 0.7;
 }
 
 .status-port {
   opacity: 0.85;
+}
+
+/* Port of a dropped session: still shown so the user can tell *which* device
+   went away, but visibly stale. */
+.status-port.stale {
+  opacity: 0.55;
+  font-style: italic;
 }
 
 /* Back-pressure indicator: terminal display shed data to stay responsive at

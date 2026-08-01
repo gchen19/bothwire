@@ -69,4 +69,46 @@ describe("Sidebar", () => {
     await user.click(screen.getByTitle("New Connection"));
     expect(defaultProps.onNewConnection).toHaveBeenCalled();
   });
+
+  // gh #179 — a dropped session has to be distinguishable by more than the
+  // icon's color.
+  describe("disconnected sessions", () => {
+    const dropped = [
+      { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: false },
+    ];
+
+    it("marks the row disconnected", () => {
+      const { container } = render(
+        <Sidebar {...defaultProps} sessions={dropped} />
+      );
+      const row = container.querySelector(".sidebar-session");
+      expect(row).toHaveAttribute("data-connected", "false");
+      expect(row).toHaveClass("disconnected");
+    });
+
+    it("labels the row so the state is readable, not just visual", () => {
+      render(<Sidebar {...defaultProps} sessions={dropped} />);
+      expect(screen.getByTitle("Disconnected")).toBeInTheDocument();
+    });
+
+    it("leaves connected rows unmarked", () => {
+      const live = [
+        { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+      ];
+      const { container } = render(
+        <Sidebar {...defaultProps} sessions={live} />
+      );
+      const row = container.querySelector(".sidebar-session");
+      expect(row).toHaveAttribute("data-connected", "true");
+      expect(row).not.toHaveClass("disconnected");
+    });
+
+    it("keeps the session selectable after it drops", async () => {
+      const { userEvent } = await import("@testing-library/user-event");
+      const user = userEvent.setup();
+      render(<Sidebar {...defaultProps} sessions={dropped} />);
+      await user.click(screen.getByText("/dev/ttyUSB0"));
+      expect(defaultProps.onSelectSession).toHaveBeenCalledWith("1");
+    });
+  });
 });

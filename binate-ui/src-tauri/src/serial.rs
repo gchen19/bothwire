@@ -233,12 +233,20 @@ impl SerialSession {
                     Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => {
                         continue;
                     }
+                    // The device went away (unplug / re-enumeration) or the read
+                    // failed outright. Clear `running` before breaking: it is half
+                    // of what `is_connected()` reports, so leaving it set would
+                    // strand the session as "Connected" forever — the status
+                    // poller would keep emitting `connected: true` and the UI
+                    // would never show the drop (gh #179).
                     Err(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
                         log::info!("Serial port disconnected (broken pipe)");
+                        running.store(false, Ordering::Relaxed);
                         break;
                     }
                     Err(e) => {
                         log::error!("Serial read error: {}", e);
+                        running.store(false, Ordering::Relaxed);
                         break;
                     }
                 }
@@ -663,6 +671,40 @@ mod tests {
 
             session.close();
             assert!(!session.is_connected());
+        }
+
+        /// An *unexpected* disconnect — the device going away rather than the
+        /// user calling `close()` — must also clear the connected state. The
+        /// reader thread used to just `break` out of its loop, leaving
+        /// `running` set, so `is_connected()` stayed true forever and the UI
+        /// showed "Connected" long after the adapter was unplugged (gh #179).
+        #[test]
+        fn test_unexpected_disconnect_clears_connected() {
+            let (master, slave_path) = create_pty_pair();
+
+            let config = SerialConfig::default();
+            let session = SerialSession::open(&slave_path, &config).unwrap();
+            session.start_reader(|_| {});
+            assert!(session.is_connected());
+
+            // Closing the PTY master makes subsequent reads on the slave fail
+            // (EIO), standing in for a USB adapter being pulled.
+            drop(master);
+
+            // The reader thread should notice and clear the flag promptly.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while session.is_connected() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+
+            assert!(
+                !session.is_connected(),
+                "is_connected() still true after the port went away"
+            );
+            assert!(
+                !session.status().connected,
+                "status().connected still true after the port went away"
+            );
         }
     }
 }

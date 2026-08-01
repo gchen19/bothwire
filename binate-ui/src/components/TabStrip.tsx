@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
+import { Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 import type { SessionInfo } from "./Sidebar";
@@ -84,7 +84,11 @@ function TabStrip({
     <div className="tab-strip" data-testid="tab-strip">
       <div className="tab-strip-tabs">
         {sessions.map((session) => {
-          const IconComponent = getSessionIcon
+          // Unplugged icon for a dropped session — same reasoning as Sidebar,
+          // color alone is too weak a signal (gh #179).
+          const IconComponent = !session.connected
+            ? Plugs
+            : getSessionIcon
             ? getSessionIcon(session.sessionType || "serial")
             : getDefaultIcon(session.sessionType || "serial");
           const label = session.customName || session.portName;
@@ -93,11 +97,14 @@ function TabStrip({
           return (
             <div
               key={session.id}
-              className={`tab ${session.id === selectedSessionId ? "selected" : ""}`}
+              className={`tab ${session.id === selectedSessionId ? "selected" : ""} ${
+                session.connected ? "" : "disconnected"
+              }`}
+              data-connected={session.connected ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
               onDoubleClick={() => onRenameSession && startRename(session)}
-              title={label}
+              title={session.connected ? label : `${label} — ${t("tabStrip.sessionDisconnected")}`}
               data-testid={`tab-${session.id}`}
             >
               <IconComponent

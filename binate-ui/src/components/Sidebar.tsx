@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
+import { Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 
@@ -72,7 +72,11 @@ function Sidebar({
         )}
 
         {sessions.map((session) => {
-          const IconComponent = getSessionIcon
+          // A dropped session gets an unplugged icon, not just a dimmer shade of
+          // the connected one — color alone is too weak a signal (gh #179).
+          const IconComponent = !session.connected
+            ? Plugs
+            : getSessionIcon
             ? getSessionIcon(session.sessionType || "serial")
             : getDefaultIcon(session.sessionType || "serial");
           const subtitle =
@@ -89,9 +93,15 @@ function Sidebar({
               key={session.id}
               className={`sidebar-session ${
                 session.id === selectedSessionId ? "selected" : ""
-              }`}
+              } ${session.connected ? "" : "disconnected"}`}
+              data-connected={session.connected ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
+              title={
+                session.connected
+                  ? undefined
+                  : t("sidebar.sessionDisconnected")
+              }
             >
               <IconComponent
                 size={16}

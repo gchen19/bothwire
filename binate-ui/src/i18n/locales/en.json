@@ -23,7 +23,8 @@
     "baud": "{{rate}} baud",
     "saveAsProfile": "Save as Profile",
     "close": "Close",
-    "closeSession": "Close session"
+    "closeSession": "Close session",
+    "sessionDisconnected": "Disconnected"
   },
   "statusBar": {
     "connected": "Connected",
@@ -467,7 +468,8 @@
     "closeSession": "Close session",
     "newConnection": "New Connection",
     "rename": "Rename",
-    "saveAsProfile": "Save as Profile"
+    "saveAsProfile": "Save as Profile",
+    "sessionDisconnected": "Disconnected"
   },
   "transferProgress": {
     "send": "Send",
