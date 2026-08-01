@@ -1458,6 +1458,53 @@ struct DirectArgs {
     reconnect_timeout: u64,
 }
 
+/// Reopen a dropped port for `binate direct --reconnect`, retrying with the
+/// shared exponential backoff until it comes back, the deadline passes, or the
+/// process is asked to stop. Returns true if the port came back.
+///
+/// The reopened session is stored back into `holder` and gets a fresh reader —
+/// the previous implementation tested `SerialSession::open(...).is_ok()` and
+/// dropped the result on the floor, so it printed "Reconnected." while the
+/// holder still had the dead session and no bytes ever arrived (gh #183).
+fn reconnect_serial<F, C>(
+    port: &str,
+    config: &SerialConfig,
+    timeout_secs: u64,
+    running: &Arc<AtomicBool>,
+    holder: &Arc<Mutex<Option<SerialSession>>>,
+    make_reader: &F,
+) -> bool
+where
+    F: Fn() -> C,
+    C: Fn(&[u8]) + Send + 'static,
+{
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let mut attempt: u32 = 0;
+    while std::time::Instant::now() < deadline && running.load(Ordering::SeqCst) {
+        attempt = attempt.saturating_add(1);
+        // Sleep in slices so Ctrl-C isn't stuck behind a 10 s backoff.
+        let wake =
+            (std::time::Instant::now() + app_lib::reconnect::backoff_delay(attempt)).min(deadline);
+        while std::time::Instant::now() < wake && running.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !running.load(Ordering::SeqCst) {
+            return false;
+        }
+        match SerialSession::open(port, config) {
+            Ok(session) => {
+                session.start_reader(make_reader());
+                *holder.lock().unwrap() = Some(session);
+                return true;
+            }
+            Err(e) => {
+                log::debug!("Reconnect attempt {} for {} failed: {}", attempt, port, e);
+            }
+        }
+    }
+    false
+}
+
 fn run_direct(args: &DirectArgs) {
     let config = SerialConfig {
         baud_rate: args.baud,
@@ -1488,18 +1535,23 @@ fn run_direct(args: &DirectArgs) {
     let logger = Arc::new(Mutex::new(SessionLogger::new()));
     let rx_observers = Arc::new(RxObservers::new());
 
-    // Start the reader on the session (need to borrow from the holder)
-    {
-        let guard = session_holder.lock().unwrap();
-        if let Some(ref session) = *guard {
+    // Build the RX fan-out callback. A factory rather than a one-off closure so
+    // auto-reconnect can attach an identically-wired reader to a reopened port
+    // (gh #183).
+    let make_reader = {
+        let hex_store = hex_store.clone();
+        let decoder_engine = decoder_engine.clone();
+        let receive_buffer = receive_buffer.clone();
+        let logger = logger.clone();
+        let rx_observers = rx_observers.clone();
+        let is_background = args.background;
+        move || {
             let hex_rx = hex_store.clone();
             let dec_rx = decoder_engine.clone();
             let buf_rx = receive_buffer.clone();
             let log_rx = logger.clone();
             let rx_obs = rx_observers.clone();
-            let is_background = args.background;
-
-            session.start_reader(move |data| {
+            move |data: &[u8]| {
                 // Feed hex store
                 hex_rx.lock().unwrap().append_rx(data);
 
@@ -1520,7 +1572,15 @@ fn run_direct(args: &DirectArgs) {
                     let _ = io::stdout().write_all(data);
                     let _ = io::stdout().flush();
                 }
-            });
+            }
+        }
+    };
+
+    // Start the reader on the session (need to borrow from the holder)
+    {
+        let guard = session_holder.lock().unwrap();
+        if let Some(ref session) = *guard {
+            session.start_reader(make_reader());
         }
     }
 
@@ -1573,14 +1633,18 @@ fn run_direct(args: &DirectArgs) {
             if !connected {
                 if args.reconnect {
                     eprintln!("Disconnected. Attempting reconnect...");
-                    let deadline =
-                        std::time::Instant::now() + Duration::from_secs(args.reconnect_timeout);
-                    while std::time::Instant::now() < deadline && running.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_secs(1));
-                        if SerialSession::open(&args.port, &config).is_ok() {
-                            eprintln!("Reconnected.");
-                            break;
-                        }
+                    if reconnect_serial(
+                        &args.port,
+                        &config,
+                        args.reconnect_timeout,
+                        &running,
+                        &session_holder,
+                        &make_reader,
+                    ) {
+                        eprintln!("Reconnected.");
+                    } else {
+                        eprintln!("Reconnect timed out.");
+                        break;
                     }
                 } else {
                     eprintln!("Disconnected.");
@@ -4263,6 +4327,108 @@ fn main() {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    // ── Auto-reconnect (gh #183) ─────────────────────────────────────────
+
+    fn dummy_config() -> SerialConfig {
+        SerialConfig {
+            baud_rate: 115200,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: "none".into(),
+            flow_control: "none".into(),
+        }
+    }
+
+    /// Ctrl-C during a retry must abandon the loop, not finish the backoff.
+    #[test]
+    fn test_reconnect_gives_up_when_asked_to_stop() {
+        let running = Arc::new(AtomicBool::new(false));
+        let holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
+        let start = std::time::Instant::now();
+        let ok = reconnect_serial(
+            "/dev/ttyNONEXISTENT_99",
+            &dummy_config(),
+            30,
+            &running,
+            &holder,
+            &(|| |_data: &[u8]| {}),
+        );
+        assert!(!ok);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "should bail immediately, not sleep out the backoff"
+        );
+        assert!(holder.lock().unwrap().is_none());
+    }
+
+    /// A port that never comes back gives up at the deadline and leaves the
+    /// holder empty — never a half-open session.
+    #[test]
+    fn test_reconnect_times_out_on_a_port_that_never_returns() {
+        let running = Arc::new(AtomicBool::new(true));
+        let holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
+        let ok = reconnect_serial(
+            "/dev/ttyNONEXISTENT_99",
+            &dummy_config(),
+            1,
+            &running,
+            &holder,
+            &(|| |_data: &[u8]| {}),
+        );
+        assert!(!ok);
+        assert!(holder.lock().unwrap().is_none());
+    }
+
+    /// The success path, and the regression this issue actually names: the old
+    /// loop tested `SerialSession::open(...).is_ok()` and dropped the result,
+    /// so it printed "Reconnected." while the holder still had the dead
+    /// session. Linux-only because `serialport` can't open macOS PTYs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_reconnect_stores_the_reopened_session() {
+        use std::ffi::CStr;
+        use std::os::fd::FromRawFd;
+
+        // Minimal openpty wrapper — mirrors the helper in serial.rs's tests.
+        let (_master, slave_path) = unsafe {
+            let mut master: libc::c_int = 0;
+            let mut slave: libc::c_int = 0;
+            let mut name_buf = [0u8; 256];
+            let ret = libc::openpty(
+                &mut master,
+                &mut slave,
+                name_buf.as_mut_ptr() as *mut libc::c_char,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(ret, 0, "openpty failed");
+            let slave_name = CStr::from_ptr(name_buf.as_ptr() as *const libc::c_char)
+                .to_str()
+                .unwrap()
+                .to_string();
+            libc::close(slave);
+            (std::fs::File::from_raw_fd(master), slave_name)
+        };
+
+        let running = Arc::new(AtomicBool::new(true));
+        let holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
+        let ok = reconnect_serial(
+            &slave_path,
+            &dummy_config(),
+            10,
+            &running,
+            &holder,
+            &(|| |_data: &[u8]| {}),
+        );
+
+        assert!(ok, "should reopen the port");
+        let guard = holder.lock().unwrap();
+        let session = guard
+            .as_ref()
+            .expect("reopened session must be stored back in the holder");
+        assert!(session.is_connected());
+    }
 
     #[test]
     fn test_cli_parsing_ports() {

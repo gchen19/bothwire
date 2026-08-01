@@ -37,7 +37,8 @@
     "displayThrottled": "Display throttled ({{bytes}} dropped)",
     "displayThrottledTooltip": "Terminal display is shedding data to stay responsive at high baud. Logging and hex capture are unaffected — they record every byte.",
     "driven": "External",
-    "drivenTooltip": "A script, the binate CLI, or an agent is attached to this session"
+    "drivenTooltip": "A script, the binate CLI, or an agent is attached to this session",
+    "reconnecting": "Reconnecting… (#{{n}})"
   },
   "alert": {
     "dismiss": "Dismiss"
@@ -87,7 +88,9 @@
     "clearTrafficLog": "Clear traffic log",
     "macros": "Macros",
     "transfer": "Transfer",
-    "fileTransfer": "File transfer (XMODEM/YMODEM/ZMODEM)"
+    "fileTransfer": "File transfer (XMODEM/YMODEM/ZMODEM)",
+    "enableAutoReconnect": "Enable auto-reconnect",
+    "disableAutoReconnect": "Disable auto-reconnect"
   },
   "settings": {
     "title": "Settings",
@@ -147,7 +150,8 @@
     "keybindingClickToRebind": "Click to rebind",
     "keybindingPressKeys": "Press keys…",
     "keybindingUnbound": "Unbound",
-    "keybindingResetToDefault": "Reset to default"
+    "keybindingResetToDefault": "Reset to default",
+    "autoReconnect": "Auto-reconnect new sessions"
   },
   "connectionDialog": {
     "title": "New Connection",

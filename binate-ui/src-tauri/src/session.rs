@@ -11,7 +11,7 @@ use crate::pty_session::PtySession;
 use crate::rx_coalescer::RxCoalescer;
 use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use crate::serial::SerialSession;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
 /// The connection backend — either a serial port or a PTY (shell/SSH).
@@ -66,6 +66,16 @@ pub struct SessionEntry {
     pub transfer_active: Arc<AtomicBool>,
     /// RX bytes captured for the in-flight transfer's protocol engine to drain.
     pub transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
+    /// Reopen this port automatically when it drops (gh #183). Off by default,
+    /// matching the legacy SwiftUI app — reconnecting a port the user
+    /// deliberately unplugged is worse than making them ask for it.
+    ///
+    /// Also the cancel signal: clearing it stops an in-flight retry loop, which
+    /// is how a manual disconnect avoids racing the reconnector.
+    pub auto_reconnect: Arc<AtomicBool>,
+    /// Current retry number while reconnecting, 0 when not reconnecting.
+    /// Surfaced in `session-status` so the UI can show "Reconnecting… (#n)".
+    pub reconnect_attempt: Arc<AtomicU32>,
 }
 
 // Keep backward-compatible `port` accessor for code that references it
@@ -94,6 +104,8 @@ impl SessionEntry {
             rx_coalescer: None,
             transfer_active: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            auto_reconnect: Arc::new(AtomicBool::new(false)),
+            reconnect_attempt: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -114,6 +126,8 @@ impl SessionEntry {
             rx_coalescer: None,
             transfer_active: Arc::new(AtomicBool::new(false)),
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            auto_reconnect: Arc::new(AtomicBool::new(false)),
+            reconnect_attempt: Arc::new(AtomicU32::new(0)),
         }
     }
 

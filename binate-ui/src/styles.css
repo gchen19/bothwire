@@ -1739,6 +1739,12 @@ html, body, #root {
   content: "\25CB"; /* ○ hollow */
 }
 
+/* Retrying: a half-filled glyph so "trying" reads differently from both
+   connected and given-up, without relying on colour (gh #183). */
+.status-indicator.reconnecting::before {
+  content: "\25D0"; /* ◐ half-filled */
+}
+
 .status-indicator:not(.connected) {
   opacity: 0.7;
 }

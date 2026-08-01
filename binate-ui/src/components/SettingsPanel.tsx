@@ -49,6 +49,8 @@ export interface AppSettings {
   echo_tx_gray: boolean;
   scrollback: number;
   theme: string;
+  /** Default auto-reconnect for new serial sessions (gh #183). */
+  auto_reconnect?: boolean;
   language: string;
   show_sidebar: boolean;
   layout: string;
@@ -332,6 +334,16 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                 <option value="light">{t("settings.themeLight")}</option>
                 <option value="system">{t("settings.themeSystem")}</option>
               </select>
+            </div>
+
+            <div className="settings-row">
+              <label>{t("settings.autoReconnect")}</label>
+              <input
+                type="checkbox"
+                checked={settings.auto_reconnect ?? false}
+                onChange={(e) => save({ ...settings, auto_reconnect: e.target.checked })}
+                data-testid="settings-auto-reconnect"
+              />
             </div>
 
             <div className="settings-row">

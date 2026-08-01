@@ -110,4 +110,31 @@ describe("StatusBar", () => {
       expect(screen.getByTestId("status-driven")).toBeInTheDocument();
     });
   });
+
+  // gh #183
+  describe("reconnecting state", () => {
+    it("shows the attempt number while retrying", () => {
+      render(<StatusBar {...defaultProps} portName="/dev/ttyUSB0" reconnectAttempt={3} />);
+      expect(screen.getByText("Reconnecting… (#3)")).toBeInTheDocument();
+      expect(screen.getByTestId("connection-indicator")).toHaveClass("reconnecting");
+    });
+
+    it("is distinct from plain disconnected", () => {
+      render(<StatusBar {...defaultProps} portName="/dev/ttyUSB0" />);
+      expect(screen.getByText("Disconnected")).toBeInTheDocument();
+      expect(screen.getByTestId("connection-indicator")).toHaveClass("disconnected");
+    });
+
+    it("connected wins over a stale attempt count", () => {
+      render(
+        <StatusBar
+          {...defaultProps}
+          connected={true}
+          portName="/dev/ttyUSB0"
+          reconnectAttempt={2}
+        />
+      );
+      expect(screen.getByText("Connected")).toBeInTheDocument();
+    });
+  });
 });

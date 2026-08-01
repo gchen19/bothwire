@@ -9,6 +9,7 @@ pub mod macros;
 pub mod modbus;
 pub mod profiles;
 pub mod pty_session;
+pub mod reconnect;
 pub mod router;
 pub mod rx_coalescer;
 #[cfg(test)]
@@ -223,6 +224,7 @@ fn translate_line_ending(data: &[u8], mode: LineEnding) -> Vec<u8> {
 /// `AppControlServer` `create_session` handler so agent-driven creation
 /// produces the same side effects (reader thread, ScriptServer, status
 /// poller, `serial-rx` / `session-status` events) the GUI creation does.
+#[allow(clippy::too_many_arguments)] // shared by the GUI command and the socket callback
 fn create_serial_session_impl(
     params: app_control_server::CreateSerialParams,
     sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
@@ -231,6 +233,7 @@ fn create_serial_session_impl(
     json_plugin_defs: &Arc<Mutex<Vec<JSONDecoderDefinition>>>,
     protocol_dict_defs: &Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
     app: &AppHandle,
+    auto_reconnect_default: bool,
 ) -> Result<String, String> {
     let config = SerialConfig {
         baud_rate: params.baud,
@@ -258,6 +261,11 @@ fn create_serial_session_impl(
         app,
         receive_buffer.clone(),
     ));
+    // Seed from the persisted default so a user who always wants reconnect
+    // doesn't have to toggle it per session (gh #183).
+    entry
+        .auto_reconnect
+        .store(auto_reconnect_default, Ordering::Relaxed);
 
     {
         let mut script_server = ScriptServer::new(&session_id);
@@ -306,7 +314,12 @@ fn create_serial_session_impl(
         session_id
     );
 
-    start_status_poller(app.clone(), sessions.clone(), session_id.clone());
+    start_status_poller(
+        app.clone(),
+        sessions.clone(),
+        session_id.clone(),
+        line_ending.clone(),
+    );
     // Both the GUI `connect` command and the socket `create_session` handler
     // land here, so one emit covers agent-driven creation too (gh #178).
     emit_sessions_changed(app, sessions);
@@ -352,7 +365,12 @@ fn create_shell_session_impl(
     *active_session_id.lock().unwrap() = Some(session_id.clone());
 
     log::info!("Opened local shell (session {})", session_id);
-    start_status_poller(app.clone(), sessions.clone(), session_id.clone());
+    start_status_poller(
+        app.clone(),
+        sessions.clone(),
+        session_id.clone(),
+        line_ending.clone(),
+    );
     emit_sessions_changed(app, sessions);
 
     Ok(session_id)
@@ -379,8 +397,6 @@ fn setup_session_reader(
     app: &AppHandle,
     recv_buf: Arc<ReceiveBuffer>,
 ) -> RxCoalescer {
-    let session_id_for_reader = session_id.to_string();
-
     // Coalescer: accumulate translated terminal text and emit it batched.
     let app_rx = app.clone();
     let session_id_for_emit = session_id.to_string();
@@ -393,9 +409,40 @@ fn setup_session_reader(
             }),
         );
     });
-    let pusher = coalescer.pusher();
 
-    let reader_callback = move |data: &[u8]| {
+    let reader_callback = make_reader_callback(
+        sessions_arc,
+        session_id,
+        line_ending,
+        recv_buf,
+        coalescer.pusher(),
+    );
+
+    match &entry.backend {
+        SessionBackend::Serial(serial) => serial.start_reader(reader_callback),
+        SessionBackend::Pty(pty) => pty.start_reader(reader_callback),
+    }
+
+    coalescer
+}
+
+/// Build the RX callback that fans incoming bytes out to the session's
+/// subsystems.
+///
+/// Split out of `setup_session_reader` so auto-reconnect can attach an
+/// identically-wired reader to a *reopened* port without rebuilding the
+/// coalescer or the rest of the session (gh #183). The callback resolves the
+/// session by id on every chunk rather than capturing anything from the
+/// backend, which is why swapping the port underneath it is safe.
+fn make_reader_callback(
+    sessions_arc: Arc<Mutex<HashMap<String, SessionEntry>>>,
+    session_id: &str,
+    line_ending: Arc<Mutex<LineEnding>>,
+    recv_buf: Arc<ReceiveBuffer>,
+    pusher: rx_coalescer::RxPusher,
+) -> impl Fn(&[u8]) + Send + 'static {
+    let session_id_for_reader = session_id.to_string();
+    move |data: &[u8]| {
         // While a file transfer owns this session, the protocol engine needs the
         // raw byte stream exclusively: divert RX into the transfer buffer and
         // suppress the normal terminal/hex/decoder/script feed so control bytes
@@ -428,14 +475,114 @@ fn setup_session_reader(
         let text = String::from_utf8_lossy(&output);
         // Append to the coalescer instead of emitting per chunk.
         pusher.push(&text);
+    }
+}
+
+/// Reopen a dropped serial port in place, retrying with exponential backoff
+/// until it comes back, the user turns auto-reconnect off, or the session goes
+/// away (gh #183).
+///
+/// "In place" is the point: the reopened port is swapped into the *existing*
+/// `SessionEntry`, so the session id, hex store, decoder engine, logger,
+/// scrollback and any attached script/MCP clients all survive a USB
+/// re-enumeration. Returns true if the port came back.
+fn run_reconnect_loop(
+    app: &AppHandle,
+    sessions_arc: &Arc<Mutex<HashMap<String, SessionEntry>>>,
+    session_id: &str,
+    line_ending: &Arc<Mutex<LineEnding>>,
+) -> bool {
+    // Snapshot what we need to reopen. Taken up front because the entry may be
+    // removed while we're sleeping between attempts.
+    let (port, config, auto_reconnect, attempt_counter, recv_buf, pusher) = {
+        let sessions = sessions_arc.lock().unwrap();
+        let entry = match sessions.get(session_id) {
+            Some(e) => e,
+            None => return false,
+        };
+        let config = match &entry.backend {
+            SessionBackend::Serial(serial) => serial.config(),
+            // PTY-backed sessions (shell/SSH) have no port to reopen.
+            SessionBackend::Pty(_) => return false,
+        };
+        let pusher = match entry.rx_coalescer.as_ref() {
+            Some(c) => c.pusher(),
+            None => return false,
+        };
+        let recv_buf = match entry.receive_buffer.as_ref() {
+            Some(b) => b.clone(),
+            None => return false,
+        };
+        (
+            entry.name.clone(),
+            config,
+            entry.auto_reconnect.clone(),
+            entry.reconnect_attempt.clone(),
+            recv_buf,
+            pusher,
+        )
     };
 
-    match &entry.backend {
-        SessionBackend::Serial(serial) => serial.start_reader(reader_callback),
-        SessionBackend::Pty(pty) => pty.start_reader(reader_callback),
-    }
+    let mut attempt: u32 = 0;
+    loop {
+        if !auto_reconnect.load(Ordering::Relaxed) {
+            // Turned off, or cleared by a manual disconnect.
+            attempt_counter.store(0, Ordering::Relaxed);
+            return false;
+        }
+        attempt = attempt.saturating_add(1);
+        attempt_counter.store(attempt, Ordering::Relaxed);
+        let _ = app.emit(
+            "session-status",
+            serde_json::json!({
+                "sessionId": session_id,
+                "connected": false,
+                "port": port,
+                "reconnecting": true,
+                "reconnect_attempt": attempt,
+            }),
+        );
 
-    coalescer
+        // Sleep in short slices so toggling auto-reconnect off (or closing the
+        // session) takes effect promptly instead of after a 10 s nap.
+        let deadline = std::time::Instant::now() + reconnect::backoff_delay(attempt);
+        while std::time::Instant::now() < deadline {
+            if !auto_reconnect.load(Ordering::Relaxed) {
+                attempt_counter.store(0, Ordering::Relaxed);
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let serial = match SerialSession::open(&port, &config) {
+            Ok(s) => s,
+            Err(e) => {
+                log::debug!("Reconnect attempt {} for {} failed: {}", attempt, port, e);
+                continue;
+            }
+        };
+
+        // Attach a reader wired exactly like the original before publishing the
+        // port, so no bytes are missed between swap and reader start.
+        serial.start_reader(make_reader_callback(
+            sessions_arc.clone(),
+            session_id,
+            line_ending.clone(),
+            recv_buf.clone(),
+            pusher.clone(),
+        ));
+
+        let mut sessions = sessions_arc.lock().unwrap();
+        let entry = match sessions.get_mut(session_id) {
+            Some(e) => e,
+            // Closed while we were reopening — drop the port we just opened.
+            None => return false,
+        };
+        entry.backend = SessionBackend::Serial(serial);
+        attempt_counter.store(0, Ordering::Relaxed);
+        log::info!("Reconnected to {} after {} attempt(s)", port, attempt);
+        return true;
+    }
 }
 
 /// Start status polling thread for a session.
@@ -443,6 +590,7 @@ fn start_status_poller(
     app: AppHandle,
     sessions_arc: Arc<Mutex<HashMap<String, SessionEntry>>>,
     session_id: String,
+    line_ending: Arc<Mutex<LineEnding>>,
 ) {
     std::thread::spawn(move || {
         loop {
@@ -478,7 +626,21 @@ fn start_status_poller(
                         }),
                     );
                     if !connected {
-                        break;
+                        // The port dropped. Either put it back or stop polling
+                        // — a dead session shouldn't keep a thread alive
+                        // (gh #183).
+                        let wants_reconnect = sessions_arc
+                            .lock()
+                            .unwrap()
+                            .get(&session_id)
+                            .map(|e| e.auto_reconnect.load(Ordering::Relaxed))
+                            .unwrap_or(false);
+                        if !wants_reconnect {
+                            break;
+                        }
+                        if !run_reconnect_loop(&app, &sessions_arc, &session_id, &line_ending) {
+                            break;
+                        }
                     }
                 }
                 None => break, // Session was removed
@@ -520,6 +682,7 @@ fn connect(
         parity: parity.unwrap_or_else(|| "none".into()),
         flow_control: flow_control.unwrap_or_else(|| "none".into()),
     };
+    let auto_reconnect_default = state.settings_store.lock().unwrap().get().auto_reconnect;
     create_serial_session_impl(
         params,
         &state.sessions,
@@ -528,6 +691,7 @@ fn connect(
         &state.json_plugin_defs,
         &state.protocol_dict_defs,
         &app,
+        auto_reconnect_default,
     )
 }
 
@@ -595,7 +759,12 @@ fn connect_ssh(
     log::info!("SSH to {} (session {})", display_name, session_id);
 
     // Start status polling thread
-    start_status_poller(app.clone(), state.sessions.clone(), session_id.clone());
+    start_status_poller(
+        app.clone(),
+        state.sessions.clone(),
+        session_id.clone(),
+        state.line_ending.clone(),
+    );
     emit_sessions_changed(&app, &state.sessions);
 
     Ok(session_id)
@@ -630,6 +799,11 @@ fn disconnect(
     // mutex would deadlock all other IPC commands that need sessions.
     let (removed_entry, next_active) = {
         let mut sessions = state.sessions.lock().unwrap();
+        // Disconnecting means disconnecting: stop any retry loop before the
+        // entry goes away, so it can't reopen the port we just closed (gh #183).
+        if let Some(entry) = sessions.get(&sid) {
+            entry.auto_reconnect.store(false, Ordering::Relaxed);
+        }
         let entry = sessions.remove(&sid);
         let next = sessions.keys().next().cloned();
         (entry, next)
@@ -774,6 +948,31 @@ fn select_session(session_id: String, state: State<AppState>) -> Result<(), Stri
     let mut active = state.active_session_id.lock().unwrap();
     *active = Some(session_id);
     Ok(())
+}
+
+/// Turn auto-reconnect on or off for a session (gh #183).
+///
+/// Clearing the flag also cancels an in-flight retry loop — it is the same
+/// atomic — so "stop trying" is immediate rather than queued behind a backoff.
+#[tauri::command]
+fn set_auto_reconnect(
+    session_id: Option<String>,
+    enabled: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let sid = resolve_session_id(&state, session_id)?;
+    let sessions = state.sessions.lock().unwrap();
+    let entry = sessions.get(&sid).ok_or("Session not found")?;
+    entry.auto_reconnect.store(enabled, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_auto_reconnect(session_id: Option<String>, state: State<AppState>) -> Result<bool, String> {
+    let sid = resolve_session_id(&state, session_id)?;
+    let sessions = state.sessions.lock().unwrap();
+    let entry = sessions.get(&sid).ok_or("Session not found")?;
+    Ok(entry.auto_reconnect.load(Ordering::Relaxed))
 }
 
 #[tauri::command]
@@ -3450,6 +3649,8 @@ pub fn run() {
             send_break,
             session_status,
             list_sessions,
+            set_auto_reconnect,
+            get_auto_reconnect,
             select_session,
             close_session,
             set_line_ending,
@@ -3573,8 +3774,11 @@ pub fn run() {
             let create_serial_le = line_ending.clone();
             let create_serial_json = json_plugin_defs.clone();
             let create_serial_dicts = protocol_dict_defs.clone();
+            let create_serial_settings = state.settings_store.clone();
             let create_serial: app_control_server::CreateSerialFn =
                 Arc::new(move |params: app_control_server::CreateSerialParams| {
+                    let auto_reconnect_default =
+                        create_serial_settings.lock().unwrap().get().auto_reconnect;
                     create_serial_session_impl(
                         params,
                         &create_serial_sessions,
@@ -3583,6 +3787,7 @@ pub fn run() {
                         &create_serial_json,
                         &create_serial_dicts,
                         &create_serial_app,
+                        auto_reconnect_default,
                     )
                 });
 

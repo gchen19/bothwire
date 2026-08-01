@@ -37,7 +37,8 @@
     "displayThrottled": "Pantalla limitada ({{bytes}} descartados)",
     "displayThrottledTooltip": "La pantalla del terminal descarta datos para mantener la fluidez a alta velocidad. El registro y la captura hex no se ven afectados: registran todos los bytes.",
     "driven": "Externo",
-    "drivenTooltip": "Un script, la CLI de binate o un agente está conectado a esta sesión"
+    "drivenTooltip": "Un script, la CLI de binate o un agente está conectado a esta sesión",
+    "reconnecting": "Reconectando… (#{{n}})"
   },
   "alert": {
     "dismiss": "Descartar"
@@ -87,7 +88,9 @@
     "clearTrafficLog": "Limpiar registro de tráfico",
     "macros": "Macros",
     "transfer": "Transferir",
-    "fileTransfer": "Transferencia de archivos (XMODEM/YMODEM/ZMODEM)"
+    "fileTransfer": "Transferencia de archivos (XMODEM/YMODEM/ZMODEM)",
+    "enableAutoReconnect": "Activar reconexión automática",
+    "disableAutoReconnect": "Desactivar reconexión automática"
   },
   "settings": {
     "title": "Ajustes",
@@ -147,7 +150,8 @@
     "keybindingClickToRebind": "Haz clic para reasignar",
     "keybindingPressKeys": "Pulsa teclas…",
     "keybindingUnbound": "Sin asignar",
-    "keybindingResetToDefault": "Restablecer al predeterminado"
+    "keybindingResetToDefault": "Restablecer al predeterminado",
+    "autoReconnect": "Reconectar automáticamente las sesiones nuevas"
   },
   "connectionDialog": {
     "title": "Nueva Conexión",

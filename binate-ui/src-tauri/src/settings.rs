@@ -77,6 +77,11 @@ pub struct AppSettings {
     pub scrollback: u32,
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Default auto-reconnect state for newly-opened serial sessions (gh #183).
+    /// Off by default, matching the legacy SwiftUI app: silently reopening a
+    /// port the user deliberately unplugged is worse than making them ask.
+    #[serde(default)]
+    pub auto_reconnect: bool,
     /// UI language code (BCP-47-ish, e.g. "en", "es"). Drives frontend i18n.
     #[serde(default = "default_language")]
     pub language: String,
@@ -222,6 +227,7 @@ impl Default for AppSettings {
             echo_tx_gray: false,
             scrollback: default_scrollback(),
             theme: default_theme(),
+            auto_reconnect: false,
             language: default_language(),
             show_sidebar: default_true(),
             layout: default_layout(),

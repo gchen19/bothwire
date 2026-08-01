@@ -361,4 +361,17 @@ describe("App", () => {
       expect(screen.queryByTestId("session-driven-s1")).not.toBeInTheDocument();
     });
   });
+
+  // gh #183 — the toolbar toggle only exists once a serial session is
+  // selected. Driving a full connect flow here would test the dialog, not the
+  // toggle, so this covers the absence case; the retry logic itself is tested
+  // in Rust and the indicator in StatusBar.test.tsx.
+  describe("auto-reconnect toggle", () => {
+    it("is not offered until a serial session is selected", async () => {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.queryByTestId("auto-reconnect-toggle")).not.toBeInTheDocument();
+      });
+    });
+  });
 });

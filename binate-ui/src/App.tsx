@@ -30,6 +30,7 @@ import {
   ArrowDown,
   ArrowsDownUp,
   Gear,
+  ArrowsClockwise,
   Broadcast,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
@@ -330,6 +331,33 @@ function App() {
       .catch(() => {});
   }, []);
 
+  // Auto-reconnect is per session and off by default (gh #183). Tracked here
+  // so the toolbar can reflect it; the backend owns the actual retry loop.
+  const [autoReconnect, setAutoReconnect] = useState(false);
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+
+  // Follow the selected session — the flag belongs to the session, not the window.
+  useEffect(() => {
+    if (!selectedSession) {
+      setAutoReconnect(false);
+      setReconnectAttempt(0);
+      return;
+    }
+    invoke<boolean>("get_auto_reconnect", { sessionId: selectedSession })
+      .then(setAutoReconnect)
+      .catch(() => setAutoReconnect(false));
+    setReconnectAttempt(0);
+  }, [selectedSession]);
+
+  const handleToggleAutoReconnect = useCallback(() => {
+    const next = !autoReconnect;
+    setAutoReconnect(next);
+    invoke("set_auto_reconnect", {
+      sessionId: selectedSession,
+      enabled: next,
+    }).catch(() => setAutoReconnect(!next));
+  }, [autoReconnect, selectedSession]);
+
   // Session type flags for conditional toolbar rendering
   const hasSession = sessions.length > 0 && selectedSession !== null;
   const isSerialSession = hasSession && sessionType === "serial";
@@ -476,6 +504,7 @@ function App() {
 
       // Only update global status indicators for the selected session
       if (statusSessionId === selectedSession) {
+        setReconnectAttempt(s.reconnecting ? s.reconnect_attempt || 0 : 0);
         setConnected(s.connected);
         setTxBytes(s.bytes_sent || 0);
         setRxBytes(s.bytes_received || 0);
@@ -844,6 +873,20 @@ function App() {
                 title={t("toolbar.toggleRts")}
               >
                 RTS
+              </button>
+
+              <button
+                className={`toolbar-btn ${autoReconnect ? "active" : ""}`}
+                onClick={handleToggleAutoReconnect}
+                title={
+                  autoReconnect
+                    ? t("toolbar.disableAutoReconnect")
+                    : t("toolbar.enableAutoReconnect")
+                }
+                data-testid="auto-reconnect-toggle"
+                data-enabled={autoReconnect ? "true" : "false"}
+              >
+                <ArrowsClockwise size={14} weight={autoReconnect ? "bold" : "regular"} />
               </button>
 
               <div className="toolbar-separator" />
@@ -1283,6 +1326,7 @@ function App() {
           driven={
             selectedSession ? Boolean(drivenSessions[selectedSession]) : false
           }
+          reconnectAttempt={reconnectAttempt}
         />
       </div>
 

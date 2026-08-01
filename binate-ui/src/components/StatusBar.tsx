@@ -20,9 +20,12 @@ interface StatusBarProps {
   sessionType?: string;
   /** An outside client (script / CLI / agent) is driving this session (gh #182). */
   driven?: boolean;
+  /** Non-zero while auto-reconnect is retrying — shows "Reconnecting… (#n)"
+   *  in place of the plain Disconnected state (gh #183). */
+  reconnectAttempt?: number;
 }
 
-function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDroppedBytes = 0, sessionType, driven = false }: StatusBarProps) {
+function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDroppedBytes = 0, sessionType, driven = false, reconnectAttempt = 0 }: StatusBarProps) {
   const { t } = useTranslation();
   const [modem, setModem] = useState<ModemStatus>({
     cts: false,
@@ -82,11 +85,18 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
     <div className="status-bar">
       <div className="status-bar-left">
         <span
-          className={`status-indicator ${connected ? "connected" : "disconnected"}`}
+          className={`status-indicator ${
+            connected ? "connected" : reconnectAttempt > 0 ? "reconnecting" : "disconnected"
+          }`}
           data-testid="connection-indicator"
           data-connected={connected ? "true" : "false"}
+          data-reconnect-attempt={reconnectAttempt || undefined}
         >
-          {connected ? t("statusBar.connected") : t("statusBar.disconnected")}
+          {connected
+            ? t("statusBar.connected")
+            : reconnectAttempt > 0
+            ? t("statusBar.reconnecting", { n: reconnectAttempt })
+            : t("statusBar.disconnected")}
         </span>
         {portDisplay()}
       </div>
