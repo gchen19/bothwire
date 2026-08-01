@@ -532,8 +532,12 @@ describe("ModbusClientPanel", () => {
     // Server is already running (status returns it) → editor shows up.
     const heading = await screen.findByText("Data Table");
     const section = heading.closest(".modbus-section") as HTMLElement;
-    // Edit the first register cell.
-    const cellInputs = within(section).getAllByRole("textbox");
+    // Edit the first register cell. The heading renders as soon as the server
+    // is known, but the cells come from `modbus_server_get_registers`, which
+    // resolves a tick later — so wait for the inputs rather than the section
+    // (gh #197). A synchronous getAllByRole here passed only when the mocked
+    // promise happened to settle in the same flush as the heading.
+    const cellInputs = await within(section).findAllByRole("textbox");
     fireEvent.change(cellInputs[0], { target: { value: "0x00FF" } });
 
     fireEvent.click(within(section).getByRole("button", { name: "Apply" }));
