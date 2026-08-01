@@ -1,4 +1,11 @@
 :root {
+  /* `data-theme` is ours; `color-scheme` is the engine's. Without this the
+     webview keeps rendering UA-owned surfaces — scrollbars, <select> popups,
+     focus rings, autofill, the default canvas — in the wrong scheme, so light
+     mode showed dark scrollbars and menus no matter how complete the token
+     set was (gh #180). */
+  color-scheme: dark;
+
   /* Accent-blue */
   --state-running-glow: #3ea0ff80;
   --selection-bg: #094771;
@@ -91,6 +98,33 @@
   --terminal-cursor: #f0f0f0;
   --terminal-selection: #264f78;
 
+  /* ── Terminal ANSI palette (gh #180) ──────────────────────────────────
+     Device output that uses color goes through these, so they have to be
+     themed like everything else — left at xterm's dark-tuned defaults they
+     were unreadable on the light canvas.
+
+     Dark: the VS Code Dark+ terminal palette, matching the syntax tokens
+     above. `black` and `bright-black` sit under 3:1 on --terminal-bg on
+     purpose: ANSI black is conventionally near-background, and programs
+     use it as one. Every other entry clears 3:1.
+     ───────────────────────────────────────────────────────────────────── */
+  --ansi-black: #000000;
+  --ansi-red: #cd3131;
+  --ansi-green: #0dbc79;
+  --ansi-yellow: #e5e510;
+  --ansi-blue: #2472c8;
+  --ansi-magenta: #bc3fbc;
+  --ansi-cyan: #11a8cd;
+  --ansi-white: #e5e5e5;
+  --ansi-bright-black: #666666;
+  --ansi-bright-red: #f14c4c;
+  --ansi-bright-green: #23d18b;
+  --ansi-bright-yellow: #f5f543;
+  --ansi-bright-blue: #3b8eea;
+  --ansi-bright-magenta: #d670d6;
+  --ansi-bright-cyan: #29b8db;
+  --ansi-bright-white: #ffffff;
+
   /* Hex byte palette — read at runtime by HexView.tsx */
   --hex-printable: #55d4ff;
   --hex-control: #ff5555;
@@ -126,6 +160,8 @@
    maps (xterm, hex bytes, decoder) read these at runtime via getComputedStyle.
    ────────────────────────────────────────────────────────────────────────── */
 :root[data-theme="light"] {
+  color-scheme: light;
+
   /* Accent-blue */
   --state-running-glow: #0a7ea480;
   --selection-bg: #cfe3fb;
@@ -210,8 +246,32 @@
   --terminal-cursor: #1e1e1e;
   --terminal-selection: #add6ff;
 
-  /* Hex byte palette — darkened for white-bg contrast */
-  --hex-printable: #0a7ea4;
+  /* ANSI palette, darkened for the white canvas (gh #180). Note the bright
+     variants are *more vivid*, not lighter — the usual "bright = lighter"
+     rule washes out to nothing on white. Solarized Light and GitHub Light
+     make the same trade. Every entry clears 4.5:1 against --terminal-bg;
+     the floor is --ansi-bright-white at 4.54. */
+  --ansi-black: #000000;
+  --ansi-red: #cd3131;
+  --ansi-green: #107c10;
+  --ansi-yellow: #7a5c00;
+  --ansi-blue: #0451a5;
+  --ansi-magenta: #bc05bc;
+  --ansi-cyan: #0a7ea4;
+  --ansi-white: #555555;
+  --ansi-bright-black: #666666;
+  --ansi-bright-red: #a31515;
+  --ansi-bright-green: #0a6b0a;
+  --ansi-bright-yellow: #8a6900;
+  --ansi-bright-blue: #0034a5;
+  --ansi-bright-magenta: #8f0a8f;
+  --ansi-bright-cyan: #00627a;
+  --ansi-bright-white: #767676;
+
+  /* Hex byte palette — darkened for white-bg contrast. `printable` is the
+     most common byte class in the view and sat at 3.58:1 on --surface-1;
+     nudged to 4.72:1 (gh #180). */
+  --hex-printable: #076a89;
   --hex-control: #cf222e;
   --hex-high: #8a6900;
 
