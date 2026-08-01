@@ -81,6 +81,36 @@ struct SessionInfoResponse {
     connected: bool,
 }
 
+/// Snapshot the session registry in the shape `list_sessions` returns.
+fn session_list_snapshot(
+    sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
+) -> Vec<SessionInfoResponse> {
+    sessions
+        .lock()
+        .unwrap()
+        .values()
+        .map(|e| SessionInfoResponse {
+            id: e.id.clone(),
+            session_type: e.session_type.clone(),
+            name: e.name.clone(),
+            port: e.name.clone(),
+            baud: e.baud,
+            connected: e.is_connected(),
+        })
+        .collect()
+}
+
+/// Broadcast the current session list to every window.
+///
+/// The frontend keeps its own session list, so without this a session created
+/// or closed outside that window — by the CLI, the MCP server, or a sibling
+/// window — stays invisible until a reload (gh #178). Emitting the whole list
+/// rather than a delta keeps the frontend a pure mirror and avoids ordering
+/// races between concurrent create/close paths.
+fn emit_sessions_changed(app: &AppHandle, sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>) {
+    let _ = app.emit("sessions-changed", session_list_snapshot(sessions));
+}
+
 /// Global application state — sessions map + global settings
 struct AppState {
     sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
@@ -266,6 +296,9 @@ fn create_serial_session_impl(
     );
 
     start_status_poller(app.clone(), sessions.clone(), session_id.clone());
+    // Both the GUI `connect` command and the socket `create_session` handler
+    // land here, so one emit covers agent-driven creation too (gh #178).
+    emit_sessions_changed(app, sessions);
 
     Ok(session_id)
 }
@@ -309,6 +342,7 @@ fn create_shell_session_impl(
 
     log::info!("Opened local shell (session {})", session_id);
     start_status_poller(app.clone(), sessions.clone(), session_id.clone());
+    emit_sessions_changed(app, sessions);
 
     Ok(session_id)
 }
@@ -550,7 +584,8 @@ fn connect_ssh(
     log::info!("SSH to {} (session {})", display_name, session_id);
 
     // Start status polling thread
-    start_status_poller(app, state.sessions.clone(), session_id.clone());
+    start_status_poller(app.clone(), state.sessions.clone(), session_id.clone());
+    emit_sessions_changed(&app, &state.sessions);
 
     Ok(session_id)
 }
@@ -572,7 +607,11 @@ fn resize_terminal(
 }
 
 #[tauri::command]
-fn disconnect(session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+fn disconnect(
+    session_id: Option<String>,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
 
     // Remove entry from map and release lock BEFORE shutdown.
@@ -593,10 +632,14 @@ fn disconnect(session_id: Option<String>, state: State<AppState>) -> Result<(), 
     }
 
     // If this was the active session, clear active or pick another
-    let mut active = state.active_session_id.lock().unwrap();
-    if active.as_deref() == Some(&sid) {
-        *active = next_active;
+    {
+        let mut active = state.active_session_id.lock().unwrap();
+        if active.as_deref() == Some(&sid) {
+            *active = next_active;
+        }
     }
+
+    emit_sessions_changed(&app, &state.sessions);
 
     Ok(())
 }
@@ -706,18 +749,7 @@ fn session_status(
 
 #[tauri::command]
 fn list_sessions(state: State<AppState>) -> Vec<SessionInfoResponse> {
-    let sessions = state.sessions.lock().unwrap();
-    sessions
-        .values()
-        .map(|e| SessionInfoResponse {
-            id: e.id.clone(),
-            session_type: e.session_type.clone(),
-            name: e.name.clone(),
-            port: e.name.clone(),
-            baud: e.baud,
-            connected: e.is_connected(),
-        })
-        .collect()
+    session_list_snapshot(&state.sessions)
 }
 
 #[tauri::command]
@@ -734,8 +766,8 @@ fn select_session(session_id: String, state: State<AppState>) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn close_session(session_id: String, state: State<AppState>) -> Result<(), String> {
-    disconnect(Some(session_id), state)
+fn close_session(session_id: String, state: State<AppState>, app: AppHandle) -> Result<(), String> {
+    disconnect(Some(session_id), state, app)
 }
 
 #[tauri::command]
@@ -1656,6 +1688,7 @@ fn get_settings(state: State<AppState>) -> settings::AppSettings {
 fn update_settings(
     new_settings: settings::AppSettings,
     state: State<AppState>,
+    app: AppHandle,
 ) -> Result<(), String> {
     let mut store = state.settings_store.lock().unwrap();
     // SettingsStore::update already persists to disk; no extra save() needed.
@@ -1678,6 +1711,10 @@ fn update_settings(
     state
         .scrollback
         .store(new_settings.scrollback, Ordering::Relaxed);
+    // Settings are process-wide but each window keeps its own copy, so a change
+    // made in one window has to be broadcast or the others drift — most visibly
+    // theme and layout (gh #178). The originating window re-applies idempotently.
+    let _ = app.emit("settings-changed", new_settings);
     Ok(())
 }
 
@@ -3555,6 +3592,14 @@ pub fn run() {
                 )
             });
 
+            // The server closes sessions itself (rather than through a
+            // creation callback), so it needs its own way to tell the GUI the
+            // list changed (gh #178).
+            let notify_app = app.handle().clone();
+            let notify_sessions = sessions.clone();
+            let notify_sessions_changed: app_control_server::NotifySessionsChangedFn =
+                Arc::new(move || emit_sessions_changed(&notify_app, &notify_sessions));
+
             let deps = Arc::new(AppControlDeps {
                 sessions,
                 active_session_id: active,
@@ -3564,6 +3609,7 @@ pub fn run() {
                 json_plugin_defs,
                 protocol_dict_defs,
                 router_engine: Some(state.router_engine.clone()),
+                notify_sessions_changed: Some(notify_sessions_changed),
             });
             let mut server = AppControlServer::new();
             server.start(deps);

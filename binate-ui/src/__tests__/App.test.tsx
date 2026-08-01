@@ -127,4 +127,117 @@ describe("App", () => {
     // The transfer dialog is also closed by default.
     expect(screen.queryByTestId("transfer-dialog")).not.toBeInTheDocument();
   });
+
+  // gh #178 — the UI used to know only about sessions it created itself, so a
+  // CLI/MCP session was invisible and a reload emptied the sidebar.
+  describe("session list reconciliation", () => {
+    /** Capture the handler App registered for a given Tauri event. */
+    const handlerFor = (event: string) => {
+      const call = vi
+        .mocked(listen)
+        .mock.calls.find((c) => c[0] === event);
+      return call?.[1] as ((e: { payload: any }) => void) | undefined;
+    };
+
+    it("hydrates the session list from the backend on mount", async () => {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "list_sessions") {
+          return Promise.resolve([
+            {
+              id: "cli-session",
+              sessionType: "serial",
+              name: "/dev/ttyUSB9",
+              port: "/dev/ttyUSB9",
+              baud: 9600,
+              connected: true,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+
+      render(<App />);
+
+      // A session this window never created still shows up in the sidebar.
+      await waitFor(() => {
+        expect(screen.getByText("/dev/ttyUSB9")).toBeInTheDocument();
+      });
+      expect(screen.getByText("9600 baud")).toBeInTheDocument();
+    });
+
+    it("subscribes to sessions-changed", () => {
+      render(<App />);
+      const listened = vi.mocked(listen).mock.calls.map((c) => c[0]);
+      expect(listened).toContain("sessions-changed");
+    });
+
+    it("adopts a session announced by a sessions-changed event", async () => {
+      render(<App />);
+      await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+
+      handlerFor("sessions-changed")!({
+        payload: [
+          {
+            id: "agent-session",
+            sessionType: "serial",
+            name: "/dev/ttyACM3",
+            port: "/dev/ttyACM3",
+            baud: 57600,
+            connected: true,
+          },
+        ],
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("/dev/ttyACM3")).toBeInTheDocument();
+      });
+    });
+
+    it("removes a session the backend no longer lists", async () => {
+      render(<App />);
+      await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+      const emit = handlerFor("sessions-changed")!;
+
+      emit({
+        payload: [
+          { id: "s1", sessionType: "serial", port: "/dev/ttyUSB1", baud: 115200, connected: true },
+        ],
+      });
+      await waitFor(() => {
+        expect(screen.getByText("/dev/ttyUSB1")).toBeInTheDocument();
+      });
+
+      emit({ payload: [] });
+      await waitFor(() => {
+        expect(screen.queryByText("/dev/ttyUSB1")).not.toBeInTheDocument();
+      });
+      expect(screen.getByText("No active sessions")).toBeInTheDocument();
+    });
+
+    it("upserts a session-status tick for a session it has never seen", async () => {
+      render(<App />);
+      await waitFor(() => expect(handlerFor("session-status")).toBeDefined());
+
+      // Previously this was a `prev.map(...)`, which silently discarded the
+      // tick — the exact reason CLI sessions stayed invisible.
+      handlerFor("session-status")!({
+        payload: {
+          sessionId: "unknown-session",
+          connected: true,
+          port: "/dev/ttyUSB4",
+          baud: 115200,
+        },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("/dev/ttyUSB4")).toBeInTheDocument();
+      });
+    });
+
+    it("subscribes to settings-changed so sibling windows stay in sync", () => {
+      render(<App />);
+      const listened = vi.mocked(listen).mock.calls.map((c) => c[0]);
+      expect(listened).toContain("settings-changed");
+    });
+  });
 });

@@ -36,6 +36,13 @@ pub type CreateSerialFn = Arc<dyn Fn(CreateSerialParams) -> Result<String, Strin
 /// Same idea for shell/PTY sessions.
 pub type CreateShellFn = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
+/// Callback the server invokes after it mutates the session registry itself,
+/// so `lib.rs` can push the new list to the webview(s). Creation goes through
+/// `CreateSerialFn`/`CreateShellFn`, which already emit on the `lib.rs` side —
+/// this covers the paths this module handles directly, i.e. `close_session`
+/// (gh #178).
+pub type NotifySessionsChangedFn = Arc<dyn Fn() + Send + Sync>;
+
 /// Parameters for creating a serial session via `CreateSerialFn`.
 #[derive(Debug, Clone)]
 pub struct CreateSerialParams {
@@ -94,6 +101,10 @@ pub struct AppControlDeps {
     /// `None` (e.g. read-only test deps) makes every `router_*` command
     /// return a clear "Router engine not available" error.
     pub router_engine: Option<Arc<Mutex<RouterEngine>>>,
+
+    /// Optional: called after this module removes a session, so the GUI can
+    /// refresh its list. `None` in tests and in headless use.
+    pub notify_sessions_changed: Option<NotifySessionsChangedFn>,
 }
 
 impl AppControlDeps {
@@ -114,6 +125,7 @@ impl AppControlDeps {
             json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
             protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
             router_engine: None,
+            notify_sessions_changed: None,
         }
     }
 }
@@ -487,9 +499,17 @@ fn handle_close_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> St
     };
     entry.shutdown();
 
-    let mut active = deps.active_session_id.lock().unwrap();
-    if active.as_deref() == Some(&session_id) {
-        *active = next_active;
+    {
+        let mut active = deps.active_session_id.lock().unwrap();
+        if active.as_deref() == Some(&session_id) {
+            *active = next_active;
+        }
+    }
+
+    // Tell the GUI the registry shrank — an agent closing a session should not
+    // leave a dead row in the sidebar (gh #178).
+    if let Some(ref notify) = deps.notify_sessions_changed {
+        notify();
     }
 
     serde_json::json!({"ok": true, "closed": session_id}).to_string()
@@ -1217,6 +1237,48 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("Session not found"));
+    }
+
+    /// An agent closing a session over the socket has to tell the GUI, or the
+    /// sidebar keeps a row for a session that no longer exists (gh #178).
+    #[test]
+    fn test_close_session_notifies_sessions_changed() {
+        let mut deps = make_deps();
+        let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = notified.clone();
+        deps.notify_sessions_changed = Some(Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        deps.sessions.lock().unwrap().insert(
+            "sid-A".into(),
+            make_fake_session_entry("sid-A", "/tmp/fake-A", 115200),
+        );
+
+        let resp = dispatch_command(r#"{"cmd": "close_session", "session_id": "sid-A"}"#, &deps);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&resp).unwrap()["ok"],
+            true
+        );
+        assert_eq!(notified.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// ...but a failed close must not, or the GUI churns its list for nothing.
+    #[test]
+    fn test_failed_close_does_not_notify() {
+        let mut deps = make_deps();
+        let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = notified.clone();
+        deps.notify_sessions_changed = Some(Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        let resp = dispatch_command(r#"{"cmd": "close_session", "session_id": "ghost"}"#, &deps);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&resp).unwrap()["ok"],
+            false
+        );
+        assert_eq!(notified.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]

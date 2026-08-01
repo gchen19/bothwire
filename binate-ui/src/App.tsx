@@ -52,6 +52,12 @@ import ModbusClientPanel from "./components/ModbusClientPanel";
 import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
 import { applyTheme, xtermTheme } from "./theme";
+import {
+  reconcileSessions,
+  resolveSelection,
+  upsertSession,
+  type BackendSession,
+} from "./utils/sessions";
 import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
@@ -188,6 +194,55 @@ function App() {
     selectedSessionRef.current = selectedSession;
   }, [selectedSession]);
 
+  // Merge a backend session list into the UI list. The backend owns which
+  // sessions exist; the UI keeps its local decorations (renames) and its own
+  // router pseudo-sessions. See utils/sessions.ts (gh #178).
+  const applySessionList = useCallback((rows: BackendSession[]) => {
+    setSessions((prev) => reconcileSessions(prev, rows));
+  }, []);
+
+  // Keep the selection pointing at a session that still exists. Split out of
+  // applySessionList because a state updater must stay pure — StrictMode calls
+  // it twice, so side effects belong here.
+  useEffect(() => {
+    const next = resolveSelection(sessions, selectedSession);
+    if (next === selectedSession) return;
+    const target = sessions.find((s) => s.id === next) || null;
+    setSelectedSession(next);
+    setConnected(target?.connected ?? false);
+    setPortName(target?.portName ?? "");
+    setBaudRate(target?.baudRate ?? 115200);
+    setSessionType(target?.sessionType || "serial");
+  }, [sessions, selectedSession]);
+
+  // Hydrate from the backend registry on mount and follow it from then on.
+  // Without this the UI only ever knows about sessions *this window* created,
+  // so a CLI/MCP session is invisible and a reload shows an empty sidebar
+  // (gh #178).
+  useEffect(() => {
+    invoke<BackendSession[]>("list_sessions")
+      .then((rows) => applySessionList(rows || []))
+      .catch(() => {});
+
+    const unlisten = listen<BackendSession[]>("sessions-changed", (event) => {
+      applySessionList(event.payload || []);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [applySessionList]);
+
+  // Settings live in one process but each window renders its own copy, so a
+  // change made elsewhere has to be pulled in or the windows drift (gh #178).
+  useEffect(() => {
+    const unlisten = listen<AppSettings>("settings-changed", (event) => {
+      if (event.payload) handleSettingsChanged(event.payload);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [handleSettingsChanged]);
+
   // Apply the persisted UI language on startup so the app opens in the user's
   // chosen locale (i18n initializes to English by default).
   useEffect(() => {
@@ -323,14 +378,29 @@ function App() {
       const s = event.payload;
       const statusSessionId = s.sessionId;
 
-      // Update the specific session in our sessions list
-      setSessions((prev) =>
-        prev.map((sess) =>
-          sess.id === statusSessionId
-            ? { ...sess, connected: s.connected }
-            : sess
-        )
-      );
+      // Upsert, don't map. A status tick for a session this window has never
+      // seen means the list is stale — mapping silently discarded it, which is
+      // how CLI/MCP sessions stayed invisible even though the backend was
+      // faithfully broadcasting about them (gh #178).
+      setSessions((prev) => {
+        if (prev.some((sess) => sess.id === statusSessionId)) {
+          return prev.map((sess) =>
+            sess.id === statusSessionId
+              ? { ...sess, connected: s.connected }
+              : sess
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: statusSessionId,
+            sessionType: s.sessionType || "serial",
+            portName: s.port || "",
+            baudRate: s.baud || 115200,
+            connected: s.connected,
+          },
+        ];
+      });
 
       // Only update global status indicators for the selected session
       if (statusSessionId === selectedSession) {
@@ -387,7 +457,7 @@ function App() {
             baudRate: config.baudA || 115200,
             connected: true,
           };
-          setSessions((prev) => [...prev, newSession]);
+          setSessions((prev) => upsertSession(prev, newSession));
           setSelectedSession(routerSessionId);
           setSessionType("router");
           setConnected(true);
@@ -440,7 +510,7 @@ function App() {
         // Clear terminal for fresh session
         terminalRef.current?.reset();
 
-        setSessions((prev) => [...prev, newSession]);
+        setSessions((prev) => upsertSession(prev, newSession));
         setSelectedSession(sessionId);
         setConnected(true);
         setPortName(newSession.portName);
