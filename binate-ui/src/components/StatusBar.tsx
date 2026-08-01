@@ -18,9 +18,11 @@ interface StatusBarProps {
   /** Cumulative bytes shed from the terminal display under back-pressure. */
   displayDroppedBytes?: number;
   sessionType?: string;
+  /** An outside client (script / CLI / agent) is driving this session (gh #182). */
+  driven?: boolean;
 }
 
-function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDroppedBytes = 0, sessionType }: StatusBarProps) {
+function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDroppedBytes = 0, sessionType, driven = false }: StatusBarProps) {
   const { t } = useTranslation();
   const [modem, setModem] = useState<ModemStatus>({
     cts: false,
@@ -108,6 +110,15 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
       </div>
 
       <div className="status-bar-right">
+        {driven && (
+          <span
+            className="status-driven"
+            data-testid="status-driven"
+            title={t("statusBar.drivenTooltip")}
+          >
+            ⚡ {t("statusBar.driven")}
+          </span>
+        )}
         {isSerial && (
           <span className="modem-signals">
             <span className={`modem-led ${modem.cts ? "active" : ""}`} title={t("statusBar.cts")}>

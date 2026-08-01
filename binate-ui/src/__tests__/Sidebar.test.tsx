@@ -111,4 +111,31 @@ describe("Sidebar", () => {
       expect(defaultProps.onSelectSession).toHaveBeenCalledWith("1");
     });
   });
+
+  // gh #182
+  describe("driven sessions", () => {
+    it("marks a session an outside client is driving", () => {
+      const sessions = [
+        { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true, driven: true },
+      ];
+      const { container } = render(<Sidebar {...defaultProps} sessions={sessions} />);
+      expect(screen.getByTestId("session-driven-1")).toBeInTheDocument();
+      expect(container.querySelector(".sidebar-session")).toHaveAttribute(
+        "data-driven",
+        "true"
+      );
+    });
+
+    it("leaves an undriven session unmarked", () => {
+      const sessions = [
+        { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+      ];
+      const { container } = render(<Sidebar {...defaultProps} sessions={sessions} />);
+      expect(screen.queryByTestId("session-driven-1")).not.toBeInTheDocument();
+      expect(container.querySelector(".sidebar-session")).toHaveAttribute(
+        "data-driven",
+        "false"
+      );
+    });
+  });
 });

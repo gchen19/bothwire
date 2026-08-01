@@ -20,7 +20,7 @@ use crate::serial::{SerialConfig, SerialSession};
 use crate::ipc::{self, LocalListener, LocalStream, LocalWriter};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -198,6 +198,41 @@ pub struct ScriptDeps {
     /// (gh #172). `None` for GUI-hosted sessions — whose process must never be
     /// killed via `direct_disconnect` — which report `host: "gui"` and no pid.
     pub host_pid: Option<u32>,
+    /// How many socket clients are attached right now (gh #182).
+    ///
+    /// A script, the `binate` CLI, or an MCP tool call all show up here. The
+    /// GUI surfaces it so a user can see their session is being driven from
+    /// somewhere else — otherwise you can be typing into a port that something
+    /// else is simultaneously writing to, with no indication. A count rather
+    /// than a flag because the server is concurrent (gh #171): the indicator
+    /// must stay lit until the *last* client detaches.
+    pub attached_clients: Arc<AtomicUsize>,
+}
+
+/// Apply `delta` to the attached-client count and broadcast the new value as
+/// `session-clients-changed` (gh #182).
+///
+/// Saturating on the way down so a stray extra decrement can't wrap to
+/// `usize::MAX` and leave the indicator stuck on forever.
+fn emit_client_count(deps: &ScriptDeps, session_id: &str, delta: i32) {
+    let count = if delta >= 0 {
+        deps.attached_clients
+            .fetch_add(delta as usize, Ordering::SeqCst)
+            + delta as usize
+    } else {
+        let dec = (-delta) as usize;
+        let prev = deps.attached_clients.load(Ordering::SeqCst);
+        let next = prev.saturating_sub(dec);
+        deps.attached_clients.store(next, Ordering::SeqCst);
+        next
+    };
+    (deps.event_sink)(
+        "session-clients-changed",
+        serde_json::json!({
+            "sessionId": session_id,
+            "clientCount": count,
+        }),
+    );
 }
 
 /// Callback invoked for script-initiated events (log messages, breakpoints).
@@ -411,6 +446,9 @@ impl Default for StepGate {
 /// Per-session Unix domain socket server for the Python scripting bridge.
 pub struct ScriptServer {
     socket_path: String,
+    /// Session this server belongs to — included in emitted events so the GUI
+    /// can attribute them to the right row (gh #182).
+    session_id: String,
     listener_handle: Option<JoinHandle<()>>,
     running: Arc<AtomicBool>,
 }
@@ -420,6 +458,7 @@ impl ScriptServer {
     pub fn new(session_id: &str) -> Self {
         Self {
             socket_path: ipc::session_socket_path(session_id),
+            session_id: session_id.to_string(),
             listener_handle: None,
             running: Arc::new(AtomicBool::new(false)),
         }
@@ -430,6 +469,7 @@ impl ScriptServer {
     pub fn with_path(path: &str) -> Self {
         Self {
             socket_path: path.to_string(),
+            session_id: String::new(),
             listener_handle: None,
             running: Arc::new(AtomicBool::new(false)),
         }
@@ -470,6 +510,7 @@ impl ScriptServer {
         self.running.store(true, Ordering::Relaxed);
         let running = self.running.clone();
         let socket_path = self.socket_path.clone();
+        let session_id = self.session_id.clone();
 
         let handle = std::thread::spawn(move || {
             log::info!("ScriptServer: listening on {}", socket_path);
@@ -488,8 +529,17 @@ impl ScriptServer {
                         // handle is all that's needed.
                         let client_deps = deps.clone();
                         let client_running = running.clone();
+                        let client_session = session_id.clone();
                         std::thread::spawn(move || {
+                            // Announce attach/detach so the GUI can show that
+                            // this session is being driven from outside
+                            // (gh #182). Emitted around the handler rather
+                            // than inside it so every exit path — clean
+                            // disconnect, read error, panic-free early return
+                            // — still decrements.
+                            emit_client_count(&client_deps, &client_session, 1);
                             handle_client(stream, &client_deps, &client_running);
+                            emit_client_count(&client_deps, &client_session, -1);
                             log::info!("ScriptServer: client disconnected");
                         });
                     }
@@ -1021,6 +1071,12 @@ fn handle_session_info(deps: &ScriptDeps) -> String {
         Some(pid) => ("direct", Some(pid)),
         None => ("gui", None),
     };
+    // `clients` counts *other* attached clients: the caller is itself holding a
+    // connection, so a lone probe would otherwise always read 1 (gh #182).
+    let clients = deps
+        .attached_clients
+        .load(Ordering::SeqCst)
+        .saturating_sub(1);
     let guard = deps.session.lock().unwrap();
     match guard.as_ref() {
         Some(session) => {
@@ -1033,6 +1089,7 @@ fn handle_session_info(deps: &ScriptDeps) -> String {
                 "bytes_received": status.bytes_received,
                 "host": host,
                 "pid": pid,
+                "clients": clients,
             })
             .to_string()
         }
@@ -1044,6 +1101,7 @@ fn handle_session_info(deps: &ScriptDeps) -> String {
             "bytes_received": 0,
             "host": host,
             "pid": pid,
+            "clients": clients,
         })
         .to_string(),
     }
@@ -1584,6 +1642,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(AtomicUsize::new(0)),
         });
 
         server.start(deps);
@@ -1614,6 +1673,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -1629,6 +1689,74 @@ mod tests {
                 .push((name.to_string(), payload));
         });
         captured
+    }
+
+    // ── Attached-client indicator (gh #182) ──────────────────────────────
+
+    #[test]
+    fn test_client_count_emits_on_attach_and_detach() {
+        let mut deps = make_deps();
+        let captured = capture_events(&mut deps);
+
+        emit_client_count(&deps, "sid-1", 1);
+        emit_client_count(&deps, "sid-1", -1);
+
+        let events = captured.lock().unwrap();
+        let counts: Vec<_> = events
+            .iter()
+            .filter(|(name, _)| name == "session-clients-changed")
+            .map(|(_, p)| p["clientCount"].as_u64().unwrap())
+            .collect();
+        assert_eq!(counts, vec![1, 0]);
+        assert_eq!(events[0].1["sessionId"], "sid-1");
+    }
+
+    /// The server is concurrent (gh #171), so the indicator must stay lit
+    /// until the *last* client detaches — a boolean would have been wrong.
+    #[test]
+    fn test_client_count_tracks_concurrent_clients() {
+        let mut deps = make_deps();
+        let captured = capture_events(&mut deps);
+
+        emit_client_count(&deps, "sid-1", 1);
+        emit_client_count(&deps, "sid-1", 1);
+        emit_client_count(&deps, "sid-1", -1);
+        assert_eq!(deps.attached_clients.load(Ordering::SeqCst), 1);
+
+        emit_client_count(&deps, "sid-1", -1);
+        assert_eq!(deps.attached_clients.load(Ordering::SeqCst), 0);
+
+        let events = captured.lock().unwrap();
+        let counts: Vec<_> = events
+            .iter()
+            .map(|(_, p)| p["clientCount"].as_u64().unwrap())
+            .collect();
+        assert_eq!(counts, vec![1, 2, 1, 0]);
+    }
+
+    /// An unbalanced decrement must not wrap to usize::MAX and pin the
+    /// indicator on forever.
+    #[test]
+    fn test_client_count_saturates_at_zero() {
+        let deps = make_deps();
+        emit_client_count(&deps, "sid-1", -1);
+        assert_eq!(deps.attached_clients.load(Ordering::SeqCst), 0);
+    }
+
+    /// `session_info` reports *other* clients: the caller holds a connection
+    /// of its own, so a lone probe must read 0, not 1.
+    #[test]
+    fn test_session_info_excludes_the_calling_client() {
+        let deps = make_deps();
+        deps.attached_clients.store(1, Ordering::SeqCst);
+        let resp = dispatch_command(r#"{"cmd": "session_info"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["clients"], 0);
+
+        deps.attached_clients.store(3, Ordering::SeqCst);
+        let resp = dispatch_command(r#"{"cmd": "session_info"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["clients"], 2);
     }
 
     #[test]
@@ -1947,6 +2075,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(AtomicUsize::new(0)),
         };
         let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -1969,6 +2098,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(AtomicUsize::new(0)),
         };
 
         // Enable
@@ -2007,6 +2137,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(AtomicUsize::new(0)),
         };
 
         // Enable AT decoder and process data
@@ -2301,6 +2432,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(AtomicUsize::new(0)),
         });
 
         server.start(deps);
@@ -2476,6 +2608,59 @@ mod tests {
 
     // ── Subscribe / Unsubscribe Tests ─────────────────────────────────
 
+    /// End-to-end over a real socket: attaching and detaching a client must
+    /// move the counter and emit both transitions (gh #182). The unit tests
+    /// above drive `emit_client_count` directly; this one proves the accept
+    /// loop is actually wired to it.
+    #[test]
+    fn test_accept_loop_tracks_attached_clients() {
+        let socket_path = ipc::socket_path(&format!("test-clients-{}", std::process::id()));
+        let events: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_cb = events.clone();
+
+        let mut deps = make_arc_deps();
+        {
+            let d = Arc::get_mut(&mut deps).expect("sole owner before start");
+            d.event_sink = Arc::new(move |name, payload| {
+                if name == "session-clients-changed" {
+                    events_cb
+                        .lock()
+                        .unwrap()
+                        .push(payload["clientCount"].as_u64().unwrap());
+                }
+            });
+        }
+        let attached = deps.attached_clients.clone();
+
+        let mut server = ScriptServer::with_path(&socket_path);
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        {
+            let stream = LocalStream::connect(&socket_path).expect("connect");
+            // Give the handler thread a moment to register the attach.
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(
+                attached.load(Ordering::SeqCst),
+                1,
+                "client should be counted"
+            );
+            drop(stream);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            attached.load(Ordering::SeqCst),
+            0,
+            "counter should return to zero after disconnect"
+        );
+
+        let seen = events.lock().unwrap().clone();
+        assert_eq!(seen, vec![1, 0], "expected attach then detach events");
+
+        server.stop();
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
     fn make_arc_deps() -> Arc<ScriptDeps> {
         Arc::new(ScriptDeps {
             session: Arc::new(Mutex::new(None)),
@@ -2489,6 +2674,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(AtomicUsize::new(0)),
         })
     }
 

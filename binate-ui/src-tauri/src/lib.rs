@@ -79,6 +79,11 @@ struct SessionInfoResponse {
     port: String,
     baud: u32,
     connected: bool,
+    /// Socket clients currently attached to this session — a script, the CLI,
+    /// or an MCP tool call (gh #182). Lets a freshly-opened window show the
+    /// "driven from outside" state without waiting for the next transition.
+    #[serde(rename = "clientCount")]
+    client_count: usize,
 }
 
 /// Snapshot the session registry in the shape `list_sessions` returns.
@@ -96,6 +101,11 @@ fn session_list_snapshot(
             port: e.name.clone(),
             baud: e.baud,
             connected: e.is_connected(),
+            client_count: e
+                .script_deps
+                .as_ref()
+                .map(|d| d.attached_clients.load(Ordering::SeqCst))
+                .unwrap_or(0),
         })
         .collect()
 }
@@ -278,6 +288,7 @@ fn create_serial_session_impl(
             current_run_id: current_run_id.clone(),
             // GUI-hosted: never expose a killable pid to `direct_disconnect`.
             host_pid: None,
+            attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });
         entry.script_deps = Some(deps.clone());
         script_server.start(deps);
@@ -3874,6 +3885,7 @@ mod tests {
                 port: e.name.clone(),
                 baud: e.baud,
                 connected: e.is_connected(),
+                client_count: 0,
             })
             .collect();
         assert!(list.is_empty());

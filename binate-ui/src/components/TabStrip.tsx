@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
+import { Lightning, Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 import type { SessionInfo } from "./Sidebar";
@@ -99,8 +99,9 @@ function TabStrip({
               key={session.id}
               className={`tab ${session.id === selectedSessionId ? "selected" : ""} ${
                 session.connected ? "" : "disconnected"
-              }`}
+              } ${session.driven ? "driven" : ""}`}
               data-connected={session.connected ? "true" : "false"}
+              data-driven={session.driven ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
               onDoubleClick={() => onRenameSession && startRename(session)}
@@ -127,6 +128,17 @@ function TabStrip({
                 />
               ) : (
                 <span className="tab-label">{label}</span>
+              )}
+              {session.driven && (
+                <Lightning
+                  size={12}
+                  weight="fill"
+                  className="session-driven"
+                  data-testid={`tab-driven-${session.id}`}
+                  aria-label={t("tabStrip.sessionDriven")}
+                >
+                  <title>{t("tabStrip.sessionDriven")}</title>
+                </Lightning>
               )}
               <button
                 className="tab-close"

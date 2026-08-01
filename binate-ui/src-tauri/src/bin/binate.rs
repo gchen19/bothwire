@@ -1541,6 +1541,7 @@ fn run_direct(args: &DirectArgs) {
         // A headless `binate direct` session: report our own pid so the MCP can
         // adopt and stop it even when it didn't spawn us (gh #172).
         host_pid: Some(std::process::id()),
+        attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     let mut script_server = ScriptServer::new(&session_id);
     script_server.start(deps);
@@ -5168,6 +5169,7 @@ mod tests {
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
             host_pid: None,
+            attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });
         let mut server = ScriptServer::new(&session_id);
         server.start(deps);

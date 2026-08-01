@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
@@ -33,6 +33,11 @@ import {
   Broadcast,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
+
+/** How long the "driven by an outside client" indicator stays lit after the
+ *  last client detaches. Matches the legacy SwiftUI app, and keeps a one-shot
+ *  `binate send` from being invisible (gh #182). */
+const DRIVEN_LINGER_MS = 3000;
 
 import Sidebar, { SessionInfo } from "./components/Sidebar";
 import TabStrip from "./components/TabStrip";
@@ -231,6 +236,73 @@ function App() {
       unlisten.then((f) => f());
     };
   }, [applySessionList]);
+
+  // Which sessions are currently being driven by an outside client — a script,
+  // the `binate` CLI, or an agent over MCP (gh #182).
+  //
+  // The linger matters: a one-shot `binate send` attaches and detaches in
+  // milliseconds, so without it the indicator would flicker or never be seen at
+  // all. The Swift app held it for 3s after the last client left; same here.
+  const [drivenSessions, setDrivenSessions] = useState<Record<string, boolean>>({});
+  const drivenTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  const markDriven = useCallback((sessionId: string, clientCount: number) => {
+    const timers = drivenTimers.current;
+    if (timers[sessionId]) {
+      clearTimeout(timers[sessionId]);
+      delete timers[sessionId];
+    }
+    if (clientCount > 0) {
+      setDrivenSessions((prev) => (prev[sessionId] ? prev : { ...prev, [sessionId]: true }));
+      return;
+    }
+    timers[sessionId] = setTimeout(() => {
+      delete timers[sessionId];
+      setDrivenSessions((prev) => {
+        if (!prev[sessionId]) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+    }, DRIVEN_LINGER_MS);
+  }, []);
+
+  useEffect(() => {
+    const unlisten = listen<{ sessionId: string; clientCount: number }>(
+      "session-clients-changed",
+      (event) => {
+        const { sessionId, clientCount } = event.payload || ({} as never);
+        if (!sessionId) return;
+        setSessions((prev) =>
+          prev.map((sess) => (sess.id === sessionId ? { ...sess, clientCount } : sess))
+        );
+        markDriven(sessionId, clientCount);
+      }
+    );
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [markDriven]);
+
+  // Clear pending linger timers on unmount so they can't fire into a dead tree.
+  useEffect(() => {
+    const timers = drivenTimers.current;
+    return () => {
+      Object.values(timers).forEach(clearTimeout);
+    };
+  }, []);
+
+  // Sessions decorated with the lingering "driven" flag for display. Kept out
+  // of `sessions` itself so the backend-owned clientCount stays the truth.
+  const displaySessions = useMemo(
+    () =>
+      sessions.map((sess) =>
+        drivenSessions[sess.id] || (sess.clientCount ?? 0) > 0
+          ? { ...sess, driven: true }
+          : sess
+      ),
+    [sessions, drivenSessions]
+  );
 
   // Settings live in one process but each window renders its own copy, so a
   // change made elsewhere has to be pulled in or the windows drift (gh #178).
@@ -694,7 +766,7 @@ function App() {
     <div className="app">
       {layout === "sidebar" && showSidebar && (
         <Sidebar
-          sessions={sessions}
+          sessions={displaySessions}
           selectedSessionId={selectedSession}
           onSelectSession={handleSelectSession}
           onCloseSession={handleCloseSession}
@@ -706,7 +778,7 @@ function App() {
       <div className="main-panel">
         {layout === "tabs" && (
           <TabStrip
-            sessions={sessions}
+            sessions={displaySessions}
             selectedSessionId={selectedSession}
             onSelectSession={handleSelectSession}
             onCloseSession={handleCloseSession}
@@ -1086,7 +1158,14 @@ function App() {
           {showModbus && <ModbusClientPanel visible={true} />}
           {/* Terminal sessions: show terminal + panels */}
           <div className="terminal-and-panels" style={{ display: (sessions.length === 0 || isRouterSession || showModbus) ? 'none' : 'flex' }}>
-            <div className="terminal-container" ref={termRef} style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }} />
+            <div
+              className={`terminal-container ${
+                selectedSession && drivenSessions[selectedSession] ? "driven" : ""
+              }`}
+              data-testid="terminal-container"
+              ref={termRef}
+              style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }}
+            />
             {hasRightPanels && (
               <div className="splitter-and-panels" style={{ display: 'flex', flexDirection: 'row', flex: '0 0 auto', width: '50%', minWidth: 200 }}>
                 <div className="panel-splitter" style={{ width: 4, cursor: 'col-resize', background: 'var(--border)', flexShrink: 0 }}
@@ -1201,6 +1280,9 @@ function App() {
           rxBytes={rxBytes}
           displayDroppedBytes={displayDropped}
           sessionType={sessionType}
+          driven={
+            selectedSession ? Boolean(drivenSessions[selectedSession]) : false
+          }
         />
       </div>
 

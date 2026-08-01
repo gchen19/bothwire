@@ -667,6 +667,40 @@ html, body, #root {
   padding: 4px;
   overflow: hidden;
   min-width: 0;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  transition: border-color 0.3s ease-in-out;
+}
+
+/* An outside client — script, CLI, or agent over MCP — is driving this
+   session (gh #182). Ported from the legacy SwiftUI app, which drew a green
+   stroked border around the session content. The border is always present but
+   transparent, so lighting it doesn't reflow the terminal. */
+.terminal-container.driven {
+  border-color: var(--state-running);
+}
+
+/* Session-list marker. Accompanied by a title/aria-label in the components,
+   so the state isn't carried by colour alone. */
+.session-driven {
+  flex-shrink: 0;
+  color: var(--state-running);
+}
+
+.sidebar-session.driven,
+.tab.driven {
+  box-shadow: inset 2px 0 0 var(--state-running);
+}
+
+/* Status-bar badge for the selected session. Sits on --accent-blue like the
+   throttled pill, so it reuses that foreground token rather than a raw hex. */
+.status-driven {
+  font-weight: 600;
+  color: var(--status-throttled-fg);
+  background: var(--warn-bright);
+  border-radius: 3px;
+  padding: 0 6px;
+  margin-right: 8px;
 }
 
 /* When inside a splitter, terminal fills its pane */

@@ -95,4 +95,19 @@ describe("StatusBar", () => {
       expect(screen.queryByText(/@/)).not.toBeInTheDocument();
     });
   });
+
+  // gh #182
+  describe("external-client badge", () => {
+    it("is hidden when nothing is driving the session", () => {
+      render(<StatusBar {...defaultProps} connected={true} portName="/dev/ttyUSB0" />);
+      expect(screen.queryByTestId("status-driven")).not.toBeInTheDocument();
+    });
+
+    it("shows when a script / CLI / agent is attached", () => {
+      render(
+        <StatusBar {...defaultProps} connected={true} portName="/dev/ttyUSB0" driven={true} />
+      );
+      expect(screen.getByTestId("status-driven")).toBeInTheDocument();
+    });
+  });
 });

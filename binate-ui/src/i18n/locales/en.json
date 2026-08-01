@@ -24,7 +24,8 @@
     "saveAsProfile": "Save as Profile",
     "close": "Close",
     "closeSession": "Close session",
-    "sessionDisconnected": "Disconnected"
+    "sessionDisconnected": "Disconnected",
+    "sessionDriven": "Driven by a script / CLI / agent"
   },
   "statusBar": {
     "connected": "Connected",
@@ -34,7 +35,9 @@
     "dsr": "DSR",
     "dcd": "DCD",
     "displayThrottled": "Display throttled ({{bytes}} dropped)",
-    "displayThrottledTooltip": "Terminal display is shedding data to stay responsive at high baud. Logging and hex capture are unaffected — they record every byte."
+    "displayThrottledTooltip": "Terminal display is shedding data to stay responsive at high baud. Logging and hex capture are unaffected — they record every byte.",
+    "driven": "External",
+    "drivenTooltip": "A script, the binate CLI, or an agent is attached to this session"
   },
   "alert": {
     "dismiss": "Dismiss"
@@ -469,7 +472,8 @@
     "newConnection": "New Connection",
     "rename": "Rename",
     "saveAsProfile": "Save as Profile",
-    "sessionDisconnected": "Disconnected"
+    "sessionDisconnected": "Disconnected",
+    "sessionDriven": "Driven by a script / CLI / agent"
   },
   "transferProgress": {
     "send": "Send",

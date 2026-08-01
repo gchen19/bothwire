@@ -24,7 +24,8 @@
     "saveAsProfile": "Guardar como perfil",
     "close": "Cerrar",
     "closeSession": "Cerrar sesión",
-    "sessionDisconnected": "Desconectado"
+    "sessionDisconnected": "Desconectado",
+    "sessionDriven": "Controlada por script / CLI / agente"
   },
   "statusBar": {
     "connected": "Conectado",
@@ -34,7 +35,9 @@
     "dsr": "DSR",
     "dcd": "DCD",
     "displayThrottled": "Pantalla limitada ({{bytes}} descartados)",
-    "displayThrottledTooltip": "La pantalla del terminal descarta datos para mantener la fluidez a alta velocidad. El registro y la captura hex no se ven afectados: registran todos los bytes."
+    "displayThrottledTooltip": "La pantalla del terminal descarta datos para mantener la fluidez a alta velocidad. El registro y la captura hex no se ven afectados: registran todos los bytes.",
+    "driven": "Externo",
+    "drivenTooltip": "Un script, la CLI de binate o un agente está conectado a esta sesión"
   },
   "alert": {
     "dismiss": "Descartar"
@@ -469,7 +472,8 @@
     "newConnection": "Nueva conexión",
     "rename": "Renombrar",
     "saveAsProfile": "Guardar como perfil",
-    "sessionDisconnected": "Desconectado"
+    "sessionDisconnected": "Desconectado",
+    "sessionDriven": "Controlada por script / CLI / agente"
   },
   "transferProgress": {
     "send": "Enviar",

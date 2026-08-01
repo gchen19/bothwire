@@ -22,6 +22,7 @@ export interface BackendSession {
   port?: string;
   baud?: number;
   connected?: boolean;
+  clientCount?: number;
 }
 
 /** True for sessions the frontend owns outright — the backend never lists them. */
@@ -36,6 +37,7 @@ function toSessionInfo(row: BackendSession, previous?: SessionInfo): SessionInfo
     portName: row.port || row.name || previous?.portName || "",
     baudRate: row.baud ?? previous?.baudRate ?? 115200,
     connected: row.connected ?? false,
+    clientCount: row.clientCount ?? previous?.clientCount ?? 0,
     // Renames live only in the UI, so they must survive every reconcile.
     ...(previous?.customName ? { customName: previous.customName } : {}),
   };

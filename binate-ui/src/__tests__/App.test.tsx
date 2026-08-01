@@ -234,10 +234,131 @@ describe("App", () => {
       });
     });
 
+    it("subscribes to session-clients-changed", () => {
+      render(<App />);
+      const listened = vi.mocked(listen).mock.calls.map((c) => c[0]);
+      expect(listened).toContain("session-clients-changed");
+    });
+
     it("subscribes to settings-changed so sibling windows stay in sync", () => {
       render(<App />);
       const listened = vi.mocked(listen).mock.calls.map((c) => c[0]);
       expect(listened).toContain("settings-changed");
+    });
+  });
+
+  // gh #182 — port of the Swift app's "a script is attached" border. The user
+  // must be able to tell that something else is driving the port they're typing
+  // into.
+  describe("agent/CLI driven indicator", () => {
+    const handlerFor = (event: string) => {
+      const call = vi.mocked(listen).mock.calls.find((c) => c[0] === event);
+      return call?.[1] as ((e: { payload: any }) => void) | undefined;
+    };
+
+    beforeEach(() => {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "list_sessions") {
+          return Promise.resolve([
+            {
+              id: "s1",
+              sessionType: "serial",
+              port: "/dev/ttyUSB0",
+              baud: 115200,
+              connected: true,
+              clientCount: 0,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+    });
+
+    it("marks the session and terminal when a client attaches", async () => {
+      render(<App />);
+      await waitFor(() => expect(screen.getByText("/dev/ttyUSB0")).toBeInTheDocument());
+      handlerFor("session-clients-changed")!({
+        payload: { sessionId: "s1", clientCount: 1 },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("session-driven-s1")).toBeInTheDocument();
+      });
+      expect(screen.getByTestId("terminal-container")).toHaveClass("driven");
+    });
+
+    it("keeps the indicator lit briefly after the last client detaches", async () => {
+      vi.useFakeTimers();
+      try {
+        render(<App />);
+        // list_sessions resolves on a microtask; flush it under fake timers.
+        await vi.advanceTimersByTimeAsync(0);
+        handlerFor("session-clients-changed")!({
+          payload: { sessionId: "s1", clientCount: 1 },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(screen.getByTestId("session-driven-s1")).toBeInTheDocument();
+
+        // Detach — a one-shot `binate send` would otherwise flicker invisibly.
+        handlerFor("session-clients-changed")!({
+          payload: { sessionId: "s1", clientCount: 0 },
+        });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(screen.getByTestId("session-driven-s1")).toBeInTheDocument();
+
+        await vi.advanceTimersByTimeAsync(2500);
+        expect(screen.queryByTestId("session-driven-s1")).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays lit while a second client is still attached", async () => {
+      vi.useFakeTimers();
+      try {
+        render(<App />);
+        await vi.advanceTimersByTimeAsync(0);
+        const emit = handlerFor("session-clients-changed")!;
+        emit({ payload: { sessionId: "s1", clientCount: 2 } });
+        await vi.advanceTimersByTimeAsync(0);
+        // One of two detaches — the count is still non-zero, so no linger timer.
+        emit({ payload: { sessionId: "s1", clientCount: 1 } });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(screen.getByTestId("session-driven-s1")).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("hydrates an already-attached client on mount", async () => {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "list_sessions") {
+          return Promise.resolve([
+            {
+              id: "s1",
+              sessionType: "serial",
+              port: "/dev/ttyUSB0",
+              baud: 115200,
+              connected: true,
+              clientCount: 1,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+      render(<App />);
+      // A window opened while an agent was already driving must show it, not
+      // wait for the next attach/detach transition.
+      await waitFor(() => {
+        expect(screen.getByTestId("session-driven-s1")).toBeInTheDocument();
+      });
+    });
+
+    it("ignores an event with no session id", async () => {
+      render(<App />);
+      await waitFor(() => expect(screen.getByText("/dev/ttyUSB0")).toBeInTheDocument());
+      handlerFor("session-clients-changed")!({ payload: {} });
+      expect(screen.queryByTestId("session-driven-s1")).not.toBeInTheDocument();
     });
   });
 });

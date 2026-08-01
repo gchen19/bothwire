@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
+import { Lightning, Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 
@@ -12,6 +12,13 @@ export interface SessionInfo {
   connected: boolean;
   /** Optional user-supplied display name (set via rename). Falls back to portName. */
   customName?: string;
+  /** Socket clients attached right now — a script, the CLI, or an agent via
+   *  MCP (gh #182). Non-zero means this session is being driven from outside. */
+  clientCount?: number;
+  /** Display-only: an outside client is attached (or just was — see the linger
+   *  in App.tsx). Kept separate from clientCount so the lingering visual state
+   *  doesn't masquerade as backend truth. */
+  driven?: boolean;
 }
 
 interface SidebarProps {
@@ -93,8 +100,11 @@ function Sidebar({
               key={session.id}
               className={`sidebar-session ${
                 session.id === selectedSessionId ? "selected" : ""
-              } ${session.connected ? "" : "disconnected"}`}
+              } ${session.connected ? "" : "disconnected"} ${
+                session.driven ? "driven" : ""
+              }`}
               data-connected={session.connected ? "true" : "false"}
+              data-driven={session.driven ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
               title={
@@ -111,6 +121,17 @@ function Sidebar({
                 <span className="session-port">{session.customName || session.portName}</span>
                 <span className="session-baud">{subtitle}</span>
               </div>
+              {session.driven && (
+                <Lightning
+                  size={13}
+                  weight="fill"
+                  className="session-driven"
+                  data-testid={`session-driven-${session.id}`}
+                  aria-label={t("sidebar.sessionDriven")}
+                >
+                  <title>{t("sidebar.sessionDriven")}</title>
+                </Lightning>
+              )}
               <button
                 className="session-close"
                 onClick={(e) => {
