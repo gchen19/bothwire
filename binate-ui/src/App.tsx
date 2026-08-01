@@ -32,6 +32,7 @@ import {
   Gear,
   ArrowsClockwise,
   Broadcast,
+  HardDrives,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -43,6 +44,7 @@ const DRIVEN_LINGER_MS = 3000;
 
 import Sidebar, {
   SessionInfo,
+  isModbusSessionType,
   SIDEBAR_DEFAULT_WIDTH,
   clampSidebarWidth,
   nextSidebarMode,
@@ -78,6 +80,78 @@ import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import { DEFAULT_KEYBINDINGS, resolveKeybindings } from "./keybindings";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
+
+// ---------------------------------------------------------------------------
+// Modbus connections as sessions (gh #191)
+//
+// A Modbus client/server holds a real serial port or TCP listener for as long
+// as it lives, so it belongs in the session list next to serial/SSH/router
+// sessions. The two Rust registries (`modbus_sessions_list`,
+// `modbus_server_status`) are flattened into `SessionInfo` here.
+// ---------------------------------------------------------------------------
+
+/** Subset of a `modbus_sessions_list` entry the session list needs. */
+interface ModbusClientListEntry {
+  id: string;
+  name?: string;
+  config?: {
+    transportType?: string;
+    serialPort?: string;
+    serialConfig?: { baud_rate?: number };
+    tcpHost?: string;
+    tcpPort?: number;
+  };
+  connected?: boolean;
+}
+
+/** Subset of a `modbus_server_status` entry the session list needs. */
+interface ModbusServerListEntry {
+  id: string;
+  name?: string;
+  bindAddress?: string;
+  running?: boolean;
+}
+
+const MODBUS_TRANSPORT_LABELS: Record<string, string> = {
+  serialRtu: "RTU",
+  serialAscii: "ASCII",
+  tcp: "TCP",
+  tcpTunnel: "TCP Tunnel",
+};
+
+/** Subtitle: "RTU /dev/cu.usbserial-X @ 19200" or "TCP 10.0.0.5:502". */
+export function modbusClientToSessionInfo(entry: ModbusClientListEntry): SessionInfo {
+  const cfg = entry.config ?? {};
+  const transport = MODBUS_TRANSPORT_LABELS[cfg.transportType ?? ""] ?? "Modbus";
+  const isSerial =
+    cfg.transportType === "serialRtu" || cfg.transportType === "serialAscii";
+  const baud = cfg.serialConfig?.baud_rate ?? 0;
+  const endpoint = isSerial
+    ? cfg.serialPort || "—"
+    : `${cfg.tcpHost || "?"}:${cfg.tcpPort ?? 502}`;
+  return {
+    id: entry.id,
+    sessionType: "modbus",
+    portName: entry.name || endpoint,
+    baudRate: isSerial ? baud : 0,
+    connected: entry.connected !== false,
+    subtitle: isSerial
+      ? `${transport} ${endpoint} @ ${baud}`
+      : `${transport} ${endpoint}`,
+  };
+}
+
+export function modbusServerToSessionInfo(entry: ModbusServerListEntry): SessionInfo {
+  const endpoint = entry.bindAddress || "—";
+  return {
+    id: entry.id,
+    sessionType: "modbus-server",
+    portName: entry.name || endpoint,
+    baudRate: 0,
+    connected: entry.running !== false,
+    subtitle: `TCP Server ${endpoint}`,
+  };
+}
 
 function App() {
   const { t } = useTranslation();
@@ -123,6 +197,9 @@ function App() {
     applyPanelSettings,
   } = panels;
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  // Bumped after App closes a Modbus entry from the sidebar/tab so the panel
+  // re-reads its own lists (gh #191).
+  const [modbusRefresh, setModbusRefresh] = useState(0);
 
   // Bumped whenever the MacroEditor saves/deletes a macro, so the toolbar
   // MacroList popover re-fetches its cached list immediately (gh #120).
@@ -410,7 +487,66 @@ function App() {
   const isSerialSession = hasSession && sessionType === "serial";
   const isProcessSession = hasSession && (sessionType === "ssh" || sessionType === "shell");
   const isRouterSession = hasSession && sessionType === "router";
+  const isModbusSession = hasSession && isModbusSessionType(sessionType);
   const hasTerminal = isSerialSession || isProcessSession;
+  // The Modbus panel owns the content area either because a Modbus session is
+  // selected, or because the user opened it standalone to make a new
+  // connection (no Modbus session exists yet) — gh #191.
+  const showModbusPanel = isModbusSession || showModbus;
+
+  // Merge the two Modbus registries into the session list the sidebar / tab
+  // strip renders. Serial/SSH/shell/router entries are left untouched; the
+  // Modbus slice is replaced wholesale on every refresh.
+  const refreshModbusSessions = useCallback(async () => {
+    const entries: SessionInfo[] = [];
+    try {
+      const list = await invoke<ModbusClientListEntry[]>("modbus_sessions_list");
+      if (Array.isArray(list)) entries.push(...list.map(modbusClientToSessionInfo));
+    } catch {
+      // Backend unavailable — leave the Modbus slice empty.
+    }
+    try {
+      const servers = await invoke<ModbusServerListEntry[]>("modbus_server_status");
+      if (Array.isArray(servers)) entries.push(...servers.map(modbusServerToSessionInfo));
+    } catch {
+      // Same.
+    }
+    setSessions((prev) => {
+      const others = prev.filter((s) => !isModbusSessionType(s.sessionType));
+      const previousModbus = prev.filter((s) => isModbusSessionType(s.sessionType));
+      // Preserve any user rename across refreshes.
+      const merged = entries.map((e) => {
+        const existing = previousModbus.find((p) => p.id === e.id);
+        return existing?.customName ? { ...e, customName: existing.customName } : e;
+      });
+      // Bail out when nothing changed so the polling tick doesn't churn
+      // `sessions` identity (and re-render every consumer) every interval.
+      if (JSON.stringify(previousModbus) === JSON.stringify(merged)) return prev;
+      return [...others, ...merged];
+    });
+  }, []);
+
+  // A Modbus session disconnected from inside the panel (or by the CLI / MCP)
+  // vanishes from the poll above and can leave the selection dangling — fall
+  // back to whatever session remains (gh #191).
+  useEffect(() => {
+    if (!selectedSession) return;
+    if (sessions.some((s) => s.id === selectedSession)) return;
+    const next = sessions[0] ?? null;
+    setSelectedSession(next?.id ?? null);
+    setConnected(next?.connected ?? false);
+    setPortName(next?.portName ?? "");
+    setBaudRate(next?.baudRate ?? 0);
+    setSessionType(next?.sessionType || "serial");
+  }, [sessions, selectedSession]);
+
+  // Poll for Modbus connections opened/closed outside the panel (CLI, MCP, or
+  // the panel itself while it isn't mounted).
+  useEffect(() => {
+    refreshModbusSessions();
+    const id = setInterval(refreshModbusSessions, 2000);
+    return () => clearInterval(id);
+  }, [refreshModbusSessions]);
 
   // Initialize terminal
   useEffect(() => {
@@ -610,6 +746,7 @@ function App() {
           setSessionType("router");
           setConnected(true);
           setShowRouter(true);
+          setShowModbus(false);
           setShowDialog(false);
           return;
         }
@@ -668,6 +805,7 @@ function App() {
         setRxBytes(0);
         setDtr(true);
         setRts(true);
+        setShowModbus(false);
         setShowDialog(false);
 
         // Send initial resize for PTY sessions
@@ -686,22 +824,32 @@ function App() {
   const handleSelectSession = useCallback(
     async (id: string) => {
       setSelectedSession(id);
-      try {
-        await invoke("select_session", { sessionId: id });
-      } catch {
-        // Ignore selection errors
+      const session = sessions.find((s) => s.id === id);
+      const type = session?.sessionType || "serial";
+
+      // Selecting any session leaves the standalone Modbus connect form — the
+      // panel is now driven by the selection, not a global toggle (gh #191).
+      setShowModbus(false);
+
+      // Modbus connections live in their own registry, so `select_session`
+      // (which only knows the serial/PTY map) would just error.
+      if (!isModbusSessionType(type)) {
+        try {
+          await invoke("select_session", { sessionId: id });
+        } catch {
+          // Ignore selection errors
+        }
       }
 
       // Update status bar for the newly selected session
-      const session = sessions.find((s) => s.id === id);
       if (session) {
         setConnected(session.connected);
         setPortName(session.portName);
         setBaudRate(session.baudRate);
-        setSessionType(session.sessionType || "serial");
+        setSessionType(type);
       }
     },
-    [sessions]
+    [sessions, setShowModbus]
   );
 
   const handleCloseSession = useCallback(
@@ -713,6 +861,14 @@ function App() {
       // Fire backend close without awaiting
       if (closingSession?.sessionType === "router") {
         invoke("router_stop").catch(() => {});
+      } else if (closingSession?.sessionType === "modbus") {
+        // Closing the sidebar/tab entry IS the disconnect (gh #191) — there's
+        // no separate "hide the panel and forget about it" path any more.
+        invoke("modbus_disconnect", { sessionId: id }).catch(() => {});
+        setModbusRefresh((n) => n + 1);
+      } else if (closingSession?.sessionType === "modbus-server") {
+        invoke("modbus_server_stop", { serverId: id }).catch(() => {});
+        setModbusRefresh((n) => n + 1);
       } else {
         invoke("close_session", { sessionId: id }).catch(() => {});
       }
@@ -742,7 +898,10 @@ function App() {
         `\r\n\x1b[33m${t("app.sessionClosed")}\x1b[0m\r\n`
       );
     },
-    [selectedSession]
+    // `sessions` matters: the branch above dispatches on the closing session's
+    // type, and Modbus entries arrive from a poll that doesn't change
+    // `selectedSession` — without it the lookup reads a stale list (gh #191).
+    [selectedSession, sessions, t]
   );
 
   const handleClear = () => {
@@ -831,10 +990,29 @@ function App() {
         return TerminalIcon;
       case "router":
         return ArrowsLeftRight;
+      case "modbus":
+        return Broadcast;
+      case "modbus-server":
+        return HardDrives;
       default:
         return PlugsConnected;
     }
   };
+
+  /**
+   * The Modbus toolbar button is a "new connection / jump to it" action, not a
+   * content-area toggle (gh #191): with a Modbus connection open it selects
+   * that session; with none it reveals the connect form.
+   */
+  const handleModbusButton = useCallback(() => {
+    if (isModbusSession) return; // already showing the selected connection
+    const existing = sessions.find((s) => isModbusSessionType(s.sessionType));
+    if (existing) {
+      handleSelectSession(existing.id);
+      return;
+    }
+    setShowModbus(!showModbus);
+  }, [isModbusSession, sessions, handleSelectSession, showModbus, setShowModbus]);
 
   const hasRightPanels = isSerialSession && (showHexView || showDecoder);
 
@@ -876,7 +1054,7 @@ function App() {
             List button is the only visible way back, so it must survive closing
             the last session (gh #192). */}
         {(sessions.length > 0 ||
-          showModbus ||
+          showModbusPanel ||
           (layout === "sidebar" && sidebarMode === "hidden")) && (
         <div className="toolbar">
           {/* Sessions pane cycle (expanded → rail → hidden) — sidebar layout only */}
@@ -901,10 +1079,10 @@ function App() {
             <Gear size={14} />
           </button>
 
-          {/* Modbus Client — always available */}
+          {/* Modbus — new connection / jump to the open one */}
           <button
-            className={`toolbar-btn ${showModbus ? "active" : ""}`}
-            onClick={() => setShowModbus(!showModbus)}
+            className={`toolbar-btn ${showModbusPanel ? "active" : ""}`}
+            onClick={handleModbusButton}
             title={t("toolbar.toggleModbus")}
             data-testid="modbus-toggle"
           >
@@ -1240,7 +1418,7 @@ function App() {
         )}
 
         <div className="content-area">
-          {sessions.length === 0 && !showModbus && (
+          {sessions.length === 0 && !showModbusPanel && (
             <div className="welcome-screen">
               <div className="welcome-content">
                 <h1>Binate</h1>
@@ -1253,11 +1431,26 @@ function App() {
             </div>
           )}
           {/* Router session: show RouterView as main content */}
-          {isRouterSession && !showModbus && <RouterView visible={true} showHex={routerShowHex} showDecoder={routerShowDecoder} />}
-          {/* Modbus Client takes over the content area when toggled on */}
-          {showModbus && <ModbusClientPanel visible={true} />}
+          {isRouterSession && !showModbusPanel && <RouterView visible={true} showHex={routerShowHex} showDecoder={routerShowDecoder} />}
+          {/* Modbus session selected (or the standalone connect form) */}
+          {showModbusPanel && (
+            <ModbusClientPanel
+              visible={true}
+              selectedId={isModbusSession ? selectedSession : null}
+              selectedKind={
+                isModbusSession
+                  ? sessionType === "modbus-server"
+                    ? "server"
+                    : "client"
+                  : null
+              }
+              newConnection={showModbus && !isModbusSession}
+              refreshSignal={modbusRefresh}
+              onSessionsChanged={refreshModbusSessions}
+            />
+          )}
           {/* Terminal sessions: show terminal + panels */}
-          <div className="terminal-and-panels" style={{ display: (sessions.length === 0 || isRouterSession || showModbus) ? 'none' : 'flex' }}>
+          <div className="terminal-and-panels" style={{ display: (!hasTerminal || showModbusPanel) ? 'none' : 'flex' }}>
             <div
               className={`terminal-container ${
                 selectedSession && drivenSessions[selectedSession] ? "driven" : ""
@@ -1372,19 +1565,24 @@ function App() {
           )}
         </div>
 
-        <StatusBar
-          connected={connected}
-          portName={portName}
-          baudRate={baudRate}
-          txBytes={txBytes}
-          rxBytes={rxBytes}
-          displayDroppedBytes={displayDropped}
-          sessionType={sessionType}
-          driven={
-            selectedSession ? Boolean(drivenSessions[selectedSession]) : false
-          }
-          reconnectAttempt={reconnectAttempt}
-        />
+        {/* The serial status bar reports the selected session's port/baud/TX/RX
+            — meaningless (and misleading) while the Modbus panel owns the
+            content area, so it's not rendered then (gh #191). */}
+        {!showModbusPanel && (
+          <StatusBar
+            connected={connected}
+            portName={portName}
+            baudRate={baudRate}
+            txBytes={txBytes}
+            rxBytes={rxBytes}
+            displayDroppedBytes={displayDropped}
+            sessionType={sessionType}
+            driven={
+              selectedSession ? Boolean(drivenSessions[selectedSession]) : false
+            }
+            reconnectAttempt={reconnectAttempt}
+          />
+        )}
       </div>
 
       <TransferProgress />

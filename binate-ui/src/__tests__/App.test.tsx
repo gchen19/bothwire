@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, within, fireEvent } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import App from "../App";
@@ -271,6 +271,154 @@ describe("App", () => {
     expect(screen.queryByTestId("transfer-progress")).not.toBeInTheDocument();
     // The transfer dialog is also closed by default.
     expect(screen.queryByTestId("transfer-dialog")).not.toBeInTheDocument();
+  });
+
+  // ── Modbus connections are first-class sessions (gh #191) ───────────────
+
+  const MODBUS_RTU_SESSION = {
+    id: "mb-1",
+    name: "PLC #7",
+    config: {
+      transportType: "serialRtu",
+      serialPort: "/dev/cu.usbserial-X",
+      serialConfig: {
+        baud_rate: 19200,
+        data_bits: 8,
+        stop_bits: 1,
+        parity: "none",
+        flow_control: "none",
+      },
+      tcpHost: "",
+      tcpPort: 502,
+      unitId: 7,
+      timeoutMs: 1000,
+      retries: 0,
+    },
+    connected: true,
+    polling: false,
+  };
+
+  /** invoke mock that reports one live Modbus RTU client session. */
+  function mockModbusBackend(
+    calls?: Array<{ cmd: string; args?: Record<string, unknown> }>,
+  ) {
+    vi.mocked(invoke).mockImplementation((cmd: string, args?: any) => {
+      calls?.push({ cmd, args });
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return Promise.resolve([MODBUS_RTU_SESSION] as any);
+        case "get_settings":
+          return Promise.resolve({ layout: "sidebar", theme: "dark" } as any);
+        default:
+          return Promise.resolve([] as any);
+      }
+    });
+  }
+
+  it("lists a live Modbus connection in the sidebar with transport + endpoint", async () => {
+    mockModbusBackend();
+    render(<App />);
+
+    expect(await screen.findByText("PLC #7")).toBeInTheDocument();
+    expect(
+      screen.getByText("RTU /dev/cu.usbserial-X @ 19200")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No active sessions")).not.toBeInTheDocument();
+  });
+
+  it("selecting the Modbus session shows the panel and hides serial chrome", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    mockModbusBackend();
+    render(<App />);
+
+    await user.click(await screen.findByText("PLC #7"));
+
+    // The Modbus panel owns the content area…
+    expect(await screen.findByTestId("modbus-panel")).toBeInTheDocument();
+    // …and the serial-only toolbar controls + status bar are gone (they'd
+    // otherwise act on / report a session the user can't see.)
+    expect(screen.queryByText("DTR")).not.toBeInTheDocument();
+    expect(screen.queryByText("RTS")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("hex-view-toggle")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("tx-counter")).not.toBeInTheDocument();
+    expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  });
+
+  it("closing the sidebar entry disconnects the Modbus session", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    mockModbusBackend(calls);
+    render(<App />);
+
+    await screen.findByText("PLC #7");
+    const entry = screen.getByTestId("sidebar-session-mb-1");
+    await user.click(within(entry).getByTitle("Close session"));
+
+    await waitFor(() => {
+      const call = calls.find((c) => c.cmd === "modbus_disconnect");
+      expect(call).toBeDefined();
+      expect((call!.args as { sessionId: string }).sessionId).toBe("mb-1");
+    });
+  });
+
+  it("lists a running Modbus server/simulator as a session", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "modbus_server_status") {
+        return Promise.resolve([
+          {
+            id: "srv-1",
+            name: "Simulator",
+            bindAddress: "127.0.0.1:5020",
+            connectionCount: 0,
+            requestCount: 0,
+            running: true,
+          },
+        ] as any);
+      }
+      if (cmd === "get_settings") return Promise.resolve({} as any);
+      return Promise.resolve([] as any);
+    });
+    render(<App />);
+
+    expect(await screen.findByText("Simulator")).toBeInTheDocument();
+    expect(screen.getByText("TCP Server 127.0.0.1:5020")).toBeInTheDocument();
+  });
+
+  it("recovers the selection when the Modbus session disappears from the backend", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    let live: any[] = [MODBUS_RTU_SESSION];
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "modbus_sessions_list") return Promise.resolve(live as any);
+      if (cmd === "get_settings") return Promise.resolve({} as any);
+      return Promise.resolve([] as any);
+    });
+    render(<App />);
+
+    await user.click(await screen.findByText("PLC #7"));
+    await screen.findByTestId("modbus-panel");
+
+    // Backend drops the session (disconnected from the panel / CLI / MCP).
+    live = [];
+    await waitFor(
+      () => expect(screen.getByText("No active sessions")).toBeInTheDocument(),
+      { timeout: 4000 },
+    );
+    expect(screen.queryByTestId("modbus-panel")).not.toBeInTheDocument();
+  });
+
+  it("does not call select_session for a Modbus entry (it lives in its own registry)", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    mockModbusBackend(calls);
+    render(<App />);
+
+    await user.click(await screen.findByText("PLC #7"));
+    await screen.findByTestId("modbus-panel");
+    expect(calls.find((c) => c.cmd === "select_session")).toBeUndefined();
   });
 
   // gh #178 — the UI used to know only about sessions it created itself, so a

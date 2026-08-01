@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, within, fireEvent } from "@testing-library/react";
 import Sidebar, {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
@@ -75,6 +75,76 @@ describe("Sidebar", () => {
     render(<Sidebar {...defaultProps} />);
     await user.click(screen.getByTitle("New Connection"));
     expect(defaultProps.onNewConnection).toHaveBeenCalled();
+  });
+
+  // ── Modbus connections are first-class sessions (gh #191) ───────────────
+
+  const modbusSessions = [
+    {
+      id: "mb-1",
+      sessionType: "modbus",
+      portName: "PLC #7",
+      baudRate: 19200,
+      connected: true,
+      subtitle: "RTU /dev/cu.usbserial-X @ 19200",
+    },
+    {
+      id: "mb-srv",
+      sessionType: "modbus-server",
+      portName: "Simulator",
+      baudRate: 0,
+      connected: true,
+      subtitle: "TCP Server 127.0.0.1:5020",
+    },
+  ];
+
+  it("lists a Modbus client session with its transport + endpoint subtitle", () => {
+    render(<Sidebar {...defaultProps} sessions={[modbusSessions[0]]} />);
+    expect(screen.getByText("PLC #7")).toBeInTheDocument();
+    expect(
+      screen.getByText("RTU /dev/cu.usbserial-X @ 19200")
+    ).toBeInTheDocument();
+    // Never falls through to the serial "N baud" subtitle.
+    expect(screen.queryByText("19200 baud")).toBeNull();
+    expect(
+      screen.getByTestId("sidebar-session-mb-1").getAttribute("data-session-type")
+    ).toBe("modbus");
+  });
+
+  it("lists a Modbus server/simulator session", () => {
+    render(<Sidebar {...defaultProps} sessions={[modbusSessions[1]]} />);
+    expect(screen.getByText("Simulator")).toBeInTheDocument();
+    expect(screen.getByText("TCP Server 127.0.0.1:5020")).toBeInTheDocument();
+    expect(
+      screen
+        .getByTestId("sidebar-session-mb-srv")
+        .getAttribute("data-session-type")
+    ).toBe("modbus-server");
+  });
+
+  it("shows Modbus sessions alongside serial ones (not 'No active sessions')", () => {
+    const mixed = [
+      { id: "1", sessionType: "serial", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+      ...modbusSessions,
+    ];
+    render(<Sidebar {...defaultProps} sessions={mixed} />);
+    expect(screen.queryByText("No active sessions")).toBeNull();
+    expect(screen.getByText("/dev/ttyUSB0")).toBeInTheDocument();
+    expect(screen.getByText("PLC #7")).toBeInTheDocument();
+    expect(screen.getByText("Simulator")).toBeInTheDocument();
+  });
+
+  it("selects and closes a Modbus session the same way as any other", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<Sidebar {...defaultProps} sessions={modbusSessions} />);
+
+    await user.click(screen.getByText("PLC #7"));
+    expect(defaultProps.onSelectSession).toHaveBeenCalledWith("mb-1");
+
+    const entry = screen.getByTestId("sidebar-session-mb-1");
+    await user.click(within(entry).getByTitle("Close session"));
+    expect(defaultProps.onCloseSession).toHaveBeenCalledWith("mb-1");
   });
 
   // ── Tri-state pane (gh #192) ───────────────────────────────────────────────

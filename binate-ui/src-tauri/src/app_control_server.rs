@@ -36,6 +36,55 @@ pub type CreateSerialFn = Arc<dyn Fn(CreateSerialParams) -> Result<String, Strin
 /// Same idea for shell/PTY sessions.
 pub type CreateShellFn = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
+/// A Modbus client or server connection, flattened into the same shape
+/// `list_sessions` reports for regular sessions (gh #191).
+///
+/// Modbus connections live in their own registries in `AppState`, so this
+/// module reaches them through an injected closure rather than a map handle —
+/// which also keeps `app_control_server` free of the Modbus client types and
+/// lets tests feed canned summaries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModbusSessionSummary {
+    pub id: String,
+    /// `"modbus"` for a client session, `"modbus-server"` for a simulator.
+    pub session_type: String,
+    /// Display name, e.g. `Modbus 1 @ /dev/cu.usbserial-X`.
+    pub name: String,
+    /// Serial port path, or `host:port` for TCP transports.
+    pub endpoint: String,
+    /// Short transport label — `RTU`, `ASCII`, `TCP`, `TCP Tunnel`, `TCP Server`.
+    pub transport: String,
+    /// Baud rate for serial transports, 0 for TCP.
+    pub baud: u32,
+    /// Modbus unit/slave id for client sessions; `None` for servers.
+    pub unit_id: Option<u8>,
+    pub connected: bool,
+}
+
+impl ModbusSessionSummary {
+    /// JSON shape matching the regular-session entries in `list_sessions`.
+    /// `socket_path` is null: Modbus connections have no per-session
+    /// `ScriptServer` socket, and emitting a path would make MCP/CLI probes
+    /// chase a socket that never exists.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "type": self.session_type,
+            "name": self.name,
+            "port": self.endpoint,
+            "transport": self.transport,
+            "unit_id": self.unit_id,
+            "baud": self.baud,
+            "connected": self.connected,
+            "selected": false,
+            "socket_path": serde_json::Value::Null,
+        })
+    }
+}
+
+/// Supplies the live Modbus client/server connections for `list_sessions`.
+pub type ModbusSessionsFn = Arc<dyn Fn() -> Vec<ModbusSessionSummary> + Send + Sync>;
+
 /// Callback the server invokes after it mutates the session registry itself,
 /// so `lib.rs` can push the new list to the webview(s). Creation goes through
 /// `CreateSerialFn`/`CreateShellFn`, which already emit on the `lib.rs` side —
@@ -102,6 +151,11 @@ pub struct AppControlDeps {
     /// return a clear "Router engine not available" error.
     pub router_engine: Option<Arc<Mutex<RouterEngine>>>,
 
+    /// Optional: reads the live Modbus client/server connections so
+    /// `list_sessions` (and therefore `binate sessions list` and the MCP's
+    /// `sessions_list`) reports them alongside regular sessions. `None`
+    /// simply omits them (gh #191).
+    pub modbus_sessions: Option<ModbusSessionsFn>,
     /// Optional: called after this module removes a session, so the GUI can
     /// refresh its list. `None` in tests and in headless use.
     pub notify_sessions_changed: Option<NotifySessionsChangedFn>,
@@ -125,7 +179,16 @@ impl AppControlDeps {
             json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
             protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
             router_engine: None,
+            modbus_sessions: None,
             notify_sessions_changed: None,
+        }
+    }
+
+    /// The live Modbus connections, or an empty list when none are wired.
+    fn modbus_summaries(&self) -> Vec<ModbusSessionSummary> {
+        match &self.modbus_sessions {
+            Some(f) => f(),
+            None => Vec::new(),
         }
     }
 }
@@ -358,36 +421,45 @@ pub fn dispatch_command(json_str: &str, deps: &AppControlDeps) -> String {
 fn handle_app_status(deps: &AppControlDeps) -> String {
     let session_count = deps.sessions.lock().unwrap().len();
     let profile_count = deps.profile_store.lock().unwrap().list().len();
+    // Reported separately from `session_count` so existing consumers keep
+    // reading "terminal sessions" from that field (gh #191).
+    let modbus_session_count = deps.modbus_summaries().len();
     serde_json::json!({
         "ok": true,
         "running": true,
         "version": env!("CARGO_PKG_VERSION"),
         "session_count": session_count,
+        "modbus_session_count": modbus_session_count,
         "profile_count": profile_count,
     })
     .to_string()
 }
 
 fn handle_list_sessions(deps: &AppControlDeps) -> String {
-    let sessions = deps.sessions.lock().unwrap();
-    let active = deps.active_session_id.lock().unwrap().clone();
-
-    let list: Vec<serde_json::Value> = sessions
-        .values()
-        .map(|e| {
-            let selected = Some(&e.id) == active.as_ref();
-            serde_json::json!({
-                "id": e.id,
-                "type": e.session_type,
-                "name": e.name,
-                "port": e.name,
-                "baud": e.baud,
-                "connected": e.is_connected(),
-                "selected": selected,
-                "socket_path": ipc::session_socket_path(&e.id),
+    let mut list: Vec<serde_json::Value> = {
+        let sessions = deps.sessions.lock().unwrap();
+        let active = deps.active_session_id.lock().unwrap().clone();
+        sessions
+            .values()
+            .map(|e| {
+                let selected = Some(&e.id) == active.as_ref();
+                serde_json::json!({
+                    "id": e.id,
+                    "type": e.session_type,
+                    "name": e.name,
+                    "port": e.name,
+                    "baud": e.baud,
+                    "connected": e.is_connected(),
+                    "selected": selected,
+                    "socket_path": ipc::session_socket_path(&e.id),
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
+
+    // Modbus client/server connections hold real ports too — surface them so an
+    // agent asking "why can't I open this port" sees Binate is the holder.
+    list.extend(deps.modbus_summaries().iter().map(|s| s.to_json()));
 
     serde_json::json!({
         "ok": true,
@@ -1027,6 +1099,90 @@ mod tests {
         assert_eq!(s["baud"], 9600);
         assert_eq!(s["selected"], true);
         assert_eq!(s["socket_path"], ipc::session_socket_path("sess-1"));
+    }
+
+    // ── Modbus connections in list_sessions (gh #191) ─────────────────────
+
+    fn modbus_summaries_fixture() -> Vec<ModbusSessionSummary> {
+        vec![
+            ModbusSessionSummary {
+                id: "mb-1".into(),
+                session_type: "modbus".into(),
+                name: "PLC #7".into(),
+                endpoint: "/dev/ttyUSB0".into(),
+                transport: "RTU".into(),
+                baud: 19200,
+                unit_id: Some(7),
+                connected: true,
+            },
+            ModbusSessionSummary {
+                id: "mb-srv".into(),
+                session_type: "modbus-server".into(),
+                name: "Simulator".into(),
+                endpoint: "127.0.0.1:5020".into(),
+                transport: "TCP Server".into(),
+                baud: 0,
+                unit_id: None,
+                connected: true,
+            },
+        ]
+    }
+
+    fn make_deps_with_modbus() -> AppControlDeps {
+        let mut deps = make_deps();
+        deps.modbus_sessions = Some(Arc::new(modbus_summaries_fixture));
+        deps
+    }
+
+    #[test]
+    fn test_list_sessions_includes_modbus_connections() {
+        let deps = make_deps_with_modbus();
+        let entry = make_fake_session_entry("sess-1", "Port A", 9600);
+        deps.sessions
+            .lock()
+            .unwrap()
+            .insert(entry.id.clone(), entry);
+
+        let resp = dispatch_command(r#"{"cmd": "list_sessions"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        let arr = v["sessions"].as_array().unwrap();
+        assert_eq!(arr.len(), 3);
+
+        let client = arr.iter().find(|s| s["id"] == "mb-1").expect("mb-1");
+        assert_eq!(client["type"], "modbus");
+        assert_eq!(client["name"], "PLC #7");
+        assert_eq!(client["port"], "/dev/ttyUSB0");
+        assert_eq!(client["transport"], "RTU");
+        assert_eq!(client["baud"], 19200);
+        assert_eq!(client["unit_id"], 7);
+        assert_eq!(client["connected"], true);
+        assert_eq!(client["selected"], false);
+        // No per-session ScriptServer socket exists for a Modbus connection.
+        assert!(client["socket_path"].is_null());
+
+        let server = arr.iter().find(|s| s["id"] == "mb-srv").expect("mb-srv");
+        assert_eq!(server["type"], "modbus-server");
+        assert_eq!(server["port"], "127.0.0.1:5020");
+        assert_eq!(server["transport"], "TCP Server");
+        assert!(server["unit_id"].is_null());
+    }
+
+    #[test]
+    fn test_list_sessions_without_modbus_hook_is_unchanged() {
+        let deps = make_deps(); // read_only → modbus_sessions: None
+        let resp = dispatch_command(r#"{"cmd": "list_sessions"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert!(v["sessions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_app_status_reports_modbus_session_count() {
+        let deps = make_deps_with_modbus();
+        let resp = dispatch_command(r#"{"cmd": "app_status"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        // `session_count` keeps its "terminal sessions" meaning.
+        assert_eq!(v["session_count"], 0);
+        assert_eq!(v["modbus_session_count"], 2);
     }
 
     // ── active_session ────────────────────────────────────────────────────

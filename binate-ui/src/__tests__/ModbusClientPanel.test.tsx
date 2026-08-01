@@ -951,3 +951,210 @@ interface ModbusServerConfigShape {
   bindHost: string;
   bindPort: number;
 }
+
+// ===========================================================================
+// Modbus connections as first-class sessions (gh #191)
+//
+// The panel is no longer a global takeover keyed off a boolean — it is the
+// content view for a selected Modbus session, scoped by `selectedId` /
+// `selectedKind` and reporting back through `onSessionsChanged`.
+// ===========================================================================
+
+describe("ModbusClientPanel — session scoping (gh #191)", () => {
+  const SESSION_A = { ...SEED_SESSION, id: "sess-a", name: "PLC A" };
+  const SESSION_B = { ...SEED_SESSION, id: "sess-b", name: "PLC B" };
+
+  beforeEach(() => {
+    eventCallbacks.clear();
+    vi.clearAllMocks();
+  });
+
+  it("scopes to the session selected in the sidebar, not the first one", async () => {
+    setInvokeMock((cmd) => {
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return [SESSION_A, SESSION_B];
+        case "list_ports":
+        case "modbus_frame_log":
+          return [];
+        default:
+          return null;
+      }
+    });
+
+    const { container } = render(
+      <ModbusClientPanel visible={true} selectedId="sess-b" selectedKind="client" />,
+    );
+    await screen.findByText("Request");
+
+    await vi.waitFor(() => {
+      const select = container.querySelector(
+        ".modbus-session-select",
+      ) as HTMLSelectElement;
+      expect(select.value).toBe("sess-b");
+    });
+  });
+
+  it("sends requests to the selected session id", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      calls.push({ cmd, args: args as Record<string, unknown> | undefined });
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return Promise.resolve([SESSION_A, SESSION_B]);
+        case "list_ports":
+        case "modbus_frame_log":
+        case "modbus_read_holding_registers":
+          return Promise.resolve([]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    render(
+      <ModbusClientPanel visible={true} selectedId="sess-b" selectedKind="client" />,
+    );
+    await screen.findByText("Request");
+
+    fireEvent.click(screen.getByRole("button", { name: "Read" }));
+
+    await vi.waitFor(() => {
+      const call = calls.find((c) => c.cmd === "modbus_read_holding_registers");
+      expect(call).toBeDefined();
+      expect((call!.args as { sessionId: string }).sessionId).toBe("sess-b");
+    });
+  });
+
+  it("switches to Server mode when a modbus-server session is selected", async () => {
+    setInvokeMock((cmd) => {
+      switch (cmd) {
+        case "modbus_sessions_list":
+        case "list_ports":
+          return [];
+        case "modbus_server_status":
+          return [
+            {
+              id: "srv-1",
+              name: "Simulator",
+              bindAddress: "127.0.0.1:5020",
+              connectionCount: 0,
+              requestCount: 0,
+              running: true,
+            },
+          ];
+        case "modbus_server_get_registers":
+        case "modbus_server_frame_log":
+          return [];
+        default:
+          return null;
+      }
+    });
+
+    render(
+      <ModbusClientPanel visible={true} selectedId="srv-1" selectedKind="server" />,
+    );
+
+    await vi.waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Server / Simulator" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+  });
+
+  it("notifies the host after connecting so the sidebar picks up the session", async () => {
+    const onSessionsChanged = vi.fn();
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "modbus_sessions_list") return Promise.resolve([]);
+      if (cmd === "list_ports") return Promise.resolve([]);
+      if (cmd === "modbus_connect") return Promise.resolve("sess-42");
+      return Promise.resolve(null);
+    });
+
+    render(
+      <ModbusClientPanel visible={true} onSessionsChanged={onSessionsChanged} />,
+    );
+    await screen.findByText("New Connection");
+
+    fireEvent.change(screen.getByLabelText(/Transport/), {
+      target: { value: "tcp" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("192.168.1.10"), {
+      target: { value: "10.0.0.5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Connect/ }));
+
+    await vi.waitFor(() => expect(onSessionsChanged).toHaveBeenCalled());
+  });
+
+  it("notifies the host after disconnecting", async () => {
+    const onSessionsChanged = vi.fn();
+    setInvokeMock(invokeForActiveSession(SESSION_A));
+
+    render(
+      <ModbusClientPanel
+        visible={true}
+        selectedId="sess-a"
+        selectedKind="client"
+        onSessionsChanged={onSessionsChanged}
+      />,
+    );
+    await screen.findByText("Request");
+
+    fireEvent.click(screen.getByTitle("Disconnect this session"));
+    await vi.waitFor(() => expect(onSessionsChanged).toHaveBeenCalled());
+  });
+
+  it("re-reads the session lists when refreshSignal is bumped", async () => {
+    const calls: string[] = [];
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === "modbus_sessions_list" || cmd === "list_ports") {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve(null);
+    });
+
+    const { rerender } = render(<ModbusClientPanel visible={true} refreshSignal={0} />);
+    await screen.findByText("New Connection");
+    const before = calls.filter((c) => c === "modbus_sessions_list").length;
+
+    rerender(<ModbusClientPanel visible={true} refreshSignal={1} />);
+
+    await vi.waitFor(() => {
+      const after = calls.filter((c) => c === "modbus_sessions_list").length;
+      expect(after).toBeGreaterThan(before);
+    });
+  });
+});
+
+describe("ModbusClientPanel — new-connection mode (gh #191)", () => {
+  beforeEach(() => {
+    eventCallbacks.clear();
+    vi.clearAllMocks();
+  });
+
+  it("shows the connect form even when other Modbus sessions are open", async () => {
+    setInvokeMock((cmd) => {
+      switch (cmd) {
+        case "modbus_sessions_list":
+          return [SEED_SESSION];
+        case "list_ports":
+        case "modbus_frame_log":
+          return [];
+        default:
+          return null;
+      }
+    });
+
+    render(<ModbusClientPanel visible={true} newConnection={true} />);
+    expect(await screen.findByText("New Connection")).toBeInTheDocument();
+  });
+
+  it("still auto-adopts the only session when not in new-connection mode", async () => {
+    setInvokeMock(invokeForActiveSession());
+    render(<ModbusClientPanel visible={true} />);
+    expect(await screen.findByText("Request")).toBeInTheDocument();
+    expect(screen.queryByText("New Connection")).toBeNull();
+  });
+});

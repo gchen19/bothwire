@@ -298,9 +298,38 @@ function profileSummary(p: ModbusDeviceProfile): string {
 
 interface ModbusClientPanelProps {
   visible: boolean;
+  /**
+   * Id of the Modbus session selected in the sidebar / tab strip, when the
+   * panel is being shown *as* that session rather than as the standalone
+   * connect form (gh #191). Null shows the connect form.
+   */
+  selectedId?: string | null;
+  /** Which registry `selectedId` belongs to — a client session or a server. */
+  selectedKind?: "client" | "server" | null;
+  /**
+   * The panel was opened to create a *new* connection (toolbar / New
+   * Connection → Modbus) rather than to show a selected session. Suppresses
+   * the auto-adopt-first-session behaviour so the connect form is reachable
+   * while other Modbus sessions are already open.
+   */
+  newConnection?: boolean;
+  /** Bumped by App after it closes a Modbus session, to force a re-read. */
+  refreshSignal?: number;
+  /**
+   * Called after this panel connects/disconnects a client or starts/stops a
+   * server, so App can refresh the session list the sidebar renders.
+   */
+  onSessionsChanged?: () => void;
 }
 
-export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
+export default function ModbusClientPanel({
+  visible,
+  selectedId = null,
+  selectedKind = null,
+  newConnection = false,
+  refreshSignal = 0,
+  onSessionsChanged,
+}: ModbusClientPanelProps) {
   const { t } = useTranslation();
 
   // Translated label maps for module-scope constant arrays
@@ -399,12 +428,31 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
   // Session management
   // -------------------------------------------------------------------------
 
+  // Latest sidebar selection, read inside async refreshes so a re-list never
+  // yanks the panel off the session the user has selected (gh #191).
+  const selectedIdRef = useRef<string | null>(selectedId);
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  const newConnectionRef = useRef(newConnection);
+  useEffect(() => {
+    newConnectionRef.current = newConnection;
+    // Opened to make a new connection — drop any adopted session so the
+    // connect form is what the user sees.
+    if (newConnection) setActiveId(null);
+  }, [newConnection]);
+
   const refreshSessions = useCallback(async () => {
     try {
       const list = await invoke<ModbusSessionInfo[]>("modbus_sessions_list");
       setSessions(list);
-      // Keep active selection valid, or auto-pick the first session
+      // Prefer the sidebar-selected session, then keep the current selection
+      // valid, else auto-pick the first one.
       setActiveId((prev) => {
+        const wanted = selectedIdRef.current;
+        if (wanted && list.some((s) => s.id === wanted)) return wanted;
+        if (newConnectionRef.current) return prev;
         if (prev && list.some((s) => s.id === prev)) return prev;
         return list[0]?.id ?? null;
       });
@@ -451,6 +499,23 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     refreshPorts();
     refreshProfiles();
   }, [visible, refreshSessions, refreshPorts, refreshProfiles]);
+
+  // Follow the session selected in the sidebar / tab strip (gh #191). A Modbus
+  // connection is a first-class session now, so selecting its entry is what
+  // scopes this panel — the mode toggle below only matters when the panel is
+  // shown standalone (no Modbus session selected yet).
+  useEffect(() => {
+    if (!selectedKind) return;
+    setMode(selectedKind === "server" ? "server" : "client");
+    if (selectedKind === "client" && selectedId) setActiveId(selectedId);
+  }, [selectedId, selectedKind]);
+
+  // App bumps `refreshSignal` after closing a Modbus entry from the sidebar,
+  // so the panel's own lists don't keep a session it just disconnected.
+  useEffect(() => {
+    if (refreshSignal === 0) return;
+    refreshSessions();
+  }, [refreshSignal, refreshSessions]);
 
   // Subscribe to live register data events
   useEffect(() => {
@@ -525,6 +590,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       await refreshSessions();
       setActiveId(id);
       setReqUnitId(config.unitId);
+      onSessionsChanged?.();
     } catch (e) {
       setConnectError(String(e));
     } finally {
@@ -536,6 +602,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     try {
       await invoke("modbus_disconnect", { sessionId: id });
       await refreshSessions();
+      onSessionsChanged?.();
       if (activeId === id) {
         setActiveId(null);
         setRegisters([]);
@@ -574,13 +641,14 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
         await refreshSessions();
         setActiveId(id);
         setReqUnitId(cfg.unitId);
+        onSessionsChanged?.();
       } catch (e) {
         setConnectError(String(e));
       } finally {
         setConnecting(false);
       }
     },
-    [refreshSessions, refreshProfiles],
+    [refreshSessions, refreshProfiles, onSessionsChanged],
   );
 
   // Save the current connection form as a named profile.
@@ -862,6 +930,10 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     try {
       const list = await invoke<ModbusServerInfo[]>("modbus_server_status");
       setServer((prev) => {
+        // A server selected in the sidebar wins over whatever the panel had.
+        const wanted = selectedIdRef.current;
+        const selected = wanted ? list.find((s) => s.id === wanted) : undefined;
+        if (selected) return selected;
         if (prev) {
           return list.find((s) => s.id === prev.id) ?? null;
         }
@@ -901,6 +973,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
       });
       setServer(info);
       await readBackTable(info.id, tableKind, tableStart, tableCount);
+      onSessionsChanged?.();
     } catch (e) {
       setServerError(String(e));
     } finally {
@@ -918,6 +991,7 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     setServer(null);
     setTableValues([]);
     setServerFrameLog([]);
+    onSessionsChanged?.();
   };
 
   const handleApplyTable = async () => {
@@ -972,6 +1046,13 @@ export default function ModbusClientPanel({ visible }: ModbusClientPanelProps) {
     if (!visible || mode !== "server") return;
     refreshServerStatus();
   }, [visible, mode, refreshServerStatus]);
+
+  // Server half of the sidebar-close refresh (gh #191) — see the client-side
+  // `refreshSignal` effect above.
+  useEffect(() => {
+    if (refreshSignal === 0) return;
+    refreshServerStatus();
+  }, [refreshSignal, refreshServerStatus]);
 
   // Poll server status + frame log while a server is running.
   useEffect(() => {

@@ -589,6 +589,7 @@ Persistent defaults are stored in `~/.config/binate/cli.json` via `CLIConfig`. T
 - [ ] Raw frame log with annotated field breakdown
 - [ ] Device profiles (save/load connection + register annotations as JSON)
 - [x] Modbus Server Simulator mode (respond to requests, configurable data tables) — Tauri `modbus_server_*` commands + "Server / Simulator" mode in `ModbusClientPanel.tsx` (data-table editor for HR/IR/coils/DI, live frame log). CLI: `binate modbus serve`.
+- [x] Modbus connections are first-class sessions (gh #191) — client sessions carry `sessionType: "modbus"` and servers `"modbus-server"`; they appear in the sidebar/tab strip with a transport+endpoint subtitle, selecting one shows `ModbusClientPanel` scoped to it (no more global `showModbus` takeover, no serial toolbar/status bar behind it), closing the entry calls `modbus_disconnect` / `modbus_server_stop`, and `sessions_list` (Tauri + `app_control_server`) includes them so `binate sessions list` and MCP `sessions_list` do too. Opening a serial port held by the other registry now fails with an error naming the holder (`ensure_port_available` in `lib.rs`).
 - [ ] MBAP header support (Modbus TCP transport)
 - [ ] Address notation toggle (raw 0-based vs traditional 4xxxx/3xxxx)
 

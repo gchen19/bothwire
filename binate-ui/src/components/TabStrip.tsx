@@ -1,6 +1,15 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { Lightning, Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
+import {
+  Lightning,
+  Plugs,
+  PlugsConnected,
+  Plus,
+  X,
+  ArrowsLeftRight,
+  Broadcast,
+  HardDrives,
+} from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 import type { SessionInfo } from "./Sidebar";
@@ -18,6 +27,8 @@ interface TabStripProps {
 
 function getDefaultIcon(type: string): Icon {
   if (type === "router") return ArrowsLeftRight;
+  if (type === "modbus") return Broadcast;
+  if (type === "modbus-server") return HardDrives;
   return PlugsConnected;
 }
 
@@ -93,6 +104,9 @@ function TabStrip({
             : getDefaultIcon(session.sessionType || "serial");
           const label = session.customName || session.portName;
           const isRenaming = renamingId === session.id;
+          // Modbus tabs put transport + endpoint in the tooltip — the tab
+          // itself is too narrow to show a second line (gh #191).
+          const tooltip = session.subtitle ? `${label} — ${session.subtitle}` : label;
 
           return (
             <div
@@ -105,8 +119,13 @@ function TabStrip({
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
               onDoubleClick={() => onRenameSession && startRename(session)}
-              title={session.connected ? label : `${label} — ${t("tabStrip.sessionDisconnected")}`}
+              title={
+                session.connected
+                  ? tooltip
+                  : `${tooltip} — ${t("tabStrip.sessionDisconnected")}`
+              }
               data-testid={`tab-${session.id}`}
+              data-session-type={session.sessionType || "serial"}
             >
               <IconComponent
                 size={14}

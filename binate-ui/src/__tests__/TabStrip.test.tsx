@@ -103,6 +103,57 @@ describe("TabStrip", () => {
     expect(screen.queryByText("/dev/ttyUSB0")).not.toBeInTheDocument();
   });
 
+  // ── Modbus connections are first-class sessions (gh #191) ───────────────
+
+  const modbusTabs: SessionInfo[] = [
+    {
+      id: "mb-1",
+      sessionType: "modbus",
+      portName: "PLC #7",
+      baudRate: 19200,
+      connected: true,
+      subtitle: "RTU /dev/cu.usbserial-X @ 19200",
+    },
+    {
+      id: "mb-srv",
+      sessionType: "modbus-server",
+      portName: "Simulator",
+      baudRate: 0,
+      connected: true,
+      subtitle: "TCP Server 127.0.0.1:5020",
+    },
+  ];
+
+  it("renders a tab for Modbus client and server sessions", () => {
+    render(<TabStrip {...defaultProps} sessions={modbusTabs} selectedSessionId="mb-1" />);
+    expect(screen.getByText("PLC #7")).toBeInTheDocument();
+    expect(screen.getByText("Simulator")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-mb-1").getAttribute("data-session-type")).toBe(
+      "modbus"
+    );
+    expect(
+      screen.getByTestId("tab-mb-srv").getAttribute("data-session-type")
+    ).toBe("modbus-server");
+  });
+
+  it("puts the transport + endpoint in the Modbus tab tooltip", () => {
+    render(<TabStrip {...defaultProps} sessions={modbusTabs} selectedSessionId="mb-1" />);
+    expect(screen.getByTestId("tab-mb-1").getAttribute("title")).toBe(
+      "PLC #7 — RTU /dev/cu.usbserial-X @ 19200"
+    );
+  });
+
+  it("selects and closes a Modbus tab", async () => {
+    const user = userEvent.setup();
+    render(<TabStrip {...defaultProps} sessions={modbusTabs} selectedSessionId="mb-1" />);
+
+    await user.click(screen.getByText("Simulator"));
+    expect(defaultProps.onSelectSession).toHaveBeenCalledWith("mb-srv");
+
+    await user.click(screen.getByTestId("tab-close-mb-1"));
+    expect(defaultProps.onCloseSession).toHaveBeenCalledWith("mb-1");
+  });
+
   // gh #179 — same treatment as the sidebar, so the tabs layout doesn't lose
   // the signal.
   describe("disconnected sessions", () => {

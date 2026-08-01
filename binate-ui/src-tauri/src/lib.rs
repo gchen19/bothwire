@@ -80,6 +80,10 @@ struct SessionInfoResponse {
     port: String,
     baud: u32,
     connected: bool,
+    /// Transport label for Modbus entries ("RTU", "ASCII", "TCP", …). `None`
+    /// (and omitted from the JSON) for regular serial/PTY sessions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<String>,
     /// Socket clients currently attached to this session — a script, the CLI,
     /// or an MCP tool call (gh #182). Lets a freshly-opened window show the
     /// "driven from outside" state without waiting for the next transition.
@@ -102,6 +106,7 @@ fn session_list_snapshot(
             port: e.name.clone(),
             baud: e.baud,
             connected: e.is_connected(),
+            transport: None,
             client_count: e
                 .script_deps
                 .as_ref()
@@ -119,7 +124,19 @@ fn session_list_snapshot(
 /// rather than a delta keeps the frontend a pure mirror and avoids ordering
 /// races between concurrent create/close paths.
 fn emit_sessions_changed(app: &AppHandle, sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>) {
-    let _ = app.emit("sessions-changed", session_list_snapshot(sessions));
+    let mut list = session_list_snapshot(sessions);
+    // Modbus sessions live in their own registries (gh #191) but ride the same
+    // event. The frontend replaces its whole list from this payload, so leaving
+    // them out would make every Modbus entry vanish from the sidebar whenever a
+    // serial session is created or closed. Pulled off the AppHandle rather than
+    // threaded through every caller — the helpers below only carry `sessions`.
+    if let Some(state) = app.try_state::<AppState>() {
+        list.extend(modbus_session_rows(
+            &state.modbus_clients,
+            &state.modbus_servers,
+        ));
+    }
+    let _ = app.emit("sessions-changed", list);
 }
 
 /// Global application state — sessions map + global settings
@@ -180,6 +197,100 @@ fn resolve_session_id(state: &AppState, session_id: Option<String>) -> Result<St
     }
 }
 
+// ===========================================================================
+// Serial-port ownership across the two session registries (gh #191)
+//
+// Regular sessions live in `AppState.sessions`; Modbus client sessions live in
+// the parallel `AppState.modbus_clients`. Both can hold a serial port open, so
+// without a cross-registry check the second opener only ever saw a raw OS
+// "Resource busy" — with no hint that Binate itself is the holder. These
+// helpers collect the live holders of a port from both maps so `connect` and
+// `modbus_connect` can refuse with an error that names the existing session.
+// ===========================================================================
+
+/// Shape of the map that holds regular (serial/PTY) sessions.
+type SessionsMap = Arc<Mutex<HashMap<String, SessionEntry>>>;
+
+/// A live holder of a serial port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PortHolder {
+    /// Human-readable registry label used in the error message.
+    kind: &'static str,
+    id: String,
+    name: String,
+    port: String,
+}
+
+/// Serial ports currently held by regular sessions. PTY (shell/SSH) sessions
+/// hold no serial port and are skipped.
+fn session_port_holders(sessions: &SessionsMap) -> Vec<PortHolder> {
+    sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|e| matches!(e.backend, SessionBackend::Serial(_)))
+        .map(|e| PortHolder {
+            kind: "session",
+            id: e.id.clone(),
+            name: e.name.clone(),
+            port: e.name.clone(),
+        })
+        .collect()
+}
+
+/// Serial ports currently held by Modbus client sessions. TCP transports hold
+/// no serial port and are skipped.
+fn modbus_port_holders(clients: &ModbusSessionsMap) -> Vec<PortHolder> {
+    clients
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|e| {
+            matches!(
+                e.config.transport_type,
+                ModbusTransportType::SerialRtu | ModbusTransportType::SerialAscii
+            ) && !e.config.serial_port.is_empty()
+        })
+        .map(|e| PortHolder {
+            kind: "Modbus session",
+            id: e.id.clone(),
+            name: e.name.clone(),
+            port: e.config.serial_port.clone(),
+        })
+        .collect()
+}
+
+/// Find the holder of `port`, if any.
+fn find_port_holder<'a>(port: &str, holders: &'a [PortHolder]) -> Option<&'a PortHolder> {
+    holders.iter().find(|h| h.port == port)
+}
+
+/// Build the user-facing "this port is already open in Binate" error, naming
+/// the session that holds it. Returns `None` when the port is free.
+fn port_conflict_error(port: &str, holders: &[PortHolder]) -> Option<String> {
+    find_port_holder(port, holders).map(|h| {
+        format!(
+            "Port {} is already open in Binate — held by {} \"{}\" ({}). \
+             Close that session first, or pick another port.",
+            port, h.kind, h.name, h.id
+        )
+    })
+}
+
+/// Refuse to open `port` when either registry already holds it.
+fn ensure_port_available(
+    port: &str,
+    sessions: &SessionsMap,
+    modbus_clients: &ModbusSessionsMap,
+) -> Result<(), String> {
+    let mut holders = session_port_holders(sessions);
+    holders.extend(modbus_port_holders(modbus_clients));
+    match port_conflict_error(port, &holders) {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
 /// Apply line ending translation to raw data for display
 fn translate_line_ending(data: &[u8], mode: LineEnding) -> Vec<u8> {
     match mode {
@@ -232,6 +343,7 @@ fn create_serial_session_impl(
     line_ending: &Arc<Mutex<LineEnding>>,
     json_plugin_defs: &Arc<Mutex<Vec<JSONDecoderDefinition>>>,
     protocol_dict_defs: &Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
+    modbus_clients: &ModbusSessionsMap,
     app: &AppHandle,
     auto_reconnect_default: bool,
 ) -> Result<String, String> {
@@ -242,6 +354,10 @@ fn create_serial_session_impl(
         parity: params.parity,
         flow_control: params.flow_control,
     };
+
+    // Refuse before touching the device when another session (regular or
+    // Modbus) already holds this port — gh #191.
+    ensure_port_available(&params.port, sessions, modbus_clients)?;
 
     let serial = SerialSession::open(&params.port, &config)?;
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -690,6 +806,7 @@ fn connect(
         &state.line_ending,
         &state.json_plugin_defs,
         &state.protocol_dict_defs,
+        &state.modbus_clients,
         &app,
         auto_reconnect_default,
     )
@@ -934,7 +1051,15 @@ fn session_status(
 
 #[tauri::command]
 fn list_sessions(state: State<AppState>) -> Vec<SessionInfoResponse> {
-    session_list_snapshot(&state.sessions)
+    let mut list = session_list_snapshot(&state.sessions);
+    // Modbus client/server connections are first-class sessions too (gh #191) —
+    // they hold a serial port or a TCP listener for as long as they live, so
+    // every consumer of `sessions_list` should see them.
+    list.extend(modbus_session_rows(
+        &state.modbus_clients,
+        &state.modbus_servers,
+    ));
+    list
 }
 
 #[tauri::command]
@@ -2855,6 +2980,94 @@ fn with_modbus_client<T>(
     with_modbus_client_map(&state.modbus_clients, session_id, f)
 }
 
+/// Short transport label used in session subtitles ("RTU /dev/cu.x @ 19200").
+fn modbus_transport_label(kind: ModbusTransportType) -> &'static str {
+    match kind {
+        ModbusTransportType::SerialRtu => "RTU",
+        ModbusTransportType::SerialAscii => "ASCII",
+        ModbusTransportType::Tcp => "TCP",
+        ModbusTransportType::TcpTunnel => "TCP Tunnel",
+    }
+}
+
+/// The Modbus registries rendered as `SessionInfoResponse` rows, for the paths
+/// that speak the generic session shape — `list_sessions` and the
+/// `sessions-changed` broadcast (gh #191).
+fn modbus_session_rows(
+    clients: &ModbusSessionsMap,
+    servers: &ModbusServersMap,
+) -> Vec<SessionInfoResponse> {
+    modbus_session_summaries(clients, servers)
+        .into_iter()
+        .map(|s| SessionInfoResponse {
+            id: s.id,
+            session_type: s.session_type,
+            name: s.name,
+            port: s.endpoint,
+            baud: s.baud,
+            connected: s.connected,
+            transport: Some(s.transport),
+            // Modbus sessions have no ScriptServer, so nothing can attach to
+            // them the way a script/CLI/agent attaches to a serial session.
+            client_count: 0,
+        })
+        .collect()
+}
+
+/// Flatten both Modbus registries into the generic session summary the
+/// sidebar/tab strip, `list_sessions` and the app control socket all render
+/// (gh #191). Client sessions get `sessionType: "modbus"`, servers/simulators
+/// `"modbus-server"`.
+fn modbus_session_summaries(
+    clients: &ModbusSessionsMap,
+    servers: &ModbusServersMap,
+) -> Vec<app_control_server::ModbusSessionSummary> {
+    let mut out: Vec<app_control_server::ModbusSessionSummary> = clients
+        .lock()
+        .unwrap()
+        .values()
+        .map(|e| {
+            let is_serial = matches!(
+                e.config.transport_type,
+                ModbusTransportType::SerialRtu | ModbusTransportType::SerialAscii
+            );
+            app_control_server::ModbusSessionSummary {
+                id: e.id.clone(),
+                session_type: "modbus".to_string(),
+                name: e.name.clone(),
+                endpoint: if is_serial {
+                    e.config.serial_port.clone()
+                } else {
+                    format!("{}:{}", e.config.tcp_host, e.config.tcp_port)
+                },
+                transport: modbus_transport_label(e.config.transport_type).to_string(),
+                baud: if is_serial {
+                    e.config.serial_config.baud_rate
+                } else {
+                    0
+                },
+                unit_id: Some(e.config.unit_id),
+                connected: e.client.is_connected(),
+            }
+        })
+        .collect();
+
+    out.extend(servers.lock().unwrap().values().map(|e| {
+        app_control_server::ModbusSessionSummary {
+            id: e.id.clone(),
+            session_type: "modbus-server".to_string(),
+            name: e.name.clone(),
+            endpoint: e.server.local_addr().to_string(),
+            transport: "TCP Server".to_string(),
+            baud: 0,
+            unit_id: None,
+            connected: e.server.is_running(),
+        }
+    }));
+
+    out
+}
+
 /// Connect a new Modbus client session. Returns the new session id.
 #[tauri::command]
 fn modbus_connect(
@@ -2862,6 +3075,17 @@ fn modbus_connect(
     name: Option<String>,
     state: State<AppState>,
 ) -> Result<String, String> {
+    // A Modbus serial transport holds the port for the life of the session, so
+    // refuse up front when a regular session or another Modbus session already
+    // has it open — gh #191.
+    if matches!(
+        config.transport_type,
+        ModbusTransportType::SerialRtu | ModbusTransportType::SerialAscii
+    ) && !config.serial_port.is_empty()
+    {
+        ensure_port_available(&config.serial_port, &state.sessions, &state.modbus_clients)?;
+    }
+
     let client = match config.transport_type {
         ModbusTransportType::SerialRtu => {
             if config.serial_port.is_empty() {
@@ -3774,6 +3998,7 @@ pub fn run() {
             let create_serial_le = line_ending.clone();
             let create_serial_json = json_plugin_defs.clone();
             let create_serial_dicts = protocol_dict_defs.clone();
+            let create_serial_modbus = state.modbus_clients.clone();
             let create_serial_settings = state.settings_store.clone();
             let create_serial: app_control_server::CreateSerialFn =
                 Arc::new(move |params: app_control_server::CreateSerialParams| {
@@ -3786,6 +4011,7 @@ pub fn run() {
                         &create_serial_le,
                         &create_serial_json,
                         &create_serial_dicts,
+                        &create_serial_modbus,
                         &create_serial_app,
                         auto_reconnect_default,
                     )
@@ -3808,6 +4034,14 @@ pub fn run() {
                 )
             });
 
+            // Lets `list_sessions` over the control socket report Modbus
+            // client/server connections alongside regular sessions (gh #191).
+            let modbus_clients_for_list = state.modbus_clients.clone();
+            let modbus_servers_for_list = state.modbus_servers.clone();
+            let modbus_sessions: app_control_server::ModbusSessionsFn = Arc::new(move || {
+                modbus_session_summaries(&modbus_clients_for_list, &modbus_servers_for_list)
+            });
+
             // The server closes sessions itself (rather than through a
             // creation callback), so it needs its own way to tell the GUI the
             // list changed (gh #178).
@@ -3825,6 +4059,7 @@ pub fn run() {
                 json_plugin_defs,
                 protocol_dict_defs,
                 router_engine: Some(state.router_engine.clone()),
+                modbus_sessions: Some(modbus_sessions),
                 notify_sessions_changed: Some(notify_sessions_changed),
             });
             let mut server = AppControlServer::new();
@@ -4090,6 +4325,7 @@ mod tests {
                 port: e.name.clone(),
                 baud: e.baud,
                 connected: e.is_connected(),
+                transport: None,
                 client_count: 0,
             })
             .collect();
@@ -4710,6 +4946,285 @@ mod tests {
     // so tests don't collide. A real `ModbusClient` over TCP drives them so the
     // observer/frame-log path is covered end-to-end.
     // =======================================================================
+
+    // =======================================================================
+    // Modbus connections as first-class sessions (gh #191)
+    //
+    // Covers the cross-registry serial-port conflict check and the flattened
+    // session summaries that `list_sessions` (Tauri + control socket) reports.
+    // =======================================================================
+
+    mod modbus_as_sessions {
+        use super::*;
+        use modbus::client::{ModbusClient, TransportKind};
+        use modbus::ipc::{ModbusServerConfig, ModbusSessionEntry};
+        use modbus::test_support::MockTransport;
+
+        fn serial_client_config(port: &str, baud: u32) -> ModbusClientConfig {
+            ModbusClientConfig {
+                transport_type: ModbusTransportType::SerialRtu,
+                serial_port: port.to_string(),
+                serial_config: SerialConfig {
+                    baud_rate: baud,
+                    ..SerialConfig::default()
+                },
+                unit_id: 7,
+                ..ModbusClientConfig::default()
+            }
+        }
+
+        fn tcp_client_config(host: &str, port: u16) -> ModbusClientConfig {
+            ModbusClientConfig {
+                transport_type: ModbusTransportType::Tcp,
+                tcp_host: host.to_string(),
+                tcp_port: port,
+                ..ModbusClientConfig::default()
+            }
+        }
+
+        fn inject_modbus(
+            map: &ModbusSessionsMap,
+            id: &str,
+            name: &str,
+            config: ModbusClientConfig,
+        ) {
+            let client =
+                ModbusClient::new(Box::new(MockTransport::new(vec![])), TransportKind::Rtu);
+            map.lock().unwrap().insert(
+                id.to_string(),
+                ModbusSessionEntry {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    config,
+                    client,
+                },
+            );
+        }
+
+        // ---- port conflicts ------------------------------------------------
+
+        #[test]
+        fn test_port_conflict_error_none_when_port_free() {
+            let holders = vec![PortHolder {
+                kind: "session",
+                id: "abc".into(),
+                name: "/dev/ttyUSB0".into(),
+                port: "/dev/ttyUSB0".into(),
+            }];
+            assert!(port_conflict_error("/dev/ttyUSB1", &holders).is_none());
+            assert!(port_conflict_error("/dev/ttyUSB0", &[]).is_none());
+        }
+
+        #[test]
+        fn test_port_conflict_error_names_the_holder() {
+            let holders = vec![PortHolder {
+                kind: "Modbus session",
+                id: "mb-1".into(),
+                name: "PLC #7".into(),
+                port: "/dev/ttyUSB0".into(),
+            }];
+            let err = port_conflict_error("/dev/ttyUSB0", &holders).expect("expected a conflict");
+            assert!(err.contains("/dev/ttyUSB0"), "{}", err);
+            assert!(err.contains("Modbus session"), "{}", err);
+            assert!(err.contains("PLC #7"), "{}", err);
+            assert!(err.contains("mb-1"), "{}", err);
+        }
+
+        #[test]
+        fn test_modbus_port_holders_only_reports_serial_transports() {
+            let clients: ModbusSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            inject_modbus(
+                &clients,
+                "rtu",
+                "RTU dev",
+                serial_client_config("/dev/ttyUSB0", 19200),
+            );
+            inject_modbus(
+                &clients,
+                "ascii",
+                "ASCII dev",
+                ModbusClientConfig {
+                    transport_type: ModbusTransportType::SerialAscii,
+                    serial_port: "/dev/ttyUSB1".into(),
+                    ..ModbusClientConfig::default()
+                },
+            );
+            inject_modbus(
+                &clients,
+                "tcp",
+                "TCP dev",
+                tcp_client_config("10.0.0.5", 502),
+            );
+            // A serial transport with no port set holds nothing.
+            inject_modbus(&clients, "empty", "Unset", serial_client_config("", 9600));
+
+            let mut ports: Vec<String> = modbus_port_holders(&clients)
+                .into_iter()
+                .map(|h| h.port)
+                .collect();
+            ports.sort();
+            assert_eq!(ports, vec!["/dev/ttyUSB0", "/dev/ttyUSB1"]);
+        }
+
+        #[test]
+        fn test_ensure_port_available_rejects_port_held_by_modbus() {
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let clients: ModbusSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            inject_modbus(
+                &clients,
+                "mb-1",
+                "PLC #7",
+                serial_client_config("/dev/ttyUSB0", 19200),
+            );
+
+            let err = ensure_port_available("/dev/ttyUSB0", &sessions, &clients).unwrap_err();
+            assert!(err.contains("already open in Binate"), "{}", err);
+            assert!(err.contains("PLC #7"), "{}", err);
+
+            // A different port is still free.
+            assert!(ensure_port_available("/dev/ttyUSB1", &sessions, &clients).is_ok());
+        }
+
+        #[test]
+        fn test_ensure_port_available_ok_with_empty_registries() {
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let clients: ModbusSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            assert!(ensure_port_available("/dev/ttyUSB0", &sessions, &clients).is_ok());
+        }
+
+        // ---- session summaries ---------------------------------------------
+
+        #[test]
+        fn test_summaries_describe_serial_client() {
+            let clients: ModbusSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let servers: ModbusServersMap = Arc::new(Mutex::new(HashMap::new()));
+            inject_modbus(
+                &clients,
+                "mb-1",
+                "PLC #7",
+                serial_client_config("/dev/ttyUSB0", 19200),
+            );
+
+            let summaries = modbus_session_summaries(&clients, &servers);
+            assert_eq!(summaries.len(), 1);
+            let s = &summaries[0];
+            assert_eq!(s.id, "mb-1");
+            assert_eq!(s.session_type, "modbus");
+            assert_eq!(s.name, "PLC #7");
+            assert_eq!(s.endpoint, "/dev/ttyUSB0");
+            assert_eq!(s.transport, "RTU");
+            assert_eq!(s.baud, 19200);
+            assert_eq!(s.unit_id, Some(7));
+        }
+
+        #[test]
+        fn test_summaries_describe_tcp_client() {
+            let clients: ModbusSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let servers: ModbusServersMap = Arc::new(Mutex::new(HashMap::new()));
+            inject_modbus(
+                &clients,
+                "mb-tcp",
+                "Gateway",
+                tcp_client_config("10.0.0.5", 5020),
+            );
+
+            let summaries = modbus_session_summaries(&clients, &servers);
+            assert_eq!(summaries[0].endpoint, "10.0.0.5:5020");
+            assert_eq!(summaries[0].transport, "TCP");
+            assert_eq!(summaries[0].baud, 0);
+        }
+
+        #[test]
+        fn test_summaries_include_running_servers() {
+            let clients: ModbusSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let servers: ModbusServersMap = Arc::new(Mutex::new(HashMap::new()));
+            let info = start_server_in_map(
+                &servers,
+                ModbusServerConfig {
+                    bind_host: "127.0.0.1".into(),
+                    bind_port: 0,
+                },
+                Some("Sim".into()),
+            )
+            .unwrap();
+
+            let summaries = modbus_session_summaries(&clients, &servers);
+            assert_eq!(summaries.len(), 1);
+            let s = &summaries[0];
+            assert_eq!(s.id, info.id);
+            assert_eq!(s.session_type, "modbus-server");
+            assert_eq!(s.name, "Sim");
+            assert_eq!(s.transport, "TCP Server");
+            assert_eq!(s.endpoint, info.bind_address);
+            assert_eq!(s.unit_id, None);
+            assert!(s.connected);
+
+            stop_server_in_map(&servers, &info.id).unwrap();
+        }
+
+        /// `modbus_session_rows` is what both `list_sessions` and the
+        /// `sessions-changed` broadcast render, so the mapping onto the generic
+        /// session shape has to hold (gh #191).
+        #[test]
+        fn test_modbus_session_rows_map_onto_the_generic_session_shape() {
+            let clients: ModbusSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let servers: ModbusServersMap = Arc::new(Mutex::new(HashMap::new()));
+            inject_modbus(&clients, "mb-1", "PLC", tcp_client_config("10.0.0.5", 502));
+
+            let rows = modbus_session_rows(&clients, &servers);
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.id, "mb-1");
+            assert_eq!(row.session_type, "modbus");
+            // The endpoint lands in `port` — that is the field the sidebar and
+            // the CLI print for a regular session.
+            assert_eq!(row.port, "10.0.0.5:502");
+            assert_eq!(row.transport.as_deref(), Some("TCP"));
+            // No ScriptServer, so nothing can be attached to it.
+            assert_eq!(row.client_count, 0);
+        }
+
+        #[test]
+        fn test_transport_labels() {
+            assert_eq!(
+                modbus_transport_label(ModbusTransportType::SerialRtu),
+                "RTU"
+            );
+            assert_eq!(
+                modbus_transport_label(ModbusTransportType::SerialAscii),
+                "ASCII"
+            );
+            assert_eq!(modbus_transport_label(ModbusTransportType::Tcp), "TCP");
+            assert_eq!(
+                modbus_transport_label(ModbusTransportType::TcpTunnel),
+                "TCP Tunnel"
+            );
+        }
+
+        #[test]
+        fn test_session_info_response_omits_transport_for_regular_sessions() {
+            let regular = SessionInfoResponse {
+                id: "s1".into(),
+                session_type: "serial".into(),
+                name: "/dev/ttyUSB0".into(),
+                port: "/dev/ttyUSB0".into(),
+                baud: 115200,
+                connected: true,
+                transport: None,
+                client_count: 0,
+            };
+            let json = serde_json::to_value(&regular).unwrap();
+            assert!(json.get("transport").is_none());
+
+            let modbus = SessionInfoResponse {
+                transport: Some("RTU".into()),
+                ..regular
+            };
+            let json = serde_json::to_value(&modbus).unwrap();
+            assert_eq!(json["transport"], "RTU");
+            assert_eq!(json["sessionType"], "serial");
+        }
+    }
 
     mod modbus_server_ipc {
         use super::*;

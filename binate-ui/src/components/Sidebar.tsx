@@ -1,6 +1,15 @@
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { Lightning, Plugs, PlugsConnected, Plus, X, ArrowsLeftRight } from "@phosphor-icons/react";
+import {
+  Lightning,
+  Plugs,
+  PlugsConnected,
+  Plus,
+  X,
+  ArrowsLeftRight,
+  Broadcast,
+  HardDrives,
+} from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 
@@ -12,6 +21,12 @@ export interface SessionInfo {
   connected: boolean;
   /** Optional user-supplied display name (set via rename). Falls back to portName. */
   customName?: string;
+  /**
+   * Pre-rendered second line for session types whose subtitle can't be derived
+   * from portName/baudRate — e.g. Modbus shows "RTU /dev/cu.usbserial-X @ 19200"
+   * or "TCP host:502" (gh #191). Falls back to the per-type default when unset.
+   */
+  subtitle?: string;
   /** Socket clients attached right now — a script, the CLI, or an agent via
    *  MCP (gh #182). Non-zero means this session is being driven from outside. */
   clientCount?: number;
@@ -19,6 +34,11 @@ export interface SessionInfo {
    *  in App.tsx). Kept separate from clientCount so the lingering visual state
    *  doesn't masquerade as backend truth. */
   driven?: boolean;
+}
+
+/** True for the Modbus client + server/simulator session types (gh #191). */
+export function isModbusSessionType(type?: string): boolean {
+  return type === "modbus" || type === "modbus-server";
 }
 
 /**
@@ -85,6 +105,8 @@ interface SidebarProps {
 
 function getDefaultIcon(type: string): Icon {
   if (type === "router") return ArrowsLeftRight;
+  if (type === "modbus") return Broadcast;
+  if (type === "modbus-server") return HardDrives;
   return PlugsConnected;
 }
 
@@ -244,13 +266,16 @@ function Sidebar({
         {sessions.map((session) => {
           const IconComponent = iconFor(session);
           const subtitle =
-            session.sessionType === "shell"
+            session.subtitle ??
+            (session.sessionType === "shell"
               ? t("sidebar.localShell")
               : session.sessionType === "router"
               ? t("sidebar.router")
               : session.sessionType === "ssh"
               ? session.portName
-              : t("sidebar.baud", { rate: session.baudRate });
+              : isModbusSessionType(session.sessionType)
+              ? session.portName
+              : t("sidebar.baud", { rate: session.baudRate }));
 
           return (
             <div
@@ -264,6 +289,8 @@ function Sidebar({
               data-driven={session.driven ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
+              data-testid={`sidebar-session-${session.id}`}
+              data-session-type={session.sessionType || "serial"}
               title={
                 session.connected
                   ? undefined
