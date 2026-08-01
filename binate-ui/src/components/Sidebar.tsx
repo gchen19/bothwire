@@ -21,6 +21,48 @@ export interface SessionInfo {
   driven?: boolean;
 }
 
+/**
+ * Sessions-pane display mode (gh #192).
+ *
+ * - `expanded` — the full list, drag-resizable between {@link SIDEBAR_MIN_WIDTH}
+ *   and {@link SIDEBAR_MAX_WIDTH}.
+ * - `rail` — a {@link SIDEBAR_RAIL_WIDTH}px icon-only strip that still shows
+ *   every session's connection state + selection and can switch sessions.
+ * - `hidden` — unmounted entirely; the toolbar keeps a way back.
+ */
+export type SidebarMode = "expanded" | "rail" | "hidden";
+
+/** Cycle order used by Cmd+Shift+S and the toolbar List button. */
+export const SIDEBAR_MODES: SidebarMode[] = ["expanded", "rail", "hidden"];
+
+export const SIDEBAR_MIN_WIDTH = 160;
+export const SIDEBAR_MAX_WIDTH = 400;
+export const SIDEBAR_DEFAULT_WIDTH = 220;
+export const SIDEBAR_RAIL_WIDTH = 44;
+
+/** Next mode in the expanded → rail → hidden → expanded cycle. */
+export function nextSidebarMode(mode: SidebarMode): SidebarMode {
+  const idx = SIDEBAR_MODES.indexOf(mode);
+  if (idx === -1) return "rail"; // unknown mode behaves like "expanded"
+  return SIDEBAR_MODES[(idx + 1) % SIDEBAR_MODES.length];
+}
+
+/** Coerce a persisted string into a valid mode (unknown/missing → expanded). */
+export function normalizeSidebarMode(value: unknown): SidebarMode {
+  return SIDEBAR_MODES.includes(value as SidebarMode)
+    ? (value as SidebarMode)
+    : "expanded";
+}
+
+/** Clamp a width (px) into the resizable range; non-finite → the default. */
+export function clampSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) return SIDEBAR_DEFAULT_WIDTH;
+  return Math.max(
+    SIDEBAR_MIN_WIDTH,
+    Math.min(SIDEBAR_MAX_WIDTH, Math.round(width))
+  );
+}
+
 interface SidebarProps {
   sessions: SessionInfo[];
   selectedSessionId: string | null;
@@ -29,6 +71,16 @@ interface SidebarProps {
   onNewConnection: () => void;
   onSaveProfile?: (id: string) => void;
   getSessionIcon?: (type: string) => Icon;
+  /** Display mode. Defaults to the full list. */
+  mode?: SidebarMode;
+  /** Current width (px) in expanded mode. */
+  width?: number;
+  /** Live width during a drag (not persisted). */
+  onResize?: (width: number) => void;
+  /** Final width when the drag ends — the caller persists this. */
+  onResizeCommit?: (width: number) => void;
+  /** Double-clicking the rail asks to go back to the expanded list. */
+  onExpand?: () => void;
 }
 
 function getDefaultIcon(type: string): Icon {
@@ -44,6 +96,11 @@ function Sidebar({
   onNewConnection,
   onSaveProfile,
   getSessionIcon,
+  mode = "expanded",
+  width = SIDEBAR_DEFAULT_WIDTH,
+  onResize,
+  onResizeCommit,
+  onExpand,
 }: SidebarProps) {
   const { t } = useTranslation();
   const [contextMenu, setContextMenu] = useState<{
@@ -51,6 +108,7 @@ function Sidebar({
     x: number;
     y: number;
   } | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, sessionId: string) => {
@@ -60,8 +118,113 @@ function Sidebar({
     []
   );
 
+  // Drag-to-resize: mirrors the inline panel splitter in App.tsx — clamp against
+  // the min/max, update live through onResize, persist once on mouseup.
+  const handleResizeStart = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = width;
+      const widthAt = (ev: MouseEvent) =>
+        clampSidebarWidth(startWidth + (ev.clientX - startX));
+
+      const onMove = (ev: MouseEvent) => onResize?.(widthAt(ev));
+      const onUp = (ev: MouseEvent) => {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+        setDragging(false);
+        onResizeCommit?.(widthAt(ev));
+      };
+
+      setDragging(true);
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+    },
+    [width, onResize, onResizeCommit]
+  );
+
+  const contextMenuEl = contextMenu && (
+    <ContextMenu
+      position={{ x: contextMenu.x, y: contextMenu.y }}
+      onClose={() => setContextMenu(null)}
+      items={[
+        ...(onSaveProfile
+          ? [{ label: t("sidebar.saveAsProfile"), onClick: () => onSaveProfile(contextMenu.sessionId) }]
+          : []),
+        { label: t("sidebar.close"), onClick: () => onCloseSession(contextMenu.sessionId) },
+      ]}
+    />
+  );
+
+  const iconFor = (session: SessionInfo): Icon => {
+    // A dropped session gets an unplugged icon, not just a dimmer shade of the
+    // connected one — color alone is too weak a signal (gh #179). Checked before
+    // the type lookup so it holds in the rail too, where the icon is the only
+    // thing rendered (gh #192).
+    if (!session.connected) return Plugs;
+    const type = session.sessionType || "serial";
+    return getSessionIcon ? getSessionIcon(type) : getDefaultIcon(type);
+  };
+
+  // Hidden: nothing to render — the toolbar keeps the way back (gh #192).
+  if (mode === "hidden") return null;
+
+  if (mode === "rail") {
+    return (
+      <div
+        className="sidebar sidebar--rail"
+        data-testid="sidebar-rail"
+        style={{ width: SIDEBAR_RAIL_WIDTH, minWidth: SIDEBAR_RAIL_WIDTH }}
+        title={t("sidebar.expandHint")}
+        onDoubleClick={() => onExpand?.()}
+      >
+        <div className="sidebar-rail-header">
+          <button
+            className="icon-button"
+            onClick={onNewConnection}
+            title={t("sidebar.newConnection")}
+          >
+            <Plus size={16} weight="bold" />
+          </button>
+        </div>
+
+        <div className="sidebar-rail-sessions">
+          {sessions.map((session) => {
+            const IconComponent = iconFor(session);
+            const label = session.customName || session.portName;
+            const selected = session.id === selectedSessionId;
+            return (
+              <button
+                key={session.id}
+                type="button"
+                className={`sidebar-rail-session ${selected ? "selected" : ""}`}
+                data-testid={`rail-session-${session.id}`}
+                title={label}
+                aria-label={label}
+                aria-current={selected ? "true" : undefined}
+                onClick={() => onSelectSession(session.id)}
+                onContextMenu={(e) => handleContextMenu(e, session.id)}
+              >
+                <IconComponent
+                  size={18}
+                  className={`session-icon ${session.connected ? "connected" : ""}`}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        {contextMenuEl}
+      </div>
+    );
+  }
+
   return (
-    <div className="sidebar">
+    <div
+      className="sidebar"
+      data-testid="sidebar"
+      style={{ width: clampSidebarWidth(width), minWidth: SIDEBAR_MIN_WIDTH }}
+    >
       <div className="sidebar-header">
         <span className="sidebar-title">{t("sidebar.title")}</span>
         <button
@@ -79,13 +242,7 @@ function Sidebar({
         )}
 
         {sessions.map((session) => {
-          // A dropped session gets an unplugged icon, not just a dimmer shade of
-          // the connected one — color alone is too weak a signal (gh #179).
-          const IconComponent = !session.connected
-            ? Plugs
-            : getSessionIcon
-            ? getSessionIcon(session.sessionType || "serial")
-            : getDefaultIcon(session.sessionType || "serial");
+          const IconComponent = iconFor(session);
           const subtitle =
             session.sessionType === "shell"
               ? t("sidebar.localShell")
@@ -147,18 +304,17 @@ function Sidebar({
         })}
       </div>
 
-      {contextMenu && (
-        <ContextMenu
-          position={{ x: contextMenu.x, y: contextMenu.y }}
-          onClose={() => setContextMenu(null)}
-          items={[
-            ...(onSaveProfile
-              ? [{ label: t("sidebar.saveAsProfile"), onClick: () => onSaveProfile(contextMenu.sessionId) }]
-              : []),
-            { label: t("sidebar.close"), onClick: () => onCloseSession(contextMenu.sessionId) },
-          ]}
-        />
-      )}
+      <div
+        className={`sidebar-resizer ${dragging ? "dragging" : ""}`}
+        data-testid="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("sidebar.resize")}
+        title={t("sidebar.resize")}
+        onMouseDown={handleResizeStart}
+      />
+
+      {contextMenuEl}
     </div>
   );
 }

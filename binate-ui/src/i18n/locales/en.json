@@ -24,6 +24,8 @@
     "saveAsProfile": "Save as Profile",
     "close": "Close",
     "closeSession": "Close session",
+    "resize": "Drag to resize the sessions pane",
+    "expandHint": "Double-click to expand the sessions pane",
     "sessionDisconnected": "Disconnected",
     "sessionDriven": "Driven by a script / CLI / agent"
   },
@@ -48,7 +50,7 @@
     "newConnection": "New Connection"
   },
   "toolbar": {
-    "toggleSidebar": "Toggle Sidebar",
+    "cycleSidebar": "Sessions pane: expanded / rail / hidden",
     "settings": "Settings",
     "toggleModbus": "Toggle Modbus Client",
     "toggleDtr": "Toggle DTR",

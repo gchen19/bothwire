@@ -53,7 +53,10 @@ export interface AppSettings {
   /** Default auto-reconnect for new serial sessions (gh #183). */
   auto_reconnect?: boolean;
   language: string;
-  show_sidebar: boolean;
+  /** Sessions pane mode: "expanded" | "rail" | "hidden" (gh #192). */
+  sidebar_mode: string;
+  /** Expanded sessions-pane width in px (clamped 160..400 by the backend). */
+  sidebar_width: number;
   layout: string;
   show_hex_view: boolean;
   show_decoder: boolean;

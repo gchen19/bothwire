@@ -40,7 +40,14 @@ import "@xterm/xterm/css/xterm.css";
  *  `binate send` from being invisible (gh #182). */
 const DRIVEN_LINGER_MS = 3000;
 
-import Sidebar, { SessionInfo } from "./components/Sidebar";
+
+import Sidebar, {
+  SessionInfo,
+  SIDEBAR_DEFAULT_WIDTH,
+  clampSidebarWidth,
+  nextSidebarMode,
+  normalizeSidebarMode,
+} from "./components/Sidebar";
 import TabStrip from "./components/TabStrip";
 import StatusBar from "./components/StatusBar";
 import ConnectionDialog, {
@@ -57,6 +64,7 @@ import RouterView from "./components/RouterView";
 import ModbusClientPanel from "./components/ModbusClientPanel";
 import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
+import { persistSettings } from "./settingsSync";
 import { applyTheme, xtermTheme } from "./theme";
 import {
   reconcileSessions,
@@ -103,7 +111,7 @@ function App() {
   const panels = usePanelVisibility();
   const {
     showDialog, setShowDialog,
-    showSidebar, setShowSidebar,
+    sidebarMode, setSidebarMode,
     showHexView, setShowHexView,
     showDecoder,
     showScript,
@@ -127,19 +135,46 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showTransferDialog, setShowTransferDialog] = useState(false);
   const [layout, setLayout] = useState<string>("sidebar");
+  const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
   const [theme, setTheme] = useState<string>("dark");
   const [keybindings, setKeybindings] = useState<Record<string, string>>(DEFAULT_KEYBINDINGS);
 
-  // Load persisted settings once on mount. Panel visibility is seeded by
-  // usePanelVisibility, which owns both halves of that round trip (gh #193).
+  // Load persisted settings once on mount. Panel visibility — including the
+  // sessions-pane mode — is seeded by usePanelVisibility, which owns both
+  // halves of that round trip (gh #193). Only layout, theme and the pane width
+  // are read here.
   useEffect(() => {
     invoke<AppSettings>("get_settings")
       .then((s) => {
         if (s && typeof s.layout === "string") setLayout(s.layout);
         if (s && typeof s.theme === "string") setTheme(s.theme);
+        if (s && typeof s.sidebar_width === "number") {
+          setSidebarWidth(clampSidebarWidth(s.sidebar_width));
+        }
       })
       .catch(() => {});
   }, []);
+
+  // The pane *mode* persists through usePanelVisibility's write-back effect
+  // (gh #193) — these only move the state. The *width* is committed once when a
+  // drag ends, through the same shared writer, so it can't race the debounced
+  // panel write the way a read-modify-write of the whole struct would.
+  const handleCycleSidebar = useCallback(() => {
+    setSidebarMode(nextSidebarMode(sidebarMode));
+  }, [sidebarMode, setSidebarMode]);
+
+  const handleExpandSidebar = useCallback(() => {
+    setSidebarMode("expanded");
+  }, [setSidebarMode]);
+
+  const handleSidebarResizeCommit = useCallback(
+    (w: number) => {
+      const clamped = clampSidebarWidth(w);
+      setSidebarWidth(clamped);
+      persistSettings({ sidebar_width: clamped });
+    },
+    []
+  );
 
   // Apply the persisted terminal-appearance settings (font size, font family,
   // scrollback) to the live xterm instance. App owns the terminal lifecycle, so
@@ -162,6 +197,13 @@ function App() {
   const handleSettingsChanged = useCallback((s: AppSettings) => {
     if (s && typeof s.layout === "string") setLayout(s.layout);
     if (s && typeof s.theme === "string") setTheme(s.theme);
+    // Keep the sessions pane in step with Settings edits and Reset to Defaults.
+    if (s && typeof s.sidebar_mode === "string") {
+      setSidebarMode(normalizeSidebarMode(s.sidebar_mode));
+    }
+    if (s && typeof s.sidebar_width === "number") {
+      setSidebarWidth(clampSidebarWidth(s.sidebar_width));
+    }
     echoTxGrayRef.current = s.echo_tx_gray;
     // Drive the live terminal + keep the toolbar's source-of-truth state in sync
     // (font size, font family, scrollback, local echo, line ending). Covers both
@@ -761,7 +803,7 @@ function App() {
     toggle_hex: toggleHexView,
     toggle_decoder: toggleDecoder,
     toggle_script: toggleScript,
-    toggle_sidebar: () => setShowSidebar(!showSidebar),
+    toggle_sidebar: handleCycleSidebar,
     open_settings: () => setShowSettings(true),
     toggle_logging: () => {
       if (connected && (isSerialSession || isRouterSession)) handleLogToggle();
@@ -798,7 +840,7 @@ function App() {
 
   return (
     <div className="app">
-      {layout === "sidebar" && showSidebar && (
+      {layout === "sidebar" && sidebarMode !== "hidden" && (
         <Sidebar
           sessions={displaySessions}
           selectedSessionId={selectedSession}
@@ -806,6 +848,11 @@ function App() {
           onCloseSession={handleCloseSession}
           onNewConnection={() => setShowDialog(true)}
           getSessionIcon={getSessionIcon}
+          mode={sidebarMode}
+          width={sidebarWidth}
+          onResize={setSidebarWidth}
+          onResizeCommit={handleSidebarResizeCommit}
+          onExpand={handleExpandSidebar}
         />
       )}
 
@@ -825,15 +872,20 @@ function App() {
             Router has its own toolbar in RouterView. Also shown when the Modbus
             panel is open (even with no sessions) so its toggle stays reachable —
             otherwise opening Modbus from the empty home screen would trap the
-            user with no way back. */}
-        {(sessions.length > 0 || showModbus) && (
+            user with no way back. Same reasoning for a hidden sessions pane: the
+            List button is the only visible way back, so it must survive closing
+            the last session (gh #192). */}
+        {(sessions.length > 0 ||
+          showModbus ||
+          (layout === "sidebar" && sidebarMode === "hidden")) && (
         <div className="toolbar">
-          {/* Sidebar toggle — only relevant in sidebar layout */}
+          {/* Sessions pane cycle (expanded → rail → hidden) — sidebar layout only */}
           {layout === "sidebar" && (
             <button
-              className={`toolbar-btn ${showSidebar ? "active" : ""}`}
-              onClick={() => setShowSidebar(!showSidebar)}
-              title={t("toolbar.toggleSidebar")}
+              className={`toolbar-btn ${sidebarMode !== "hidden" ? "active" : ""}`}
+              onClick={handleCycleSidebar}
+              title={t("toolbar.cycleSidebar")}
+              data-testid="sidebar-toggle"
             >
               <List size={14} />
             </button>

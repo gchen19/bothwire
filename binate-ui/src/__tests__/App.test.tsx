@@ -50,7 +50,8 @@ const PERSISTED_SETTINGS = {
   scrollback: 10000,
   theme: "dark",
   language: "en",
-  show_sidebar: true,
+  sidebar_mode: "expanded",
+  sidebar_width: 220,
   layout: "sidebar",
   show_hex_view: false,
   show_decoder: false,
@@ -136,13 +137,55 @@ describe("App", () => {
     expect(termHolder.current.options.fontFamily).toContain("monospace");
   });
 
+  // gh #192 — Cmd+Shift+S and the toolbar List button walk the same three
+  // states, and the hidden state must never strand the user with no sessions.
+  it("cycles the sessions pane expanded -> rail -> hidden and back", async () => {
+    const { fireEvent } = await import("@testing-library/react");
+    render(<App />);
+    expect(screen.getByTestId("sidebar")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true, shiftKey: true });
+    expect(await screen.findByTestId("sidebar-rail")).toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true, shiftKey: true });
+    await waitFor(() =>
+      expect(screen.queryByTestId("sidebar-rail")).not.toBeInTheDocument()
+    );
+
+    // Hidden with zero sessions open: the toolbar toggle is the visible way back.
+    const toggle = screen.getByTestId("sidebar-toggle");
+    fireEvent.click(toggle);
+    expect(await screen.findByTestId("sidebar")).toBeInTheDocument();
+  });
+
+  it("persists the sessions-pane mode when it changes", async () => {
+    const { fireEvent } = await import("@testing-library/react");
+    render(<App />);
+    // Wait for the persisted settings to seed before touching the pane: the
+    // write-back is gated on the seed (gh #193), and a cycle landing first
+    // would be overwritten by it anyway.
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_settings"));
+    await waitFor(() => expect(screen.getByTestId("sidebar")).toBeInTheDocument());
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({
+          settings: expect.objectContaining({ sidebar_mode: "rail" }),
+        })
+      );
+    });
+  });
+
   it("restores persisted panel visibility on startup (gh #193)", async () => {
     vi.mocked(invoke).mockImplementation((cmd: string) => {
       if (cmd === "get_settings") {
         return Promise.resolve({
           ...PERSISTED_SETTINGS,
           show_script: true,
-          show_sidebar: false,
+          sidebar_mode: "hidden",
         } as any);
       }
       return Promise.resolve([] as any);
@@ -155,7 +198,7 @@ describe("App", () => {
     await waitFor(() =>
       expect(screen.getByTestId("script-panel-splitter")).toBeInTheDocument()
     );
-    // Sidebar was collapsed when the app was last closed.
+    // The sessions pane was hidden when the app was last closed (gh #192).
     expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
   });
 

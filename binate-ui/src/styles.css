@@ -351,14 +351,90 @@ html, body, #root {
   min-width: 0;
 }
 
-/* ── Sidebar ── */
+/* ── Sidebar ──
+   Tri-state sessions pane (gh #192): expanded (drag-resizable, width persisted
+   in AppSettings and applied inline), rail (icon-only strip), hidden (unmounted
+   by App). The width/min-width below are the fallbacks used before the
+   persisted width arrives. */
 .sidebar {
   width: 220px;
-  min-width: 220px;
+  min-width: 160px;
+  flex: 0 0 auto;
+  position: relative;
   background: var(--surface-3);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+}
+
+/* Drag handle pinned to the sidebar's right edge; it overlaps the border so the
+   hit area straddles the seam like the other splitters in the app. */
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.15s;
+  z-index: 5;
+}
+
+.sidebar-resizer:hover,
+.sidebar-resizer.dragging {
+  background: var(--accent-blue);
+}
+
+/* Rail: icons only, but still shows connection state + selection and switches
+   sessions on click. Double-click anywhere on it returns to expanded. */
+.sidebar--rail {
+  width: 44px;
+  min-width: 44px;
+}
+
+.sidebar-rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-rail-sessions {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 0;
+}
+
+.sidebar-rail-session {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-faint);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.sidebar-rail-session:hover {
+  background: var(--surface-4);
+}
+
+.sidebar-rail-session.selected {
+  background: var(--list-active);
+  box-shadow: inset 2px 0 0 var(--accent-blue);
 }
 
 .sidebar-header {

@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
-import Sidebar from "../components/Sidebar";
+import { render, screen, fireEvent } from "@testing-library/react";
+import Sidebar, {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  clampSidebarWidth,
+  nextSidebarMode,
+  normalizeSidebarMode,
+} from "../components/Sidebar";
 
 describe("Sidebar", () => {
   const defaultProps = {
@@ -68,6 +75,146 @@ describe("Sidebar", () => {
     render(<Sidebar {...defaultProps} />);
     await user.click(screen.getByTitle("New Connection"));
     expect(defaultProps.onNewConnection).toHaveBeenCalled();
+  });
+
+  // ── Tri-state pane (gh #192) ───────────────────────────────────────────────
+
+  describe("mode cycle helpers", () => {
+    it("cycles expanded -> rail -> hidden -> expanded", () => {
+      expect(nextSidebarMode("expanded")).toBe("rail");
+      expect(nextSidebarMode("rail")).toBe("hidden");
+      expect(nextSidebarMode("hidden")).toBe("expanded");
+    });
+
+    it("normalizes unknown or missing persisted modes to expanded", () => {
+      expect(normalizeSidebarMode("rail")).toBe("rail");
+      expect(normalizeSidebarMode("collapsed")).toBe("expanded");
+      expect(normalizeSidebarMode(undefined)).toBe("expanded");
+    });
+
+    it("clamps widths to the resizable range", () => {
+      expect(clampSidebarWidth(300)).toBe(300);
+      expect(clampSidebarWidth(10)).toBe(SIDEBAR_MIN_WIDTH);
+      expect(clampSidebarWidth(9000)).toBe(SIDEBAR_MAX_WIDTH);
+      expect(clampSidebarWidth(NaN)).toBe(SIDEBAR_DEFAULT_WIDTH);
+    });
+  });
+
+  describe("rail mode", () => {
+    const sessions = [
+      { id: "1", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+      { id: "2", portName: "/dev/ttyUSB1", baudRate: 9600, connected: false },
+    ];
+
+    it("renders one icon per session without the expanded list chrome", () => {
+      render(<Sidebar {...defaultProps} sessions={sessions} mode="rail" />);
+      expect(screen.getByTestId("sidebar-rail")).toBeInTheDocument();
+      expect(screen.getByTestId("rail-session-1")).toBeInTheDocument();
+      expect(screen.getByTestId("rail-session-2")).toBeInTheDocument();
+      // Icon-only: no names, no subtitle, no "Sessions" header.
+      expect(screen.queryByText("/dev/ttyUSB0")).not.toBeInTheDocument();
+      expect(screen.queryByText("115200 baud")).not.toBeInTheDocument();
+      expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
+      // …but the full name is still reachable as a tooltip/label.
+      expect(screen.getByTestId("rail-session-1")).toHaveAttribute(
+        "title",
+        "/dev/ttyUSB0"
+      );
+    });
+
+    it("shows connection state and selection", () => {
+      const { container } = render(
+        <Sidebar
+          {...defaultProps}
+          sessions={sessions}
+          selectedSessionId="2"
+          mode="rail"
+        />
+      );
+      expect(screen.getByTestId("rail-session-2")).toHaveClass("selected");
+      expect(screen.getByTestId("rail-session-1")).not.toHaveClass("selected");
+      // Connected sessions get the accent icon class, disconnected ones don't.
+      const icons = container.querySelectorAll(".sidebar-rail-session .session-icon");
+      expect(icons[0].classList.contains("connected")).toBe(true);
+      expect(icons[1].classList.contains("connected")).toBe(false);
+    });
+
+    it("switches sessions without expanding", async () => {
+      const { userEvent } = await import("@testing-library/user-event");
+      const user = userEvent.setup();
+      render(<Sidebar {...defaultProps} sessions={sessions} mode="rail" />);
+      await user.click(screen.getByTestId("rail-session-2"));
+      expect(defaultProps.onSelectSession).toHaveBeenCalledWith("2");
+    });
+
+    it("still offers New Connection", async () => {
+      const { userEvent } = await import("@testing-library/user-event");
+      const user = userEvent.setup();
+      render(<Sidebar {...defaultProps} sessions={sessions} mode="rail" />);
+      await user.click(screen.getByTitle("New Connection"));
+      expect(defaultProps.onNewConnection).toHaveBeenCalled();
+    });
+
+    it("asks to expand on double-click", () => {
+      const onExpand = vi.fn();
+      render(
+        <Sidebar
+          {...defaultProps}
+          sessions={sessions}
+          mode="rail"
+          onExpand={onExpand}
+        />
+      );
+      fireEvent.doubleClick(screen.getByTestId("sidebar-rail"));
+      expect(onExpand).toHaveBeenCalled();
+    });
+  });
+
+  describe("hidden mode", () => {
+    it("renders nothing", () => {
+      const { container } = render(<Sidebar {...defaultProps} mode="hidden" />);
+      expect(container).toBeEmptyDOMElement();
+    });
+  });
+
+  describe("resizing", () => {
+    it("applies the given width", () => {
+      render(<Sidebar {...defaultProps} width={310} />);
+      expect(screen.getByTestId("sidebar")).toHaveStyle({ width: "310px" });
+    });
+
+    it("clamps an out-of-range persisted width", () => {
+      render(<Sidebar {...defaultProps} width={5000} />);
+      expect(screen.getByTestId("sidebar")).toHaveStyle({
+        width: `${SIDEBAR_MAX_WIDTH}px`,
+      });
+    });
+
+    it("reports live and committed widths while dragging the handle", () => {
+      const onResize = vi.fn();
+      const onResizeCommit = vi.fn();
+      render(
+        <Sidebar
+          {...defaultProps}
+          width={220}
+          onResize={onResize}
+          onResizeCommit={onResizeCommit}
+        />
+      );
+      const handle = screen.getByTestId("sidebar-resizer");
+      fireEvent.mouseDown(handle, { clientX: 220 });
+      fireEvent.mouseMove(document, { clientX: 280 });
+      expect(onResize).toHaveBeenLastCalledWith(280);
+      // Past the maximum the width pins to the clamp rather than following.
+      fireEvent.mouseMove(document, { clientX: 1000 });
+      expect(onResize).toHaveBeenLastCalledWith(SIDEBAR_MAX_WIDTH);
+      fireEvent.mouseUp(document, { clientX: 300 });
+      expect(onResizeCommit).toHaveBeenCalledWith(300);
+      // Listeners are torn down on mouseup.
+      onResize.mockClear();
+      fireEvent.mouseMove(document, { clientX: 400 });
+      expect(onResize).not.toHaveBeenCalled();
+    });
   });
 
   // gh #179 — a dropped session has to be distinguishable by more than the

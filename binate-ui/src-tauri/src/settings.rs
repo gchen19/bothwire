@@ -85,8 +85,15 @@ pub struct AppSettings {
     /// UI language code (BCP-47-ish, e.g. "en", "es"). Drives frontend i18n.
     #[serde(default = "default_language")]
     pub language: String,
-    #[serde(default = "default_true")]
-    pub show_sidebar: bool,
+    /// Sessions pane display mode: "expanded" (resizable list), "rail"
+    /// (icon-only strip) or "hidden". Supersedes the legacy `show_sidebar`
+    /// boolean, which is migrated on load (gh #192).
+    #[serde(default = "default_sidebar_mode")]
+    pub sidebar_mode: String,
+    /// Width (px) of the expanded sessions pane, clamped to
+    /// [`SIDEBAR_MIN_WIDTH`]..=[`SIDEBAR_MAX_WIDTH`] on load.
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u32,
     /// Session list layout: "sidebar" (vertical list) or "tabs" (horizontal tab strip).
     #[serde(default = "default_layout")]
     pub layout: String,
@@ -217,6 +224,18 @@ fn default_layout() -> String {
     "sidebar".into()
 }
 
+/// Valid sessions-pane modes, mirrored by `SIDEBAR_MODES` in `src/components/Sidebar.tsx`.
+pub const SIDEBAR_MODES: [&str; 3] = ["expanded", "rail", "hidden"];
+pub const SIDEBAR_MIN_WIDTH: u32 = 160;
+pub const SIDEBAR_MAX_WIDTH: u32 = 400;
+
+fn default_sidebar_mode() -> String {
+    "expanded".into()
+}
+fn default_sidebar_width() -> u32 {
+    220
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -229,7 +248,8 @@ impl Default for AppSettings {
             theme: default_theme(),
             auto_reconnect: false,
             language: default_language(),
-            show_sidebar: default_true(),
+            sidebar_mode: default_sidebar_mode(),
+            sidebar_width: default_sidebar_width(),
             layout: default_layout(),
             show_hex_view: false,
             show_decoder: false,
@@ -244,6 +264,34 @@ impl Default for AppSettings {
             batch_delay_sec: 0,
             hex_color_rules: Vec::new(),
             keybindings: default_keybindings(),
+        }
+    }
+}
+
+impl AppSettings {
+    /// Coerce the sessions-pane fields into valid values: an unknown mode falls
+    /// back to "expanded" and the width is clamped to the resizable range. Run
+    /// on load and on every update so a hand-edited file (or a frontend bug)
+    /// can't wedge the pane at 0 px or an unrenderable mode.
+    pub fn normalize_sidebar(&mut self) {
+        if !SIDEBAR_MODES.contains(&self.sidebar_mode.as_str()) {
+            self.sidebar_mode = default_sidebar_mode();
+        }
+        self.sidebar_width = self
+            .sidebar_width
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    }
+
+    /// Migrate a settings file written before `sidebar_mode` existed: the old
+    /// boolean `show_sidebar: false` becomes "hidden", true (or absent) stays
+    /// "expanded". Only applies when `sidebar_mode` itself is absent, so a file
+    /// carrying both keys keeps the newer one (gh #192).
+    fn migrate_legacy_sidebar(&mut self, raw: &serde_json::Value) {
+        if raw.get("sidebar_mode").is_some() {
+            return;
+        }
+        if raw.get("show_sidebar").and_then(|v| v.as_bool()) == Some(false) {
+            self.sidebar_mode = "hidden".into();
         }
     }
 }
@@ -268,7 +316,14 @@ impl SettingsStore {
     pub fn load(path: PathBuf) -> Self {
         let settings = if path.exists() {
             match std::fs::read_to_string(&path) {
-                Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
+                Ok(json) => {
+                    let mut settings: AppSettings = serde_json::from_str(&json).unwrap_or_default();
+                    if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&json) {
+                        settings.migrate_legacy_sidebar(&raw);
+                    }
+                    settings.normalize_sidebar();
+                    settings
+                }
                 Err(_) => AppSettings::default(),
             }
         } else {
@@ -298,7 +353,8 @@ impl SettingsStore {
     }
 
     /// Replace settings and persist to disk.
-    pub fn update(&mut self, settings: AppSettings) -> Result<(), String> {
+    pub fn update(&mut self, mut settings: AppSettings) -> Result<(), String> {
+        settings.normalize_sidebar();
         self.settings = settings;
         self.save()
     }
@@ -334,7 +390,8 @@ mod tests {
         assert_eq!(s.scrollback, 10000);
         assert_eq!(s.theme, "dark");
         assert_eq!(s.language, "en");
-        assert!(s.show_sidebar);
+        assert_eq!(s.sidebar_mode, "expanded");
+        assert_eq!(s.sidebar_width, 220);
         assert_eq!(s.layout, "sidebar");
         assert!(!s.show_hex_view);
         assert!(!s.show_decoder);
@@ -569,6 +626,81 @@ mod tests {
         cleanup(&path);
     }
 
+    // ── Sessions pane: mode + width (gh #192) ──────────────────────────────
+
+    #[test]
+    fn test_sidebar_mode_and_width_roundtrip() {
+        let path = temp_path("sidebar-roundtrip");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        let mut s = store.get();
+        s.sidebar_mode = "rail".into();
+        s.sidebar_width = 300;
+        store.update(s).unwrap();
+
+        let store2 = SettingsStore::load(path.clone());
+        assert_eq!(store2.get().sidebar_mode, "rail");
+        assert_eq!(store2.get().sidebar_width, 300);
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_sidebar_width_is_clamped_on_update_and_load() {
+        let path = temp_path("sidebar-clamp");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        let mut s = store.get();
+        s.sidebar_width = 5; // below the minimum
+        store.update(s).unwrap();
+        assert_eq!(store.get().sidebar_width, SIDEBAR_MIN_WIDTH);
+
+        // A hand-edited file above the maximum is clamped when read back.
+        fs::write(&path, r#"{"sidebar_width": 9000}"#).unwrap();
+        let store2 = SettingsStore::load(path.clone());
+        assert_eq!(store2.get().sidebar_width, SIDEBAR_MAX_WIDTH);
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_unknown_sidebar_mode_falls_back_to_expanded() {
+        let path = temp_path("sidebar-unknown-mode");
+        cleanup(&path);
+
+        fs::write(&path, r#"{"sidebar_mode": "collapsed"}"#).unwrap();
+        let store = SettingsStore::load(path.clone());
+        assert_eq!(store.get().sidebar_mode, "expanded");
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_legacy_show_sidebar_false_migrates_to_hidden() {
+        let path = temp_path("sidebar-legacy-hidden");
+        cleanup(&path);
+
+        // Settings file written before `sidebar_mode` existed.
+        fs::write(&path, r#"{"show_sidebar": false, "layout": "sidebar"}"#).unwrap();
+        let store = SettingsStore::load(path.clone());
+        assert_eq!(store.get().sidebar_mode, "hidden");
+
+        // The legacy `true` (and the missing case) stay expanded.
+        fs::write(&path, r#"{"show_sidebar": true}"#).unwrap();
+        assert_eq!(
+            SettingsStore::load(path.clone()).get().sidebar_mode,
+            "expanded"
+        );
+
+        // A file carrying both keys keeps the newer `sidebar_mode`.
+        fs::write(&path, r#"{"show_sidebar": false, "sidebar_mode": "rail"}"#).unwrap();
+        assert_eq!(SettingsStore::load(path.clone()).get().sidebar_mode, "rail");
+
+        cleanup(&path);
+    }
+
     #[test]
     fn test_layout_roundtrip() {
         let path = temp_path("layout-roundtrip");
@@ -640,7 +772,8 @@ mod tests {
         assert_eq!(s.default_baud, 115200);
         assert!(!s.local_echo);
         assert!(!s.echo_tx_gray);
-        assert!(s.show_sidebar);
+        assert_eq!(s.sidebar_mode, "expanded");
+        assert_eq!(s.sidebar_width, 220);
         // `language` was absent from this legacy JSON → falls back to default.
         assert_eq!(s.language, "en");
 
@@ -702,11 +835,11 @@ mod tests {
         cleanup(&path);
     }
 
-    /// The frontend seeds its panel layout from these four fields on startup
-    /// and writes them back on every toggle (gh #193), so a save/load round
-    /// trip has to preserve all of them — including the non-default `false`
-    /// for `show_sidebar`, which a missing-field `serde(default)` would flip
-    /// back to `true`.
+    /// The frontend seeds its panel layout from these fields on startup and
+    /// writes them back on every toggle (gh #193), so a save/load round trip
+    /// has to preserve all of them — including the non-default `sidebar_mode`
+    /// (gh #192 replaced the old `show_sidebar` boolean), which a missing-field
+    /// `serde(default)` would flip back to "expanded".
     #[test]
     fn test_panel_visibility_round_trip() {
         let path = temp_path("panels");
@@ -714,7 +847,7 @@ mod tests {
 
         let mut store = SettingsStore::load(path.clone());
         let mut settings = store.get();
-        settings.show_sidebar = false;
+        settings.sidebar_mode = "hidden".to_string();
         settings.show_hex_view = true;
         settings.show_decoder = true;
         settings.show_script = true;
@@ -722,7 +855,7 @@ mod tests {
 
         let store2 = SettingsStore::load(path.clone());
         let loaded = store2.get();
-        assert!(!loaded.show_sidebar);
+        assert_eq!(loaded.sidebar_mode, "hidden");
         assert!(loaded.show_hex_view);
         assert!(loaded.show_decoder);
         assert!(loaded.show_script);
@@ -731,7 +864,7 @@ mod tests {
         let mut store3 = SettingsStore::load(path.clone());
         store3.reset().unwrap();
         let defaults = SettingsStore::load(path.clone()).get();
-        assert!(defaults.show_sidebar);
+        assert_eq!(defaults.sidebar_mode, "expanded");
         assert!(!defaults.show_hex_view);
         assert!(!defaults.show_decoder);
         assert!(!defaults.show_script);

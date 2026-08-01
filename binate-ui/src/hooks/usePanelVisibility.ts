@@ -1,5 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type { SidebarMode } from "../components/Sidebar";
+import { nextSidebarMode, normalizeSidebarMode } from "../components/Sidebar";
 import type { AppSettings } from "../components/SettingsPanel";
 import {
   getCachedSettings,
@@ -9,7 +11,11 @@ import {
 
 export interface PanelVisibility {
   showDialog: boolean;
-  showSidebar: boolean;
+  /**
+   * Sessions-pane mode (gh #192) — supersedes the old boolean `showSidebar`:
+   * expanded (resizable list) → rail (icon strip) → hidden.
+   */
+  sidebarMode: SidebarMode;
   showHexView: boolean;
   showDecoder: boolean;
   showScript: boolean;
@@ -21,7 +27,9 @@ export interface PanelVisibility {
 
 export interface PanelActions {
   setShowDialog: (v: boolean) => void;
-  setShowSidebar: (v: boolean) => void;
+  setSidebarMode: (m: SidebarMode) => void;
+  /** Advance the sessions pane one step through expanded → rail → hidden. */
+  cycleSidebarMode: () => void;
   setShowHexView: (v: boolean) => void;
   setShowDecoder: (v: boolean) => void;
   setShowScript: (v: boolean) => void;
@@ -47,7 +55,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
   const [showDialog, setShowDialog] = useState(false);
   // The defaults below mirror `AppSettings::default()` on the Rust side; the
   // mount effect replaces them with the persisted values once they load.
-  const [showSidebar, setShowSidebar] = useState(true);
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("expanded");
   const [showHexView, setShowHexView] = useState(false);
   const [showDecoder, setShowDecoder] = useState(false);
   const [showScript, setShowScript] = useState(false);
@@ -56,13 +64,20 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
   const [showRouter, setShowRouter] = useState(false);
   const [showModbus, setShowModbus] = useState(false);
 
+  const cycleSidebarMode = useCallback(
+    () => setSidebarMode((m) => nextSidebarMode(m)),
+    []
+  );
+
   // Until the persisted settings have loaded, the state above is a guess —
   // writing it back would overwrite the user's real layout with defaults.
   const seededRef = useRef(false);
 
   const applyPanelSettings = useCallback((s: AppSettings) => {
     setCachedSettings(s);
-    if (typeof s.show_sidebar === "boolean") setShowSidebar(s.show_sidebar);
+    if (typeof s.sidebar_mode === "string") {
+      setSidebarMode(normalizeSidebarMode(s.sidebar_mode));
+    }
     if (typeof s.show_hex_view === "boolean") setShowHexView(s.show_hex_view);
     if (typeof s.show_decoder === "boolean") setShowDecoder(s.show_decoder);
     if (typeof s.show_script === "boolean") setShowScript(s.show_script);
@@ -95,7 +110,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     const cached = getCachedSettings();
     if (
       cached &&
-      cached.show_sidebar === showSidebar &&
+      cached.sidebar_mode === sidebarMode &&
       cached.show_hex_view === showHexView &&
       cached.show_decoder === showDecoder &&
       cached.show_script === showScript
@@ -103,12 +118,12 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       return; // already on disk (seed / Settings save) — nothing to write
     }
     persistSettingsDebounced({
-      show_sidebar: showSidebar,
+      sidebar_mode: sidebarMode,
       show_hex_view: showHexView,
       show_decoder: showDecoder,
       show_script: showScript,
     });
-  }, [showSidebar, showHexView, showDecoder, showScript]);
+  }, [sidebarMode, showHexView, showDecoder, showScript]);
 
   const toggleHexView = useCallback(() => setShowHexView((v) => !v), []);
   const toggleDecoder = useCallback(() => setShowDecoder((v) => !v), []);
@@ -118,7 +133,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
 
   return {
     showDialog, setShowDialog,
-    showSidebar, setShowSidebar,
+    sidebarMode, setSidebarMode, cycleSidebarMode,
     showHexView, setShowHexView,
     showDecoder, setShowDecoder,
     showScript, setShowScript,

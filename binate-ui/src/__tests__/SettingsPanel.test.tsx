@@ -20,7 +20,8 @@ vi.mock("@tauri-apps/api/core", () => ({
           scrollback: 10000,
           theme: "dark",
           language: "en",
-          show_sidebar: true,
+          sidebar_mode: "rail",
+          sidebar_width: 260,
           layout: "sidebar",
           show_hex_view: false,
           show_decoder: false,
@@ -267,6 +268,32 @@ describe("SettingsPanel", () => {
     );
     expect(onSettingsChanged).toHaveBeenCalledWith(
       expect.objectContaining({ layout: "tabs" })
+    );
+  });
+
+  // gh #192 — the sessions-pane mode/width live in AppSettings but are driven
+  // from the toolbar/keyboard, not this panel. They must survive a panel save
+  // untouched, otherwise editing any setting would silently reset the pane.
+  it("round-trips sidebar_mode and sidebar_width through a settings save", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const user = userEvent.setup();
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const select = (await screen.findByTestId("settings-layout")) as HTMLSelectElement;
+    await user.selectOptions(select, "tabs");
+    expect(invoke).toHaveBeenCalledWith(
+      "update_settings",
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          sidebar_mode: "rail",
+          sidebar_width: 260,
+        }),
+      })
+    );
+    expect(onSettingsChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ sidebar_mode: "rail", sidebar_width: 260 })
     );
   });
 

@@ -33,7 +33,8 @@ export const KEY_ACTIONS: KeyActionDef[] = [
   { id: "toggle_hex", label: "Toggle Hex View", category: "View", default: "Cmd+Shift+H" },
   { id: "toggle_decoder", label: "Toggle Decoder View", category: "View", default: "Cmd+Shift+D" },
   { id: "toggle_script", label: "Toggle Script Panel", category: "View", default: "Cmd+Shift+P" },
-  { id: "toggle_sidebar", label: "Toggle Sidebar", category: "View", default: "Cmd+Shift+S" },
+  // Cycles the sessions pane expanded → rail → hidden (gh #192).
+  { id: "toggle_sidebar", label: "Cycle Sessions Pane", category: "View", default: "Cmd+Shift+S" },
   { id: "open_settings", label: "Open Settings", category: "View", default: "Cmd+," },
   // Logging
   { id: "toggle_logging", label: "Start / Stop Logging", category: "Logging", default: "Cmd+Shift+L" },

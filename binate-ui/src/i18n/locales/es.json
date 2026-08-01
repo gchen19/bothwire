@@ -24,6 +24,8 @@
     "saveAsProfile": "Guardar como perfil",
     "close": "Cerrar",
     "closeSession": "Cerrar sesión",
+    "resize": "Arrastra para redimensionar el panel de sesiones",
+    "expandHint": "Doble clic para expandir el panel de sesiones",
     "sessionDisconnected": "Desconectado",
     "sessionDriven": "Controlada por script / CLI / agente"
   },
@@ -48,7 +50,7 @@
     "newConnection": "Nueva conexión"
   },
   "toolbar": {
-    "toggleSidebar": "Mostrar/ocultar barra lateral",
+    "cycleSidebar": "Panel de sesiones: expandido / barra de iconos / oculto",
     "settings": "Ajustes",
     "toggleModbus": "Mostrar/ocultar cliente Modbus",
     "toggleDtr": "Alternar DTR",

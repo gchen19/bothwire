@@ -626,6 +626,7 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 
 ### Phase 6 — Optimization
 - [ ] Keyboard shortcut customization - see [keyboard-shortcut-customization.md)](docs/keyboard-shortcut-customization.md)
+- [x] Tri-state sessions pane (gh #192) — `sidebar_mode` (`expanded` | `rail` | `hidden`) + `sidebar_width` in AppSettings (superseding the old `show_sidebar` boolean, migrated on load); `Cmd+Shift+S` and the toolbar List button cycle the three states; expanded is drag-resizable (160–400 px, persisted); the rail is a 44 px icon strip that keeps connection state, selection and session switching; the toolbar stays mounted while hidden so closing the last session can't strand the user
 - [x] Tab-based UI option (alternative to sidebar) — `layout` setting (sidebar/tabs) in AppSettings + SettingsPanel; horizontal `TabStrip` component reusing the session model + ContextMenu (switch/close/rename); rename via double-click or context menu (client-side `customName`)
 - [x] Option to echo serial tx as gray-colored text (Tauri: `echo_tx_gray` setting; terminal-only ANSI gray echo, does not touch hex/logger)
 - [ ] Localization support

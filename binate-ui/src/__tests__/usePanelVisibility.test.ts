@@ -16,7 +16,8 @@ const baseSettings: AppSettings = {
   scrollback: 10000,
   theme: "dark",
   language: "en",
-  show_sidebar: true,
+  sidebar_mode: "expanded",
+  sidebar_width: 220,
   layout: "sidebar",
   show_hex_view: false,
   show_decoder: false,
@@ -60,7 +61,7 @@ describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
 
   it("seeds panel visibility from persisted settings on mount", async () => {
     mockSettings({
-      show_sidebar: false,
+      sidebar_mode: "rail",
       show_hex_view: true,
       show_decoder: true,
       show_script: true,
@@ -69,7 +70,7 @@ describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
     const { result } = renderHook(() => usePanelVisibility());
 
     await waitFor(() => expect(result.current.showHexView).toBe(true));
-    expect(result.current.showSidebar).toBe(false);
+    expect(result.current.sidebarMode).toBe("rail");
     expect(result.current.showDecoder).toBe(true);
     expect(result.current.showScript).toBe(true);
   });
@@ -98,7 +99,7 @@ describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
     expect(lastWrite()?.theme).toBe("dark");
   });
 
-  it("persists decoder, script and sidebar visibility", async () => {
+  it("persists decoder, script and sessions-pane visibility", async () => {
     mockSettings();
     const { result } = renderHook(() => usePanelVisibility());
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_settings"));
@@ -109,8 +110,9 @@ describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
     act(() => result.current.toggleScript());
     await waitFor(() => expect(lastWrite()?.show_script).toBe(true));
 
-    act(() => result.current.setShowSidebar(false));
-    await waitFor(() => expect(lastWrite()?.show_sidebar).toBe(false));
+    // The pane is a tri-state now (gh #192), persisted through the same path.
+    act(() => result.current.cycleSidebarMode());
+    await waitFor(() => expect(lastWrite()?.sidebar_mode).toBe("rail"));
 
     // Each field kept its value across the later writes.
     expect(lastWrite()?.show_decoder).toBe(true);
@@ -149,7 +151,7 @@ describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
     await waitFor(() => expect(result.current.showHexView).toBe(false));
     expect(result.current.showDecoder).toBe(false);
     expect(result.current.showScript).toBe(false);
-    expect(result.current.showSidebar).toBe(true);
+    expect(result.current.sidebarMode).toBe("expanded");
 
     await new Promise((r) => setTimeout(r, 300));
     expect(writeCount()).toBe(0); // the caller already wrote it
