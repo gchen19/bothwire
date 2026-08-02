@@ -1,10 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   THEME_EVENT,
+  THEMES,
   readToken,
   xtermTheme,
+  resolveMode,
+  resolveAppearance,
   resolveTheme,
   applyTheme,
+  themesFor,
+  findTheme,
+  themePrefsOf,
+  sameThemePrefs,
 } from "../theme";
 
 // jsdom doesn't implement matchMedia; install a stub returning the given match.
@@ -85,30 +92,143 @@ describe("theme", () => {
     });
   });
 
-  describe("resolveTheme", () => {
-    it("passes dark/light through unchanged", () => {
-      expect(resolveTheme("dark")).toBe("dark");
-      expect(resolveTheme("light")).toBe("light");
+  describe("mode resolution", () => {
+    it("passes explicit modes through", () => {
+      expect(resolveMode({ mode: "dark" })).toBe("dark");
+      expect(resolveMode({ mode: "light" })).toBe("light");
+      expect(resolveMode({ mode: "system" })).toBe("system");
     });
 
+    it("falls back to the legacy `theme` field on pre-#181 settings", () => {
+      expect(resolveMode({ theme: "system" })).toBe("system");
+      expect(resolveMode({ theme: "light" })).toBe("light");
+    });
+
+    it("prefers `mode` when both are present", () => {
+      expect(resolveMode({ mode: "light", theme: "dark" })).toBe("light");
+    });
+
+    it("defaults nonsense and absence to dark", () => {
+      expect(resolveMode(undefined)).toBe("dark");
+      expect(resolveMode({})).toBe("dark");
+      expect(resolveMode({ mode: "solarized" })).toBe("dark");
+    });
+  });
+
+  describe("appearance resolution", () => {
     it("maps system to the OS preference", () => {
       stubPrefersLight(true);
-      expect(resolveTheme("system")).toBe("light");
+      expect(resolveAppearance({ mode: "system" })).toBe("light");
+      stubPrefersLight(false);
+      expect(resolveAppearance({ mode: "system" })).toBe("dark");
     });
 
-    it("defaults unknown/undefined to dark", () => {
-      stubPrefersLight(false);
-      expect(resolveTheme(undefined)).toBe("dark");
-      expect(resolveTheme("nonsense")).toBe("dark");
+    it("ignores the OS when a mode is pinned", () => {
+      stubPrefersLight(true);
+      expect(resolveAppearance({ mode: "dark" })).toBe("dark");
+    });
+
+    it("defaults to dark when the platform cannot report", () => {
+      expect(resolveAppearance({ mode: "system" })).toBe("dark");
+    });
+  });
+
+  describe("resolveTheme", () => {
+    it("picks the named theme for the resolved appearance", () => {
+      expect(resolveTheme({ mode: "light", theme_light: "light" }).name).toBe("light");
+      expect(resolveTheme({ mode: "dark", theme_dark: "dark" }).name).toBe("dark");
+    });
+
+    it("uses the appearance default when no name is stored", () => {
+      expect(resolveTheme({ mode: "light" }).name).toBe("light");
+      expect(resolveTheme({ mode: "dark" }).name).toBe("dark");
+    });
+
+    it("system picks the chosen theme for each appearance, not a hardcoded pair", () => {
+      // The point of splitting mode from theme (gh #181): "system" means
+      // *my* light theme by day and *my* dark theme at night.
+      THEMES.push({ name: "midnight", label: "Midnight", appearance: "dark" });
+      try {
+        const prefs = { mode: "system", theme_dark: "midnight", theme_light: "light" };
+        stubPrefersLight(false);
+        expect(resolveTheme(prefs).name).toBe("midnight");
+        stubPrefersLight(true);
+        expect(resolveTheme(prefs).name).toBe("light");
+      } finally {
+        THEMES.pop();
+      }
+    });
+
+    it("adopts a newly registered theme with no resolver changes", () => {
+      // Registry entry + CSS block is the whole contract for adding a theme.
+      THEMES.push({ name: "solarized-light", label: "Solarized Light", appearance: "light" });
+      try {
+        expect(resolveTheme({ mode: "light", theme_light: "solarized-light" }).name).toBe(
+          "solarized-light"
+        );
+        expect(themesFor("light").map((t) => t.name)).toContain("solarized-light");
+      } finally {
+        THEMES.pop();
+      }
+    });
+
+    it("warns and falls back on an unknown theme name instead of silently going dark", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const theme = resolveTheme({ mode: "light", theme_light: "no-such-theme" });
+      expect(theme.name).toBe("light");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("no-such-theme"));
+    });
+
+    it("warns and falls back when a theme is used for the wrong appearance", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const theme = resolveTheme({ mode: "light", theme_light: "dark" });
+      expect(theme.name).toBe("light");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("dark"));
+    });
+  });
+
+  describe("registry", () => {
+    it("offers at least one theme per appearance", () => {
+      expect(themesFor("dark").length).toBeGreaterThan(0);
+      expect(themesFor("light").length).toBeGreaterThan(0);
+    });
+
+    it("has unique names, since the name is the data-theme value", () => {
+      const names = THEMES.map((t) => t.name);
+      expect(new Set(names).size).toBe(names.length);
+    });
+
+    it("looks themes up by name", () => {
+      expect(findTheme("light")?.appearance).toBe("light");
+      expect(findTheme("nope")).toBeUndefined();
+    });
+  });
+
+  describe("themePrefsOf / sameThemePrefs", () => {
+    it("extracts only the theme fields", () => {
+      expect(
+        themePrefsOf({ mode: "system", theme_light: "light", theme_dark: "dark", theme: "system" })
+      ).toEqual({
+        mode: "system",
+        theme_light: "light",
+        theme_dark: "dark",
+        theme: "system",
+      });
+    });
+
+    it("compares by value so unrelated settings saves do not re-apply the theme", () => {
+      expect(sameThemePrefs({ mode: "dark" }, { mode: "dark" })).toBe(true);
+      expect(sameThemePrefs({ mode: "dark" }, { mode: "light" })).toBe(false);
+      expect(sameThemePrefs(undefined, undefined)).toBe(true);
     });
   });
 
   describe("applyTheme", () => {
-    it("sets data-theme and broadcasts the change event", () => {
+    it("writes the theme name to data-theme and broadcasts", () => {
       const handler = vi.fn();
       window.addEventListener(THEME_EVENT, handler);
-      const resolved = applyTheme("light");
-      expect(resolved).toBe("light");
+      const applied = applyTheme({ mode: "light", theme_light: "light" });
+      expect(applied.name).toBe("light");
       expect(document.documentElement.dataset.theme).toBe("light");
       expect(handler).toHaveBeenCalledOnce();
       window.removeEventListener(THEME_EVENT, handler);
@@ -116,8 +236,14 @@ describe("theme", () => {
 
     it("resolves system before applying", () => {
       stubPrefersLight(false);
-      expect(applyTheme("system")).toBe("dark");
+      expect(applyTheme({ mode: "system" }).name).toBe("dark");
       expect(document.documentElement.dataset.theme).toBe("dark");
+    });
+
+    it("still honours a pre-#181 settings file", () => {
+      stubPrefersLight(true);
+      expect(applyTheme({ theme: "system" }).name).toBe("light");
+      expect(document.documentElement.dataset.theme).toBe("light");
     });
   });
 });

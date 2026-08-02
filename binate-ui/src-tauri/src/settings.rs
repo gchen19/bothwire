@@ -75,6 +75,12 @@ pub struct AppSettings {
     pub echo_tx_gray: bool,
     #[serde(default = "default_scrollback")]
     pub scrollback: u32,
+    /// Legacy single-field theme setting: "system" | "light" | "dark".
+    ///
+    /// Superseded by `mode` + `theme_light` / `theme_dark` (gh #181), but still
+    /// written on every save and still read on load, so downgrading to an older
+    /// build does not silently lose the user's choice. Treat `mode` as
+    /// authoritative; this field mirrors it.
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Default auto-reconnect state for newly-opened serial sessions (gh #183).
@@ -82,6 +88,17 @@ pub struct AppSettings {
     /// port the user deliberately unplugged is worse than making them ask.
     #[serde(default)]
     pub auto_reconnect: bool,
+    /// How the active theme is chosen: "system" (follow the OS), "light", or
+    /// "dark". A *mode*, not a theme — it selects which of `theme_light` /
+    /// `theme_dark` applies (gh #181).
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    /// Named theme used when the resolved appearance is light.
+    #[serde(default = "default_theme_light")]
+    pub theme_light: String,
+    /// Named theme used when the resolved appearance is dark.
+    #[serde(default = "default_theme_dark")]
+    pub theme_dark: String,
     /// UI language code (BCP-47-ish, e.g. "en", "es"). Drives frontend i18n.
     #[serde(default = "default_language")]
     pub language: String,
@@ -199,6 +216,15 @@ fn default_scrollback() -> u32 {
 fn default_theme() -> String {
     "dark".into()
 }
+fn default_mode() -> String {
+    "dark".into()
+}
+fn default_theme_light() -> String {
+    "light".into()
+}
+fn default_theme_dark() -> String {
+    "dark".into()
+}
 fn default_language() -> String {
     "en".into()
 }
@@ -247,6 +273,9 @@ impl Default for AppSettings {
             scrollback: default_scrollback(),
             theme: default_theme(),
             auto_reconnect: false,
+            mode: default_mode(),
+            theme_light: default_theme_light(),
+            theme_dark: default_theme_dark(),
             language: default_language(),
             sidebar_mode: default_sidebar_mode(),
             sidebar_width: default_sidebar_width(),
@@ -311,6 +340,33 @@ impl Default for SettingsStore {
     }
 }
 
+/// Bring a settings file written before the theme split forward (gh #181).
+///
+/// Old files carry only `theme` ("system" | "light" | "dark"). That value is a
+/// *mode*, so it moves to `mode`; the named-theme fields keep their defaults.
+/// Detected by the absence of `mode` in the raw JSON rather than by comparing
+/// against a default, since "dark" is both a plausible stored value and the
+/// default for the new field.
+fn migrate_theme_fields(raw: &serde_json::Value, settings: &mut AppSettings) {
+    if raw.get("mode").is_some() {
+        return; // already a post-split file
+    }
+    if let Some(legacy) = raw.get("theme").and_then(|v| v.as_str()) {
+        settings.mode = match legacy {
+            "system" | "light" | "dark" => legacy.to_string(),
+            // An unrecognised legacy value (e.g. a hand-edited "solarized")
+            // is not a mode; fall back rather than persist nonsense.
+            _ => default_mode(),
+        };
+    }
+}
+
+/// Keep the legacy `theme` field in step with `mode` so an older build reading
+/// this file still finds the user's choice where it expects it.
+fn mirror_legacy_theme(settings: &mut AppSettings) {
+    settings.theme = settings.mode.clone();
+}
+
 impl SettingsStore {
     /// Load settings from the given path. Missing or corrupted files fall back to defaults.
     pub fn load(path: PathBuf) -> Self {
@@ -319,6 +375,7 @@ impl SettingsStore {
                 Ok(json) => {
                     let mut settings: AppSettings = serde_json::from_str(&json).unwrap_or_default();
                     if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&json) {
+                        migrate_theme_fields(&raw, &mut settings);
                         settings.migrate_legacy_sidebar(&raw);
                     }
                     settings.normalize_sidebar();
@@ -356,6 +413,7 @@ impl SettingsStore {
     pub fn update(&mut self, mut settings: AppSettings) -> Result<(), String> {
         settings.normalize_sidebar();
         self.settings = settings;
+        mirror_legacy_theme(&mut self.settings);
         self.save()
     }
 
@@ -371,8 +429,21 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// A unique on-disk path per call.
+    ///
+    /// The pid + counter suffix keeps concurrent `cargo test` invocations (and
+    /// files left behind by a previously killed run) from colliding on a fixed
+    /// filename — these tests write real files and then read them back, so a
+    /// shared name is a real race, not a theoretical one.
     fn temp_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("binate-settings-test-{}.json", name))
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "binate-settings-test-{}-{}-{}.json",
+            name,
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 
     fn cleanup(path: &PathBuf) {
@@ -752,6 +823,87 @@ mod tests {
         assert_eq!(store2.get().language, "es");
 
         cleanup(&path);
+    }
+
+    // ── Theme mode/named-theme split (gh #181) ───────────────────────────
+
+    /// A settings file written before the split carries only `theme`, which is
+    /// really a *mode*. It must land in `mode`, not be mistaken for a theme
+    /// name, and the named-theme fields take their defaults.
+    #[test]
+    fn test_migrates_legacy_theme_to_mode() {
+        for legacy in ["system", "light", "dark"] {
+            let path = temp_path(&format!("migrate-{}", legacy));
+            cleanup(&path);
+            fs::write(&path, format!(r#"{{"theme": "{}"}}"#, legacy)).unwrap();
+
+            let store = SettingsStore::load(path.clone());
+            let s = store.get();
+            assert_eq!(s.mode, legacy, "legacy theme {} should become mode", legacy);
+            assert_eq!(s.theme_light, "light");
+            assert_eq!(s.theme_dark, "dark");
+            cleanup(&path);
+        }
+    }
+
+    /// An unrecognised legacy value is not a mode; don't persist nonsense.
+    #[test]
+    fn test_migrates_unknown_legacy_theme_to_default_mode() {
+        let path = temp_path("migrate-unknown");
+        cleanup(&path);
+        fs::write(&path, r#"{"theme": "solarized"}"#).unwrap();
+
+        let store = SettingsStore::load(path.clone());
+        assert_eq!(store.get().mode, "dark");
+        cleanup(&path);
+    }
+
+    /// A post-split file is left alone — `mode` present means no migration,
+    /// even when `theme` disagrees.
+    #[test]
+    fn test_does_not_remigrate_post_split_file() {
+        let path = temp_path("no-remigrate");
+        cleanup(&path);
+        fs::write(
+            &path,
+            r#"{"mode": "system", "theme": "dark", "theme_dark": "midnight"}"#,
+        )
+        .unwrap();
+
+        let store = SettingsStore::load(path.clone());
+        let s = store.get();
+        assert_eq!(s.mode, "system");
+        assert_eq!(s.theme_dark, "midnight");
+        cleanup(&path);
+    }
+
+    /// Saving mirrors `mode` back into the legacy field so an older build
+    /// reading this file still finds the user's choice.
+    #[test]
+    fn test_update_mirrors_mode_into_legacy_theme() {
+        let path = temp_path("mirror-legacy");
+        cleanup(&path);
+
+        let mut store = SettingsStore::load(path.clone());
+        let mut settings = store.get().clone();
+        settings.mode = "system".into();
+        settings.theme = "dark".into(); // stale
+        store.update(settings).unwrap();
+
+        assert_eq!(store.get().theme, "system");
+        // ...and it survives a round-trip through disk.
+        let reloaded = SettingsStore::load(path.clone());
+        assert_eq!(reloaded.get().theme, "system");
+        assert_eq!(reloaded.get().mode, "system");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_theme_defaults() {
+        let s = AppSettings::default();
+        assert_eq!(s.mode, "dark");
+        assert_eq!(s.theme_light, "light");
+        assert_eq!(s.theme_dark, "dark");
     }
 
     #[test]

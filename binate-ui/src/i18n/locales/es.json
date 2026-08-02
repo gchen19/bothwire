@@ -153,7 +153,10 @@
     "keybindingPressKeys": "Pulsa teclas…",
     "keybindingUnbound": "Sin asignar",
     "keybindingResetToDefault": "Restablecer al predeterminado",
-    "autoReconnect": "Reconectar automáticamente las sesiones nuevas"
+    "autoReconnect": "Reconectar automáticamente las sesiones nuevas",
+    "themeMode": "Modo de tema",
+    "themeDarkTheme": "Tema oscuro",
+    "themeLightTheme": "Tema claro"
   },
   "connectionDialog": {
     "title": "Nueva Conexión",

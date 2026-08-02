@@ -7,6 +7,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { THEMES } from "../theme";
 
 // `import.meta.url` is an http:// URL under the jsdom environment, so resolve
 // from the project root (vitest's cwd) instead.
@@ -30,6 +31,18 @@ function tokens(selector: string): Record<string, string> {
 
 const DARK = ":root";
 const LIGHT = ':root[data-theme="light"]';
+
+/** Every `:root[data-theme="…"]` override block present in the stylesheet. */
+function overrideBlockNames(): string[] {
+  return [...CSS.matchAll(/^:root\[data-theme="([a-z0-9-]+)"\] \{/gm)].map(
+    (m) => m[1]
+  );
+}
+
+/** Selector for a named theme. "dark" is the base `:root` block itself. */
+function selectorFor(name: string): string {
+  return name === "dark" ? DARK : `:root[data-theme="${name}"]`;
+}
 
 const ANSI_TOKENS = [
   "--ansi-black",
@@ -79,6 +92,61 @@ describe("theme tokens", () => {
     const dark = Object.keys(tokens(DARK)).sort();
     const light = Object.keys(tokens(LIGHT)).sort();
     expect(light).toEqual(dark);
+  });
+
+  // gh #181 — the registry is the list of themes the app will actually apply,
+  // so every registered theme needs a complete block and every block needs to
+  // be registered. Either half missing ships a theme that renders wrong.
+  describe("registry ↔ stylesheet", () => {
+    it("has a complete token set for every registered theme", () => {
+      const base = Object.keys(tokens(DARK)).sort();
+      for (const theme of THEMES) {
+        const defined = Object.keys(tokens(selectorFor(theme.name))).sort();
+        expect(defined, `theme "${theme.name}" token set differs from the base`).toEqual(
+          base
+        );
+      }
+    });
+
+    it("registers every theme block that exists in the stylesheet", () => {
+      const registered = new Set(THEMES.map((t) => t.name));
+      for (const name of overrideBlockNames()) {
+        expect(
+          registered.has(name),
+          `styles.css defines [data-theme="${name}"] but THEMES does not list it`
+        ).toBe(true);
+      }
+    });
+
+    it("declares color-scheme matching each theme's appearance", () => {
+      for (const theme of THEMES) {
+        expect(
+          block(selectorFor(theme.name)),
+          `theme "${theme.name}" must declare color-scheme: ${theme.appearance}`
+        ).toMatch(new RegExp(`color-scheme:\\s*${theme.appearance}`));
+      }
+    });
+
+    it("keeps every theme's ANSI palette legible on its own canvas", () => {
+      for (const theme of THEMES) {
+        const t = tokens(selectorFor(theme.name));
+        const bg = t["--terminal-bg"];
+        // ANSI black is conventionally near-background on dark themes.
+        const exempt =
+          theme.appearance === "dark"
+            ? new Set(["--ansi-black", "--ansi-bright-black"])
+            : new Set<string>();
+        const floor = theme.appearance === "light" ? 4.5 : 3;
+        for (const token of ANSI_TOKENS) {
+          if (exempt.has(token)) continue;
+          const ratio = contrast(t[token], bg);
+          expect(
+            ratio,
+            `${theme.name}: ${token} (${t[token]}) is ${ratio.toFixed(2)}:1 on ${bg}`
+          ).toBeGreaterThanOrEqual(floor);
+        }
+      }
+    });
   });
 
   it("defines the full ANSI palette in both themes", () => {

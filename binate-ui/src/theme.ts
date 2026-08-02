@@ -1,13 +1,99 @@
-// Theme plumbing (gh #104). The palette itself lives in styles.css as CSS
-// custom properties (a `:root` dark set + a `:root[data-theme="light"]`
-// override). Most of the UI is styled purely through `var(--token)` and so
-// re-themes for free. The few places that need a *concrete* color value at
-// runtime — the xterm canvas theme, the hex byte palette, the decoder color
-// map — read the tokens here via getComputedStyle and re-read on theme change.
+// Theme plumbing (gh #104, #180, #181). The palettes themselves live in
+// styles.css as CSS custom properties: a `:root` base set plus one
+// `:root[data-theme="<name>"]` override block per additional theme. Most of the
+// UI is styled purely through `var(--token)` and so re-themes for free. The few
+// places that need a *concrete* color value at runtime — the xterm canvas, the
+// hex byte palette, the decoder color map — read the tokens here via
+// getComputedStyle and re-read on theme change.
+//
+// Structure (gh #181): "system" is a *mode*, not a theme. A mode says how to
+// pick an appearance (follow the OS, or force light/dark); the appearance then
+// selects one of the *named* themes registered below. Adding a theme is one CSS
+// block plus one THEMES entry — no resolver changes.
 
 export const THEME_EVENT = "binate-theme";
 
-export type ResolvedTheme = "dark" | "light";
+/** Light or dark — what a theme looks like, and what "system" resolves to. */
+export type Appearance = "dark" | "light";
+
+/** How the appearance is chosen. */
+export type ThemeMode = "system" | "light" | "dark";
+
+export interface ThemeDefinition {
+  /** Value written to `<html data-theme>`; matches the CSS block selector. */
+  name: string;
+  /** Human-readable label for the Settings pickers. */
+  label: string;
+  appearance: Appearance;
+}
+
+/**
+ * Every theme the app can apply.
+ *
+ * To add one: append an entry here and add a matching
+ * `:root[data-theme="<name>"] { … }` block to styles.css defining the full
+ * token set. `themeTokens.test.ts` fails the build if a block is missing tokens
+ * the base set defines, so a half-finished theme cannot ship.
+ *
+ * The base `:root` block *is* the dark theme, which is why "dark" needs no
+ * override block of its own.
+ */
+export const THEMES: ThemeDefinition[] = [
+  { name: "dark", label: "Dark", appearance: "dark" },
+  { name: "light", label: "Light", appearance: "light" },
+];
+
+/** Themes available for a given appearance — drives the Settings pickers. */
+export function themesFor(appearance: Appearance): ThemeDefinition[] {
+  return THEMES.filter((t) => t.appearance === appearance);
+}
+
+export function findTheme(name: string | undefined): ThemeDefinition | undefined {
+  return THEMES.find((t) => t.name === name);
+}
+
+/** Fallback when a stored theme name isn't usable. */
+export function defaultThemeFor(appearance: Appearance): ThemeDefinition {
+  // THEMES always carries one of each, but don't take down the whole UI over a
+  // bad settings file.
+  return themesFor(appearance)[0] ?? THEMES[0];
+}
+
+/**
+ * The theme-related slice of AppSettings. Every field is optional: pre-#181
+ * settings files and partial payloads are normal inputs here.
+ */
+export interface ThemePreferences {
+  mode?: string;
+  theme_light?: string;
+  theme_dark?: string;
+  /** Legacy pre-#181 field: "system" | "light" | "dark". */
+  theme?: string;
+}
+
+/** Pick just the theme fields out of a settings payload. */
+export function themePrefsOf(settings: ThemePreferences): ThemePreferences {
+  return {
+    mode: settings.mode,
+    theme_light: settings.theme_light,
+    theme_dark: settings.theme_dark,
+    theme: settings.theme,
+  };
+}
+
+/** Value equality, so a settings save that didn't touch the theme doesn't
+ *  re-apply it and churn every runtime-color consumer. */
+export function sameThemePrefs(
+  a: ThemePreferences | undefined,
+  b: ThemePreferences | undefined
+): boolean {
+  return (
+    a?.mode === b?.mode &&
+    a?.theme_light === b?.theme_light &&
+    a?.theme_dark === b?.theme_dark &&
+    a?.theme === b?.theme
+  );
+}
 
 /**
  * Read a CSS custom property off the document root, trimmed. `fallback` covers
@@ -57,12 +143,17 @@ export function xtermTheme() {
   };
 }
 
-/** Resolve a stored theme setting to the concrete theme actually applied. */
-export function resolveTheme(setting: string | undefined): ResolvedTheme {
-  if (setting === "light") return "light";
-  if (setting === "dark") return "dark";
-  // "system" (or anything unknown) follows the OS preference, defaulting to
-  // dark when the platform can't report one.
+/** Normalise a stored mode, tolerating the legacy single `theme` field. */
+export function resolveMode(prefs: ThemePreferences | undefined): ThemeMode {
+  const raw = prefs?.mode ?? prefs?.theme;
+  return raw === "system" || raw === "light" || raw === "dark" ? raw : "dark";
+}
+
+/** Which appearance the mode resolves to right now. */
+export function resolveAppearance(prefs: ThemePreferences | undefined): Appearance {
+  const mode = resolveMode(prefs);
+  if (mode !== "system") return mode;
+  // "system" follows the OS, defaulting to dark when the platform can't report.
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   }
@@ -70,17 +161,47 @@ export function resolveTheme(setting: string | undefined): ResolvedTheme {
 }
 
 /**
+ * The theme that should be applied for these preferences.
+ *
+ * An unknown name falls back to the default for that appearance *and warns* —
+ * silently rendering dark is how a typo (or a theme removed from the registry)
+ * used to disappear without trace (gh #181).
+ */
+export function resolveTheme(prefs: ThemePreferences | undefined): ThemeDefinition {
+  const appearance = resolveAppearance(prefs);
+  const requested = appearance === "light" ? prefs?.theme_light : prefs?.theme_dark;
+  if (requested === undefined) return defaultThemeFor(appearance);
+
+  const found = findTheme(requested);
+  if (!found) {
+    console.warn(
+      `[theme] unknown theme "${requested}" — falling back to the default ${appearance} theme`
+    );
+    return defaultThemeFor(appearance);
+  }
+  if (found.appearance !== appearance) {
+    // e.g. theme_light set to a dark theme. Applying it would fight
+    // color-scheme and the OS preference; fall back instead.
+    console.warn(
+      `[theme] "${requested}" is a ${found.appearance} theme but was selected for the ${appearance} slot — falling back`
+    );
+    return defaultThemeFor(appearance);
+  }
+  return found;
+}
+
+/**
  * Apply the resolved theme to `<html data-theme>` and broadcast THEME_EVENT so
  * the runtime-color consumers (xterm/hex/decoder) re-read their tokens. Returns
- * the concrete theme that was applied.
+ * the theme that was applied.
  */
-export function applyTheme(setting: string | undefined): ResolvedTheme {
-  const resolved = resolveTheme(setting);
+export function applyTheme(prefs: ThemePreferences | undefined): ThemeDefinition {
+  const theme = resolveTheme(prefs);
   if (typeof document !== "undefined") {
-    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.theme = theme.name;
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(THEME_EVENT));
   }
-  return resolved;
+  return theme;
 }

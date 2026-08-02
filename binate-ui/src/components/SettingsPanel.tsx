@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
+import { defaultThemeFor, resolveMode, themesFor } from "../theme";
 import { ArrowCounterClockwise, Plus, Trash, X, Warning } from "@phosphor-icons/react";
 import { SUPPORTED_LOCALES, setLanguage } from "../i18n";
 import { flushSettings, setCachedSettings } from "../settingsSync";
@@ -52,6 +53,10 @@ export interface AppSettings {
   theme: string;
   /** Default auto-reconnect for new serial sessions (gh #183). */
   auto_reconnect?: boolean;
+  /** Theme mode: system | light | dark (gh #181). */
+  mode?: string;
+  theme_light?: string;
+  theme_dark?: string;
   language: string;
   /** Sessions pane mode: "expanded" | "rail" | "hidden" (gh #192). */
   sidebar_mode: string;
@@ -334,13 +339,20 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
               </div>
             </div>
 
+            {/* Mode picks the appearance; the two pickers below say *which*
+                theme each appearance uses (gh #181). With one theme per
+                appearance registered the pickers are trivial, but they are what
+                make "system" mean "my dark theme at night, my light theme by
+                day" rather than a hardcoded pair. */}
             <div className="settings-row">
-              <label>{t("settings.theme")}</label>
+              <label>{t("settings.themeMode")}</label>
               <select
                 className="form-select"
-                value={settings.theme}
-                onChange={(e) => save({ ...settings, theme: e.target.value })}
-                data-testid="settings-theme"
+                value={resolveMode(settings)}
+                onChange={(e) =>
+                  save({ ...settings, mode: e.target.value, theme: e.target.value })
+                }
+                data-testid="settings-theme-mode"
               >
                 <option value="dark">{t("settings.themeDark")}</option>
                 <option value="light">{t("settings.themeLight")}</option>
@@ -356,6 +368,38 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                 onChange={(e) => save({ ...settings, auto_reconnect: e.target.checked })}
                 data-testid="settings-auto-reconnect"
               />
+            </div>
+
+            <div className="settings-row">
+              <label>{t("settings.themeDarkTheme")}</label>
+              <select
+                className="form-select"
+                value={settings.theme_dark ?? defaultThemeFor("dark").name}
+                onChange={(e) => save({ ...settings, theme_dark: e.target.value })}
+                data-testid="settings-theme-dark"
+              >
+                {themesFor("dark").map((theme) => (
+                  <option key={theme.name} value={theme.name}>
+                    {theme.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="settings-row">
+              <label>{t("settings.themeLightTheme")}</label>
+              <select
+                className="form-select"
+                value={settings.theme_light ?? defaultThemeFor("light").name}
+                onChange={(e) => save({ ...settings, theme_light: e.target.value })}
+                data-testid="settings-theme-light"
+              >
+                {themesFor("light").map((theme) => (
+                  <option key={theme.name} value={theme.name}>
+                    {theme.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="settings-row">

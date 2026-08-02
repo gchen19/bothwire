@@ -153,7 +153,10 @@
     "keybindingPressKeys": "Press keys…",
     "keybindingUnbound": "Unbound",
     "keybindingResetToDefault": "Reset to default",
-    "autoReconnect": "Auto-reconnect new sessions"
+    "autoReconnect": "Auto-reconnect new sessions",
+    "themeMode": "Theme mode",
+    "themeDarkTheme": "Dark theme",
+    "themeLightTheme": "Light theme"
   },
   "connectionDialog": {
     "title": "New Connection",

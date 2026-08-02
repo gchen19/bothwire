@@ -67,7 +67,14 @@ import ModbusClientPanel from "./components/ModbusClientPanel";
 import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
 import { persistSettings } from "./settingsSync";
-import { applyTheme, xtermTheme } from "./theme";
+import {
+  applyTheme,
+  resolveMode,
+  sameThemePrefs,
+  themePrefsOf,
+  xtermTheme,
+  type ThemePreferences,
+} from "./theme";
 import {
   reconcileSessions,
   resolveSelection,
@@ -213,7 +220,9 @@ function App() {
   const [showTransferDialog, setShowTransferDialog] = useState(false);
   const [layout, setLayout] = useState<string>("sidebar");
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
-  const [theme, setTheme] = useState<string>("dark");
+  // Theme is a mode plus a named theme per appearance (gh #181), not a single
+  // enum — so it is held as the settings slice rather than one string.
+  const [themePrefs, setThemePrefs] = useState<ThemePreferences>({ mode: "dark" });
   const [keybindings, setKeybindings] = useState<Record<string, string>>(DEFAULT_KEYBINDINGS);
 
   // Load persisted settings once on mount. Panel visibility — including the
@@ -224,7 +233,10 @@ function App() {
     invoke<AppSettings>("get_settings")
       .then((s) => {
         if (s && typeof s.layout === "string") setLayout(s.layout);
-        if (s && typeof s.theme === "string") setTheme(s.theme);
+        if (s) setThemePrefs((prev) => {
+          const next = themePrefsOf(s);
+          return sameThemePrefs(prev, next) ? prev : next;
+        });
         if (s && typeof s.sidebar_width === "number") {
           setSidebarWidth(clampSidebarWidth(s.sidebar_width));
         }
@@ -273,7 +285,10 @@ function App() {
 
   const handleSettingsChanged = useCallback((s: AppSettings) => {
     if (s && typeof s.layout === "string") setLayout(s.layout);
-    if (s && typeof s.theme === "string") setTheme(s.theme);
+    if (s) setThemePrefs((prev) => {
+      const next = themePrefsOf(s);
+      return sameThemePrefs(prev, next) ? prev : next;
+    });
     // Keep the sessions pane in step with Settings edits and Reset to Defaults.
     if (s && typeof s.sidebar_mode === "string") {
       setSidebarMode(normalizeSidebarMode(s.sidebar_mode));
@@ -297,19 +312,24 @@ function App() {
   // canvas, and (in "system" mode) follow OS light/dark changes. Token-driven
   // chrome re-themes via CSS alone; this covers the runtime-color consumers.
   useEffect(() => {
-    applyTheme(theme);
+    applyTheme(themePrefs);
     if (terminalRef.current) terminalRef.current.options.theme = xtermTheme();
-    if (theme !== "system" || typeof window === "undefined" || !window.matchMedia) {
+    // Only "system" needs to track the OS; a pinned mode never changes underfoot.
+    if (
+      resolveMode(themePrefs) !== "system" ||
+      typeof window === "undefined" ||
+      !window.matchMedia
+    ) {
       return;
     }
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     const onSystemChange = () => {
-      applyTheme("system");
+      applyTheme(themePrefs);
       if (terminalRef.current) terminalRef.current.options.theme = xtermTheme();
     };
     mq.addEventListener("change", onSystemChange);
     return () => mq.removeEventListener("change", onSystemChange);
-  }, [theme]);
+  }, [themePrefs]);
 
   const handleRenameSession = useCallback((id: string, name: string) => {
     setSessions((prev) =>

@@ -320,4 +320,57 @@ describe("SettingsPanel", () => {
       expect.objectContaining({ settings: expect.objectContaining({ language: "es" }) })
     );
   });
+
+  // gh #181 — mode and named themes are separate controls now.
+  describe("theme controls", () => {
+    it("offers mode plus a theme picker per appearance", async () => {
+      render(
+        <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+      );
+      expect(await screen.findByTestId("settings-theme-mode")).toBeInTheDocument();
+      expect(screen.getByTestId("settings-theme-dark")).toBeInTheDocument();
+      expect(screen.getByTestId("settings-theme-light")).toBeInTheDocument();
+    });
+
+    it("persists mode, mirroring it into the legacy field", async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      render(
+        <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+      );
+      fireEvent.change(await screen.findByTestId("settings-theme-mode"), {
+        target: { value: "system" },
+      });
+      expect(invoke).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({
+          settings: expect.objectContaining({ mode: "system", theme: "system" }),
+        })
+      );
+    });
+
+    it("persists the named theme for an appearance", async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      render(
+        <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+      );
+      fireEvent.change(await screen.findByTestId("settings-theme-light"), {
+        target: { value: "light" },
+      });
+      expect(invoke).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({
+          settings: expect.objectContaining({ theme_light: "light" }),
+        })
+      );
+    });
+
+    it("shows the mode from a pre-#181 settings file", async () => {
+      // Legacy files carry only `theme`; the control must still reflect it.
+      render(
+        <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+      );
+      const mode = (await screen.findByTestId("settings-theme-mode")) as HTMLSelectElement;
+      expect(mode.value).toBe("dark");
+    });
+  });
 });
