@@ -60,6 +60,15 @@ export const SIDEBAR_MAX_WIDTH = 400;
 export const SIDEBAR_DEFAULT_WIDTH = 220;
 export const SIDEBAR_RAIL_WIDTH = 44;
 
+/**
+ * Below this window width an `expanded` pane is *displayed* as the rail
+ * (gh #202). This overrides presentation only — the persisted `sidebar_mode`
+ * keeps whatever the user chose, so widening the window restores the full list
+ * and resizing never rewrites the preference. See `effectiveSidebarMode` in
+ * `App.tsx`.
+ */
+export const SIDEBAR_AUTO_RAIL_BREAKPOINT = 900;
+
 /** Next mode in the expanded → rail → hidden → expanded cycle. */
 export function nextSidebarMode(mode: SidebarMode): SidebarMode {
   const idx = SIDEBAR_MODES.indexOf(mode);

@@ -33,6 +33,7 @@ import {
   ArrowsClockwise,
   Broadcast,
   HardDrives,
+  Plus,
 } from "@phosphor-icons/react";
 import "@xterm/xterm/css/xterm.css";
 
@@ -45,6 +46,7 @@ const DRIVEN_LINGER_MS = 3000;
 import Sidebar, {
   SessionInfo,
   isModbusSessionType,
+  SIDEBAR_AUTO_RAIL_BREAKPOINT,
   SIDEBAR_DEFAULT_WIDTH,
   clampSidebarWidth,
   nextSidebarMode,
@@ -84,6 +86,7 @@ import {
 import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
+import useViewportNarrow from "./hooks/useViewportNarrow";
 import { DEFAULT_KEYBINDINGS, resolveKeybindings } from "./keybindings";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
@@ -1034,11 +1037,27 @@ function App() {
     setShowModbus(!showModbus);
   }, [isModbusSession, sessions, handleSelectSession, showModbus, setShowModbus]);
 
+  // Responsive sessions pane (gh #202). `sidebarMode` is the user's persisted
+  // intent; this is only what gets *rendered*. Deriving it — rather than
+  // calling setSidebarMode from a resize handler — is what keeps a narrow
+  // window from silently rewriting the saved preference through
+  // usePanelVisibility's write-back effect (gh #193). `hidden` is left alone:
+  // it is already the most compact state, so overriding it would be fighting an
+  // explicit choice.
+  const viewportNarrow = useViewportNarrow(SIDEBAR_AUTO_RAIL_BREAKPOINT);
+  const effectiveSidebarMode =
+    viewportNarrow && sidebarMode === "expanded" ? "rail" : sidebarMode;
+
+  // The tab strip earns its row only once there is something to switch between
+  // (gh #203). At zero sessions the welcome screen carries New Connection; at
+  // one, the toolbar button below does.
+  const showTabStrip = layout === "tabs" && displaySessions.length > 1;
+
   const hasRightPanels = isSerialSession && (showHexView || showDecoder);
 
   return (
     <div className="app">
-      {layout === "sidebar" && sidebarMode !== "hidden" && (
+      {layout === "sidebar" && effectiveSidebarMode !== "hidden" && (
         <Sidebar
           sessions={displaySessions}
           selectedSessionId={selectedSession}
@@ -1046,7 +1065,7 @@ function App() {
           onCloseSession={handleCloseSession}
           onNewConnection={() => setShowDialog(true)}
           getSessionIcon={getSessionIcon}
-          mode={sidebarMode}
+          mode={effectiveSidebarMode}
           width={sidebarWidth}
           onResize={setSidebarWidth}
           onResizeCommit={handleSidebarResizeCommit}
@@ -1055,7 +1074,7 @@ function App() {
       )}
 
       <div className="main-panel">
-        {layout === "tabs" && (
+        {showTabStrip && (
           <TabStrip
             sessions={displaySessions}
             selectedSessionId={selectedSession}
@@ -1080,12 +1099,28 @@ function App() {
           {/* Sessions pane cycle (expanded → rail → hidden) — sidebar layout only */}
           {layout === "sidebar" && (
             <button
-              className={`toolbar-btn ${sidebarMode !== "hidden" ? "active" : ""}`}
+              className={`toolbar-btn ${
+                effectiveSidebarMode !== "hidden" ? "active" : ""
+              }`}
               onClick={handleCycleSidebar}
               title={t("toolbar.cycleSidebar")}
               data-testid="sidebar-toggle"
             >
               <List size={14} />
+            </button>
+          )}
+
+          {/* Tabs layout has no sidebar, so without this the tab strip's own
+              "+" would be the only visible way to open a connection — and that
+              strip is now hidden at one session (gh #203). */}
+          {layout === "tabs" && (
+            <button
+              className="toolbar-btn"
+              onClick={() => setShowDialog(true)}
+              title={t("sidebar.newConnection")}
+              data-testid="toolbar-new-connection"
+            >
+              <Plus size={14} weight="bold" />
             </button>
           )}
 

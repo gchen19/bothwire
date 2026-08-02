@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, waitFor, within, fireEvent, act } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import App from "../App";
@@ -64,6 +64,51 @@ const PERSISTED_SETTINGS = {
   hex_color_rules: [],
   keybindings: {},
 };
+
+
+/**
+ * Controllable `window.matchMedia` (gh #202). jsdom's is inert, so the viewport
+ * breakpoint needs a stub whose `matches` we can flip and whose listeners we can
+ * fire. Returns a `setNarrow` that drives every live MediaQueryList.
+ */
+function stubMatchMedia(initialNarrow: boolean) {
+  const lists: Array<{
+    matches: boolean;
+    listeners: Set<(e: { matches: boolean }) => void>;
+  }> = [];
+  const original = window.matchMedia;
+
+  window.matchMedia = ((query: string) => {
+    const entry = { matches: initialNarrow, listeners: new Set<(e: { matches: boolean }) => void>() };
+    lists.push(entry);
+    return {
+      get matches() {
+        return entry.matches;
+      },
+      media: query,
+      addEventListener: (_: string, cb: (e: { matches: boolean }) => void) =>
+        entry.listeners.add(cb),
+      removeEventListener: (_: string, cb: (e: { matches: boolean }) => void) =>
+        entry.listeners.delete(cb),
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+      onchange: null,
+    } as unknown as MediaQueryList;
+  }) as typeof window.matchMedia;
+
+  return {
+    setNarrow(narrow: boolean) {
+      for (const l of lists) {
+        l.matches = narrow;
+        for (const cb of l.listeners) cb({ matches: narrow });
+      }
+    },
+    restore() {
+      window.matchMedia = original;
+    },
+  };
+}
 
 describe("App", () => {
   beforeEach(() => {
@@ -667,4 +712,142 @@ describe("App", () => {
       });
     });
   });
+
+  // ── Responsive chrome (gh #202 / #203) ─────────────────────────────────────
+
+  describe("narrow-window sessions pane (gh #202)", () => {
+    let mm: ReturnType<typeof stubMatchMedia>;
+    afterEach(() => mm?.restore());
+
+    const settingsMock = (extra: Record<string, unknown> = {}) => {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") {
+          return Promise.resolve({ ...PERSISTED_SETTINGS, ...extra } as any);
+        }
+        return Promise.resolve([] as any);
+      });
+    };
+
+    it("renders the rail on a narrow window while the preference stays expanded", async () => {
+      mm = stubMatchMedia(true);
+      settingsMock();
+      render(<App />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("sidebar-rail")).toBeInTheDocument()
+      );
+      // The full list is not rendered...
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+
+      // ...but nothing was written back: the stored mode is still "expanded",
+      // so a wide display next launch still gets the full list.
+      const writes = vi
+        .mocked(invoke)
+        .mock.calls.filter((c) => c[0] === "update_settings");
+      expect(writes).toHaveLength(0);
+    });
+
+    it("restores the expanded pane when the window widens again", async () => {
+      mm = stubMatchMedia(true);
+      settingsMock();
+      render(<App />);
+      await waitFor(() =>
+        expect(screen.getByTestId("sidebar-rail")).toBeInTheDocument()
+      );
+
+      act(() => mm.setNarrow(false));
+
+      await waitFor(() =>
+        expect(screen.getByTestId("sidebar")).toBeInTheDocument()
+      );
+      expect(screen.queryByTestId("sidebar-rail")).not.toBeInTheDocument();
+      // Still no persistence triggered by resizing alone.
+      expect(
+        vi.mocked(invoke).mock.calls.filter((c) => c[0] === "update_settings")
+      ).toHaveLength(0);
+    });
+
+    it("leaves a hidden pane hidden — width never overrides an explicit choice", async () => {
+      mm = stubMatchMedia(true);
+      settingsMock({ sidebar_mode: "hidden" });
+      render(<App />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("sidebar-toggle")).toBeInTheDocument()
+      );
+      expect(screen.queryByTestId("sidebar-rail")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("tab strip visibility (gh #203)", () => {
+    const tabsSettings = () => {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") {
+          return Promise.resolve({
+            ...PERSISTED_SETTINGS,
+            layout: "tabs",
+          } as any);
+        }
+        if (cmd === "list_sessions") return Promise.resolve([] as any);
+        return Promise.resolve([] as any);
+      });
+    };
+
+    const handlerFor = (event: string) =>
+      vi.mocked(listen).mock.calls.find((c) => c[0] === event)?.[1] as
+        | ((e: { payload: any }) => void)
+        | undefined;
+
+    const session = (id: string, port: string) => ({
+      id,
+      sessionType: "serial",
+      name: port,
+      port,
+      baud: 115200,
+      connected: true,
+    });
+
+    it("hides the strip with a single session and keeps New Connection reachable", async () => {
+      tabsSettings();
+      render(<App />);
+      await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+
+      act(() =>
+        handlerFor("sessions-changed")!({ payload: [session("s1", "/dev/ttyUSB0")] })
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId("toolbar-new-connection")).toBeInTheDocument()
+      );
+      // One tab is not worth a row of chrome — but the way to open a second
+      // session must survive, which is what the toolbar button above is for.
+      expect(screen.queryByTestId("tab-new-connection")).not.toBeInTheDocument();
+    });
+
+    it("brings the strip back once a second session exists", async () => {
+      tabsSettings();
+      render(<App />);
+      await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+
+      act(() =>
+        handlerFor("sessions-changed")!({
+          payload: [session("s1", "/dev/ttyUSB0"), session("s2", "/dev/ttyUSB1")],
+        })
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId("tab-new-connection")).toBeInTheDocument()
+      );
+    });
+
+    it("offers New Connection on the welcome screen with no sessions", async () => {
+      tabsSettings();
+      render(<App />);
+      await waitFor(() =>
+        expect(screen.getByText("New Connection")).toBeInTheDocument()
+      );
+    });
+  });
+
 });
