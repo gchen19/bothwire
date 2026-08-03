@@ -6,6 +6,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { browser } from "@wdio/globals";
 import type { Options } from "@wdio/types";
 import { cargoTargetDir } from "./cargoTarget";
+import {
+  BASELINE_FOLDER,
+  BASELINE_IMAGE_NAME_FORMAT,
+  enableBaselineUpdates,
+} from "./visualBaseline";
+
+// UPDATE_VISUAL_BASELINE=1 → the `--update-visual-baseline` argv flag the image
+// comparison core honours, which overwrites baselines that already exist
+// (gh #200). Must run at module scope: this file is imported by every worker
+// process, and it's that process's argv the check reads at capture time.
+const updatingBaselines = enableBaselineUpdates();
 
 // WebDriver port for tauri-driver. Fixed 4444 by default, but overridable via
 // BINATE_WDIO_PORT so a local e2e run and a CI job on the same box (or two local
@@ -149,11 +160,14 @@ export const config: Options.Testrunner = {
     [
       "visual",
       {
-        baselineFolder: resolve(__dirname, "visual", "baseline"),
+        baselineFolder: BASELINE_FOLDER,
         screenshotPath: resolve(__dirname, "visual", ".tmp"),
         // Stable, machine-independent filenames so committed baselines match.
-        formatImageName: "{tag}-{width}x{height}",
-        autoSaveBaseline: process.env.UPDATE_VISUAL_BASELINE === "1",
+        formatImageName: BASELINE_IMAGE_NAME_FORMAT,
+        // Covers only the ABSENT case — a brand-new tag with no committed PNG.
+        // Overwriting an existing baseline is the argv flag's job (see
+        // enableBaselineUpdates above); this alone was the gh #200 silent no-op.
+        autoSaveBaseline: updatingBaselines,
         // Determinism: stop animations/caret blink and hide scrollbars so only
         // real UI changes move the pixel diff.
         disableCSSAnimation: true,

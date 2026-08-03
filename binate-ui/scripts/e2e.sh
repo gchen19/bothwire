@@ -136,8 +136,23 @@ done
 export BINATE_EXTRA_PORTS="$VPORTS"
 export BINATE_E2E_PORTS="$VPORTS"
 
+# Visual-baseline regeneration (gh #200). The env var is translated into the
+# image-comparison core's `--update-visual-baseline` argv flag by
+# e2e/visualBaseline.ts, from wdio.conf.ts — so it works for a direct `wdio run`
+# too, and stays scoped to the tags a --spec/grep subset actually captures. All
+# this needs to add is the reminder that the capture run verifies nothing.
+if [[ "${UPDATE_VISUAL_BASELINE:-0}" == "1" ]]; then
+  echo "[e2e] UPDATE_VISUAL_BASELINE=1 — capturing baselines; every visual check will 'pass' trivially."
+  echo "[e2e] Re-run WITHOUT the flag afterwards to verify the fresh baselines reproduce at 0%."
+fi
+
 if [[ "$HEADED" -eq 1 ]]; then
   "${RUNNER[@]}"
 else
   xvfb-run -a --server-args="-screen 0 1400x900x24" "${RUNNER[@]}"
+fi
+
+if [[ "${UPDATE_VISUAL_BASELINE:-0}" == "1" ]]; then
+  echo "[e2e] Baselines captured. NOT yet verified — now run without the flag:"
+  echo "[e2e]   npm run e2e -- ${WDIO_ARGS[*]:-}"
 fi

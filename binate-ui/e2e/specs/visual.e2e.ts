@@ -11,11 +11,30 @@
 // original tag (e.g. "home"), the light baseline gets a "-light" suffix
 // (e.g. "home-light"). check() flips <html data-theme> between captures.
 //
-// Updating baselines after an intentional UI change:
-//   UPDATE_VISUAL_BASELINE=1 npm run e2e -- --spec e2e/specs/visual.e2e.ts
-// then review + commit the changed PNGs under e2e/visual/baseline/.
+// Updating baselines after an intentional UI change — THREE steps, all of them
+// required:
+//
+//   1. Capture, ON THE PINNED LINUX Xvfb RUNNER (linux-runner) — the same box
+//      CI renders on. Baselines captured on a dev Mac produce a font/AA
+//      rendering CI can never match at this file's 0% tolerance.
+//        UPDATE_VISUAL_BASELINE=1 npm run e2e -- --spec e2e/specs/visual.e2e.ts
+//   2. VERIFY, without the flag:
+//        npm run e2e -- --spec e2e/specs/visual.e2e.ts
+//      This step is not optional. During an update run every screen "passes"
+//      trivially — the service forces the reported mismatch to 0 once it has
+//      written the new baseline — so the capture run alone proves nothing. Only
+//      a clean compare run shows the fresh baselines reproduce at 0%.
+//   3. Review + commit the changed PNGs under e2e/visual/baseline/.
+//
+// The capture step rewrites baselines even when they already exist — see
+// e2e/visualBaseline.ts, which turns the env var into the argv flag the image
+// comparison core honours. Before gh #200 it only set `autoSaveBaseline`, which
+// writes absent baselines and silently compares against existing ones, so step 1
+// wrote nothing at all. Only tags a run captures are rewritten, so a
+// `--spec`/grep subset leaves every other baseline alone.
 import assert from "node:assert";
 import { browser, $ } from "@wdio/globals";
+import { updatingBaselines } from "../visualBaseline";
 
 // Default tolerance. Tightened from 0.05% to 0.0% (gh #102): baselines and CI
 // render on the SAME pinned Xvfb runner, so a correct screen diffs to exactly
@@ -34,9 +53,17 @@ const PER_SCREEN: Record<string, number> = {};
 type Rect = { x: number; y: number; width: number; height: number };
 
 async function checkOne(tag: string, opts: { blockOut?: Rect[] } = {}) {
+  if (updatingBaselines) {
+    // Say so per screen. The silent no-op this replaced (gh #200) was hard to
+    // spot precisely because an update run and a passing compare run looked
+    // identical in the output.
+    console.log(`[visual] UPDATE_VISUAL_BASELINE=1 — rewriting baseline "${tag}"`);
+  }
   const result = await browser.checkScreen(tag, opts);
-  // With UPDATE_VISUAL_BASELINE=1 and no prior baseline, the service writes the
-  // baseline and returns a non-numeric status — treat that as a pass.
+  // On an update run the service reports 0 (or a non-numeric status when it had
+  // to create the baseline outright), so the assert below always passes and
+  // nothing is actually compared — step 2 in the header (a run WITHOUT the flag)
+  // is what verifies the fresh baselines.
   if (typeof result === "number") {
     const limit = PER_SCREEN[tag] ?? MAX_MISMATCH;
     assert.ok(
