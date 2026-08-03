@@ -30,6 +30,8 @@
   Runs under stock Windows PowerShell 5.1. Pair list is configurable via the
   BINATE_E2E_COM_PAIRS env var ("A=B;A=B;..."); defaults to four pairs so the
   serial specs (which index BINATE_E2E_PORTS 0..2) each get a dedicated port.
+
+  Set BINATE_E2E_SKIP_PREFLIGHT=1 to bypass the environment preflight below.
 #>
 [CmdletBinding()]
 param(
@@ -41,6 +43,111 @@ $ErrorActionPreference = "Stop"
 
 # cd to binate-ui (scripts/.. ), matching `cd "$(dirname "$0")/.."` in e2e.sh.
 Set-Location (Join-Path $PSScriptRoot "..")
+
+# -- Preflight (gh #199) ----------------------------------------------------
+# Both checks below fail fast on conditions that otherwise cost 15 minutes:
+# msedgedriver can only report "session not created: DevToolsActivePort file
+# doesn't exist" after its own 2-minute timeout, once per spec, and that message
+# names neither cause. Bypass with BINATE_E2E_SKIP_PREFLIGHT=1.
+
+# 1. Interactive desktop. WebView2 needs a window station; in session 0 (a
+#    Windows service) the browser process dies before it writes
+#    DevToolsActivePort. This is what took E2E (Windows) down on 2026-07-31:
+#    the runner's *service* (NT AUTHORITY\NETWORK SERVICE) had been started as
+#    a recovery after the interactive listener stopped, and it served jobs for
+#    ~79 minutes. The runner on this box must be the `Binate E2E Runner
+#    (interactive)` scheduled task, run as a logged-in user.
+function Assert-InteractiveDesktop {
+    $sessionId = (Get-Process -Id $PID).SessionId
+    $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $serviceAccounts = @(
+        "NT AUTHORITY\SYSTEM",
+        "NT AUTHORITY\NETWORK SERVICE",
+        "NT AUTHORITY\LOCAL SERVICE"
+    )
+    $isServiceAccount = $serviceAccounts -contains $account
+
+    if ($sessionId -ne 0 -and -not $isServiceAccount) { return }
+
+    $why = if ($sessionId -eq 0) { "session 0" } else { "the service account $account" }
+    throw @"
+E2E cannot run here: this process is in $why, which has no interactive desktop.
+WebView2 exits immediately without a window station, so every spec would fail
+with "session not created: DevToolsActivePort file doesn't exist" (gh #199).
+
+  session id : $sessionId (must not be 0)
+  account    : $account
+
+On the windows-runner runner this means the jobs are being served by the
+actions.runner.gchen19-Binate.windows-runner *service*, which runs as
+NETWORK SERVICE. That service must stay Disabled. To recover the runner, log in
+to the box as its interactive user and start the scheduled task
+"Binate E2E Runner (interactive)" (see binate-ui/scripts/convert-runner-interactive.ps1).
+"@
+}
+
+# 2. Driver / runtime version match. msedgedriver refuses to drive a WebView2
+#    runtime of a different major version, and reports it as the same opaque
+#    DevToolsActivePort failure. Note tauri-driver resolves msedgedriver from
+#    PATH (we pass no --native-driver), so check the one PATH actually picks --
+#    this box has more than one copy installed.
+function Assert-DriverMatchesWebView2 {
+    $cmd = Get-Command msedgedriver.exe -ErrorAction SilentlyContinue
+    if (-not $cmd) {
+        Write-Host "preflight: msedgedriver.exe not on PATH; tauri-driver may download one."
+        return
+    }
+
+    $driverVersion = $null
+    try {
+        $out = & $cmd.Source --version 2>&1 | Out-String
+        if ($out -match "(\d+)\.(\d+)\.(\d+)\.(\d+)") { $driverVersion = $Matches[0] }
+    } catch { }
+
+    # WebView2 Evergreen runtime records its version under the EdgeUpdate client
+    # GUID; the install can be machine-wide (64- or 32-bit view) or per-user.
+    $guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    $runtimeVersion = $null
+    foreach ($root in @("HKLM:\SOFTWARE\WOW6432Node", "HKLM:\SOFTWARE", "HKCU:\SOFTWARE")) {
+        $key = Join-Path $root "Microsoft\EdgeUpdate\Clients\$guid"
+        $pv = (Get-ItemProperty -Path $key -Name pv -ErrorAction SilentlyContinue).pv
+        if ($pv) { $runtimeVersion = $pv; break }
+    }
+
+    if (-not $driverVersion -or -not $runtimeVersion) {
+        Write-Host "preflight: skipping version check (driver='$driverVersion' runtime='$runtimeVersion')."
+        return
+    }
+
+    Write-Host "preflight: msedgedriver $driverVersion ($($cmd.Source)) vs WebView2 runtime $runtimeVersion"
+    $driverMajor = $driverVersion.Split(".")[0]
+    $runtimeMajor = $runtimeVersion.Split(".")[0]
+    if ($driverMajor -ne $runtimeMajor) {
+        throw @"
+msedgedriver major version $driverMajor does not match the installed WebView2
+runtime major version $runtimeMajor. msedgedriver refuses to drive a runtime of
+a different major version and reports it as "session not created:
+DevToolsActivePort file doesn't exist" (gh #199).
+
+  driver  : $driverVersion  ($($cmd.Source))
+  runtime : $runtimeVersion
+
+Download the msedgedriver matching $runtimeVersion from
+https://developer.microsoft.com/microsoft-edge/tools/webdriver/ and replace the
+copy that PATH resolves first.
+"@
+    }
+    if ($driverVersion -ne $runtimeVersion) {
+        Write-Host "preflight: WARNING - driver and runtime build differ (majors match, so proceeding)."
+    }
+}
+
+if ($env:BINATE_E2E_SKIP_PREFLIGHT -eq "1") {
+    Write-Host "preflight: skipped (BINATE_E2E_SKIP_PREFLIGHT=1)"
+} else {
+    Assert-InteractiveDesktop
+    Assert-DriverMatchesWebView2
+}
 
 # -- Per-run isolation (gh #134) -------------------------------------------
 # Dynamic WebDriver port so a local run and a CI job on the same box don't fight

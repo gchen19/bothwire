@@ -19,14 +19,16 @@ covers *how to wire up a runner that builds it*.
 ## 0. Windows CI topology — read this first
 
 All **gating** Windows CI runs on **one** fully-provisioned box —
-**windows-runner** — whose runner is **interactive** (AutoLogon) so it
-can run both the headless build and the WebView2-driven E2E suite on the same
-machine. The windows-runner-2/3 boxes are demoted to a **non-gating** build smoke job.
+**windows-runner** — whose runner is **interactive** (a scheduled task
+under a logged-in desktop user, *not* AutoLogon — see the reboot caveat in
+§4) so it can run both the headless build and the WebView2-driven E2E suite on
+the same machine. The windows-runner-2/3 boxes are demoted to a **non-gating** build
+smoke job.
 
 | Job | `runs-on` label | Box | Runner mode | Gating? |
 |-----|-----------------|-----|-------------|---------|
-| `Tauri (Windows)` (build/clippy/cargo test) | `binate-win-build` | **windows-runner** | interactive (AutoLogon) | yes |
-| `E2E (Windows)` (WebdriverIO) | `binate-win-e2e` | **windows-runner** | interactive (AutoLogon) | yes |
+| `Tauri (Windows)` (build/clippy/cargo test) | `binate-win-build` | **windows-runner** | interactive (scheduled task) | yes |
+| `E2E (Windows)` (WebdriverIO) | `binate-win-e2e` | **windows-runner** | interactive (scheduled task) | yes |
 | `Windows build smoke` (clippy/cargo test) | `binate-win-smoke` | windows-runner-2 / windows-runner-3 | interactive | **no** (`continue-on-error`) |
 
 Key points:
@@ -307,6 +309,24 @@ someone must log in as the desktop user for the at-logon trigger to fire and
 the runner to come back. If you want it to survive reboots unattended, add
 AutoLogon separately (Sysinternals `Autologon64.exe` stores the password as an
 encrypted LSA secret) — but that stores a credential, so it's opt-in.
+
+**Recovering an offline runner — do NOT start the service (gh #199).** When the
+box shows offline, the fix is to log in as the desktop user and start the
+scheduled task:
+
+```powershell
+Start-ScheduledTask -TaskName 'Binate E2E Runner (interactive)'
+Get-ScheduledTask -TaskName 'Binate E2E Runner (interactive)' | Select-Object State
+```
+
+Starting the leftover `actions.runner.gchen19-Binate.windows-runner`
+service instead *looks* like it works — the box goes online and `Tauri
+(Windows)` passes, because a build needs no desktop — but the service runs as
+`NT AUTHORITY\NETWORK SERVICE` in session 0, so every E2E spec dies on
+`DevToolsActivePort file doesn't exist`. That happened on 2026-07-31 and cost
+three 15-minute red runs. Keep the service `Disabled`; `e2e.ps1` now preflights
+for session 0 and a service account and fails in about a second with this
+explanation instead.
 
 ---
 
