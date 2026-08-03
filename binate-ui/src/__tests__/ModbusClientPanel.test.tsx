@@ -225,7 +225,14 @@ describe("ModbusClientPanel", () => {
     // Connect stays disabled until a port is chosen, then enables.
     const connectBtn = screen.getByRole("button", { name: /Connect/ });
     expect(connectBtn).toBeDisabled();
-    fireEvent.change(screen.getByTestId("modbus-serial-port-select"), {
+    // The <option> comes from `refreshPorts()`, a different promise from
+    // anything awaited above — "New Connection" renders on the very first pass,
+    // before any invoke settles, so it gates nothing (gh #184, same shape as
+    // #197). Selecting a value with no matching <option> silently leaves the
+    // select at "", and the enabled-button assertion below fails.
+    const portSelect = screen.getByTestId("modbus-serial-port-select");
+    await within(portSelect).findByRole("option", { name: /\/dev\/ttyUSB0/ });
+    fireEvent.change(portSelect, {
       target: { value: "/dev/ttyUSB0" },
     });
     expect(connectBtn).not.toBeDisabled();
