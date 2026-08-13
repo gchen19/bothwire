@@ -1506,6 +1506,19 @@ where
 }
 
 fn run_direct(args: &DirectArgs) {
+    // Trap termination signals *before* anything is announced on stdout. A
+    // supervisor (the MCP's `direct_connect`, a service manager) can stop the
+    // session the instant it reads the `Session:` line, and until this handler
+    // exists the default disposition kills us outright — leaving the session
+    // socket file behind for the next client to hang on (gh #172, #177).
+    // `ctrlc`'s `termination` feature covers SIGTERM/SIGHUP as well as SIGINT.
+    let running = Arc::new(AtomicBool::new(true));
+    let r = running.clone();
+    ctrlc::set_handler(move || {
+        r.store(false, Ordering::SeqCst);
+    })
+    .expect("Error setting Ctrl-C handler");
+
     let config = SerialConfig {
         baud_rate: args.baud,
         data_bits: args.data_bits,
@@ -1609,18 +1622,21 @@ fn run_direct(args: &DirectArgs) {
     let echo_enabled = args.echo;
 
     if args.background {
-        // Background mode: print session info and keep running
-        println!("Session: {}", session_id);
-        println!("Socket: {}", socket_path);
-        println!("Port: {} @ {} baud", args.port, args.baud);
-        println!("Press Ctrl+C to stop.");
-
-        let running = Arc::new(AtomicBool::new(true));
-        let r = running.clone();
-        ctrlc::set_handler(move || {
-            r.store(false, Ordering::SeqCst);
-        })
-        .expect("Error setting Ctrl-C handler");
+        // Background mode: announce the session, then keep running.
+        //
+        // Deliberately not `println!`: a supervisor typically reads only the
+        // `Session:` line and then stops reading — the MCP's `read_session_id`
+        // drops its pipe handle, `binate direct … | head -1` closes it — and
+        // `println!` *panics* on the resulting EPIPE. That killed a session
+        // moments after it announced itself (caught by the gh #177 signal
+        // tests). Announcements are best-effort; the socket is the real
+        // interface.
+        let mut out = io::stdout();
+        let _ = writeln!(out, "Session: {}", session_id);
+        let _ = writeln!(out, "Socket: {}", socket_path);
+        let _ = writeln!(out, "Port: {} @ {} baud", args.port, args.baud);
+        let _ = writeln!(out, "Press Ctrl+C to stop.");
+        let _ = out.flush();
 
         while running.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
@@ -1658,13 +1674,6 @@ fn run_direct(args: &DirectArgs) {
             "Connected to {} @ {} baud. Press Ctrl+C to exit.",
             args.port, args.baud
         );
-
-        let running = Arc::new(AtomicBool::new(true));
-        let r = running.clone();
-        ctrlc::set_handler(move || {
-            r.store(false, Ordering::SeqCst);
-        })
-        .expect("Error setting Ctrl-C handler");
 
         // Enable raw mode for stdin
         if let Err(e) = terminal::enable_raw_mode() {
@@ -4327,6 +4336,78 @@ fn main() {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    // ── Socket client: "not running" parity with the MCP (gh #164, #172) ──
+
+    /// A never-bound address: the socket file / pipe simply doesn't exist.
+    #[test]
+    fn test_send_socket_command_missing_socket_is_actionable() {
+        let path = ipc::session_socket_path(&uuid::Uuid::new_v4().to_string());
+        let err = send_socket_command(&path, &serde_json::json!({"cmd": "session_info"}))
+            .expect_err("nothing is listening");
+        assert!(err.contains("Nothing is listening"), "got: {}", err);
+        assert!(err.contains(&path), "error must name the address: {}", err);
+        assert!(
+            err.contains("binate direct"),
+            "error must steer to the headless path: {}",
+            err
+        );
+        assert!(!err.contains("Socket connect error"), "got: {}", err);
+    }
+
+    /// The #164 case the MCP also covers: a *stale* socket file whose server
+    /// died yields ECONNREFUSED, not ENOENT. Both must read the same to a
+    /// user — the CLI and MCP share `ipc::error_means_not_running` precisely
+    /// so this can't drift, so assert the CLI's own message, not the helper's.
+    #[cfg(not(windows))]
+    #[test]
+    fn test_send_socket_command_stale_socket_is_actionable() {
+        let path = ipc::session_socket_path(&uuid::Uuid::new_v4().to_string());
+        let listener = ipc::LocalListener::bind(&path).unwrap();
+        drop(listener); // file lingers, nothing listening → ECONNREFUSED
+        assert!(std::path::Path::new(&path).exists());
+        // A connect racing the listener close can still succeed on macOS; give
+        // the kernel a beat so this tests the long-dead case production sees.
+        std::thread::sleep(Duration::from_millis(50));
+
+        let err = send_socket_command(&path, &serde_json::json!({"cmd": "session_info"}))
+            .expect_err("stale socket has no listener");
+        assert!(err.contains("Nothing is listening"), "got: {}", err);
+        assert!(err.contains("stale"), "got: {}", err);
+        assert!(err.contains("binate direct"), "got: {}", err);
+        // Connecting must not unlink anything — reaping is discovery's job.
+        assert!(std::path::Path::new(&path).exists());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A connect error that is *not* "nothing is listening" must keep its raw
+    /// message rather than being mislabelled as a stopped app. (An over-long
+    /// address exceeds `sun_path` and fails with `InvalidInput` — one of the
+    /// error kinds `error_means_not_running` deliberately excludes.)
+    #[cfg(not(windows))]
+    #[test]
+    fn test_send_socket_command_other_errors_are_not_mislabelled() {
+        let too_long = format!("/tmp/{}", "a".repeat(300));
+        let err = send_socket_command(&too_long, &serde_json::json!({"cmd": "session_info"}))
+            .expect_err("address exceeds sun_path");
+        assert!(!err.contains("Nothing is listening"), "got: {}", err);
+        assert!(err.contains("Socket connect error"), "got: {}", err);
+    }
+
+    /// `send_app_command` short-circuits before connecting when the app socket
+    /// is absent, so the message names the app rather than a bare errno.
+    #[test]
+    fn test_app_command_without_a_running_app() {
+        if ipc::socket_available(&app_socket_path()) {
+            // A real Binate app is running on this machine (dev box) — the
+            // short-circuit under test can't trigger; nothing to assert.
+            return;
+        }
+        assert!(!app_socket_available());
+        let err =
+            send_app_command(&serde_json::json!({"cmd": "app_status"})).expect_err("no app socket");
+        assert!(err.contains("not running"), "got: {}", err);
+    }
 
     // ── Auto-reconnect (gh #183) ─────────────────────────────────────────
 

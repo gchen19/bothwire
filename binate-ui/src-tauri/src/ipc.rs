@@ -363,3 +363,199 @@ mod backend {
 }
 
 pub use backend::{LocalListener, LocalReader, LocalStream, LocalWriter};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A UUID-named socket address plus its id, unique per call so parallel
+    /// tests (and parallel test *binaries*) never collide on `/tmp`.
+    fn unique_session_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    #[test]
+    fn test_socket_path_shapes() {
+        let app = app_socket_path();
+        let session = session_socket_path("abc");
+        assert_eq!(app, socket_path("app"));
+        assert_eq!(session, socket_path("abc"));
+        assert!(app.contains("binate-app"), "got: {}", app);
+        assert!(session.contains("binate-abc"), "got: {}", session);
+        #[cfg(not(windows))]
+        {
+            assert_eq!(app, "/tmp/binate-app.sock");
+            assert_eq!(session, "/tmp/binate-abc.sock");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(app, r"\\.\pipe\binate-app");
+            assert_eq!(session, r"\\.\pipe\binate-abc");
+        }
+    }
+
+    /// The UUID filter is what keeps the CLI's auto-discovery and the MCP's
+    /// probing off leftover non-session sockets (gh #172).
+    #[test]
+    fn test_looks_like_session_id_accepts_only_uuids() {
+        assert!(looks_like_session_id(
+            "f5005046-1234-5678-9abc-def012345678"
+        ));
+        // Uppercase and braces are both valid UUID spellings.
+        assert!(looks_like_session_id(
+            "F5005046-1234-5678-9ABC-DEF012345678"
+        ));
+        assert!(looks_like_session_id(&uuid::Uuid::new_v4().to_string()));
+        // Everything that is *not* a session id.
+        assert!(!looks_like_session_id("app"));
+        assert!(!looks_like_session_id("mcp-fake-123-4"));
+        assert!(!looks_like_session_id("pair-4242-0"));
+        assert!(!looks_like_session_id("test-lifecycle-99"));
+        assert!(!looks_like_session_id(""));
+        // A near-miss: right shape, one character short.
+        assert!(!looks_like_session_id(
+            "f5005046-1234-5678-9abc-def01234567"
+        ));
+    }
+
+    /// Both errno cases mean "nothing is serving this address" to a client;
+    /// everything else must stay a real error (gh #164, gh #172).
+    #[test]
+    fn test_error_means_not_running_covers_missing_and_stale() {
+        use std::io::ErrorKind;
+        assert!(error_means_not_running(ErrorKind::NotFound));
+        assert!(error_means_not_running(ErrorKind::ConnectionRefused));
+        assert!(!error_means_not_running(ErrorKind::PermissionDenied));
+        assert!(!error_means_not_running(ErrorKind::TimedOut));
+        assert!(!error_means_not_running(ErrorKind::WouldBlock));
+        assert!(!error_means_not_running(ErrorKind::BrokenPipe));
+    }
+
+    /// A live listener classifies its own connect error correctly: connecting
+    /// to a bound address succeeds, and to an unbound one yields an errno that
+    /// [`error_means_not_running`] recognises.
+    #[test]
+    fn test_error_means_not_running_matches_a_real_connect() {
+        let id = unique_session_id();
+        let addr = session_socket_path(&id);
+        let listener = LocalListener::bind(&addr).unwrap();
+        assert!(LocalStream::connect(&addr).is_ok(), "bound address");
+        drop(listener);
+
+        let missing = session_socket_path(&unique_session_id());
+        let err = match LocalStream::connect(&missing) {
+            Err(e) => e,
+            Ok(_) => panic!("connect to an unbound address must fail"),
+        };
+        assert!(
+            error_means_not_running(err.kind()),
+            "connect to an unbound address: {:?}",
+            err.kind()
+        );
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    /// Poll `cond` for up to two seconds. Windows' `\\.\pipe\` namespace is
+    /// documented (here and in `binate_mcp.rs`) as enumerating unreliably — a
+    /// just-created pipe can be missed — so presence checks are retried rather
+    /// than sampled once. On Unix the first poll always wins.
+    fn eventually(mut cond: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if cond() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn test_socket_available_tracks_the_listener() {
+        let addr = session_socket_path(&unique_session_id());
+        assert!(!socket_available(&addr), "nothing bound yet");
+        let listener = LocalListener::bind(&addr).unwrap();
+        assert!(
+            eventually(|| socket_available(&addr)),
+            "a bound address must report available"
+        );
+        drop(listener);
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(&addr);
+        assert!(
+            eventually(|| !socket_available(&addr)),
+            "an unbound address must stop reporting available"
+        );
+    }
+
+    /// `list_session_ids` must return exactly the UUID-named sockets: the app
+    /// socket and any non-UUID leftover under the `binate-` prefix are not
+    /// sessions and must never be latched onto.
+    #[test]
+    fn test_list_session_ids_returns_only_uuid_sockets() {
+        let session_id = unique_session_id();
+        let session_addr = session_socket_path(&session_id);
+        let decoy_name = format!("not-a-session-{}", std::process::id());
+        let decoy_addr = socket_path(&decoy_name);
+
+        let session_listener = LocalListener::bind(&session_addr).unwrap();
+        let decoy_listener = LocalListener::bind(&decoy_addr).unwrap();
+
+        assert!(
+            eventually(|| list_session_ids().contains(&session_id)),
+            "UUID socket missing from {:?}",
+            list_session_ids()
+        );
+        // The filtering half — asserted on the same listing that found it.
+        let ids = list_session_ids();
+        assert!(
+            !ids.contains(&decoy_name),
+            "non-UUID socket listed: {:?}",
+            ids
+        );
+        assert!(!ids.iter().any(|id| id == "app"), "app socket listed");
+        assert!(
+            ids.iter().all(|id| looks_like_session_id(id)),
+            "non-session id listed: {:?}",
+            ids
+        );
+
+        drop(session_listener);
+        drop(decoy_listener);
+        #[cfg(not(windows))]
+        {
+            let _ = std::fs::remove_file(&session_addr);
+            let _ = std::fs::remove_file(&decoy_addr);
+        }
+    }
+
+    /// A dropped listener leaves the socket *file* behind on Unix, and the id
+    /// keeps showing up in the scan — which is exactly why callers probe and
+    /// reap rather than trusting the listing.
+    #[cfg(not(windows))]
+    #[test]
+    fn test_list_session_ids_still_lists_a_stale_socket_file() {
+        let id = unique_session_id();
+        let addr = session_socket_path(&id);
+        let listener = LocalListener::bind(&addr).unwrap();
+        drop(listener);
+        assert!(std::path::Path::new(&addr).exists());
+
+        assert!(list_session_ids().contains(&id));
+        std::fs::remove_file(&addr).unwrap();
+        assert!(!list_session_ids().contains(&id));
+    }
+
+    #[test]
+    fn test_stream_pair_round_trips() {
+        use std::io::{Read, Write};
+        let (mut a, mut b) = LocalStream::pair().unwrap();
+        a.write_all(b"ping\n").unwrap();
+        a.flush().unwrap();
+        let mut buf = [0u8; 5];
+        b.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ping\n");
+    }
+}

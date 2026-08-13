@@ -1975,6 +1975,90 @@ mod tests {
         assert_eq!(v["bytes_received"], 0);
     }
 
+    /// The `host`/`pid` contract the MCP's adopt-and-stop path depends on
+    /// (gh #172): a headless `binate direct` session advertises its own pid so
+    /// an external supervisor can kill it; a GUI session reports `host: "gui"`
+    /// and **no** pid, so `direct_disconnect` can never take the app down.
+    /// Covers the disconnected branch of `handle_session_info` — the connected
+    /// branch is pinned by `test_session_info_host_and_pid_when_connected`.
+    #[test]
+    fn test_session_info_advertises_host_and_pid() {
+        // GUI-hosted: no pid to adopt.
+        let gui = make_deps();
+        let v: serde_json::Value =
+            serde_json::from_str(&dispatch_command(r#"{"cmd": "session_info"}"#, &gui)).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["host"], "gui");
+        assert_eq!(v["pid"], serde_json::Value::Null);
+
+        // Headless: reports the hosting process's pid.
+        let mut direct = make_deps();
+        direct.host_pid = Some(4242);
+        let v: serde_json::Value =
+            serde_json::from_str(&dispatch_command(r#"{"cmd": "session_info"}"#, &direct)).unwrap();
+        assert_eq!(v["host"], "direct");
+        assert_eq!(v["pid"], 4242);
+    }
+
+    /// Same contract, but through the *connected* branch — a real open port,
+    /// which is the branch a live session actually takes. Linux-only:
+    /// `serialport` can't open macOS PTYs, and Windows has no `openpty`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_session_info_host_and_pid_when_connected() {
+        use std::ffi::CStr;
+        use std::os::fd::FromRawFd;
+
+        // Minimal openpty wrapper — mirrors the helper in serial.rs's tests.
+        let (_master, slave_path) = unsafe {
+            let mut master: libc::c_int = 0;
+            let mut slave: libc::c_int = 0;
+            let mut name_buf = [0u8; 256];
+            let ret = libc::openpty(
+                &mut master,
+                &mut slave,
+                name_buf.as_mut_ptr() as *mut libc::c_char,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(ret, 0, "openpty failed");
+            let slave_name = CStr::from_ptr(name_buf.as_ptr() as *const libc::c_char)
+                .to_str()
+                .unwrap()
+                .to_string();
+            libc::close(slave);
+            (std::fs::File::from_raw_fd(master), slave_name)
+        };
+
+        let session = SerialSession::open(&slave_path, &SerialConfig::default())
+            .expect("open PTY as a serial port");
+
+        let mut deps = make_deps();
+        deps.session = Arc::new(Mutex::new(Some(session)));
+        deps.host_pid = Some(std::process::id());
+
+        let v: serde_json::Value =
+            serde_json::from_str(&dispatch_command(r#"{"cmd": "session_info"}"#, &deps)).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["connected"], true, "the connected branch must be taken");
+        assert_eq!(v["port"], slave_path);
+        assert_eq!(v["host"], "direct");
+        assert_eq!(v["pid"], std::process::id());
+
+        // A GUI-hosted session on the same open port stays unkillable.
+        deps.host_pid = None;
+        let v: serde_json::Value =
+            serde_json::from_str(&dispatch_command(r#"{"cmd": "session_info"}"#, &deps)).unwrap();
+        assert_eq!(v["connected"], true);
+        assert_eq!(v["host"], "gui");
+        assert_eq!(v["pid"], serde_json::Value::Null);
+
+        let open = deps.session.lock().unwrap().take();
+        if let Some(s) = open {
+            s.close();
+        }
+    }
+
     #[test]
     fn test_send_no_connection() {
         let deps = make_deps();

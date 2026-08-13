@@ -27,8 +27,17 @@ use std::time::Duration;
 
 // ── Socket helpers ──────────────────────────────────────────────────────────
 
+/// Address of the app control socket.
+///
+/// `BINATE_MCP_APP_SOCKET` overrides it. Production never sets it; the tests
+/// do, to point the app-facing paths (`health`, the `serial_connect` headless
+/// fallback) at a fake app — or at a guaranteed-absent address — instead of
+/// whatever real Binate happens to be running on the machine.
 fn app_socket() -> String {
-    ipc::app_socket_path()
+    std::env::var("BINATE_MCP_APP_SOCKET")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(ipc::app_socket_path)
 }
 
 fn session_socket(session_id: &str) -> String {
@@ -47,6 +56,15 @@ const PREFLIGHT_TIMEOUT: Duration = Duration::from_millis(500);
 /// socket-level deadline always expires *after* the server had its chance to
 /// answer — otherwise a long `wait_for` would be killed by the transport.
 const SLOW_COMMAND_GRACE: Duration = Duration::from_secs(5);
+
+/// Transport deadline for a command that blocks *server-side* for `wait`
+/// seconds (`wait_for`): never shorter than the normal per-request ceiling, and
+/// always [`SLOW_COMMAND_GRACE`] past the server's own timeout — otherwise a
+/// long `wait_for` is killed at the socket before the server can answer
+/// (gh #166). One helper so `serial_receive` and `serial_probe` can't drift.
+fn wait_ceiling(wait: f64) -> Duration {
+    default_request_timeout().max(Duration::from_secs_f64(wait) + SLOW_COMMAND_GRACE)
+}
 
 /// Per-request ceiling, honoring the `BINATE_MCP_TIMEOUT_SECS` env override.
 fn default_request_timeout() -> Duration {
@@ -1491,8 +1509,7 @@ fn probe_io(session_id: &str, args: &SerialProbeArgs, owned: bool) -> Result<Pro
             .timeout_sec
             .unwrap_or(5.0)
             .clamp(0.1, PROBE_MAX_WAIT_SEC);
-        let ceiling =
-            default_request_timeout().max(Duration::from_secs_f64(wait) + SLOW_COMMAND_GRACE);
+        let ceiling = wait_ceiling(wait);
         let resp = send_session_cmd_timeout(
             session_id,
             json!({"cmd": "wait_for", "pattern": pattern, "timeout": wait}),
@@ -1942,8 +1959,7 @@ impl BinateTools {
                 .timeout_sec
                 .unwrap_or(5.0)
                 .clamp(0.0, PROBE_MAX_WAIT_SEC);
-            let ceiling =
-                default_request_timeout().max(Duration::from_secs_f64(wait) + SLOW_COMMAND_GRACE);
+            let ceiling = wait_ceiling(wait);
             let res = tokio::task::spawn_blocking(move || {
                 send_session_cmd_timeout(
                     &id,
@@ -2565,7 +2581,7 @@ mod tests {
 
     #[test]
     fn test_default_request_timeout_env_override() {
-        // SAFETY: no other test reads BINATE_MCP_TIMEOUT_SECS.
+        let _guard = TIMEOUT_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("BINATE_MCP_TIMEOUT_SECS", "2.5");
         assert_eq!(default_request_timeout(), Duration::from_secs_f64(2.5));
         std::env::set_var("BINATE_MCP_TIMEOUT_SECS", "not-a-number");
@@ -3009,7 +3025,7 @@ mod tests {
 
     #[test]
     fn test_resolve_binate_binary_env_override() {
-        let _guard = BINATE_BIN_LOCK.lock().unwrap();
+        let _guard = BINATE_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("BINATE_BIN", "/custom/path/to/binate");
         assert_eq!(
             resolve_binate_binary(),
@@ -3578,7 +3594,7 @@ mod tests {
             ));
             let registry = DirectRegistry::default();
 
-            let guard = BINATE_BIN_LOCK.lock().unwrap();
+            let guard = BINATE_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             std::env::set_var("BINATE_BIN", &fake);
             let resp = run_serial_probe(
                 &registry,
@@ -3611,5 +3627,488 @@ mod tests {
             let _ = std::fs::remove_file(session_socket(id));
             let _ = std::fs::remove_file(&fake);
         });
+    }
+
+    // ── Slow-command ceiling (gh #166) ────────────────────────────────────
+
+    /// Serializes tests that mutate `BINATE_MCP_TIMEOUT_SECS` (env vars are
+    /// process-global and cargo runs tests in parallel threads).
+    static TIMEOUT_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Serializes tests that point `BINATE_MCP_APP_SOCKET` at a fake app.
+    /// Lock order, where a test needs more than one: `BINATE_BIN_LOCK` →
+    /// `APP_SOCKET_LOCK` → `TIMEOUT_ENV_LOCK`.
+    static APP_SOCKET_LOCK: Mutex<()> = Mutex::new(());
+
+    /// The transport deadline for a server-side wait must always outlive that
+    /// wait, or a long `wait_for` dies at the socket before the session can
+    /// answer — the regression #166 was opened for.
+    #[test]
+    fn test_wait_ceiling_outlives_the_server_side_wait() {
+        let _guard = TIMEOUT_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("BINATE_MCP_TIMEOUT_SECS");
+
+        // Short waits sit under the normal per-request ceiling, which wins.
+        assert_eq!(wait_ceiling(0.0), SOCKET_REQUEST_TIMEOUT);
+        assert_eq!(wait_ceiling(1.0), SOCKET_REQUEST_TIMEOUT);
+        // Past that, the ceiling is the wait plus the grace — never the wait
+        // itself, which would race the server's own timeout.
+        assert_eq!(wait_ceiling(30.0), Duration::from_secs(35));
+        // The `serial_probe` / `serial_receive` maximum.
+        assert_eq!(
+            wait_ceiling(PROBE_MAX_WAIT_SEC),
+            Duration::from_secs_f64(PROBE_MAX_WAIT_SEC) + SLOW_COMMAND_GRACE
+        );
+
+        // The invariant, across the whole range: at least `wait` + grace.
+        for wait in [0.0, 0.1, 5.0, 9.9, 10.0, 12.5, 60.0, PROBE_MAX_WAIT_SEC] {
+            let ceiling = wait_ceiling(wait);
+            assert!(
+                ceiling >= Duration::from_secs_f64(wait) + SLOW_COMMAND_GRACE,
+                "wait_ceiling({}) = {:?} leaves the server no headroom",
+                wait,
+                ceiling
+            );
+        }
+
+        // A raised per-request ceiling raises the floor with it, and a lowered
+        // one never eats into the grace.
+        std::env::set_var("BINATE_MCP_TIMEOUT_SECS", "60");
+        assert_eq!(wait_ceiling(1.0), Duration::from_secs(60));
+        assert_eq!(wait_ceiling(90.0), Duration::from_secs(95));
+        std::env::set_var("BINATE_MCP_TIMEOUT_SECS", "1");
+        assert_eq!(wait_ceiling(30.0), Duration::from_secs(35));
+        std::env::remove_var("BINATE_MCP_TIMEOUT_SECS");
+    }
+
+    // ── health (gh #166) ─────────────────────────────────────────────────
+
+    /// Spawn a fake *app* control socket that answers `app_status` and
+    /// `list_sessions` (the two commands `run_health` drives) for as long as
+    /// the returned flag stays clear. Serves one command per connection, like
+    /// the real `AppControlServer` sees from `send_socket_command`.
+    #[cfg(unix)]
+    fn spawn_fake_app_server(
+        path: &str,
+        listed_sessions: Vec<String>,
+    ) -> Arc<std::sync::atomic::AtomicBool> {
+        let listener = ipc::LocalListener::bind(path).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok(stream) => {
+                        let _ = stream.set_nonblocking(false);
+                        let (reader, mut writer) = stream.into_split().unwrap();
+                        let mut reader = BufReader::new(reader);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                            continue;
+                        }
+                        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                            continue;
+                        };
+                        let resp = match v.get("cmd").and_then(|c| c.as_str()) {
+                            Some("app_status") => json!({
+                                "ok": true, "running": true, "version": "test",
+                                "session_count": listed_sessions.len(),
+                            }),
+                            Some("list_sessions") => json!({
+                                "ok": true,
+                                "sessions": listed_sessions
+                                    .iter()
+                                    .map(|id| json!({"id": id}))
+                                    .collect::<Vec<_>>(),
+                            }),
+                            _ => json!({"ok": false, "error": "unknown cmd"}),
+                        };
+                        let mut out = resp.to_string();
+                        out.push('\n');
+                        let _ = writer.write_all(out.as_bytes());
+                        let _ = writer.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        stop
+    }
+
+    /// Find `id` in a health report's session list.
+    #[cfg(unix)]
+    fn health_session<'a>(report: &'a Value, id: &str) -> &'a Value {
+        report["sessions"]
+            .as_array()
+            .expect("sessions array")
+            .iter()
+            .find(|s| s["session_id"] == json!(id))
+            .unwrap_or_else(|| panic!("session {} missing from {}", id, report["sessions"]))
+    }
+
+    /// The whole `health` report shape, with the app up: liveness + latency,
+    /// per-session verdicts (app-owned and tracked-headless), and a resolvable
+    /// `binate` CLI. `run_health` had no test at all before this.
+    #[cfg(unix)]
+    #[test]
+    fn test_health_reports_app_sessions_and_cli() {
+        with_watchdog(|| {
+            let bin_guard = BINATE_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let app_guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+            // An app-owned session and a headless one this MCP "adopted".
+            let app_id = "0a99a111-0000-4000-8000-00000000a111";
+            let headless_id = "0a99b222-0000-4000-8000-00000000b222";
+            let stop_app_session = spawn_fake_session_server(app_id, "/dev/health-app", "");
+            let stop_headless =
+                spawn_fake_direct_session_server(headless_id, "/dev/health-hl", 4242);
+
+            let app_path = fake_socket_path("health-app");
+            let stop_app = spawn_fake_app_server(&app_path, vec![app_id.to_string()]);
+            std::env::set_var("BINATE_MCP_APP_SOCKET", &app_path);
+
+            let fake_cli = write_fake_binate("#!/bin/sh\nexit 0\n");
+            std::env::set_var("BINATE_BIN", &fake_cli);
+
+            let registry = DirectRegistry::default();
+            registry.sessions.lock().unwrap().insert(
+                headless_id.to_string(),
+                TrackedSession {
+                    record: DirectSessionRecord {
+                        session_id: headless_id.to_string(),
+                        pid: std::process::id(),
+                        port: "/dev/health-hl".into(),
+                        baud: 115200,
+                        socket: session_socket(headless_id),
+                    },
+                    child: None,
+                },
+            );
+
+            let report = run_health(&registry);
+
+            assert_eq!(report["ok"], true);
+            assert_eq!(report["app"]["running"], true);
+            assert_eq!(report["app"]["status"]["ok"], true);
+            assert_eq!(report["app"]["status"]["version"], "test");
+            let latency = report["app"]["latency_ms"]
+                .as_u64()
+                .expect("latency_ms must be reported when the app answers");
+            assert!(
+                latency <= PREFLIGHT_TIMEOUT.as_millis() as u64,
+                "app probe is bounded by the pre-flight deadline, got {}ms",
+                latency
+            );
+
+            // The app's own session is labelled from its list_sessions reply…
+            let app_session = health_session(&report, app_id);
+            assert_eq!(app_session["alive"], true);
+            assert_eq!(app_session["source"], "app");
+            assert_eq!(app_session["port"], "/dev/health-app");
+            assert_eq!(app_session["socket"], session_socket(app_id));
+            // …and the registry-tracked headless one from the registry.
+            let hl_session = health_session(&report, headless_id);
+            assert_eq!(hl_session["alive"], true);
+            assert_eq!(hl_session["source"], "headless (adopted)");
+
+            assert!(
+                report["sessions_alive"].as_u64().unwrap() >= 2,
+                "both fake sessions must count as alive: {}",
+                report["sessions_alive"]
+            );
+            // Nothing was provably dead, so nothing was pruned.
+            assert_eq!(report["pruned_sessions"], json!([]));
+            assert!(registry.peek(headless_id).is_some(), "live entry kept");
+
+            // The CLI the headless path shells out to is reported by path.
+            assert_eq!(
+                report["binate_cli"]["path"],
+                json!(fake_cli.display().to_string())
+            );
+            assert_eq!(report["binate_cli"]["found"], true);
+
+            std::env::remove_var("BINATE_BIN");
+            std::env::remove_var("BINATE_MCP_APP_SOCKET");
+            drop(app_guard);
+            drop(bin_guard);
+
+            stop_app.store(true, Ordering::Relaxed);
+            stop_app_session.store(true, Ordering::Relaxed);
+            stop_headless.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(&app_path);
+            let _ = std::fs::remove_file(session_socket(app_id));
+            let _ = std::fs::remove_file(session_socket(headless_id));
+            let _ = std::fs::remove_file(&fake_cli);
+        });
+    }
+
+    /// With the app down, `health` is still a *report*, not an error: it says
+    /// so, explains how to work without the GUI, and keeps reporting the rest.
+    #[cfg(unix)]
+    #[test]
+    fn test_health_reports_a_missing_app_and_missing_cli() {
+        with_watchdog(|| {
+            let bin_guard = BINATE_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let app_guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+            // A never-bound app address, and a CLI path that doesn't exist.
+            std::env::set_var("BINATE_MCP_APP_SOCKET", fake_socket_path("health-absent"));
+            std::env::set_var("BINATE_BIN", "/nonexistent/dir/binate");
+
+            let report = run_health(&DirectRegistry::default());
+
+            assert_eq!(report["ok"], true, "health never fails, it reports");
+            assert_eq!(report["app"]["running"], false);
+            assert_eq!(report["app"]["latency_ms"], Value::Null);
+            let err = report["app"]["error"].as_str().unwrap();
+            assert!(err.contains("Binate isn't running"), "got: {}", err);
+            assert!(err.contains("serial_probe"), "got: {}", err);
+            assert!(report["sessions"].is_array());
+            assert_eq!(report["binate_cli"]["found"], false);
+            assert_eq!(report["binate_cli"]["path"], "/nonexistent/dir/binate");
+
+            std::env::remove_var("BINATE_BIN");
+            std::env::remove_var("BINATE_MCP_APP_SOCKET");
+            drop(app_guard);
+            drop(bin_guard);
+        });
+    }
+
+    // ── Tool entry points that must work with the app down (gh #167) ──────
+
+    /// Point the registry at a throwaway file so constructing `BinateTools`
+    /// never reads or writes the developer's real `mcp-sessions.json`.
+    fn isolate_registry(tag: &str) -> PathBuf {
+        let path = temp_registry_path(tag);
+        std::env::set_var("BINATE_MCP_REGISTRY", &path);
+        path
+    }
+
+    /// Drive one async tool method to completion from a sync test.
+    ///
+    /// Deliberately not `#[tokio::test]`: these tests hold the env-var mutexes
+    /// (the tool reads `BINATE_MCP_APP_SOCKET`/`BINATE_BIN` while running), and
+    /// a `std::sync::MutexGuard` held across an `.await` is a clippy error.
+    /// Blocking on a private current-thread runtime keeps the guard's whole
+    /// life synchronous. `spawn_blocking` inside the tools still works — the
+    /// blocking pool is independent of the runtime flavour.
+    fn block_on_tool<F: std::future::Future>(fut: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("build test runtime")
+            .block_on(fut)
+    }
+
+    /// `ports_list` is the documented entry point ("start here"), so it must
+    /// enumerate locally rather than through the app — with the app socket
+    /// pointed at an address nothing is serving, it still answers (gh #167).
+    #[test]
+    fn test_ports_list_works_with_the_app_down() {
+        let _bin_guard = BINATE_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _app_guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let absent = fake_socket_path("ports-no-app");
+        std::env::set_var("BINATE_MCP_APP_SOCKET", &absent);
+        let registry_path = isolate_registry("ports");
+        assert!(
+            send_socket_command(&absent, json!({"cmd": "app_status"})).is_err(),
+            "the app socket must really be down for this test to mean anything"
+        );
+
+        let out = block_on_tool(async { BinateTools::new().ports_list().await });
+        let v: Value = serde_json::from_str(&out).unwrap();
+
+        assert_eq!(v["ok"], true, "ports_list must not need the app: {}", out);
+        let ports = v["ports"].as_array().expect("ports array");
+        // Hardware-independent: an empty list is a valid answer; what matters
+        // is that every entry carries the wire shape agents rely on.
+        for p in ports {
+            assert!(
+                p.get("path").and_then(|v| v.as_str()).is_some(),
+                "every port carries the `path` agents pass to serial_connect: {}",
+                p
+            );
+            assert!(p.get("port_type").is_some(), "port entry: {}", p);
+        }
+
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
+        std::env::remove_var("BINATE_MCP_REGISTRY");
+        let _ = std::fs::remove_file(&registry_path);
+    }
+
+    /// With the app down, `serial_connect` must not fail — it opens a headless
+    /// session instead and *says so* (`mode` + `note`), so the natural tool
+    /// name keeps working (gh #167).
+    #[cfg(unix)]
+    #[test]
+    fn test_serial_connect_falls_back_to_a_headless_session() {
+        let _bin_guard = BINATE_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _app_guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let id = "c0ffee11-0000-4000-8000-00000000cafe";
+        let fake = write_fake_binate(&format!(
+            "#!/bin/sh\n\
+             echo \"Session: {}\"\n\
+             while true; do sleep 1; done\n",
+            id
+        ));
+        std::env::set_var("BINATE_BIN", &fake);
+        std::env::set_var("BINATE_MCP_APP_SOCKET", fake_socket_path("connect-no-app"));
+        let registry_path = isolate_registry("connect");
+
+        let tools = BinateTools::new();
+        let out = block_on_tool(tools.serial_connect(Parameters(SerialConnectArgs {
+            port: "/dev/fallback-port".into(),
+            baud: Some(9600),
+        })));
+        let v: Value = serde_json::from_str(&out).unwrap();
+
+        assert_eq!(v["ok"], true, "got: {}", out);
+        assert_eq!(v["mode"], "headless");
+        let note = v["note"].as_str().unwrap_or_default();
+        assert!(note.contains("not running"), "got: {}", note);
+        assert!(note.contains("direct_disconnect"), "got: {}", note);
+        assert_eq!(v["session_id"], id);
+        assert_eq!(v["port"], "/dev/fallback-port");
+        assert_eq!(v["baud"], 9600);
+        assert!(v["pid"].as_u64().unwrap() > 0);
+        assert_eq!(v["socket"], session_socket(id));
+
+        // The fallback session is tracked like any other headless one, so it
+        // can be stopped — never orphaned (gh #165).
+        assert_eq!(tools.direct_registry.snapshot().len(), 1);
+        let stopped = stop_direct_session(&tools.direct_registry, id).unwrap();
+        assert_eq!(stopped["stopped"], true);
+        assert!(tools.direct_registry.snapshot().is_empty());
+
+        std::env::remove_var("BINATE_BIN");
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
+        std::env::remove_var("BINATE_MCP_REGISTRY");
+        let _ = std::fs::remove_file(&registry_path);
+        let _ = std::fs::remove_file(&fake);
+    }
+
+    /// A server that accepts every connection and never replies, at an
+    /// arbitrary address (the app socket, here). Holds its listener and every
+    /// accepted stream until the returned flag is set — the "wedged" case.
+    fn spawn_silent_server(path: &str) -> Arc<std::sync::atomic::AtomicBool> {
+        let listener = ipc::LocalListener::bind(path).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            let mut held: Vec<LocalStream> = Vec::new();
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok(stream) => held.push(stream),
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        stop
+    }
+
+    /// The point of the app pre-flight (gh #166): a wedged app — one that still
+    /// accepts connections but never answers — costs ~500 ms per tool call, not
+    /// the full request timeout, and the error says the app looks wedged.
+    #[test]
+    fn test_app_preflight_fails_fast_on_a_wedged_app() {
+        with_watchdog(|| {
+            let _guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let path = fake_socket_path("wedged-app");
+            let stop = spawn_silent_server(&path);
+            std::env::set_var("BINATE_MCP_APP_SOCKET", &path);
+
+            let start = std::time::Instant::now();
+            let err = send_app_cmd(json!({"cmd": "list_sessions"})).unwrap_err();
+            let elapsed = start.elapsed();
+
+            assert!(err.contains("wedged"), "got: {}", err);
+            assert!(err.contains("serial_probe"), "got: {}", err);
+            assert!(
+                err.contains(&format!("{}ms", PREFLIGHT_TIMEOUT.as_millis())),
+                "the error should name the probe deadline: {}",
+                err
+            );
+            // The whole point: bounded by the pre-flight deadline, nowhere near
+            // the 10 s per-request ceiling a wedged app used to burn.
+            assert!(
+                elapsed < SOCKET_REQUEST_TIMEOUT / 2,
+                "pre-flight took {:?} — it must fail fast",
+                elapsed
+            );
+
+            std::env::remove_var("BINATE_MCP_APP_SOCKET");
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(&path);
+        });
+    }
+
+    /// A persisted registry can outlive a reboot, and pids get recycled. When
+    /// the pid under a record belongs to something that isn't binate,
+    /// `direct_disconnect` must refuse to kill it and prune the stale record
+    /// instead — killing an innocent bystander is the failure mode here.
+    #[cfg(unix)]
+    #[test]
+    fn test_stop_refuses_to_kill_a_recycled_pid() {
+        // A live process that is definitely not binate.
+        let mut bystander = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn bystander");
+        let pid = bystander.id();
+        assert!(matches!(pid_identity(pid), PidIdentity::Other));
+
+        let id = "0rec1c1e-0000-4000-8000-00000000dead";
+        let registry = DirectRegistry::default();
+        registry.sessions.lock().unwrap().insert(
+            id.to_string(),
+            TrackedSession {
+                record: DirectSessionRecord {
+                    session_id: id.to_string(),
+                    pid,
+                    port: "/dev/recycled".into(),
+                    baud: 115200,
+                    socket: session_socket(id),
+                },
+                // No Child handle: an adopted record, as after an MCP restart.
+                child: None,
+            },
+        );
+
+        let err = stop_direct_session(&registry, id).unwrap_err();
+        assert!(err.contains("pid recycled"), "got: {}", err);
+        assert!(err.contains("nothing was killed"), "got: {}", err);
+        assert!(
+            registry.snapshot().is_empty(),
+            "a provably stale record must be pruned"
+        );
+        assert!(
+            matches!(bystander.try_wait(), Ok(None)),
+            "the unrelated process must still be running"
+        );
+
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+    }
+
+    /// The app-socket override exists for the tests above; production must be
+    /// unaffected when it isn't set.
+    #[test]
+    fn test_app_socket_defaults_to_the_shared_path() {
+        let _guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
+        assert_eq!(app_socket(), ipc::app_socket_path());
+        std::env::set_var("BINATE_MCP_APP_SOCKET", "");
+        assert_eq!(app_socket(), ipc::app_socket_path(), "empty means unset");
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
     }
 }
