@@ -360,7 +360,13 @@ fn create_serial_session_impl(
     // Modbus) already holds this port — gh #191.
     ensure_port_available(&params.port, sessions, modbus_clients)?;
 
-    let serial = SerialSession::open(&params.port, &config)?;
+    let serial = SerialSession::open(&params.port, &config).map_err(|e| {
+        // "Device or resource busy" doesn't say *who* — ask around and name the
+        // holder, including a pid to go stop it (gh #219).
+        let owned: std::collections::HashSet<String> =
+            sessions.lock().unwrap().keys().cloned().collect();
+        discovery::explain_open_failure(&params.port, &e, &owned)
+    })?;
     let session_id = uuid::Uuid::new_v4().to_string();
 
     let mut entry = SessionEntry::new(session_id.clone(), params.port.clone(), params.baud, serial);

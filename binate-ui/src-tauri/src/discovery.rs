@@ -196,6 +196,76 @@ pub fn discover(owned: &HashSet<String>, timeout: Duration) -> Discovery {
     discover_from(ipc::list_session_ids(), owned, timeout)
 }
 
+/// True if `error` is the OS refusing an open because someone else holds the
+/// port. Serial ports are exclusive (`serialport` sets `TIOCEXCL`; Windows
+/// `COM` handles are exclusive by default), so this is the common failure when
+/// two things want the same adapter.
+pub fn looks_like_port_busy(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("busy")            // Linux/macOS: EBUSY
+        || lower.contains("access is denied") // Windows: ERROR_ACCESS_DENIED
+        || lower.contains("permission denied") && lower.contains("com")
+}
+
+/// Find a live session anywhere on the machine that reports holding `port`.
+pub fn find_port_holder(
+    port: &str,
+    owned: &HashSet<String>,
+    timeout: Duration,
+) -> Option<ExternalSession> {
+    discover(owned, timeout)
+        .sessions
+        .into_iter()
+        .find(|s| !s.port.is_empty() && s.port == port)
+}
+
+/// Turn a raw open failure into something a user can act on (gh #219).
+///
+/// `Device or resource busy` is technically accurate and practically useless:
+/// it doesn't say *who*. When the port is busy this asks around — every live
+/// session socket knows which port it holds — and names the holder, including
+/// its pid, which is what you need to go stop it. When nothing Binate knows
+/// about claims the port, saying so is itself the answer: the culprit is
+/// another program.
+pub fn explain_open_failure(port: &str, error: &str, owned: &HashSet<String>) -> String {
+    if !looks_like_port_busy(error) {
+        return error.to_string();
+    }
+    match find_port_holder(port, owned, PROBE_TIMEOUT) {
+        Some(holder) => {
+            // The advice has to match the holder: a headless session isn't in
+            // the app's registry, so telling the user to close it there would
+            // send them somewhere it doesn't exist.
+            let (who, fix) = match (holder.host.as_str(), holder.pid) {
+                ("direct", Some(pid)) => (
+                    format!("a headless session (pid {})", pid),
+                    format!("Stop it (kill {}), or pick another port.", pid),
+                ),
+                ("direct", None) => (
+                    "a headless session".to_string(),
+                    "Stop that process, or pick another port.".to_string(),
+                ),
+                ("gui", _) => (
+                    "another Binate window".to_string(),
+                    format!(
+                        "Close it there (binate sessions close {}), or pick another port.",
+                        holder.id
+                    ),
+                ),
+                _ => (
+                    "another Binate session".to_string(),
+                    "Close it, or pick another port.".to_string(),
+                ),
+            };
+            format!("{} is already open by {} — session {}. {}", port, who, holder.id, fix)
+        }
+        None => format!(
+            "{} is busy — another program on this machine has it open. No Binate session is holding it.",
+            port
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +417,58 @@ mod tests {
 
         let _ = std::fs::remove_file(&dead_socket);
         let _ = std::fs::remove_file(&live_socket);
+    }
+
+    // ── Naming the holder of a busy port (gh #219) ───────────────────────
+
+    #[test]
+    fn test_recognises_a_busy_port_error() {
+        assert!(looks_like_port_busy("Device or resource busy"));
+        assert!(looks_like_port_busy("Access is denied."));
+        assert!(!looks_like_port_busy("No such file or directory"));
+        assert!(!looks_like_port_busy("Invalid baud rate"));
+    }
+
+    /// The point of the issue: say *who*, with a pid to go stop.
+    #[test]
+    fn test_explains_a_busy_port_by_naming_the_holder() {
+        let id = fixture_id("holder");
+        let socket = spawn_stub(
+            &id,
+            Some(
+                r#"{"ok":true,"connected":true,"port":"/dev/ttyUSB9","host":"direct","pid":4242}"#,
+            ),
+        );
+
+        // `discover` sweeps real sockets, so drive the lookup the same way the
+        // app does but against our fixture id.
+        let found = discover_from([id.clone()], &owned(&[]), PROBE_TIMEOUT);
+        let holder = found
+            .sessions
+            .iter()
+            .find(|s| s.port == "/dev/ttyUSB9")
+            .expect("holder found");
+        assert_eq!(holder.pid, Some(4242));
+        assert_eq!(holder.host, "direct");
+
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    /// A non-busy failure is passed through untouched — inventing a holder for
+    /// "no such device" would be worse than the raw errno.
+    #[test]
+    fn test_non_busy_errors_are_left_alone() {
+        let msg = explain_open_failure("/dev/ttyNOPE", "No such file or directory", &owned(&[]));
+        assert_eq!(msg, "No such file or directory");
+    }
+
+    /// Busy, but nothing Binate knows about holds it: saying so *is* the
+    /// answer — it means the culprit is another program.
+    #[test]
+    fn test_busy_with_no_binate_holder_says_so() {
+        let msg = explain_open_failure("/dev/ttyUSB404", "Device or resource busy", &owned(&[]));
+        assert!(msg.contains("another program"), "{msg}");
+        assert!(msg.contains("/dev/ttyUSB404"), "{msg}");
     }
 
     /// Probing must not register as a driving client — the whole reason the

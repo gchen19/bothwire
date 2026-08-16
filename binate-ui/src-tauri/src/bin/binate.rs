@@ -1857,7 +1857,16 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
     let session = match SerialSession::open(&args.port, &config) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Error: {}", e);
+            // A bare "Device or resource busy" leaves the user to guess which
+            // process has the port; ask the live sessions and name it (gh #219).
+            eprintln!(
+                "Error: {}",
+                app_lib::discovery::explain_open_failure(
+                    &args.port,
+                    &e,
+                    &std::collections::HashSet::new(),
+                )
+            );
             std::process::exit(1);
         }
     };
