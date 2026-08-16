@@ -50,6 +50,9 @@ pub struct ExternalSession {
     /// visible rather than hidden, because a wedged session is exactly what a
     /// user is looking for when they go hunting.
     pub unresponsive: bool,
+    /// A script run owns the session right now (gh #220). Writing into it is
+    /// still possible, but the UI should make the user mean it.
+    pub run_active: bool,
 }
 
 /// Outcome of one discovery sweep.
@@ -164,6 +167,10 @@ pub fn discover_from(
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0),
                     clients: info.get("clients").and_then(|v| v.as_u64()).unwrap_or(0),
+                    run_active: info
+                        .get("run_active")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                     unresponsive: false,
                 });
             }
@@ -178,6 +185,7 @@ pub fn discover_from(
                     bytes_sent: 0,
                     bytes_received: 0,
                     clients: 0,
+                    run_active: false,
                     unresponsive: true,
                 });
             }

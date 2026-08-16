@@ -34,10 +34,17 @@ describe("ExternalSessionPane (gh #186)", () => {
     expect(screen.getByTestId("external-session-unresponsive")).toBeInTheDocument();
   });
 
-  it("offers no way to drive the session", () => {
+  /**
+   * The pane is a monitor by default. Since gh #220 it *can* drive the session,
+   * but only after an explicit "Take control" — so out of the box there is no
+   * input, and the single button is the arming one.
+   */
+  it("offers no way to drive the session until control is taken", () => {
     const { container } = render(<ExternalSessionPane session={external()} />);
-    expect(container.querySelectorAll("button")).toHaveLength(0);
     expect(container.querySelectorAll("input, textarea")).toHaveLength(0);
+    const buttons = Array.from(container.querySelectorAll("button"));
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAttribute("data-testid", "external-take-control");
   });
 });
 

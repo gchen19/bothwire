@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowSquareOut, Warning, Broadcast } from "@phosphor-icons/react";
 import type { SessionInfo } from "./Sidebar";
 import { useExternalFollow } from "../hooks/useExternalFollow";
+import ExternalSessionControls from "./ExternalSessionControls";
 
 /**
  * What the app shows for a session it doesn't own (gh #186).
@@ -120,6 +121,8 @@ export default function ExternalSessionPane({ session }: { session: SessionInfo 
           </div>
         )}
       </div>
+
+      <ExternalSessionControls session={session} />
 
       <p className="external-session-footnote">{t("externalSession.footnote")}</p>
     </div>

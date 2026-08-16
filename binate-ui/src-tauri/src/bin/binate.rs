@@ -1947,6 +1947,16 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         breakpoint_gate: Arc::new(app_lib::script_server::BreakpointGate::new()),
         step_gate: Arc::new(app_lib::script_server::StepGate::new()),
         current_run_id: Arc::new(Mutex::new(None)),
+        // `shutdown` clears the same flag Ctrl-C does, so a client asking the
+        // session to end takes the ordinary exit path — port closed, socket
+        // file removed — instead of being signalled by pid (gh #220).
+        shutdown: {
+            let stop = running.clone();
+            Arc::new(move || {
+                stop.store(false, Ordering::SeqCst);
+                Ok(())
+            })
+        },
         // A headless `binate direct` session: report our own pid so the MCP can
         // adopt and stop it even when it didn't spawn us (gh #172).
         host_pid: Some(std::process::id()),
@@ -6009,6 +6019,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: app_lib::script_server::no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });

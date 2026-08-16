@@ -974,6 +974,90 @@ html, body, #root {
   overflow-wrap: anywhere;
 }
 
+/* Take-control affordance (gh #220). Deliberately plain until armed: the
+   read-only state is the default, and should look like the default. */
+.external-session-controls {
+  margin-bottom: 16px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  max-width: 900px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.external-session-controls.armed {
+  border-color: var(--warn-amber);
+}
+
+.external-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.external-controls-hint {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.external-session-controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  background: var(--control);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.external-session-controls button:disabled {
+  color: var(--fg-disabled);
+  cursor: default;
+}
+
+.external-send-input {
+  flex: 1;
+  min-width: 220px;
+  padding: 4px 8px;
+  background: var(--control);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-family: var(--mono-font, monospace);
+  font-size: 12px;
+}
+
+.external-send-hex {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+/* Ending someone else's session is the most consequential thing this pane can
+   do, so the confirm step — not the opener — is the one that looks dangerous. */
+.external-end-confirm {
+  border-color: var(--err) !important;
+  color: var(--err-text) !important;
+}
+
+.external-controls-status {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.external-controls-error {
+  color: var(--err-text);
+  font-size: 11px;
+}
+
 .external-session-footnote {
   margin: 0;
   font-size: 12px;

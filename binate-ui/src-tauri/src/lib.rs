@@ -3,6 +3,7 @@ pub mod bus;
 pub mod decoders;
 pub mod discovery;
 pub mod escapes;
+pub mod external_control;
 pub mod external_follow;
 pub mod hex_store;
 pub mod ipc;
@@ -401,7 +402,19 @@ fn create_serial_session_impl(
         let event_sink: Arc<script_server::EventSink> = Arc::new(move |name, payload| {
             let _ = app_for_sink.emit(name, payload);
         });
-        let deps = build_script_deps(&entry, receive_buffer, event_sink);
+        // Let a client end this session gracefully (gh #220). Mirrors the
+        // socket `close_session` path: take the entry out of the map, drop the
+        // lock, *then* shut it down — `shutdown()` joins threads and would
+        // deadlock any concurrent socket command still waiting on the map.
+        let shutdown_sessions = sessions.clone();
+        let shutdown_id = session_id.clone();
+        let shutdown_app = app.clone();
+        let shutdown: Arc<script_server::ShutdownHook> = Arc::new(move || {
+            close_session_in_registry(&shutdown_sessions, &shutdown_id)?;
+            emit_sessions_changed(&shutdown_app, &shutdown_sessions);
+            Ok(())
+        });
+        let deps = build_script_deps(&entry, receive_buffer, event_sink, shutdown);
         entry.script_deps = Some(deps.clone());
         script_server.start(deps);
         log::info!("ScriptServer started at {}", script_server.socket_path());
@@ -431,6 +444,24 @@ fn create_serial_session_impl(
     Ok(session_id)
 }
 
+/// Take `session_id` out of the registry and shut it down.
+///
+/// Split out of the `shutdown` hook so it can be tested without a Tauri
+/// `AppHandle`, and shaped like the socket `close_session` path for the same
+/// reason it is: remove under the lock, **drop the lock**, then `shutdown()` —
+/// which joins threads and would deadlock any concurrent socket command still
+/// waiting on the map.
+fn close_session_in_registry(sessions: &SessionsMap, session_id: &str) -> Result<(), String> {
+    let removed = sessions.lock().unwrap().remove(session_id);
+    match removed {
+        Some(mut entry) => {
+            entry.shutdown();
+            Ok(())
+        }
+        None => Err(format!("Session {} is already closed", session_id)),
+    }
+}
+
 /// Build the `ScriptDeps` a session's `ScriptServer` runs on.
 ///
 /// Every handle here is the session's **own** — the same port the GUI writes
@@ -449,6 +480,7 @@ fn build_script_deps(
     entry: &SessionEntry,
     receive_buffer: Arc<ReceiveBuffer>,
     event_sink: Arc<script_server::EventSink>,
+    shutdown: Arc<script_server::ShutdownHook>,
 ) -> Arc<ScriptDeps> {
     Arc::new(ScriptDeps {
         session: entry
@@ -466,6 +498,7 @@ fn build_script_deps(
         breakpoint_gate: Arc::new(BreakpointGate::new()),
         step_gate: Arc::new(StepGate::new()),
         current_run_id: Arc::new(Mutex::new(None)),
+        shutdown,
         // GUI-hosted: never expose a killable pid to `direct_disconnect`.
         host_pid: None,
         attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1174,6 +1207,66 @@ fn external_follow_start(
 #[tauri::command]
 fn external_follow_stop(session_id: String, state: State<AppState>) -> bool {
     state.external_follows.stop(&session_id)
+}
+
+/// Guard for the three commands below: they drive a session in *another*
+/// process, and must never be pointed at one this app owns — those have their
+/// own paths (`send_data`, `send_break`, `disconnect`) which keep the local
+/// hex store, terminal and status bar in step.
+fn ensure_external(session_id: &str, state: &State<AppState>) -> Result<(), String> {
+    if state.sessions.lock().unwrap().contains_key(session_id) {
+        return Err(format!(
+            "Session {} is owned by this app — use the session's own controls",
+            session_id
+        ));
+    }
+    Ok(())
+}
+
+/// Write to an external session's port (gh #220).
+///
+/// Only reachable once the user has taken control in the UI; the pane is
+/// read-only until then.
+#[tauri::command]
+fn external_session_send(
+    session_id: String,
+    data: String,
+    hex: Option<bool>,
+    state: State<AppState>,
+) -> Result<external_control::ControlResult, String> {
+    ensure_external(&session_id, &state)?;
+    if hex.unwrap_or(false) {
+        external_control::send_hex(&session_id, &data)
+    } else {
+        external_control::send_text(&session_id, &data)
+    }
+}
+
+/// Assert a break on an external session's port.
+#[tauri::command]
+fn external_session_break(
+    session_id: String,
+    state: State<AppState>,
+) -> Result<external_control::ControlResult, String> {
+    ensure_external(&session_id, &state)?;
+    external_control::send_break(&session_id)
+}
+
+/// Ask an external session to end itself (gh #220).
+///
+/// The graceful counterpart to killing a pid: the owner closes its port and
+/// removes its socket on the way out. Deliberately a separate, explicitly
+/// labelled action — closing an external row in the sidebar never does this.
+#[tauri::command]
+fn external_session_shutdown(
+    session_id: String,
+    state: State<AppState>,
+) -> Result<external_control::ControlResult, String> {
+    ensure_external(&session_id, &state)?;
+    // Drop our stream first: the session is about to tear down its socket, and
+    // a follow left attached would report a spurious "ended" error to the user.
+    state.external_follows.stop(&session_id);
+    external_control::shutdown(&session_id)
 }
 
 #[tauri::command]
@@ -3999,6 +4092,9 @@ pub fn run() {
             discover_external_sessions,
             external_follow_start,
             external_follow_stop,
+            external_session_send,
+            external_session_break,
+            external_session_shutdown,
             set_auto_reconnect,
             get_auto_reconnect,
             select_session,
@@ -4290,7 +4386,12 @@ mod tests {
         fn test_script_deps_write_reaches_the_sessions_port() {
             use std::io::Read;
             let (mut master, entry) = pty_backed_entry();
-            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let deps = build_script_deps(
+                &entry,
+                Arc::new(ReceiveBuffer::new()),
+                null_event_sink(),
+                script_server::no_shutdown(),
+            );
 
             let written = deps
                 .session
@@ -4313,7 +4414,12 @@ mod tests {
         #[test]
         fn test_script_deps_report_the_session_as_connected() {
             let (_master, entry) = pty_backed_entry();
-            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let deps = build_script_deps(
+                &entry,
+                Arc::new(ReceiveBuffer::new()),
+                null_event_sink(),
+                script_server::no_shutdown(),
+            );
             let guard = deps.session.lock().unwrap();
             let status = guard.as_ref().expect("deps must hold the port").status();
             assert!(status.connected);
@@ -4324,7 +4430,12 @@ mod tests {
         #[test]
         fn test_script_deps_share_the_sessions_stores() {
             let (_master, entry) = pty_backed_entry();
-            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let deps = build_script_deps(
+                &entry,
+                Arc::new(ReceiveBuffer::new()),
+                null_event_sink(),
+                script_server::no_shutdown(),
+            );
 
             assert!(Arc::ptr_eq(&deps.hex_store, &entry.hex_store));
             assert!(Arc::ptr_eq(&deps.decoder_engine, &entry.decoder_engine));
@@ -4345,7 +4456,12 @@ mod tests {
         #[test]
         fn test_script_deps_expose_the_sessions_decoders() {
             let (_master, entry) = pty_backed_entry();
-            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let deps = build_script_deps(
+                &entry,
+                Arc::new(ReceiveBuffer::new()),
+                null_event_sink(),
+                script_server::no_shutdown(),
+            );
             assert!(
                 !deps.decoder_engine.lock().unwrap().list().is_empty(),
                 "socket clients should see the session's default decoders"
@@ -4383,7 +4499,12 @@ mod tests {
         #[test]
         fn test_reader_dispatches_rx_to_subscribed_socket_clients() {
             let (_master, mut entry) = pty_backed_entry();
-            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let deps = build_script_deps(
+                &entry,
+                Arc::new(ReceiveBuffer::new()),
+                null_event_sink(),
+                script_server::no_shutdown(),
+            );
             entry.script_deps = Some(deps.clone());
 
             let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
@@ -4417,7 +4538,12 @@ mod tests {
         #[test]
         fn test_reader_diverts_transfer_bytes_away_from_subscribers() {
             let (_master, mut entry) = pty_backed_entry();
-            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let deps = build_script_deps(
+                &entry,
+                Arc::new(ReceiveBuffer::new()),
+                null_event_sink(),
+                script_server::no_shutdown(),
+            );
             entry.script_deps = Some(deps.clone());
             entry.transfer_active.store(true, Ordering::Relaxed);
             let transfer_buffer = entry.transfer_rx_buffer.clone();
@@ -4443,12 +4569,46 @@ mod tests {
             harness.coalescer.stop();
         }
 
+        // ── Graceful shutdown of an app-owned session (gh #220) ──────
+
+        /// The `shutdown` command's hook: the session leaves the registry and
+        /// its port closes, without anyone signalling a process.
+        #[test]
+        fn test_close_session_in_registry_removes_and_closes_it() {
+            let (_master, entry) = pty_backed_entry();
+            let id = entry.id.clone();
+            let handle = entry.serial_handle().expect("serial backend");
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            sessions.lock().unwrap().insert(id.clone(), entry);
+
+            close_session_in_registry(&sessions, &id).expect("closes");
+
+            assert!(sessions.lock().unwrap().is_empty(), "entry must be gone");
+            let guard = handle.lock().unwrap();
+            let session = guard.as_ref().expect("port object still there");
+            assert!(!session.is_connected(), "port must be closed");
+        }
+
+        /// Asking twice is the user clicking twice, or two clients racing —
+        /// the second gets a clear answer rather than a panic or a silent ok.
+        #[test]
+        fn test_close_session_in_registry_reports_an_unknown_session() {
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let err = close_session_in_registry(&sessions, "nope").unwrap_err();
+            assert!(err.contains("already closed"), "{err}");
+        }
+
         /// Auto-reconnect swaps the port *inside* the shared slot, so socket
         /// clients keep working across a replug instead of holding a dead port.
         #[test]
         fn test_reconnect_swap_is_visible_through_script_deps() {
             let (_master, entry) = pty_backed_entry();
-            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let deps = build_script_deps(
+                &entry,
+                Arc::new(ReceiveBuffer::new()),
+                null_event_sink(),
+                script_server::no_shutdown(),
+            );
 
             // Simulate the swap the reconnect loop performs.
             let (_master2, replacement_path) = pty_pair();

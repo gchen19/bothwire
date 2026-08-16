@@ -166,6 +166,19 @@ impl ReceiveBuffer {
 }
 
 /// Shared references the ScriptServer needs for command dispatch.
+/// How a session ends itself when a client asks it to (gh #220).
+///
+/// The owner supplies this: `binate direct` clears its run flag so the process
+/// exits cleanly; the app closes the session in its registry. Returning an
+/// error is a legitimate answer — a context with no way to shut down (tests,
+/// embedders) should say so rather than pretend.
+pub type ShutdownHook = dyn Fn() -> Result<(), String> + Send + Sync;
+
+/// A `shutdown` hook for contexts that have no session lifecycle to end.
+pub fn no_shutdown() -> Arc<ShutdownHook> {
+    Arc::new(|| Err("This session does not support remote shutdown".to_string()))
+}
+
 pub struct ScriptDeps {
     pub session: Arc<Mutex<Option<SerialSession>>>,
     pub hex_store: Arc<Mutex<HexStore>>,
@@ -192,6 +205,11 @@ pub struct ScriptDeps {
     /// Set by the GUI's `script_run` command before spawn; cleared on exit.
     /// Included in emitted events so the frontend can filter by run.
     pub current_run_id: Arc<Mutex<Option<String>>>,
+    /// Ends this session on request (gh #220). Exposed as the `shutdown`
+    /// command so a client can close a session *gracefully* — the only
+    /// alternative was signalling the process by pid, which is a blunt
+    /// instrument and impossible for a GUI-owned session.
+    pub shutdown: Arc<ShutdownHook>,
     /// PID of the process hosting this session, reported in `session_info` as
     /// `pid` + `host: "direct"` so an external supervisor (the MCP) can adopt
     /// and stop a headless `binate direct` session it did not itself spawn
@@ -783,6 +801,7 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         "wait_for_regex" => handle_wait_for_regex(&parsed, deps),
         "get_buffer" => handle_get_buffer(&parsed, deps),
         "session_info" => handle_session_info(deps),
+        "shutdown" => handle_shutdown(deps),
         "modem_status" => handle_modem_status(deps),
         "set_dtr" => handle_set_dtr(&parsed, deps),
         "set_rts" => handle_set_rts(&parsed, deps),
@@ -1147,6 +1166,10 @@ fn session_snapshot(deps: &ScriptDeps, self_clients: usize) -> String {
         .attached_clients
         .load(Ordering::SeqCst)
         .saturating_sub(self_clients);
+    // Whether a script run owns this session right now. Surfaced so a UI can
+    // warn before writing into a session that's mid-test (gh #220) — the
+    // information existed but never left the process.
+    let run_active = deps.current_run_id.lock().unwrap().is_some();
     let guard = deps.session.lock().unwrap();
     let (connected, port, bytes_sent, bytes_received) = match guard.as_ref() {
         Some(session) => {
@@ -1169,8 +1192,21 @@ fn session_snapshot(deps: &ScriptDeps, self_clients: usize) -> String {
         "host": host,
         "pid": pid,
         "clients": clients,
+        "run_active": run_active,
     })
     .to_string()
+}
+
+/// `shutdown` — ask the owner to end this session.
+///
+/// Deliberately *not* pause-exempt: a paused run holds the session for a
+/// reason, and ending it out from under a debugging session would be worse
+/// than making the caller resume first.
+fn handle_shutdown(deps: &ScriptDeps) -> String {
+    match (deps.shutdown)() {
+        Ok(()) => serde_json::json!({"ok": true, "shutdown": true}).to_string(),
+        Err(e) => error_response(&e),
+    }
 }
 
 fn handle_modem_status(deps: &ScriptDeps) -> String {
@@ -1707,6 +1743,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(AtomicUsize::new(0)),
         });
@@ -1738,6 +1775,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(AtomicUsize::new(0)),
         }
@@ -2224,6 +2262,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(AtomicUsize::new(0)),
         };
@@ -2247,6 +2286,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(AtomicUsize::new(0)),
         };
@@ -2286,6 +2326,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(AtomicUsize::new(0)),
         };
@@ -2581,6 +2622,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(AtomicUsize::new(0)),
         });
@@ -2896,6 +2938,47 @@ mod tests {
         assert!(is_pause_exempt("ping"));
     }
 
+    // ── Graceful shutdown (gh #220) ──────────────────────────────────────
+
+    /// The whole point: end a session by asking, not by signalling its pid.
+    #[test]
+    fn test_shutdown_invokes_the_owners_hook() {
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = called.clone();
+        let mut deps = make_deps();
+        deps.shutdown = Arc::new(move || {
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+
+        let resp: serde_json::Value =
+            serde_json::from_str(&dispatch_command(r#"{"cmd":"shutdown"}"#, &deps)).unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["shutdown"], true);
+        assert!(called.load(Ordering::SeqCst), "the hook must actually run");
+    }
+
+    /// An owner that can't shut down says so, rather than reporting success and
+    /// leaving the caller to wonder why the session is still there.
+    #[test]
+    fn test_shutdown_surfaces_the_owners_refusal() {
+        let deps = make_deps(); // default hook: no_shutdown()
+        let resp: serde_json::Value =
+            serde_json::from_str(&dispatch_command(r#"{"cmd":"shutdown"}"#, &deps)).unwrap();
+        assert_eq!(resp["ok"], false);
+        assert!(
+            resp["error"].as_str().unwrap().contains("does not support"),
+            "{resp}"
+        );
+    }
+
+    /// A paused run holds the session deliberately; ending it out from under a
+    /// debugging session would be worse than making the caller resume first.
+    #[test]
+    fn test_shutdown_is_not_pause_exempt() {
+        assert!(!is_pause_exempt("shutdown"));
+    }
+
     fn make_arc_deps() -> Arc<ScriptDeps> {
         Arc::new(ScriptDeps {
             session: Arc::new(Mutex::new(None)),
@@ -2908,6 +2991,7 @@ mod tests {
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
             current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: no_shutdown(),
             host_pid: None,
             attached_clients: Arc::new(AtomicUsize::new(0)),
         })

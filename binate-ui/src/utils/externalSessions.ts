@@ -27,6 +27,8 @@ export interface ExternalSessionRow {
   clients: number;
   /** Answered the socket but not usably — busy, paused, or wedged. */
   unresponsive: boolean;
+  /** A script run owns the session right now (gh #220). */
+  run_active: boolean;
 }
 
 export interface DiscoveryResult {
@@ -66,6 +68,7 @@ export function toExternalSessionInfo(
     externalHost: row.host,
     externalPid: row.pid ?? undefined,
     unresponsive: row.unresponsive,
+    runActive: row.run_active,
     clientCount: row.clients,
     bytesSent: row.bytes_sent,
     bytesReceived: row.bytes_received,

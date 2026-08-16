@@ -44,6 +44,8 @@ export interface SessionInfo {
   externalPid?: number;
   /** Answered its socket but isn't usable: busy, paused, or wedged. */
   unresponsive?: boolean;
+  /** A script run owns this (external) session right now — gh #220. */
+  runActive?: boolean;
   bytesSent?: number;
   bytesReceived?: number;
 }

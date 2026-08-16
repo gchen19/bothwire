@@ -162,7 +162,14 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 {"cmd": "sleep", "seconds": 0.5}
 {"cmd": "session_info"}
 {"cmd": "ping"}
+{"cmd": "shutdown"}
 ```
+
+`shutdown` asks the session's owner to end it: a headless `binate direct` takes its
+normal Ctrl-C exit path, and the app closes the session in its registry. It is the
+graceful alternative to signalling the process by pid, and the only one available for
+a GUI-owned session. Unlike the read-only commands it is **not** pause-exempt — a
+paused run is holding the session deliberately, so resume (or abort) first (gh #220).
 
 `ping` returns the same snapshot as `session_info` (port, connection state, byte
 counters, `host`/`pid`, client count) but does **not** count the connection as a

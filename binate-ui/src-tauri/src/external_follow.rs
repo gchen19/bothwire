@@ -10,8 +10,10 @@
 //! it's why attaching is scoped to "an external session is selected": the app
 //! must not sit attached to every session it has ever discovered.
 //!
-//! One follow per session id. Asking twice is a no-op rather than an error, so
-//! a re-render or a double-click can't stack two subscriptions on one session.
+//! One socket per session id, reference-counted: two windows can show the same
+//! external session, and the first to look away must not cut the other one off.
+//! Asking twice is therefore a no-op rather than an error, and a re-render or a
+//! double-click can't stack two subscriptions on one session.
 
 use crate::ipc::{self, LocalStream, LocalWriter};
 use serde::Serialize;
@@ -38,6 +40,9 @@ pub type EventSink = dyn Fn(&str, &str, serde_json::Value) + Send + Sync;
 
 /// A live attachment to one external session.
 struct Follow {
+    /// How many views asked for this stream. Two windows can show the same
+    /// external session; the first `stop` must not cut the other one off.
+    refs: usize,
     running: Arc<AtomicBool>,
     /// Held so `stop` can unsubscribe politely before dropping the socket —
     /// the far side tears subscriptions down on disconnect anyway, but saying
@@ -85,11 +90,15 @@ impl FollowRegistry {
         sink: Arc<EventSink>,
         registry: Arc<FollowRegistry>,
     ) -> Result<FollowStarted, String> {
-        if self.is_following(session_id) {
-            return Ok(FollowStarted {
-                session_id: session_id.to_string(),
-                started: false,
-            });
+        {
+            let mut follows = self.follows.lock().unwrap();
+            if let Some(existing) = follows.get_mut(session_id) {
+                existing.refs += 1;
+                return Ok(FollowStarted {
+                    session_id: session_id.to_string(),
+                    started: false,
+                });
+            }
         }
 
         let socket_path = ipc::session_socket_path(session_id);
@@ -145,11 +154,18 @@ impl FollowRegistry {
                     _ => {}
                 }
             }
-            // Losing the far side ends the follow: drop our own entry so the
-            // next `start` reconnects instead of finding a dead one.
-            thread_running.store(false, Ordering::Relaxed);
-            registry.forget(&thread_id);
-            sink(&thread_id, "external-follow-ended", serde_json::Value::Null);
+            // Distinguish "the far side went away" from "we let go". `stop`
+            // clears the flag *before* closing our half, so a false here means
+            // this exit was deliberate — reporting it as an ended stream would
+            // make every detach (a re-render, a window close) look to the user
+            // like the session had died.
+            let far_side_lost = thread_running.swap(false, Ordering::Relaxed);
+            if far_side_lost {
+                // Drop our entry so the next `start` reconnects rather than
+                // finding a dead one.
+                registry.forget(&thread_id);
+                sink(&thread_id, "external-follow-ended", serde_json::Value::Null);
+            }
             // Let `stop` know we're gone; an error just means nobody waited.
             let _ = finished_tx.send(());
         });
@@ -157,6 +173,7 @@ impl FollowRegistry {
         self.follows.lock().unwrap().insert(
             session_id.to_string(),
             Follow {
+                refs: 1,
                 running,
                 writer,
                 finished,
@@ -169,9 +186,23 @@ impl FollowRegistry {
         })
     }
 
-    /// Detach from `session_id`. Returns false if no follow was running.
+    /// Release one interest in `session_id`'s stream.
+    ///
+    /// The subscription is torn down when the last interested view lets go.
+    /// Returns false if nothing was following.
     pub fn stop(&self, session_id: &str) -> bool {
-        let Some(follow) = self.follows.lock().unwrap().remove(session_id) else {
+        let removed = {
+            let mut follows = self.follows.lock().unwrap();
+            match follows.get_mut(session_id) {
+                Some(follow) if follow.refs > 1 => {
+                    follow.refs -= 1;
+                    return true;
+                }
+                Some(_) => follows.remove(session_id),
+                None => None,
+            }
+        };
+        let Some(follow) = removed else {
             return false;
         };
         follow.running.store(false, Ordering::Relaxed);
@@ -370,6 +401,62 @@ mod tests {
         let _ = std::fs::remove_file(&socket);
     }
 
+    /// React remounts an effect (StrictMode, a re-render, switching away and
+    /// back), so start/stop pairs are routine. A *deliberate* detach must not
+    /// look like the session dying — that made the pane announce "the session
+    /// went away" while it was sitting there working.
+    #[test]
+    fn test_deliberate_stop_does_not_report_the_session_as_ended() {
+        let id = fixture_id("quiet-stop");
+        let socket = spawn_session(&id, vec![]);
+
+        let registry = Arc::new(FollowRegistry::new());
+        let (sink, seen) = capturing_sink();
+        registry.start(&id, sink, registry.clone()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        registry.stop(&id);
+        std::thread::sleep(Duration::from_millis(100));
+
+        let events = seen.lock().unwrap().clone();
+        assert!(
+            !events.iter().any(|(_, e, _)| e == "external-follow-ended"),
+            "detaching is not the session ending: {events:?}"
+        );
+
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    /// Two views on one session: the first to let go must leave the stream up.
+    #[test]
+    fn test_follow_is_reference_counted() {
+        let id = fixture_id("refcount");
+        let socket = spawn_session(&id, vec![]);
+
+        let registry = Arc::new(FollowRegistry::new());
+        let (sink, _seen) = capturing_sink();
+        assert!(
+            registry
+                .start(&id, sink.clone(), registry.clone())
+                .unwrap()
+                .started
+        );
+        assert!(!registry.start(&id, sink, registry.clone()).unwrap().started);
+
+        assert!(registry.stop(&id), "first release");
+        assert!(
+            registry.is_following(&id),
+            "still watched by the second view"
+        );
+
+        assert!(registry.stop(&id), "last release");
+        assert!(
+            !registry.is_following(&id),
+            "torn down once nobody is watching"
+        );
+
+        let _ = std::fs::remove_file(&socket);
+    }
+
     #[test]
     fn test_stop_detaches_and_reports_whether_it_did() {
         let id = fixture_id("stop");
@@ -396,7 +483,12 @@ mod tests {
         let listener = ipc::LocalListener::bind(&socket).expect("bind");
         std::thread::spawn(move || {
             if let Ok(stream) = listener.accept() {
-                drop(stream); // hang up immediately
+                // Stay up long enough for `start` to finish subscribing, then
+                // vanish. Hanging up *immediately* raced the subscribe write
+                // and failed the attach instead of the read — which is the
+                // opposite of what this test is about.
+                std::thread::sleep(Duration::from_millis(150));
+                drop(stream);
             }
         });
         std::thread::sleep(Duration::from_millis(50));
