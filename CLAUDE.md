@@ -450,11 +450,23 @@ Two modes of operation:
 | `binate script run <file.py>` | Run a Python test script against active session |
 | `binate script batch <files...> [--no-stop-on-failure] [--delay N]` | Run multiple scripts sequentially with pass/fail tracking |
 
-**Headless mode** — standalone, no GUI required:
+**Headless / delegated mode** — works with or without the GUI:
+
+> **The app is the hub (gh #218).** `binate direct` probes `/tmp/binate-app.sock` first
+> (~500 ms). If the app answers, the session is created **in the app** via `create_session`
+> and this process becomes a stdio proxy — so it lands in the sidebar through the gh #178
+> hydrate path, reports `host: "gui"`, and the app owns the port. If the app is down, the
+> port is opened in-process exactly as before (`host: "direct"` + pid, gh #172). Exiting
+> closes a delegated session unless `--keep`; `--standalone` forces the in-process path.
+> Creation failures are **not** silently retried standalone — serial ports are exclusive
+> (`serialport-rs` sets `TIOCEXCL`), so a fallback would just hit `EBUSY` and bury the app's
+> actual error. Note for PTY-based testing: `TIOCEXCL` clears only on the *last* close of the
+> tty, and `socat` keeps the slave open — so after a Binate process exits, further opens keep
+> failing `EBUSY` until the pty pair is recreated (gh #219).
 
 | Command | Description |
 |---------|-------------|
-| `binate direct <port> [--baud N] [--background] [--reconnect] [--reconnect-timeout N]` | Open a headless serial session (auto-reconnect on USB re-enumeration) |
+| `binate direct <port> [--baud N] [--background] [--reconnect] [--reconnect-timeout N] [--standalone] [--keep]` | Open a serial session from the CLI — **delegated to the running app when one is up** (gh #218), in-process otherwise |
 
 **Local commands** — no app or serial port required:
 

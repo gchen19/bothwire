@@ -1456,6 +1456,16 @@ struct DirectArgs {
     /// Reconnect timeout in seconds
     #[arg(long, default_value_t = 30)]
     reconnect_timeout: u64,
+
+    /// Always open the port in this process, even when the Binate app is
+    /// running (the default is to hand the session to the app — gh #218)
+    #[arg(long)]
+    standalone: bool,
+
+    /// In delegated mode, leave the session open in the app on exit
+    /// (ignored with --standalone, where the session dies with the process)
+    #[arg(long)]
+    keep: bool,
 }
 
 /// Reopen a dropped port for `binate direct --reconnect`, retrying with the
@@ -1505,6 +1515,118 @@ where
     false
 }
 
+// ── Delegated `binate direct` (gh #218) ──────────────────────────────────────
+//
+// When the Binate app is running it is the hub: it owns the ports, the reader
+// threads, the hex/decoder stores, and the sidebar. A `binate direct` that
+// opens its own port next to it is a second registry the app can't see, so the
+// session is invisible in the UI (gh #186) — and since the OS hands out serial
+// ports exclusively, the second opener doesn't get a degraded session, it gets
+// `EBUSY` and no session at all.
+//
+// So the default is to *delegate*: ask the app to create the session over
+// `/tmp/binate-app.sock`, then attach to the resulting per-session socket and
+// proxy stdio through it. The session id and socket path a caller sees are the
+// same either way, so `binate send --session …`, the MCP tools, and Python
+// scripts can't tell the difference. `--standalone` forces the in-process path,
+// which is also the automatic fallback when the app isn't up.
+
+/// Liveness budget for the app pre-flight. Matches the MCP's (gh #166): long
+/// enough for a busy app to answer, short enough that a `binate direct` against
+/// a wedged app falls through to standalone in half a second rather than
+/// hanging on the 10 s command timeout.
+const APP_PREFLIGHT_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// True if the app control socket answers `app_status` within `timeout`.
+///
+/// Bounded with a worker thread + `recv_timeout` rather than
+/// `set_read_timeout`, which is a **no-op for named pipes on Windows** — the
+/// same reason the MCP reads through a channel. A probe that outlives the
+/// timeout is abandoned, not awaited; it dies with the process.
+fn probe_app_alive(socket_path: &str, timeout: Duration) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = socket_path.to_string();
+    std::thread::spawn(move || {
+        let alive = send_socket_command(&path, &json!({"cmd": "app_status"}))
+            .map(|resp| resp.get("ok").and_then(|v| v.as_bool()) == Some(true))
+            .unwrap_or(false);
+        let _ = tx.send(alive);
+    });
+    rx.recv_timeout(timeout).unwrap_or(false)
+}
+
+/// The `create_session` command that reproduces `args` inside the app.
+fn build_create_session_command(args: &DirectArgs) -> serde_json::Value {
+    json!({
+        "cmd": "create_session",
+        "type": "serial",
+        "port": args.port,
+        "baud": args.baud,
+        "data_bits": args.data_bits,
+        "stop_bits": args.stop_bits.as_u8(),
+        "parity": args.parity.to_string(),
+        "flow_control": args.flow_control.to_string(),
+    })
+}
+
+/// Ask the app to open `args.port` and return the session id it assigns.
+fn create_delegated_session(app_socket: &str, args: &DirectArgs) -> Result<String, String> {
+    let resp = send_socket_command(app_socket, &build_create_session_command(args))?;
+    if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("create_session failed")
+            .to_string());
+    }
+    resp.get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "App accepted the session but returned no session id".to_string())
+}
+
+/// Close a delegated session in the app. Best-effort: the session may already
+/// be gone (closed from the GUI, app quit), which is not an error worth
+/// failing the exit path over.
+fn close_delegated_session(app_socket: &str, session_id: &str) -> Result<(), String> {
+    let resp = send_socket_command(
+        app_socket,
+        &json!({"cmd": "close_session", "session_id": session_id}),
+    )?;
+    if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(())
+    } else {
+        Err(resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("close_session failed")
+            .to_string())
+    }
+}
+
+/// Decode the `bytes` field of an `rx` event (uppercase hex, no separators —
+/// see `push_rx_event`) back into the raw bytes to write to stdout.
+fn decode_rx_event_bytes(event: &serde_json::Value) -> Option<Vec<u8>> {
+    let hex = event.get("data")?.get("bytes")?.as_str()?;
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks(2) {
+        let s = std::str::from_utf8(pair).ok()?;
+        out.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    Some(out)
+}
+
+/// Format outgoing bytes for `send_hex`, which splits on whitespace.
+fn hex_for_send(data: &[u8]) -> String {
+    data.iter()
+        .map(|b| format!("{:02X}", b))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn run_direct(args: &DirectArgs) {
     // Trap termination signals *before* anything is announced on stdout. A
     // supervisor (the MCP's `direct_connect`, a service manager) can stop the
@@ -1512,6 +1634,9 @@ fn run_direct(args: &DirectArgs) {
     // exists the default disposition kills us outright — leaving the session
     // socket file behind for the next client to hang on (gh #172, #177).
     // `ctrlc`'s `termination` feature covers SIGTERM/SIGHUP as well as SIGINT.
+    //
+    // Installed here rather than in either mode's runner so the guarantee holds
+    // whichever path is taken (gh #218).
     let running = Arc::new(AtomicBool::new(true));
     let r = running.clone();
     ctrlc::set_handler(move || {
@@ -1519,6 +1644,208 @@ fn run_direct(args: &DirectArgs) {
     })
     .expect("Error setting Ctrl-C handler");
 
+    if !args.standalone {
+        let app_socket = app_socket_path();
+        if probe_app_alive(&app_socket, APP_PREFLIGHT_TIMEOUT) {
+            run_direct_delegated(args, &app_socket, &running);
+            return;
+        }
+    }
+    run_direct_standalone(args, &running);
+}
+
+/// Create the session in the running app and proxy stdio to it.
+///
+/// Deliberately does **not** fall back to standalone when creation fails: the
+/// most likely failure is "that port is already open in the app", and quietly
+/// opening it a second time in this process is exactly the byte-splitting bug
+/// the delegation exists to avoid.
+fn run_direct_delegated(args: &DirectArgs, app_socket: &str, running: &Arc<AtomicBool>) {
+    if args.reconnect {
+        eprintln!(
+            "Note: --reconnect is the app's auto-reconnect setting in delegated mode. \
+             Pass --standalone for CLI-managed reconnection."
+        );
+    }
+
+    let session_id = match create_delegated_session(app_socket, args) {
+        Ok(id) => id,
+        Err(e) => {
+            // Deliberately neutral about *why* the app refused — it may be a
+            // port conflict, a missing device, or a permissions problem, and
+            // guessing produced "the app owns that port" for a plain typo.
+            eprintln!("Error: {}", e);
+            eprintln!(
+                "The app declined to open {}. Pass --standalone to try opening \
+                 it in this process instead.",
+                args.port
+            );
+            std::process::exit(1);
+        }
+    };
+    let socket_path = ipc::session_socket_path(&session_id);
+
+    if args.background {
+        // Same first line as standalone mode: the MCP's `direct_connect`
+        // parses "Session: <id>" off stdout to adopt the child (gh #165).
+        // Best-effort `writeln!` rather than `println!` for the same reason as
+        // standalone mode: a supervisor that stops reading turns the next
+        // `println!` into an EPIPE panic (gh #177).
+        let mut out = io::stdout();
+        let _ = writeln!(out, "Session: {}", session_id);
+        let _ = writeln!(out, "Socket: {}", socket_path);
+        let _ = writeln!(out, "Port: {} @ {} baud", args.port, args.baud);
+        let _ = writeln!(out, "Host: Binate app (delegated)");
+        let _ = writeln!(out, "Press Ctrl+C to stop.");
+        let _ = out.flush();
+        run_delegated_background(&socket_path, running);
+    } else {
+        eprintln!(
+            "Connected to {} @ {} baud via the running Binate app (session {}). \
+             Press Ctrl+C to exit.",
+            args.port, args.baud, session_id
+        );
+        run_delegated_interactive(&socket_path, args.echo, running);
+    }
+
+    if args.keep {
+        eprintln!("Session {} left running in the app.", session_id);
+    } else if let Err(e) = close_delegated_session(app_socket, &session_id) {
+        eprintln!("Note: could not close session {}: {}", session_id, e);
+    }
+}
+
+/// Background delegated mode: hold one connection open and watch the session.
+///
+/// A held connection rather than repeated one-shot probes on purpose — every
+/// connect/disconnect churns the session's attached-client count and would
+/// strobe the GUI's "driven by an outside client" indicator (gh #182).
+fn run_delegated_background(socket_path: &str, running: &Arc<AtomicBool>) {
+    let mut client = StreamingSocketClient::new(socket_path);
+    let connected = Arc::new(Mutex::new(true));
+
+    let seen = connected.clone();
+    let on_event: EventCb = Box::new(|_event| {});
+    let on_response: EventCb = Box::new(move |response| {
+        if let Some(state) = response.get("connected").and_then(|v| v.as_bool()) {
+            *seen.lock().unwrap() = state;
+        }
+    });
+    let gone = running.clone();
+    let on_disconnect: DisconnectCb = Box::new(move || {
+        gone.store(false, Ordering::SeqCst);
+    });
+
+    if let Err(e) = client.connect(on_event, on_response, on_disconnect) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+
+    let mut last_poll = std::time::Instant::now();
+    while running.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(100));
+        if last_poll.elapsed() >= Duration::from_secs(2) {
+            last_poll = std::time::Instant::now();
+            if client.send(&json!({"cmd": "session_info"})).is_err() {
+                break;
+            }
+            if !*connected.lock().unwrap() {
+                eprintln!("Disconnected.");
+                break;
+            }
+        }
+    }
+
+    client.disconnect();
+}
+
+/// Interactive delegated mode: `rx` events to stdout, stdin to `send_hex`.
+fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Arc<AtomicBool>) {
+    let mut client = StreamingSocketClient::new(socket_path);
+
+    let on_event: EventCb = Box::new(|event| {
+        if event.get("event").and_then(|v| v.as_str()) != Some("rx") {
+            return;
+        }
+        if let Some(bytes) = decode_rx_event_bytes(event) {
+            let _ = io::stdout().write_all(&bytes);
+            let _ = io::stdout().flush();
+        }
+    });
+    let on_response: EventCb = Box::new(|response| {
+        if response.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            if let Some(err) = response.get("error").and_then(|v| v.as_str()) {
+                eprintln!("\r\nError: {}\r\n", err);
+            }
+        }
+    });
+    let gone = running.clone();
+    let on_disconnect: DisconnectCb = Box::new(move || {
+        gone.store(false, Ordering::SeqCst);
+    });
+
+    if let Err(e) = client.connect(on_event, on_response, on_disconnect) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+    if let Err(e) = client.subscribe(&["rx"]) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+
+    if let Err(e) = terminal::enable_raw_mode() {
+        eprintln!("Warning: could not enable raw mode: {}", e);
+    }
+
+    // Stdin pump. Shares the client's writer through an Arc so the main thread
+    // can still unsubscribe on the way out.
+    let client_tx = Arc::new(client);
+    let stdin_client = client_tx.clone();
+    let r2 = running.clone();
+    let stdin_handle = std::thread::spawn(move || {
+        let mut buf = [0u8; 256];
+        let stdin = io::stdin();
+        loop {
+            if !r2.load(Ordering::SeqCst) {
+                break;
+            }
+            match stdin.lock().read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let data = &buf[..n];
+                    if let Err(e) =
+                        stdin_client.send(&json!({"cmd": "send_hex", "data": hex_for_send(data)}))
+                    {
+                        eprintln!("\r\nWrite error: {}\r\n", e);
+                        break;
+                    }
+                    if echo_enabled {
+                        let _ = io::stdout().write_all(data);
+                        let _ = io::stdout().flush();
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+
+    while running.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let _ = terminal::disable_raw_mode();
+    eprintln!("\r\nDisconnected.");
+    let _ = client_tx.unsubscribe();
+
+    // The stdin thread may be parked in a blocking read; it exits with the
+    // process. Same reasoning as standalone interactive mode.
+    drop(stdin_handle);
+}
+/// Open the port in *this* process — the pre-gh #218 behaviour, used when the
+/// app isn't running or `--standalone` was passed. `running` is the shared
+/// shutdown flag; the signal handler is already installed by `run_direct`.
+fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
     let config = SerialConfig {
         baud_rate: args.baud,
         data_bits: args.data_bits,
@@ -1653,7 +1980,7 @@ fn run_direct(args: &DirectArgs) {
                         &args.port,
                         &config,
                         args.reconnect_timeout,
-                        &running,
+                        running,
                         &session_holder,
                         &make_reader,
                     ) {
@@ -4407,6 +4734,264 @@ mod tests {
         let err =
             send_app_command(&serde_json::json!({"cmd": "app_status"})).expect_err("no app socket");
         assert!(err.contains("not running"), "got: {}", err);
+    }
+
+    // ── Delegated `binate direct` (gh #218) ──────────────────────────────
+
+    /// Unique, non-UUID socket address per test. Non-UUID matters: a
+    /// `/tmp/binate-<uuid>.sock` fixture would be picked up as a real session
+    /// by `ipc::list_session_ids` and by anything discovering sessions.
+    fn fixture_socket(label: &str) -> String {
+        use std::sync::atomic::AtomicU32;
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        ipc::socket_path(&format!("test-{}-{}-{}", label, std::process::id(), n))
+    }
+
+    /// Serve `handler` on `addr` until the test process exits: read one JSON
+    /// command line per connection, write back one JSON response line.
+    fn spawn_fake_server<F>(addr: &str, handler: F)
+    where
+        F: Fn(&serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+    {
+        let listener = ipc::LocalListener::bind(addr).expect("bind fixture socket");
+        std::thread::spawn(move || {
+            let handler = handler;
+            while let Ok(stream) = listener.accept() {
+                let (reader, mut writer) = match stream.into_split() {
+                    Ok(halves) => halves,
+                    Err(_) => continue,
+                };
+                let handler_ref = &handler;
+                let mut reader = std::io::BufReader::new(reader);
+                loop {
+                    let mut line = String::new();
+                    match std::io::BufRead::read_line(&mut reader, &mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(line.trim()).unwrap_or(json!({}));
+                    let mut out = handler_ref(&parsed).to_string();
+                    out.push('\n');
+                    if writer.write_all(out.as_bytes()).is_err() {
+                        break;
+                    }
+                    let _ = writer.flush();
+                }
+            }
+        });
+        // Give the listener a moment to be ready before the test connects.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    fn direct_args(argv: &[&str]) -> DirectArgs {
+        let mut full = vec!["binate", "direct"];
+        full.extend_from_slice(argv);
+        match Cli::parse_from(full).command {
+            Commands::Direct(args) => args,
+            _ => panic!("Expected Direct command"),
+        }
+    }
+
+    /// Delegation is the default; `--standalone` is the opt-out.
+    #[test]
+    fn test_direct_delegates_by_default() {
+        let args = direct_args(&["/dev/ttyUSB0"]);
+        assert!(!args.standalone);
+        assert!(!args.keep);
+    }
+
+    #[test]
+    fn test_cli_parsing_direct_standalone_and_keep() {
+        let args = direct_args(&["/dev/ttyUSB0", "--standalone", "--keep"]);
+        assert!(args.standalone);
+        assert!(args.keep);
+    }
+
+    /// The app has to receive the *whole* serial config, not just the port —
+    /// otherwise a delegated `--baud 9600 --parity even` silently opens at the
+    /// app's defaults.
+    #[test]
+    fn test_build_create_session_command_mirrors_args() {
+        let args = direct_args(&[
+            "/dev/ttyS0",
+            "--baud",
+            "9600",
+            "--data-bits",
+            "7",
+            "--stop-bits",
+            "2",
+            "--parity",
+            "even",
+            "--flow-control",
+            "hardware",
+        ]);
+        let cmd = build_create_session_command(&args);
+        assert_eq!(cmd["cmd"], "create_session");
+        assert_eq!(cmd["type"], "serial");
+        assert_eq!(cmd["port"], "/dev/ttyS0");
+        assert_eq!(cmd["baud"], 9600);
+        assert_eq!(cmd["data_bits"], 7);
+        assert_eq!(cmd["stop_bits"], 2);
+        assert_eq!(cmd["parity"], "even");
+        assert_eq!(cmd["flow_control"], "hardware");
+    }
+
+    /// No app, no delegation — and the decision has to be quick, since every
+    /// standalone `binate direct` pays for it.
+    #[test]
+    fn test_probe_app_alive_is_false_and_fast_without_a_listener() {
+        let addr = fixture_socket("no-app");
+        let started = std::time::Instant::now();
+        assert!(!probe_app_alive(&addr, APP_PREFLIGHT_TIMEOUT));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn test_probe_app_alive_is_true_against_a_live_app() {
+        let addr = fixture_socket("live-app");
+        spawn_fake_server(&addr, |_| json!({"ok": true, "running": true}));
+        assert!(probe_app_alive(&addr, Duration::from_secs(2)));
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    /// A listener that never answers must read as "not alive" within the
+    /// budget rather than hanging the CLI.
+    #[test]
+    fn test_probe_app_alive_times_out_on_a_wedged_app() {
+        let addr = fixture_socket("wedged-app");
+        let listener = ipc::LocalListener::bind(&addr).expect("bind fixture socket");
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok(stream) = listener.accept() {
+                held.push(stream); // accept, never respond
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        let started = std::time::Instant::now();
+        assert!(!probe_app_alive(&addr, APP_PREFLIGHT_TIMEOUT));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    #[test]
+    fn test_create_delegated_session_returns_the_apps_session_id() {
+        let addr = fixture_socket("create-ok");
+        spawn_fake_server(&addr, |cmd| {
+            assert_eq!(cmd["cmd"], "create_session");
+            json!({"ok": true, "session_id": "9f1c8f8e-0000-4000-8000-000000000001"})
+        });
+        let args = direct_args(&["/dev/ttyUSB0"]);
+        assert_eq!(
+            create_delegated_session(&addr, &args).unwrap(),
+            "9f1c8f8e-0000-4000-8000-000000000001"
+        );
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    /// The app's rejection reason is what tells the user the port is already
+    /// open, so it has to survive back to the caller verbatim.
+    #[test]
+    fn test_create_delegated_session_surfaces_the_apps_error() {
+        let addr = fixture_socket("create-err");
+        spawn_fake_server(
+            &addr,
+            |_| json!({"ok": false, "error": "/dev/ttyUSB0 is already open in session abc"}),
+        );
+        let args = direct_args(&["/dev/ttyUSB0"]);
+        let err = create_delegated_session(&addr, &args).unwrap_err();
+        assert!(err.contains("already open"), "unexpected error: {}", err);
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    #[test]
+    fn test_create_delegated_session_rejects_a_missing_session_id() {
+        let addr = fixture_socket("create-noid");
+        spawn_fake_server(&addr, |_| json!({"ok": true}));
+        let args = direct_args(&["/dev/ttyUSB0"]);
+        assert!(create_delegated_session(&addr, &args).is_err());
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    #[test]
+    fn test_close_delegated_session_round_trip() {
+        let addr = fixture_socket("close");
+        spawn_fake_server(&addr, |cmd| {
+            if cmd["cmd"] == "close_session" && cmd["session_id"] == "sess-1" {
+                json!({"ok": true})
+            } else {
+                json!({"ok": false, "error": "Session not found: sess-1"})
+            }
+        });
+        assert!(close_delegated_session(&addr, "sess-1").is_ok());
+        assert!(close_delegated_session(&addr, "sess-2").is_err());
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    /// `rx` events carry uppercase hex with no separators (`push_rx_event`);
+    /// interactive mode has to turn that back into the exact bytes.
+    #[test]
+    fn test_decode_rx_event_bytes() {
+        let event = json!({"event": "rx", "data": {"bytes": "48656C6C6F00FF"}});
+        assert_eq!(
+            decode_rx_event_bytes(&event).unwrap(),
+            vec![0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0xFF]
+        );
+    }
+
+    #[test]
+    fn test_decode_rx_event_bytes_rejects_malformed_payloads() {
+        assert!(decode_rx_event_bytes(&json!({"event": "rx", "data": {"bytes": "ABC"}})).is_none());
+        assert!(decode_rx_event_bytes(&json!({"event": "rx", "data": {"bytes": "ZZ"}})).is_none());
+        assert!(decode_rx_event_bytes(&json!({"event": "rx", "data": {}})).is_none());
+    }
+
+    /// `send_hex` splits on whitespace, so unseparated hex would be parsed as
+    /// one oversized byte and dropped.
+    #[test]
+    fn test_hex_for_send_is_whitespace_separated() {
+        assert_eq!(hex_for_send(&[0x00, 0x41, 0xFF]), "00 41 FF");
+        assert_eq!(hex_for_send(&[]), "");
+    }
+
+    /// Losing the session socket (app quit, session closed elsewhere) ends the
+    /// background supervisor instead of leaving an orphan process behind.
+    #[test]
+    fn test_delegated_background_exits_when_the_session_socket_closes() {
+        let addr = fixture_socket("bg-close");
+        let listener = ipc::LocalListener::bind(&addr).expect("bind fixture socket");
+        std::thread::spawn(move || {
+            if let Ok(stream) = listener.accept() {
+                drop(stream); // hang up immediately
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        let running = Arc::new(AtomicBool::new(true));
+        let started = std::time::Instant::now();
+        run_delegated_background(&addr, &running);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!running.load(Ordering::SeqCst));
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    /// A port drop reported by the app ends the supervisor too — the polled
+    /// `session_info` is the only signal for it.
+    #[test]
+    fn test_delegated_background_exits_when_the_port_drops() {
+        let addr = fixture_socket("bg-drop");
+        spawn_fake_server(
+            &addr,
+            |_| json!({"ok": true, "connected": false, "port": "/dev/x"}),
+        );
+
+        let running = Arc::new(AtomicBool::new(true));
+        let started = std::time::Instant::now();
+        run_delegated_background(&addr, &running);
+        assert!(started.elapsed() < Duration::from_secs(6));
+        let _ = std::fs::remove_file(&addr);
     }
 
     // ── Auto-reconnect (gh #183) ─────────────────────────────────────────

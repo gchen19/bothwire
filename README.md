@@ -117,12 +117,17 @@ All commands support `--session <id>` to target a specific session and `--json` 
 
 ### Headless Mode
 
-Open a serial session without the GUI:
+Open a serial session from the command line:
 
 ```bash
 binate direct /dev/cu.usbserial-1420 --baud 115200              # Interactive
 binate direct /dev/cu.usbserial-1420 --baud 115200 --background # Background (socket-only)
 ```
+
+If the Binate app is running, the session is created **inside the app** and this command proxies
+stdio to it — so it shows up in the sidebar like any other session, and the app owns the port.
+With no app running, the port is opened in this process. `--standalone` forces the second
+behaviour; `--keep` leaves a delegated session open in the app after the command exits.
 
 ### Claude Code / AI Agent Integration
 

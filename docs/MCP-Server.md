@@ -114,6 +114,15 @@ Every tool returns a JSON string. On success: the underlying socket response (sh
 These do **not** require the Binate GUI — they shell out to the `binate direct`
 CLI and manage the child process inside the MCP server.
 
+**With the app running, `binate direct` delegates (gh #218):** the session is created
+*inside* the app (so it appears in the sidebar and the app owns the port) and the child
+process stays on as a supervisor that proxies to it. Nothing changes for these tools —
+the child still reports its `Session:` id on stdout, `direct_disconnect` still stops it by
+pid, and stopping it closes the delegated session in the app. What changes is that the
+session reports `host: "gui"` rather than `host: "direct"`, because the app, not the
+child, holds the port. `sessions_discover` will therefore label it by its MCP registry
+entry rather than as a headless session.
+
 | Tool | Description |
 |---|---|
 | `direct_connect` | Start a standalone headless serial session via `binate direct --background`. Args: `port`, optional `baud` (default 115200), optional `reconnect` (bool). Returns `{ok, session_id, pid, socket, port, baud}`. The reported `session_id` works with every other per-session tool. |

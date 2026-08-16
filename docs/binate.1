@@ -92,13 +92,28 @@ Show help information.
 .RB [ --xon-xoff ]
 .RB [ --echo ]
 .RB [ --background ]
+.RB [ --standalone ]
+.RB [ --keep ]
 .PP
-Opens a standalone serial session without requiring the Binate GUI app.
-In interactive mode, stdin is sent to the serial port and received data
-is written to stdout. Use Ctrl+C to disconnect.
+Opens a serial session from the command line. In interactive mode, stdin is
+sent to the serial port and received data is written to stdout. Use Ctrl+C to
+disconnect.
 .PP
 In background mode (--background), the session is accessible only via
 its Unix domain socket.
+.PP
+If the Binate app is running, the session is created \fBinside the app\fR and
+this process proxies stdio to it, so the session appears in the app's sidebar
+and the app owns the port. If the app is not running, the port is opened in
+this process instead. Either way the reported session ID and socket path work
+with every other binate command.
+.TP
+.B --standalone
+Always open the port in this process, even when the app is running.
+.TP
+.B --keep
+Leave a delegated session open in the app on exit (by default, exiting closes
+the session it created). Ignored with --standalone.
 .SH CONFIGURATION
 CLI configuration is stored in ~/.config/binate/cli.json.
 Use "binate settings" to manage configuration.
