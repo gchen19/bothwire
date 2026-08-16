@@ -9,6 +9,7 @@ import {
   ArrowsLeftRight,
   Broadcast,
   HardDrives,
+  ArrowSquareOut,
 } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
@@ -34,6 +35,17 @@ export interface SessionInfo {
    *  in App.tsx). Kept separate from clientCount so the lingering visual state
    *  doesn't masquerade as backend truth. */
   driven?: boolean;
+  /** Discovered on another process's socket (gh #186). The app does not own its
+   *  lifecycle: it is read-only here, and closing the window leaves it running. */
+  external?: boolean;
+  /** `"direct"` for a headless `binate direct` session, `"gui"` for another app. */
+  externalHost?: string;
+  /** Owning process id, when it reports one — what you'd need to stop it. */
+  externalPid?: number;
+  /** Answered its socket but isn't usable: busy, paused, or wedged. */
+  unresponsive?: boolean;
+  bytesSent?: number;
+  bytesReceived?: number;
 }
 
 /** True for the Modbus client + server/simulator session types (gh #191). */
@@ -178,12 +190,24 @@ function Sidebar({
     <ContextMenu
       position={{ x: contextMenu.x, y: contextMenu.y }}
       onClose={() => setContextMenu(null)}
-      items={[
-        ...(onSaveProfile
-          ? [{ label: t("sidebar.saveAsProfile"), onClick: () => onSaveProfile(contextMenu.sessionId) }]
-          : []),
-        { label: t("sidebar.close"), onClick: () => onCloseSession(contextMenu.sessionId) },
-      ]}
+      items={
+        sessions.find((s) => s.id === contextMenu.sessionId)?.external
+          ? // An external session has no actions here on purpose: this app
+            // doesn't own it, so the only honest menu is an explanation
+            // (gh #186).
+            [{ label: t("sidebar.externalSessionMenuNote"), onClick: () => setContextMenu(null) }]
+          : [
+              ...(onSaveProfile
+                ? [
+                    {
+                      label: t("sidebar.saveAsProfile"),
+                      onClick: () => onSaveProfile(contextMenu.sessionId),
+                    },
+                  ]
+                : []),
+              { label: t("sidebar.close"), onClick: () => onCloseSession(contextMenu.sessionId) },
+            ]
+      }
     />
   );
 
@@ -293,15 +317,18 @@ function Sidebar({
                 session.id === selectedSessionId ? "selected" : ""
               } ${session.connected ? "" : "disconnected"} ${
                 session.driven ? "driven" : ""
-              }`}
+              } ${session.external ? "external" : ""}`}
               data-connected={session.connected ? "true" : "false"}
               data-driven={session.driven ? "true" : "false"}
+              data-external={session.external ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
               data-testid={`sidebar-session-${session.id}`}
               data-session-type={session.sessionType || "serial"}
               title={
-                session.connected
+                session.external
+                  ? t("sidebar.externalSessionHint")
+                  : session.connected
                   ? undefined
                   : t("sidebar.sessionDisconnected")
               }
@@ -325,16 +352,32 @@ function Sidebar({
                   <title>{t("sidebar.sessionDriven")}</title>
                 </Lightning>
               )}
-              <button
-                className="session-close"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCloseSession(session.id);
-                }}
-                title={t("sidebar.closeSession")}
-              >
-                <X size={12} />
-              </button>
+              {session.external && (
+                <ArrowSquareOut
+                  size={13}
+                  weight="bold"
+                  className="session-external"
+                  data-testid={`session-external-${session.id}`}
+                  aria-label={t("sidebar.externalSession")}
+                >
+                  <title>{t("sidebar.externalSession")}</title>
+                </ArrowSquareOut>
+              )}
+              {/* No close button on an external row: this app didn't open that
+                  port and must not be the thing that ends it (gh #186). The row
+                  goes away when its owning process does. */}
+              {!session.external && (
+                <button
+                  className="session-close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseSession(session.id);
+                  }}
+                  title={t("sidebar.closeSession")}
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
           );
         })}

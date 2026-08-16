@@ -42,6 +42,11 @@ import "@xterm/xterm/css/xterm.css";
  *  `binate send` from being invisible (gh #182). */
 const DRIVEN_LINGER_MS = 3000;
 
+/** How often to look for sessions owned by other processes (gh #186).
+ *  Slow on purpose: a sweep costs one socket round-trip per live session, and
+ *  external sessions appear when a user starts one, not by the millisecond. */
+const EXTERNAL_SWEEP_INTERVAL_MS = 5000;
+
 
 import Sidebar, {
   SessionInfo,
@@ -66,6 +71,11 @@ import TransferProgress from "./components/TransferProgress";
 import TransferDialog from "./components/TransferDialog";
 import RouterView from "./components/RouterView";
 import ModbusClientPanel from "./components/ModbusClientPanel";
+import ExternalSessionPane from "./components/ExternalSessionPane";
+import {
+  mergeExternalSessions,
+  type DiscoveryResult,
+} from "./utils/externalSessions";
 import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
 import { persistSettings } from "./settingsSync";
@@ -385,6 +395,36 @@ function App() {
     };
   }, [applySessionList]);
 
+  // Sessions living in *other* processes — a `binate direct` started while the
+  // app was down, or with --standalone (gh #186). They can't arrive through
+  // `sessions-changed`, because no one here creates or closes them; the only
+  // way to know is to go look, so sweep on a slow interval and whenever the
+  // window regains focus (the moment a user is most likely to care).
+  //
+  // The sweep probes with `ping`, which deliberately does not count as a
+  // driving client — polling with `session_info` would leave every session's
+  // gh #182 indicator permanently lit.
+  useEffect(() => {
+    let cancelled = false;
+    const sweep = () => {
+      invoke<DiscoveryResult>("discover_external_sessions")
+        .then((result) => {
+          if (cancelled) return;
+          setSessions((prev) => mergeExternalSessions(prev, result?.sessions || []));
+        })
+        .catch(() => {});
+    };
+
+    sweep();
+    const timer = setInterval(sweep, EXTERNAL_SWEEP_INTERVAL_MS);
+    window.addEventListener("focus", sweep);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener("focus", sweep);
+    };
+  }, []);
+
   // Which sessions are currently being driven by an outside client — a script,
   // the `binate` CLI, or an agent over MCP (gh #182).
   //
@@ -507,8 +547,17 @@ function App() {
 
   // Session type flags for conditional toolbar rendering
   const hasSession = sessions.length > 0 && selectedSession !== null;
-  const isSerialSession = hasSession && sessionType === "serial";
-  const isProcessSession = hasSession && (sessionType === "ssh" || sessionType === "shell");
+  // A session owned by another process (gh #186). Everything the serial
+  // toolbar and status bar offer — send, break, DTR/RTS, logging, transfers —
+  // belongs to the process that opened the port, so an external selection is
+  // treated like Modbus (gh #191): its own pane, and none of the serial chrome
+  // behind it. Computed before the type flags because they depend on it.
+  const selectedSessionRow =
+    selectedSession !== null ? sessions.find((s) => s.id === selectedSession) ?? null : null;
+  const isExternalSelected = selectedSessionRow?.external === true;
+  const isSerialSession = hasSession && sessionType === "serial" && !isExternalSelected;
+  const isProcessSession =
+    hasSession && (sessionType === "ssh" || sessionType === "shell") && !isExternalSelected;
   const isRouterSession = hasSession && sessionType === "router";
   const isModbusSession = hasSession && isModbusSessionType(sessionType);
   const hasTerminal = isSerialSession || isProcessSession;
@@ -1504,6 +1553,10 @@ function App() {
               onSessionsChanged={refreshModbusSessions}
             />
           )}
+          {/* A session another process owns: status only, no controls (gh #186) */}
+          {isExternalSelected && selectedSessionRow && !showModbusPanel && (
+            <ExternalSessionPane session={selectedSessionRow} />
+          )}
           {/* Terminal sessions: show terminal + panels */}
           <div className="terminal-and-panels" style={{ display: (!hasTerminal || showModbusPanel) ? 'none' : 'flex' }}>
             <div
@@ -1622,8 +1675,9 @@ function App() {
 
         {/* The serial status bar reports the selected session's port/baud/TX/RX
             — meaningless (and misleading) while the Modbus panel owns the
-            content area, so it's not rendered then (gh #191). */}
-        {!showModbusPanel && (
+            content area (gh #191), and wrong for a session another process owns,
+            whose counters live in its own pane (gh #186). */}
+        {!showModbusPanel && !isExternalSelected && (
           <StatusBar
             connected={connected}
             portName={portName}

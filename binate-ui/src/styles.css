@@ -828,6 +828,94 @@ html, body, #root {
   box-shadow: inset 2px 0 0 var(--state-running);
 }
 
+/* A session owned by another process (gh #186). Marked, not disabled-looking:
+   it is a real, working session — just not this app's to drive. The dashed
+   left edge distinguishes it from the solid "driven" stripe above at a glance,
+   and the icon + title text carry the meaning for anyone who can't see either. */
+.session-external {
+  flex-shrink: 0;
+  color: var(--fg-faint);
+}
+
+.sidebar-session.external,
+.tab.external {
+  box-shadow: inset 2px 0 0 var(--fg-faint);
+}
+
+/* Read-only pane for an external session. */
+.external-session-pane {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 28px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.external-session-header {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 20px;
+  color: var(--fg-muted);
+}
+
+.external-session-header h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.external-session-header p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+  max-width: 60ch;
+}
+
+.external-session-warning {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-amber);
+  border-radius: 4px;
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.external-session-facts {
+  margin: 0 0 20px;
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) 1fr;
+  gap: 6px 20px;
+  font-size: 12px;
+  max-width: 640px;
+}
+
+.external-session-fact {
+  display: contents;
+}
+
+.external-session-facts dt {
+  color: var(--fg-muted);
+}
+
+.external-session-facts dd {
+  margin: 0;
+  font-family: var(--mono-font, monospace);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.external-session-footnote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+  max-width: 70ch;
+}
+
 /* Status-bar badge for the selected session. Sits on --accent-blue like the
    throttled pill, so it reuses that foreground token rather than a raw hex. */
 .status-driven {

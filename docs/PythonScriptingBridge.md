@@ -160,7 +160,16 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 {"cmd": "log", "message": "...", "level": "info"}
 {"cmd": "get_buffer", "clear": true}
 {"cmd": "sleep", "seconds": 0.5}
+{"cmd": "session_info"}
+{"cmd": "ping"}
 ```
+
+`ping` returns the same snapshot as `session_info` (port, connection state, byte
+counters, `host`/`pid`, client count) but does **not** count the connection as a
+client driving the session (gh #186). Use it for liveness probes and discovery
+polling; anything that polls with `session_info` will leave the app's "driven by
+an outside client" indicator (gh #182) permanently lit. Both bypass the pause
+gate, so they answer even while a script is paused or blocked in `wait_for`.
 
 ### Responses (Binate -> client)
 

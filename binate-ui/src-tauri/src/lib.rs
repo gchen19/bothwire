@@ -1,6 +1,7 @@
 pub mod app_control_server;
 pub mod bus;
 pub mod decoders;
+pub mod discovery;
 pub mod escapes;
 pub mod hex_store;
 pub mod ipc;
@@ -1107,6 +1108,23 @@ fn list_sessions(state: State<AppState>) -> Vec<SessionInfoResponse> {
         &state.modbus_servers,
     ));
     list
+}
+
+/// Find sessions living in *other* processes (gh #186).
+///
+/// A `binate direct` session started while the app was down, or with
+/// `--standalone` (gh #218), has its own registry — `list_sessions` cannot see
+/// it. This probes every session socket on the machine, skips the ones this
+/// process owns, and reaps socket files confirmed to have no listener so a
+/// crashed session can't leave a phantom row behind.
+///
+/// Read-only by construction: probing uses `ping`, which does not count as a
+/// driving client, so polling this never lights the gh #182 indicator.
+#[tauri::command]
+fn discover_external_sessions(state: State<AppState>) -> discovery::Discovery {
+    let owned: std::collections::HashSet<String> =
+        state.sessions.lock().unwrap().keys().cloned().collect();
+    discovery::discover(&owned, discovery::PROBE_TIMEOUT)
 }
 
 #[tauri::command]
@@ -3928,6 +3946,7 @@ pub fn run() {
             send_break,
             session_status,
             list_sessions,
+            discover_external_sessions,
             set_auto_reconnect,
             get_auto_reconnect,
             select_session,

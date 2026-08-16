@@ -25,9 +25,22 @@ export interface BackendSession {
   clientCount?: number;
 }
 
-/** True for sessions the frontend owns outright — the backend never lists them. */
-export function isClientOnlySession(session: Pick<SessionInfo, "id" | "sessionType">): boolean {
-  return session.sessionType === "router" || session.id.startsWith("router-");
+/**
+ * True for sessions `list_sessions` will never return, so a reconcile must not
+ * take their absence as "closed elsewhere":
+ *
+ *  - router pseudo-sessions, which are client-side only, and
+ *  - external sessions (gh #186), which belong to another process entirely and
+ *    arrive through `discover_external_sessions` instead.
+ */
+export function isClientOnlySession(
+  session: Pick<SessionInfo, "id" | "sessionType" | "external">
+): boolean {
+  return (
+    session.external === true ||
+    session.sessionType === "router" ||
+    session.id.startsWith("router-")
+  );
 }
 
 function toSessionInfo(row: BackendSession, previous?: SessionInfo): SessionInfo {
@@ -62,7 +75,8 @@ export function reconcileSessions(
     if (row) {
       merged.push(toSessionInfo(row, existing));
     } else if (isClientOnlySession(existing)) {
-      // Router sessions are ours; the backend not listing them means nothing.
+      // Router + external sessions aren't in the backend registry; the backend
+      // not listing them means nothing.
       merged.push(existing);
     }
     // Otherwise the backend has dropped it — closed elsewhere, so drop it too.

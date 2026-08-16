@@ -27,7 +27,30 @@
     "resize": "Drag to resize the sessions pane",
     "expandHint": "Double-click to expand the sessions pane",
     "sessionDisconnected": "Disconnected",
-    "sessionDriven": "Driven by a script / CLI / agent"
+    "sessionDriven": "Driven by a script / CLI / agent",
+    "externalSession": "External session — owned by another process",
+    "externalSessionHint": "Owned by another process. Read-only here.",
+    "externalSessionMenuNote": "External session — not managed by this window"
+  },
+  "externalSession": {
+    "title": "External session",
+    "subtitle": "This session belongs to another process. Binate is showing it, not driving it.",
+    "port": "Port",
+    "state": "State",
+    "stateConnected": "Connected",
+    "stateDisconnected": "Disconnected",
+    "stateUnresponsive": "Not responding",
+    "owner": "Owner",
+    "ownerHeadless": "Headless session (binate direct)",
+    "ownerOtherWindow": "Another Binate process",
+    "ownerUnknown": "Unknown",
+    "pid": "Process ID",
+    "bytesSent": "Bytes sent",
+    "bytesReceived": "Bytes received",
+    "clients": "Clients driving it",
+    "sessionId": "Session ID",
+    "unresponsiveHint": "The session answered its socket but is busy, paused, or wedged.",
+    "footnote": "Closing this window leaves the session running. To send data or close it, use the process that opened the port \u2014 for example `binate send --session <id>`."
   },
   "statusBar": {
     "connected": "Connected",

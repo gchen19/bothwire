@@ -9,6 +9,7 @@ import {
   ArrowsLeftRight,
   Broadcast,
   HardDrives,
+  ArrowSquareOut,
 } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
@@ -113,9 +114,12 @@ function TabStrip({
               key={session.id}
               className={`tab ${session.id === selectedSessionId ? "selected" : ""} ${
                 session.connected ? "" : "disconnected"
-              } ${session.driven ? "driven" : ""}`}
+              } ${session.driven ? "driven" : ""} ${
+                session.external ? "external" : ""
+              }`}
               data-connected={session.connected ? "true" : "false"}
               data-driven={session.driven ? "true" : "false"}
+              data-external={session.external ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
               onDoubleClick={() => onRenameSession && startRename(session)}
@@ -159,17 +163,32 @@ function TabStrip({
                   <title>{t("tabStrip.sessionDriven")}</title>
                 </Lightning>
               )}
-              <button
-                className="tab-close"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCloseSession(session.id);
-                }}
-                title={t("tabStrip.closeSession")}
-                data-testid={`tab-close-${session.id}`}
-              >
-                <X size={12} />
-              </button>
+              {session.external && (
+                <ArrowSquareOut
+                  size={12}
+                  weight="bold"
+                  className="session-external"
+                  data-testid={`tab-external-${session.id}`}
+                  aria-label={t("sidebar.externalSession")}
+                >
+                  <title>{t("sidebar.externalSession")}</title>
+                </ArrowSquareOut>
+              )}
+              {/* External sessions belong to another process — this app must
+                  not offer to end one (gh #186). */}
+              {!session.external && (
+                <button
+                  className="tab-close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseSession(session.id);
+                  }}
+                  title={t("tabStrip.closeSession")}
+                  data-testid={`tab-close-${session.id}`}
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
           );
         })}
@@ -203,7 +222,14 @@ function TabStrip({
             ...(onSaveProfile
               ? [{ label: t("tabStrip.saveAsProfile"), onClick: () => onSaveProfile(contextMenu.sessionId) }]
               : []),
-            { label: t("common.close"), onClick: () => onCloseSession(contextMenu.sessionId) },
+            ...(sessions.find((s) => s.id === contextMenu.sessionId)?.external
+              ? []
+              : [
+                  {
+                    label: t("common.close"),
+                    onClick: () => onCloseSession(contextMenu.sessionId),
+                  },
+                ]),
           ]}
         />
       )}

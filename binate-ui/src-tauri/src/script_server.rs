@@ -531,15 +531,15 @@ impl ScriptServer {
                         let client_running = running.clone();
                         let client_session = session_id.clone();
                         std::thread::spawn(move || {
-                            // Announce attach/detach so the GUI can show that
-                            // this session is being driven from outside
-                            // (gh #182). Emitted around the handler rather
-                            // than inside it so every exit path — clean
-                            // disconnect, read error, panic-free early return
-                            // — still decrements.
-                            emit_client_count(&client_deps, &client_session, 1);
-                            handle_client(stream, &client_deps, &client_running);
-                            emit_client_count(&client_deps, &client_session, -1);
+                            // Attach/detach is announced from inside the
+                            // handler (gh #182), on the first command that
+                            // isn't a `ping` — a discovery probe must not
+                            // light the GUI's "driven by an outside client"
+                            // indicator every poll (gh #186). A guard does the
+                            // decrement, so every exit path — clean
+                            // disconnect, read error, early return — is
+                            // covered.
+                            handle_client(stream, &client_deps, &client_running, &client_session);
                             log::info!("ScriptServer: client disconnected");
                         });
                     }
@@ -594,7 +594,45 @@ struct ClientSubscriptions {
 }
 
 /// Handle a single connected client — read lines, dispatch commands, write responses.
-fn handle_client(stream: LocalStream, deps: &Arc<ScriptDeps>, running: &Arc<AtomicBool>) {
+/// Holds this client's contribution to `attached_clients`.
+///
+/// Counting is *lazy*: a connection that only ever sends `ping` is a liveness
+/// probe, not a driver, and must not show up as one (gh #186). The first real
+/// command marks the client attached; `Drop` releases it however the loop ends.
+struct AttachedClientGuard<'a> {
+    deps: &'a Arc<ScriptDeps>,
+    session_id: &'a str,
+    counted: bool,
+}
+
+impl AttachedClientGuard<'_> {
+    fn mark_attached(&mut self) {
+        if !self.counted {
+            emit_client_count(self.deps, self.session_id, 1);
+            self.counted = true;
+        }
+    }
+}
+
+impl Drop for AttachedClientGuard<'_> {
+    fn drop(&mut self) {
+        if self.counted {
+            emit_client_count(self.deps, self.session_id, -1);
+        }
+    }
+}
+
+fn handle_client(
+    stream: LocalStream,
+    deps: &Arc<ScriptDeps>,
+    running: &Arc<AtomicBool>,
+    session_id: &str,
+) {
+    let mut attached = AttachedClientGuard {
+        deps,
+        session_id,
+        counted: false,
+    };
     // Set a read timeout so we periodically check if we should stop
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
@@ -650,7 +688,13 @@ fn handle_client(stream: LocalStream, deps: &Arc<ScriptDeps>, running: &Arc<Atom
             }
         };
 
+        // Anything but a probe means a real client is driving this session.
+        if cmd != "ping" {
+            attached.mark_attached();
+        }
+
         let response = match cmd.as_str() {
+            "ping" => handle_ping(deps),
             "subscribe" => handle_subscribe(&parsed, deps, &writer, &subs),
             "unsubscribe" => {
                 teardown_subscriptions(&subs, deps);
@@ -694,7 +738,13 @@ fn write_raw(writer: &Arc<Mutex<LocalWriter>>, line: &str) {
 fn is_pause_exempt(cmd: &str) -> bool {
     matches!(
         cmd,
-        "log" | "session_info" | "modem_status" | "hex_dump" | "decoder_list" | "config_get"
+        "log"
+            | "ping"
+            | "session_info"
+            | "modem_status"
+            | "hex_dump"
+            | "decoder_list"
+            | "config_get"
     )
 }
 
@@ -1064,6 +1114,28 @@ fn handle_get_buffer(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
 }
 
 fn handle_session_info(deps: &ScriptDeps) -> String {
+    // `clients` counts *other* attached clients: a `session_info` caller is
+    // itself counted as a driver, so a lone one would otherwise read 1 (gh #182).
+    session_snapshot(deps, 1)
+}
+
+/// `ping` — the same snapshot as `session_info`, from a connection that does
+/// **not** count as a driving client (gh #186).
+///
+/// Session discovery polls every live socket; doing that with `session_info`
+/// made every session read as "driven by an outside client" forever, which is
+/// exactly the signal gh #182 added. So discovery uses `ping`, whose caller is
+/// not in `attached_clients` and therefore isn't subtracted from the count
+/// either.
+fn handle_ping(deps: &ScriptDeps) -> String {
+    session_snapshot(deps, 0)
+}
+
+/// Shared body of `session_info` / `ping`.
+///
+/// `self_clients` is how many of `attached_clients` the caller accounts for —
+/// 1 for a counted client asking about itself, 0 for a probe.
+fn session_snapshot(deps: &ScriptDeps, self_clients: usize) -> String {
     // `host` / `pid` let an external supervisor (the MCP) adopt a headless
     // `binate direct` session it didn't spawn, and never mistake a GUI session
     // for a killable one (gh #172).
@@ -1071,40 +1143,34 @@ fn handle_session_info(deps: &ScriptDeps) -> String {
         Some(pid) => ("direct", Some(pid)),
         None => ("gui", None),
     };
-    // `clients` counts *other* attached clients: the caller is itself holding a
-    // connection, so a lone probe would otherwise always read 1 (gh #182).
     let clients = deps
         .attached_clients
         .load(Ordering::SeqCst)
-        .saturating_sub(1);
+        .saturating_sub(self_clients);
     let guard = deps.session.lock().unwrap();
-    match guard.as_ref() {
+    let (connected, port, bytes_sent, bytes_received) = match guard.as_ref() {
         Some(session) => {
             let status = session.status();
-            serde_json::json!({
-                "ok": true,
-                "connected": status.connected,
-                "port": status.port,
-                "bytes_sent": status.bytes_sent,
-                "bytes_received": status.bytes_received,
-                "host": host,
-                "pid": pid,
-                "clients": clients,
-            })
-            .to_string()
+            (
+                status.connected,
+                status.port,
+                status.bytes_sent,
+                status.bytes_received,
+            )
         }
-        None => serde_json::json!({
-            "ok": true,
-            "connected": false,
-            "port": "",
-            "bytes_sent": 0,
-            "bytes_received": 0,
-            "host": host,
-            "pid": pid,
-            "clients": clients,
-        })
-        .to_string(),
-    }
+        None => (false, String::new(), 0, 0),
+    };
+    serde_json::json!({
+        "ok": true,
+        "connected": connected,
+        "port": port,
+        "bytes_sent": bytes_sent,
+        "bytes_received": bytes_received,
+        "host": host,
+        "pid": pid,
+        "clients": clients,
+    })
+    .to_string()
 }
 
 fn handle_modem_status(deps: &ScriptDeps) -> String {
@@ -2692,10 +2758,12 @@ mod tests {
 
     // ── Subscribe / Unsubscribe Tests ─────────────────────────────────
 
-    /// End-to-end over a real socket: attaching and detaching a client must
-    /// move the counter and emit both transitions (gh #182). The unit tests
-    /// above drive `emit_client_count` directly; this one proves the accept
-    /// loop is actually wired to it.
+    /// End-to-end over a real socket: a client that issues a real command is
+    /// counted, and detaching releases it (gh #182). The unit tests above drive
+    /// `emit_client_count` directly; this one proves the handler is wired to it.
+    ///
+    /// Counting is deliberately *lazy* (gh #186) — see the ping-only test
+    /// below — so the command, not the connect, is what marks the attach.
     #[test]
     fn test_accept_loop_tracks_attached_clients() {
         let socket_path = ipc::socket_path(&format!("test-clients-{}", std::process::id()));
@@ -2721,13 +2789,16 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
 
         {
-            let stream = LocalStream::connect(&socket_path).expect("connect");
+            let mut stream = LocalStream::connect(&socket_path).expect("connect");
+            stream
+                .write_all(b"{\"cmd\":\"session_info\"}\n")
+                .expect("write command");
             // Give the handler thread a moment to register the attach.
             std::thread::sleep(Duration::from_millis(200));
             assert_eq!(
                 attached.load(Ordering::SeqCst),
                 1,
-                "client should be counted"
+                "a client issuing commands should be counted"
             );
             drop(stream);
         }
@@ -2743,6 +2814,76 @@ mod tests {
 
         server.stop();
         let _ = std::fs::remove_file(&socket_path);
+    }
+
+    /// A discovery probe must not read as a driving client (gh #186).
+    ///
+    /// Session discovery polls every live socket on an interval; if a probe
+    /// counted, the GUI's "driven by an outside client" indicator (gh #182)
+    /// would be lit permanently and mean nothing.
+    #[test]
+    fn test_ping_only_client_is_not_counted_as_a_driver() {
+        let socket_path = ipc::socket_path(&format!("test-ping-{}", std::process::id()));
+        let events: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_cb = events.clone();
+
+        let mut deps = make_arc_deps();
+        {
+            let d = Arc::get_mut(&mut deps).expect("sole owner before start");
+            d.event_sink = Arc::new(move |name, payload| {
+                if name == "session-clients-changed" {
+                    events_cb
+                        .lock()
+                        .unwrap()
+                        .push(payload["clientCount"].as_u64().unwrap());
+                }
+            });
+        }
+        let attached = deps.attached_clients.clone();
+
+        let mut server = ScriptServer::with_path(&socket_path);
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        {
+            let mut stream = LocalStream::connect(&socket_path).expect("connect");
+            stream
+                .write_all(b"{\"cmd\":\"ping\"}\n")
+                .expect("write ping");
+            stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+            let (reader, _writer) = stream.into_split().expect("split");
+            let mut line = String::new();
+            BufReader::new(reader)
+                .read_line(&mut line)
+                .expect("read ping response");
+            let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(resp["ok"], true);
+            // The probe answers with the same shape as `session_info`, and does
+            // not count itself among the clients it reports.
+            assert_eq!(resp["clients"], 0);
+            assert_eq!(resp["host"], "gui");
+
+            assert_eq!(
+                attached.load(Ordering::SeqCst),
+                0,
+                "a ping-only client must not be counted"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "a probe must not emit attach/detach events"
+        );
+
+        server.stop();
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
+    /// `ping` answers while a run is paused — it is the liveness probe, so it
+    /// must never sit behind the pause gate (gh #171 semantics, gh #186 user).
+    #[test]
+    fn test_ping_is_pause_exempt() {
+        assert!(is_pause_exempt("ping"));
     }
 
     fn make_arc_deps() -> Arc<ScriptDeps> {
