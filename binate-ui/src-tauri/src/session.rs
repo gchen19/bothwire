@@ -14,16 +14,28 @@ use crate::serial::SerialSession;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
+/// A serial port shared between the session entry and its `ScriptServer`.
+///
+/// `Option` because auto-reconnect takes the dead session out and puts the
+/// reopened one back in the same slot (gh #183), and `Arc<Mutex<…>>` because
+/// the per-session socket server has to reach the *same* port the GUI is using
+/// — building it its own empty handle is what made every socket command a
+/// no-op against app-owned sessions (gh #222).
+pub type SharedSerial = Arc<Mutex<Option<SerialSession>>>;
+
 /// The connection backend — either a serial port or a PTY (shell/SSH).
 pub enum SessionBackend {
-    Serial(SerialSession),
+    Serial(SharedSerial),
     Pty(PtySession),
 }
 
 impl std::fmt::Debug for SessionBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SessionBackend::Serial(s) => write!(f, "Serial({:?})", s),
+            SessionBackend::Serial(s) => match s.lock() {
+                Ok(guard) => write!(f, "Serial({:?})", guard.as_ref()),
+                Err(_) => write!(f, "Serial(<poisoned>)"),
+            },
             SessionBackend::Pty(p) => write!(f, "Pty({:?})", p),
         }
     }
@@ -41,12 +53,15 @@ pub struct SessionEntry {
     pub baud: u32,
     /// The connection backend.
     pub backend: SessionBackend,
-    /// Per-session hex data store.
-    pub hex_store: HexStore,
-    /// Per-session protocol decoder engine.
-    pub decoder_engine: DecoderEngine,
-    /// Per-session logger.
-    pub logger: SessionLogger,
+    /// Per-session hex data store. Shared with the session's `ScriptServer`
+    /// (gh #222) so `hex_dump` over the socket sees what the GUI sees.
+    pub hex_store: Arc<Mutex<HexStore>>,
+    /// Per-session protocol decoder engine. Shared with the `ScriptServer` for
+    /// the same reason as `hex_store`.
+    pub decoder_engine: Arc<Mutex<DecoderEngine>>,
+    /// Per-session logger. Shared with the `ScriptServer` so `log_start` over
+    /// the socket drives the session's real logger, not an orphan.
+    pub logger: Arc<Mutex<SessionLogger>>,
     /// Per-session script server (optional, started after connect).
     pub script_server: Option<ScriptServer>,
     /// Shared deps owned jointly with the running ScriptServer. Tauri
@@ -94,10 +109,10 @@ impl SessionEntry {
             session_type: "serial".to_string(),
             name: port,
             baud,
-            backend: SessionBackend::Serial(serial),
-            hex_store: HexStore::new(),
-            decoder_engine: DecoderEngine::with_defaults(),
-            logger: SessionLogger::new(),
+            backend: SessionBackend::Serial(Arc::new(Mutex::new(Some(serial)))),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
             script_server: None,
             script_deps: None,
             receive_buffer: None,
@@ -117,9 +132,9 @@ impl SessionEntry {
             name,
             baud: 0,
             backend: SessionBackend::Pty(pty),
-            hex_store: HexStore::new(),
-            decoder_engine: DecoderEngine::with_defaults(),
-            logger: SessionLogger::new(),
+            hex_store: Arc::new(Mutex::new(HexStore::new())),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
             script_server: None,
             script_deps: None,
             receive_buffer: None,
@@ -134,18 +149,45 @@ impl SessionEntry {
     /// Register user-defined JSON plugin decoders on this session's engine.
     /// Added disabled; users enable them from the decoders UI.
     pub fn apply_json_plugins(&mut self, defs: &[JSONDecoderDefinition]) {
-        self.decoder_engine.add_json_plugins(defs);
+        self.decoder_engine.lock().unwrap().add_json_plugins(defs);
     }
 
     /// Register user-defined Protocol Dictionary decoders on this session's engine.
     pub fn apply_protocol_dictionaries(&mut self, defs: &[ProtocolDictionaryDefinition]) {
-        self.decoder_engine.add_protocol_dictionaries(defs);
+        self.decoder_engine
+            .lock()
+            .unwrap()
+            .add_protocol_dictionaries(defs);
+    }
+
+    /// The shared serial handle, for callers that need to hand the *same* port
+    /// to something else (the `ScriptServer`, the reconnect loop). `None` for
+    /// PTY-backed sessions.
+    pub fn serial_handle(&self) -> Option<SharedSerial> {
+        match &self.backend {
+            SessionBackend::Serial(serial) => Some(serial.clone()),
+            SessionBackend::Pty(_) => None,
+        }
+    }
+
+    /// Run `f` against the live serial port.
+    ///
+    /// `None` when this is a PTY session or the port is currently out of its
+    /// slot (mid-reconnect) — callers turn that into whatever "no serial
+    /// connection" means for them.
+    pub fn with_serial<T>(&self, f: impl FnOnce(&SerialSession) -> T) -> Option<T> {
+        match &self.backend {
+            SessionBackend::Serial(serial) => serial.lock().unwrap().as_ref().map(f),
+            SessionBackend::Pty(_) => None,
+        }
     }
 
     /// Write data to the session (delegates to the appropriate backend).
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
         match &self.backend {
-            SessionBackend::Serial(serial) => serial.write(data),
+            SessionBackend::Serial(_) => self
+                .with_serial(|s| s.write(data))
+                .unwrap_or_else(|| Err("No serial connection".to_string())),
             SessionBackend::Pty(pty) => pty.write(data),
         }
     }
@@ -153,7 +195,7 @@ impl SessionEntry {
     /// Check if the session is connected/running.
     pub fn is_connected(&self) -> bool {
         match &self.backend {
-            SessionBackend::Serial(serial) => serial.is_connected(),
+            SessionBackend::Serial(_) => self.with_serial(|s| s.is_connected()).unwrap_or(false),
             SessionBackend::Pty(pty) => pty.is_running(),
         }
     }
@@ -161,7 +203,7 @@ impl SessionEntry {
     /// Get bytes sent counter.
     pub fn bytes_sent(&self) -> u64 {
         match &self.backend {
-            SessionBackend::Serial(serial) => serial.status().bytes_sent,
+            SessionBackend::Serial(_) => self.with_serial(|s| s.status().bytes_sent).unwrap_or(0),
             SessionBackend::Pty(pty) => pty.bytes_sent(),
         }
     }
@@ -169,7 +211,9 @@ impl SessionEntry {
     /// Get bytes received counter.
     pub fn bytes_received(&self) -> u64 {
         match &self.backend {
-            SessionBackend::Serial(serial) => serial.status().bytes_received,
+            SessionBackend::Serial(_) => {
+                self.with_serial(|s| s.status().bytes_received).unwrap_or(0)
+            }
             SessionBackend::Pty(pty) => pty.bytes_received(),
         }
     }
@@ -189,11 +233,13 @@ impl SessionEntry {
         }
 
         // Stop logger
-        self.logger.stop();
+        self.logger.lock().unwrap().stop();
 
         // Close connection backend
         match &self.backend {
-            SessionBackend::Serial(serial) => serial.close(),
+            SessionBackend::Serial(_) => {
+                self.with_serial(|s| s.close());
+            }
             SessionBackend::Pty(pty) => pty.close(),
         }
     }
@@ -315,8 +361,8 @@ mod tests {
         assert_eq!(entry.name, "Local Shell");
         assert_eq!(entry.baud, 0);
         assert!(entry.is_connected());
-        assert_eq!(entry.hex_store.entry_count(), 0);
-        assert!(!entry.logger.is_active());
+        assert_eq!(entry.hex_store.lock().unwrap().entry_count(), 0);
+        assert!(!entry.logger.lock().unwrap().is_active());
     }
 
     #[test]
@@ -398,8 +444,8 @@ mod tests {
             assert_eq!(entry.session_type, "serial");
             assert_eq!(entry.baud, 115200);
             assert!(entry.is_connected());
-            assert_eq!(entry.hex_store.entry_count(), 0);
-            assert!(!entry.logger.is_active());
+            assert_eq!(entry.hex_store.lock().unwrap().entry_count(), 0);
+            assert!(!entry.logger.lock().unwrap().is_active());
             assert!(entry.script_server.is_none());
             assert!(entry.receive_buffer.is_none());
         }

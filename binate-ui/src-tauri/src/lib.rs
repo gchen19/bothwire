@@ -385,35 +385,11 @@ fn create_serial_session_impl(
 
     {
         let mut script_server = ScriptServer::new(&session_id);
-        let session_proxy: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
-        let hex_proxy: Arc<Mutex<hex_store::HexStore>> =
-            Arc::new(Mutex::new(hex_store::HexStore::new()));
-        let decoder_proxy: Arc<Mutex<decoders::DecoderEngine>> =
-            Arc::new(Mutex::new(decoders::DecoderEngine::new()));
-        let logger_proxy: Arc<Mutex<logger::SessionLogger>> =
-            Arc::new(Mutex::new(logger::SessionLogger::new()));
-        let breakpoint_gate = Arc::new(BreakpointGate::new());
-        let step_gate = Arc::new(StepGate::new());
-        let current_run_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let app_for_sink = app.clone();
         let event_sink: Arc<script_server::EventSink> = Arc::new(move |name, payload| {
             let _ = app_for_sink.emit(name, payload);
         });
-        let deps = Arc::new(ScriptDeps {
-            session: session_proxy,
-            hex_store: hex_proxy,
-            decoder_engine: decoder_proxy,
-            receive_buffer,
-            logger: logger_proxy,
-            rx_observers: Arc::new(RxObservers::new()),
-            event_sink,
-            breakpoint_gate: breakpoint_gate.clone(),
-            step_gate: step_gate.clone(),
-            current_run_id: current_run_id.clone(),
-            // GUI-hosted: never expose a killable pid to `direct_disconnect`.
-            host_pid: None,
-            attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        });
+        let deps = build_script_deps(&entry, receive_buffer, event_sink);
         entry.script_deps = Some(deps.clone());
         script_server.start(deps);
         log::info!("ScriptServer started at {}", script_server.socket_path());
@@ -441,6 +417,47 @@ fn create_serial_session_impl(
     emit_sessions_changed(app, sessions);
 
     Ok(session_id)
+}
+
+/// Build the `ScriptDeps` a session's `ScriptServer` runs on.
+///
+/// Every handle here is the session's **own** — the same port the GUI writes
+/// through, the same hex store the hex pane renders, the same decoder engine
+/// and logger. Until gh #222 these were freshly-allocated placeholders, so the
+/// per-session socket answered about nothing: `send` returned "No serial
+/// connection", `session_info` reported `connected: false`, `hex_dump` was
+/// always empty, and a `subscribe` never fired. Which is to say `binate send`,
+/// `binate hex dump`, `binate follow` and every equivalent MCP tool silently
+/// did nothing against a GUI-owned session.
+///
+/// Panics if `entry` is not serial-backed; only serial sessions get a
+/// `ScriptServer` (the scripting protocol is serial-shaped — modem signals,
+/// baud config, break).
+fn build_script_deps(
+    entry: &SessionEntry,
+    receive_buffer: Arc<ReceiveBuffer>,
+    event_sink: Arc<script_server::EventSink>,
+) -> Arc<ScriptDeps> {
+    Arc::new(ScriptDeps {
+        session: entry
+            .serial_handle()
+            .expect("ScriptServer requires a serial-backed session"),
+        hex_store: entry.hex_store.clone(),
+        decoder_engine: entry.decoder_engine.clone(),
+        receive_buffer,
+        logger: entry.logger.clone(),
+        // The reader reaches this back through `entry.script_deps` on every
+        // chunk (see `make_reader_callback`), so a `subscribe` on the `rx`
+        // channel streams the session's real traffic.
+        rx_observers: Arc::new(RxObservers::new()),
+        event_sink,
+        breakpoint_gate: Arc::new(BreakpointGate::new()),
+        step_gate: Arc::new(StepGate::new()),
+        current_run_id: Arc::new(Mutex::new(None)),
+        // GUI-hosted: never expose a killable pid to `direct_disconnect`.
+        host_pid: None,
+        attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    })
 }
 
 /// Create a new shell (local PTY) session from plain `Arc` handles. Same
@@ -535,7 +552,9 @@ fn setup_session_reader(
     );
 
     match &entry.backend {
-        SessionBackend::Serial(serial) => serial.start_reader(reader_callback),
+        SessionBackend::Serial(_) => {
+            entry.with_serial(|s| s.start_reader(reader_callback));
+        }
         SessionBackend::Pty(pty) => pty.start_reader(reader_callback),
     }
 
@@ -564,6 +583,10 @@ fn make_reader_callback(
         // suppress the normal terminal/hex/decoder/script feed so control bytes
         // (ACK/NAK/CRC frames) don't pollute those views or starve the engine.
         let mut diverted = false;
+        // Subscribed socket clients (`binate follow`, MCP `follow_*`) are fed
+        // *outside* the sessions lock: the observers write to sockets, and a
+        // slow reader must not stall every other session's RX path (gh #222).
+        let mut observers = None;
         // Feed raw bytes into per-session hex store, decoder engine, logger, and receive buffer
         if let Ok(mut sessions) = sessions_arc.lock() {
             if let Some(entry) = sessions.get_mut(&session_id_for_reader) {
@@ -575,14 +598,22 @@ fn make_reader_callback(
                         .extend_from_slice(data);
                     diverted = true;
                 } else {
-                    entry.logger.log(data);
-                    entry.hex_store.append_rx(data);
-                    entry.decoder_engine.process(data, Direction::Rx);
+                    entry.logger.lock().unwrap().log(data);
+                    entry.hex_store.lock().unwrap().append_rx(data);
+                    entry
+                        .decoder_engine
+                        .lock()
+                        .unwrap()
+                        .process(data, Direction::Rx);
+                    observers = entry.script_deps.as_ref().map(|d| d.rx_observers.clone());
                 }
             }
         }
         if diverted {
             return;
+        }
+        if let Some(observers) = observers {
+            observers.dispatch(data);
         }
         recv_buf.feed(data);
 
@@ -616,10 +647,11 @@ fn run_reconnect_loop(
             Some(e) => e,
             None => return false,
         };
-        let config = match &entry.backend {
-            SessionBackend::Serial(serial) => serial.config(),
-            // PTY-backed sessions (shell/SSH) have no port to reopen.
-            SessionBackend::Pty(_) => return false,
+        let config = match entry.with_serial(|s| s.config()) {
+            Some(c) => c,
+            // PTY-backed sessions (shell/SSH) have no port to reopen, and a
+            // session mid-swap has no config to read.
+            None => return false,
         };
         let pusher = match entry.rx_coalescer.as_ref() {
             Some(c) => c.pusher(),
@@ -694,7 +726,14 @@ fn run_reconnect_loop(
             // Closed while we were reopening — drop the port we just opened.
             None => return false,
         };
-        entry.backend = SessionBackend::Serial(serial);
+        // Swap the reopened port *into the existing shared slot* rather than
+        // replacing the backend: the session's ScriptServer holds that same
+        // handle, so replacing it would leave every socket client talking to
+        // the dead port (gh #222).
+        match &entry.backend {
+            SessionBackend::Serial(shared) => *shared.lock().unwrap() = Some(serial),
+            SessionBackend::Pty(_) => return false,
+        }
         attempt_counter.store(0, Ordering::Relaxed);
         log::info!("Reconnected to {} after {} attempt(s)", port, attempt);
         return true;
@@ -957,7 +996,7 @@ fn send_data(
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
     let bytes = data.as_bytes();
     entry.write(bytes)?;
-    entry.hex_store.append_tx(bytes);
+    entry.hex_store.lock().unwrap().append_tx(bytes);
     Ok(())
 }
 
@@ -975,7 +1014,7 @@ fn send_hex(hex: String, session_id: Option<String>, state: State<AppState>) -> 
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
     entry.write(&bytes)?;
-    entry.hex_store.append_tx(&bytes);
+    entry.hex_store.lock().unwrap().append_tx(&bytes);
     Ok(())
 }
 
@@ -988,7 +1027,9 @@ fn modem_status(
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
     match &entry.backend {
-        SessionBackend::Serial(serial) => serial.modem_status(),
+        SessionBackend::Serial(_) => entry
+            .with_serial(|s| s.modem_status())
+            .unwrap_or_else(|| Err("No serial connection".to_string())),
         SessionBackend::Pty(_) => Err("Modem signals not available for PTY sessions".to_string()),
     }
 }
@@ -999,7 +1040,9 @@ fn set_dtr(level: bool, session_id: Option<String>, state: State<AppState>) -> R
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
     match &entry.backend {
-        SessionBackend::Serial(serial) => serial.set_dtr(level),
+        SessionBackend::Serial(_) => entry
+            .with_serial(|s| s.set_dtr(level))
+            .unwrap_or_else(|| Err("No serial connection".to_string())),
         SessionBackend::Pty(_) => Err("DTR not available for PTY sessions".to_string()),
     }
 }
@@ -1010,7 +1053,9 @@ fn set_rts(level: bool, session_id: Option<String>, state: State<AppState>) -> R
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
     match &entry.backend {
-        SessionBackend::Serial(serial) => serial.set_rts(level),
+        SessionBackend::Serial(_) => entry
+            .with_serial(|s| s.set_rts(level))
+            .unwrap_or_else(|| Err("No serial connection".to_string())),
         SessionBackend::Pty(_) => Err("RTS not available for PTY sessions".to_string()),
     }
 }
@@ -1021,7 +1066,9 @@ fn send_break(session_id: Option<String>, state: State<AppState>) -> Result<(), 
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
     match &entry.backend {
-        SessionBackend::Serial(serial) => serial.send_break(),
+        SessionBackend::Serial(_) => entry
+            .with_serial(|s| s.send_break())
+            .unwrap_or_else(|| Err("No serial connection".to_string())),
         SessionBackend::Pty(_) => Err("Break not available for PTY sessions".to_string()),
     }
 }
@@ -1183,21 +1230,17 @@ fn hex_dump(
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    entry.hex_store.flush_pending();
+    let mut hex = entry.hex_store.lock().unwrap();
+    hex.flush_pending();
     let idx = since_index.unwrap_or(0);
-    let entries: Vec<HexEntryJson> = entry
-        .hex_store
-        .entries_since(idx)
-        .iter()
-        .map(|e| e.into())
-        .collect();
+    let entries: Vec<HexEntryJson> = hex.entries_since(idx).iter().map(|e| e.into()).collect();
     Ok(HexDumpResponse {
         entries,
         // Monotonic total so the frontend's next `since_index` keeps advancing
         // correctly even after ring-buffer eviction.
-        total_entries: entry.hex_store.total_seen(),
-        rx_bytes: entry.hex_store.rx_bytes(),
-        tx_bytes: entry.hex_store.tx_bytes(),
+        total_entries: hex.total_seen(),
+        rx_bytes: hex.rx_bytes(),
+        tx_bytes: hex.tx_bytes(),
     })
 }
 
@@ -1206,7 +1249,7 @@ fn hex_clear(session_id: Option<String>, state: State<AppState>) -> Result<(), S
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    entry.hex_store.clear();
+    entry.hex_store.lock().unwrap().clear();
     Ok(())
 }
 
@@ -1218,7 +1261,8 @@ fn decoder_list(
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
-    Ok(entry.decoder_engine.list())
+    let engine = entry.decoder_engine.lock().unwrap();
+    Ok(engine.list())
 }
 
 #[tauri::command]
@@ -1230,7 +1274,7 @@ fn decoder_enable(
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    if entry.decoder_engine.enable(&id) {
+    if entry.decoder_engine.lock().unwrap().enable(&id) {
         Ok(())
     } else {
         Err(format!("Unknown decoder: {}", id))
@@ -1246,7 +1290,7 @@ fn decoder_disable(
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    if entry.decoder_engine.disable(&id) {
+    if entry.decoder_engine.lock().unwrap().disable(&id) {
         Ok(())
     } else {
         Err(format!("Unknown decoder: {}", id))
@@ -1263,7 +1307,8 @@ fn decoder_messages(
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
-    Ok(entry.decoder_engine.messages(since, limit))
+    let engine = entry.decoder_engine.lock().unwrap();
+    Ok(engine.messages(since, limit))
 }
 
 #[tauri::command]
@@ -1281,7 +1326,8 @@ fn log_start(
     };
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    entry.logger.start(&path, format)
+    let result = entry.logger.lock().unwrap().start(&path, format);
+    result
 }
 
 #[tauri::command]
@@ -1289,7 +1335,7 @@ fn log_stop(session_id: Option<String>, state: State<AppState>) -> Result<(), St
     let sid = resolve_session_id(&state, session_id)?;
     let mut sessions = state.sessions.lock().unwrap();
     let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    entry.logger.stop();
+    entry.logger.lock().unwrap().stop();
     Ok(())
 }
 
@@ -1304,9 +1350,10 @@ fn log_status(session_id: Option<String>, state: State<AppState>) -> Result<LogS
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
+    let logger = entry.logger.lock().unwrap();
     Ok(LogStatus {
-        active: entry.logger.is_active(),
-        path: entry.logger.path().map(|s| s.to_string()),
+        active: logger.is_active(),
+        path: logger.path().map(|s| s.to_string()),
     })
 }
 
@@ -1455,7 +1502,11 @@ fn protocol_dictionary_import(
     // with delete, which already unregisters in-place).
     let single = [def];
     for entry in state.sessions.lock().unwrap().values_mut() {
-        entry.decoder_engine.add_protocol_dictionaries(&single);
+        entry
+            .decoder_engine
+            .lock()
+            .unwrap()
+            .add_protocol_dictionaries(&single);
     }
 
     let _ = app.emit("decoders-changed", ());
@@ -1489,7 +1540,7 @@ fn protocol_dictionary_delete(
     // Unregister from every live session's engine so the Decoder pane
     // updates immediately instead of waiting for a session restart.
     for entry in state.sessions.lock().unwrap().values_mut() {
-        entry.decoder_engine.remove(&id);
+        entry.decoder_engine.lock().unwrap().remove(&id);
     }
 
     let _ = app.emit("decoders-changed", ());
@@ -1540,7 +1591,11 @@ fn json_plugin_import(
     // (symmetric with delete).
     let single = [def];
     for entry in state.sessions.lock().unwrap().values_mut() {
-        entry.decoder_engine.add_json_plugins(&single);
+        entry
+            .decoder_engine
+            .lock()
+            .unwrap()
+            .add_json_plugins(&single);
     }
 
     let _ = app.emit("decoders-changed", ());
@@ -1570,7 +1625,7 @@ fn json_plugin_delete(id: String, state: State<AppState>, app: AppHandle) -> Res
     // Unregister from every live session's engine (same rationale as
     // protocol_dictionary_delete).
     for entry in state.sessions.lock().unwrap().values_mut() {
-        entry.decoder_engine.remove(&id);
+        entry.decoder_engine.lock().unwrap().remove(&id);
     }
 
     let _ = app.emit("decoders-changed", ());
@@ -1631,7 +1686,7 @@ fn run_macro_by_id(
                         let mut sessions = sessions_arc.lock().unwrap();
                         let entry = sessions.get_mut(&sid).ok_or("Not connected")?;
                         entry.write(&bytes)?;
-                        entry.hex_store.append_tx(&bytes);
+                        entry.hex_store.lock().unwrap().append_tx(&bytes);
                     }
                 }
             }
@@ -1651,7 +1706,7 @@ fn run_macro_by_id(
                         let mut sessions = sessions_arc.lock().unwrap();
                         let entry = sessions.get_mut(&sid).ok_or("Not connected")?;
                         entry.write(&bytes)?;
-                        entry.hex_store.append_tx(&bytes);
+                        entry.hex_store.lock().unwrap().append_tx(&bytes);
                     }
                 }
             }
@@ -1738,15 +1793,15 @@ fn transfer_start(
     let (mut writer, rx_buffer, transfer_active) = {
         let sessions = state.sessions.lock().unwrap();
         let entry = sessions.get(&sid).ok_or("Session not found")?;
-        let serial = match &entry.backend {
-            SessionBackend::Serial(s) => s,
-            _ => return Err("File transfer requires a serial session".into()),
-        };
+        if !matches!(entry.backend, SessionBackend::Serial(_)) {
+            return Err("File transfer requires a serial session".into());
+        }
         if entry.transfer_active.load(Ordering::Relaxed) {
             return Err("A file transfer is already in progress on this session".into());
         }
-        let writer = serial
-            .try_clone_port()
+        let writer = entry
+            .with_serial(|s| s.try_clone_port())
+            .flatten()
             .ok_or("Failed to acquire serial port for transfer")?;
         (
             writer,
@@ -4108,6 +4163,235 @@ mod tests {
     #[test]
     fn test_project_compiles() {
         // Reaching here means the crate compiled and the test harness linked.
+    }
+
+    // ── The session socket talks to the *real* session (gh #222) ─────────
+    //
+    // PTY-backed, so Linux-only — same gate as `serial::tests::pty_tests`,
+    // which these mirror. Windows CI runs clippy over all targets, and
+    // `libc::openpty` doesn't exist there.
+    #[cfg(target_os = "linux")]
+    mod session_socket_wiring {
+        use super::*;
+
+        /// Open a PTY pair and return (master file, slave device path).
+        fn pty_pair() -> (std::fs::File, String) {
+            use std::ffi::CStr;
+            use std::os::fd::FromRawFd;
+            unsafe {
+                let mut master: libc::c_int = 0;
+                let mut slave: libc::c_int = 0;
+                let mut name_buf = [0u8; 256];
+                let ret = libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    name_buf.as_mut_ptr() as *mut libc::c_char,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                assert_eq!(ret, 0, "openpty failed");
+                let slave_name = CStr::from_ptr(name_buf.as_ptr() as *const libc::c_char)
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                libc::close(slave);
+                (std::fs::File::from_raw_fd(master), slave_name)
+            }
+        }
+
+        fn pty_backed_entry() -> (std::fs::File, SessionEntry) {
+            let (master, slave_path) = pty_pair();
+            let serial = SerialSession::open(&slave_path, &SerialConfig::default())
+                .expect("open PTY as serial port");
+            let entry =
+                SessionEntry::new(uuid::Uuid::new_v4().to_string(), slave_path, 115200, serial);
+            (master, entry)
+        }
+
+        fn null_event_sink() -> Arc<script_server::EventSink> {
+            Arc::new(|_name, _payload| {})
+        }
+
+        /// A `send` over the socket has to reach the device — the deps' port must
+        /// be the session's port, not an empty slot.
+        #[test]
+        fn test_script_deps_write_reaches_the_sessions_port() {
+            use std::io::Read;
+            let (mut master, entry) = pty_backed_entry();
+            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+
+            let written = deps
+                .session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .expect("deps must hold the live port")
+                .write(b"PING\r")
+                .expect("write through deps");
+            assert_eq!(written, 5);
+
+            std::thread::sleep(Duration::from_millis(100));
+            let mut buf = [0u8; 64];
+            let n = master.read(&mut buf).expect("read from PTY master");
+            assert_eq!(&buf[..n], b"PING\r");
+        }
+
+        /// `session_info` reads port + connected state off this handle; an empty
+        /// one is what made it report `connected:false, port:""` for live sessions.
+        #[test]
+        fn test_script_deps_report_the_session_as_connected() {
+            let (_master, entry) = pty_backed_entry();
+            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            let guard = deps.session.lock().unwrap();
+            let status = guard.as_ref().expect("deps must hold the port").status();
+            assert!(status.connected);
+            assert_eq!(status.port, entry.name);
+        }
+
+        /// One store, not two: what the hex pane shows is what `hex_dump` returns.
+        #[test]
+        fn test_script_deps_share_the_sessions_stores() {
+            let (_master, entry) = pty_backed_entry();
+            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+
+            assert!(Arc::ptr_eq(&deps.hex_store, &entry.hex_store));
+            assert!(Arc::ptr_eq(&deps.decoder_engine, &entry.decoder_engine));
+            assert!(Arc::ptr_eq(&deps.logger, &entry.logger));
+
+            // Behavioural check, not just pointer identity: bytes recorded on the
+            // session's store are visible through the deps' handle.
+            entry.hex_store.lock().unwrap().append_rx(b"hello");
+            let mut hex = deps.hex_store.lock().unwrap();
+            hex.flush_pending();
+            assert_eq!(hex.rx_bytes(), 5);
+            assert!(!hex.entries_since(0).is_empty());
+        }
+
+        /// A session's decoders must be the ones `decoder_list` enumerates — the
+        /// old placeholder engine was built with `new()` (empty), not
+        /// `with_defaults()`, so the socket always reported zero decoders.
+        #[test]
+        fn test_script_deps_expose_the_sessions_decoders() {
+            let (_master, entry) = pty_backed_entry();
+            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            assert!(
+                !deps.decoder_engine.lock().unwrap().list().is_empty(),
+                "socket clients should see the session's default decoders"
+            );
+        }
+
+        /// The pieces `make_reader_callback` needs, kept alive for the duration of
+        /// a reader test.
+        struct ReaderHarness {
+            session_id: String,
+            sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
+            recv_buf: Arc<ReceiveBuffer>,
+            coalescer: rx_coalescer::RxCoalescer,
+        }
+
+        fn reader_test_harness(entry: SessionEntry) -> ReaderHarness {
+            let session_id = entry.id.clone();
+            let sessions: Arc<Mutex<HashMap<String, SessionEntry>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            sessions.lock().unwrap().insert(session_id.clone(), entry);
+            let recv_buf = Arc::new(ReceiveBuffer::new());
+            let coalescer =
+                rx_coalescer::RxCoalescer::start(Duration::from_millis(16), |_batch| {});
+            ReaderHarness {
+                session_id,
+                sessions,
+                recv_buf,
+                coalescer,
+            }
+        }
+
+        /// RX has to fan out to subscribed socket clients, or `binate follow` and
+        /// MCP `follow_hex`/`follow_decoder` subscribe successfully and then sit
+        /// silent forever.
+        #[test]
+        fn test_reader_dispatches_rx_to_subscribed_socket_clients() {
+            let (_master, mut entry) = pty_backed_entry();
+            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            entry.script_deps = Some(deps.clone());
+
+            let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen_cb = seen.clone();
+            deps.rx_observers.register(Box::new(move |data: &[u8]| {
+                seen_cb.lock().unwrap().extend_from_slice(data);
+            }));
+
+            let harness = reader_test_harness(entry);
+            let reader = make_reader_callback(
+                harness.sessions.clone(),
+                &harness.session_id,
+                Arc::new(Mutex::new(LineEnding::Raw)),
+                harness.recv_buf.clone(),
+                harness.coalescer.pusher(),
+            );
+            reader(b"DEVICE-SAYS-HI");
+
+            assert_eq!(seen.lock().unwrap().as_slice(), b"DEVICE-SAYS-HI");
+            // …and the same bytes still reach the session's own subsystems.
+            let sessions_guard = harness.sessions.lock().unwrap();
+            let entry = sessions_guard.get(&harness.session_id).unwrap();
+            let mut hex = entry.hex_store.lock().unwrap();
+            hex.flush_pending();
+            assert_eq!(hex.rx_bytes(), 14);
+            harness.coalescer.stop();
+        }
+
+        /// A file transfer owns the byte stream: subscribers must not siphon off
+        /// the protocol engine's bytes mid-transfer.
+        #[test]
+        fn test_reader_diverts_transfer_bytes_away_from_subscribers() {
+            let (_master, mut entry) = pty_backed_entry();
+            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+            entry.script_deps = Some(deps.clone());
+            entry.transfer_active.store(true, Ordering::Relaxed);
+            let transfer_buffer = entry.transfer_rx_buffer.clone();
+
+            let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen_cb = seen.clone();
+            deps.rx_observers.register(Box::new(move |data: &[u8]| {
+                seen_cb.lock().unwrap().extend_from_slice(data);
+            }));
+
+            let harness = reader_test_harness(entry);
+            let reader = make_reader_callback(
+                harness.sessions.clone(),
+                &harness.session_id,
+                Arc::new(Mutex::new(LineEnding::Raw)),
+                harness.recv_buf.clone(),
+                harness.coalescer.pusher(),
+            );
+            reader(&[0x01, 0x02, 0x03]);
+
+            assert!(seen.lock().unwrap().is_empty());
+            assert_eq!(transfer_buffer.lock().unwrap().as_slice(), &[1, 2, 3]);
+            harness.coalescer.stop();
+        }
+
+        /// Auto-reconnect swaps the port *inside* the shared slot, so socket
+        /// clients keep working across a replug instead of holding a dead port.
+        #[test]
+        fn test_reconnect_swap_is_visible_through_script_deps() {
+            let (_master, entry) = pty_backed_entry();
+            let deps = build_script_deps(&entry, Arc::new(ReceiveBuffer::new()), null_event_sink());
+
+            // Simulate the swap the reconnect loop performs.
+            let (_master2, replacement_path) = pty_pair();
+            let replacement = SerialSession::open(&replacement_path, &SerialConfig::default())
+                .expect("open replacement PTY");
+            match &entry.backend {
+                SessionBackend::Serial(shared) => *shared.lock().unwrap() = Some(replacement),
+                SessionBackend::Pty(_) => panic!("expected a serial backend"),
+            }
+
+            let guard = deps.session.lock().unwrap();
+            let status = guard.as_ref().expect("deps see the reopened port").status();
+            assert_eq!(status.port, replacement_path);
+            assert!(status.connected);
+        }
     }
 
     #[test]
