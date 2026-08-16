@@ -50,6 +50,11 @@
     "clients": "Clientes que la controlan",
     "sessionId": "ID de sesión",
     "unresponsiveHint": "La sesión respondió su socket pero está ocupada, pausada o bloqueada.",
+    "streamAttached": "En vivo — conectado como cliente de esta sesión",
+    "streamAttaching": "Conectando…",
+    "streamEnded": "Transmisión finalizada — la sesión desapareció",
+    "streamError": "No se pudo conectar: {{error}}",
+    "streamWaiting": "Esperando datos…",
     "footnote": "Cerrar esta ventana deja la sesión en ejecución. Para enviar datos o cerrarla, usa el proceso que abrió el puerto \u2014 por ejemplo `binate send --session <id>`."
   },
   "statusBar": {

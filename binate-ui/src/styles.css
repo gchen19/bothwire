@@ -909,6 +909,71 @@ html, body, #root {
   overflow-wrap: anywhere;
 }
 
+/* Live stream from the external session (gh #226). Visually subordinate to the
+   facts above: this is a monitor, and the pane's first job is still saying whose
+   session this is. */
+.external-session-stream {
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  max-width: 900px;
+}
+
+.external-session-stream-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface-3);
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.external-session-output {
+  margin: 0;
+  padding: 10px;
+  height: 180px;
+  overflow-y: auto;
+  background: var(--surface-1);
+  color: var(--fg);
+  font-family: var(--mono-font, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.external-session-hex {
+  border-top: 1px solid var(--border);
+  padding: 6px 10px;
+  background: var(--surface-1);
+  font-family: var(--mono-font, monospace);
+  font-size: 11px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.external-session-hex-row {
+  display: grid;
+  grid-template-columns: 28px 1fr minmax(0, 20ch);
+  gap: 10px;
+  color: var(--fg-muted);
+}
+
+.external-session-hex-dir {
+  color: var(--fg-faint);
+}
+
+.external-session-hex-bytes {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.external-session-hex-ascii {
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+
 .external-session-footnote {
   margin: 0;
   font-size: 12px;

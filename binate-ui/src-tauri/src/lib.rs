@@ -3,6 +3,7 @@ pub mod bus;
 pub mod decoders;
 pub mod discovery;
 pub mod escapes;
+pub mod external_follow;
 pub mod hex_store;
 pub mod ipc;
 pub mod logger;
@@ -174,6 +175,10 @@ struct AppState {
     /// the run finishes. `script_stop` signals the cancel flag and (for single
     /// runs) sends SIGTERM/SIGKILL to the python process via `pid`.
     active_scripts: Arc<Mutex<HashMap<String, ActiveScriptRun>>>,
+    /// Sessions in *other* processes we are currently streaming from (gh #226).
+    /// Unlike a discovery `ping`, a subscriber counts as a driving client on
+    /// the far side, so this is scoped to what the user is actually looking at.
+    external_follows: Arc<external_follow::FollowRegistry>,
 }
 
 /// Tracks one active Python script or batch so `script_stop` can reach it.
@@ -1131,6 +1136,44 @@ fn discover_external_sessions(state: State<AppState>) -> discovery::Discovery {
     let owned: std::collections::HashSet<String> =
         state.sessions.lock().unwrap().keys().cloned().collect();
     discovery::discover(&owned, discovery::PROBE_TIMEOUT)
+}
+
+/// Start streaming an external session's `hex` + `rx` into this window
+/// (gh #226).
+///
+/// Idempotent: following an already-followed session reports `started: false`
+/// rather than opening a second subscription. Events arrive as `external-rx` /
+/// `external-hex`, and `external-follow-ended` fires if the far side goes away.
+#[tauri::command]
+fn external_follow_start(
+    session_id: String,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<external_follow::FollowStarted, String> {
+    // Refuse to "follow" a session this process owns: those already stream
+    // through `serial-rx` and the hex store, and attaching to our own socket
+    // would double-count us as an outside client (gh #182).
+    if state.sessions.lock().unwrap().contains_key(&session_id) {
+        return Err(format!(
+            "Session {} is owned by this app — it already streams locally",
+            session_id
+        ));
+    }
+    let sink: Arc<external_follow::EventSink> =
+        Arc::new(move |id: &str, event: &str, payload: serde_json::Value| {
+            let _ = app.emit(
+                event,
+                serde_json::json!({ "sessionId": id, "data": payload }),
+            );
+        });
+    let registry = state.external_follows.clone();
+    registry.start(&session_id, sink, registry.clone())
+}
+
+/// Stop streaming `session_id`. Returns whether a follow was running.
+#[tauri::command]
+fn external_follow_stop(session_id: String, state: State<AppState>) -> bool {
+    state.external_follows.stop(&session_id)
 }
 
 #[tauri::command]
@@ -3934,6 +3977,7 @@ pub fn run() {
             modbus_servers: Arc::new(Mutex::new(HashMap::new())),
             modbus_profile_store: Arc::new(Mutex::new(modbus_profile_store)),
             active_scripts: Arc::new(Mutex::new(HashMap::new())),
+            external_follows: Arc::new(external_follow::FollowRegistry::new()),
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -3953,6 +3997,8 @@ pub fn run() {
             session_status,
             list_sessions,
             discover_external_sessions,
+            external_follow_start,
+            external_follow_stop,
             set_auto_reconnect,
             get_auto_reconnect,
             select_session,
@@ -4182,6 +4228,7 @@ mod tests {
                     .join(format!("binate-test-modbus-{}.json", uuid::Uuid::new_v4())),
             ))),
             active_scripts: Arc::new(Mutex::new(HashMap::new())),
+            external_follows: Arc::new(external_follow::FollowRegistry::new()),
         }
     }
 

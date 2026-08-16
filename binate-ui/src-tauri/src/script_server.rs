@@ -2802,11 +2802,21 @@ mod tests {
             );
             drop(stream);
         }
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            attached.load(Ordering::SeqCst),
-            0,
-            "counter should return to zero after disconnect"
+        // Poll rather than sleep-and-assert: a dropped client is noticed when
+        // the peer's read returns, and on Windows a named pipe takes
+        // noticeably longer to signal that than a Unix socket — a fixed 300 ms
+        // made this flaky on Windows CI.
+        let detached = (0..60).any(|_| {
+            if attached.load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            false
+        });
+        assert!(
+            detached,
+            "counter should return to zero after disconnect, was {}",
+            attached.load(Ordering::SeqCst)
         );
 
         let seen = events.lock().unwrap().clone();

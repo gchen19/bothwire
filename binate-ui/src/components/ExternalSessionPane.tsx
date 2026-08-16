@@ -1,6 +1,8 @@
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowSquareOut, Warning } from "@phosphor-icons/react";
+import { ArrowSquareOut, Warning, Broadcast } from "@phosphor-icons/react";
 import type { SessionInfo } from "./Sidebar";
+import { useExternalFollow } from "../hooks/useExternalFollow";
 
 /**
  * What the app shows for a session it doesn't own (gh #186).
@@ -13,9 +15,23 @@ import type { SessionInfo } from "./Sidebar";
  *
  * The numbers refresh with each discovery sweep, so byte counters ticking is
  * the liveness signal: you can see the session working without touching it.
+ *
+ * The live stream (gh #226) is the one place this pane does touch the session:
+ * subscribing makes us a client on the far side, which it will show. That's
+ * honest, and it's why the banner says so.
  */
 export default function ExternalSessionPane({ session }: { session: SessionInfo }) {
   const { t } = useTranslation();
+  const { attached, rxText, hexEntries, ended, error } = useExternalFollow(session.id);
+  const outputRef = useRef<HTMLPreElement>(null);
+
+  // Follow the tail, the way a terminal does — but only when already at the
+  // bottom would be wrong here: there is no scroll-back-to-read affordance yet,
+  // so pin it.
+  useEffect(() => {
+    const el = outputRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [rxText]);
 
   const rows: Array<[string, string]> = [
     [t("externalSession.port"), session.portName || "—"],
@@ -69,6 +85,41 @@ export default function ExternalSessionPane({ session }: { session: SessionInfo 
           </div>
         ))}
       </dl>
+
+      <div className="external-session-stream">
+        <div className="external-session-stream-header">
+          <Broadcast size={14} weight={attached ? "fill" : "regular"} />
+          <span data-testid="external-stream-status">
+            {ended
+              ? t("externalSession.streamEnded")
+              : attached
+              ? t("externalSession.streamAttached")
+              : error
+              ? t("externalSession.streamError", { error })
+              : t("externalSession.streamAttaching")}
+          </span>
+        </div>
+
+        <pre
+          className="external-session-output"
+          data-testid="external-session-output"
+          ref={outputRef}
+        >
+          {rxText || t("externalSession.streamWaiting")}
+        </pre>
+
+        {hexEntries.length > 0 && (
+          <div className="external-session-hex" data-testid="external-session-hex">
+            {hexEntries.slice(-12).map((entry, i) => (
+              <div key={`${entry.timestamp}-${i}`} className="external-session-hex-row">
+                <span className="external-session-hex-dir">{entry.direction}</span>
+                <span className="external-session-hex-bytes">{entry.hex}</span>
+                <span className="external-session-hex-ascii">{entry.ascii}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <p className="external-session-footnote">{t("externalSession.footnote")}</p>
     </div>

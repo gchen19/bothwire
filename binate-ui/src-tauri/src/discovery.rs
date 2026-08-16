@@ -213,7 +213,23 @@ pub fn find_port_holder(
     owned: &HashSet<String>,
     timeout: Duration,
 ) -> Option<ExternalSession> {
-    discover(owned, timeout)
+    find_port_holder_from(ipc::list_session_ids(), port, owned, timeout)
+}
+
+/// [`find_port_holder`] over an explicit candidate list.
+///
+/// Tests must use this. The machine-wide sweep *reaps* socket files it finds
+/// dead, so a test that calls the real one deletes whatever stale fixtures
+/// other tests are relying on — which is exactly how this broke
+/// `ipc::tests::test_list_session_ids_still_lists_a_stale_socket_file` when the
+/// two ran concurrently.
+pub fn find_port_holder_from(
+    candidate_ids: impl IntoIterator<Item = String>,
+    port: &str,
+    owned: &HashSet<String>,
+    timeout: Duration,
+) -> Option<ExternalSession> {
+    discover_from(candidate_ids, owned, timeout)
         .sessions
         .into_iter()
         .find(|s| !s.port.is_empty() && s.port == port)
@@ -228,10 +244,21 @@ pub fn find_port_holder(
 /// about claims the port, saying so is itself the answer: the culprit is
 /// another program.
 pub fn explain_open_failure(port: &str, error: &str, owned: &HashSet<String>) -> String {
+    explain_open_failure_from(ipc::list_session_ids(), port, error, owned)
+}
+
+/// [`explain_open_failure`] over an explicit candidate list — see
+/// [`find_port_holder_from`] for why tests must not sweep the real `/tmp`.
+pub fn explain_open_failure_from(
+    candidate_ids: impl IntoIterator<Item = String>,
+    port: &str,
+    error: &str,
+    owned: &HashSet<String>,
+) -> String {
     if !looks_like_port_busy(error) {
         return error.to_string();
     }
-    match find_port_holder(port, owned, PROBE_TIMEOUT) {
+    match find_port_holder_from(candidate_ids, port, owned, PROBE_TIMEOUT) {
         Some(holder) => {
             // The advice has to match the holder: a headless session isn't in
             // the app's registry, so telling the user to close it there would
@@ -442,14 +469,21 @@ mod tests {
 
         // `discover` sweeps real sockets, so drive the lookup the same way the
         // app does but against our fixture id.
-        let found = discover_from([id.clone()], &owned(&[]), PROBE_TIMEOUT);
-        let holder = found
-            .sessions
-            .iter()
-            .find(|s| s.port == "/dev/ttyUSB9")
-            .expect("holder found");
+        let holder =
+            find_port_holder_from([id.clone()], "/dev/ttyUSB9", &owned(&[]), PROBE_TIMEOUT)
+                .expect("holder found");
         assert_eq!(holder.pid, Some(4242));
         assert_eq!(holder.host, "direct");
+
+        // …and the message names it, with something to act on.
+        let msg = explain_open_failure_from(
+            [id.clone()],
+            "/dev/ttyUSB9",
+            "Device or resource busy",
+            &owned(&[]),
+        );
+        assert!(msg.contains("pid 4242"), "{msg}");
+        assert!(msg.contains("kill 4242"), "{msg}");
 
         let _ = std::fs::remove_file(&socket);
     }
@@ -458,7 +492,8 @@ mod tests {
     /// "no such device" would be worse than the raw errno.
     #[test]
     fn test_non_busy_errors_are_left_alone() {
-        let msg = explain_open_failure("/dev/ttyNOPE", "No such file or directory", &owned(&[]));
+        let msg =
+            explain_open_failure_from([], "/dev/ttyNOPE", "No such file or directory", &owned(&[]));
         assert_eq!(msg, "No such file or directory");
     }
 
@@ -466,7 +501,10 @@ mod tests {
     /// answer — it means the culprit is another program.
     #[test]
     fn test_busy_with_no_binate_holder_says_so() {
-        let msg = explain_open_failure("/dev/ttyUSB404", "Device or resource busy", &owned(&[]));
+        // An empty candidate list, not the real sweep: `discover` reaps dead
+        // socket files, and other tests keep deliberately-stale ones around.
+        let msg =
+            explain_open_failure_from([], "/dev/ttyUSB404", "Device or resource busy", &owned(&[]));
         assert!(msg.contains("another program"), "{msg}");
         assert!(msg.contains("/dev/ttyUSB404"), "{msg}");
     }

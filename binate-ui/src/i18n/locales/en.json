@@ -50,6 +50,11 @@
     "clients": "Clients driving it",
     "sessionId": "Session ID",
     "unresponsiveHint": "The session answered its socket but is busy, paused, or wedged.",
+    "streamAttached": "Live — attached as a client of this session",
+    "streamAttaching": "Attaching…",
+    "streamEnded": "Stream ended — the session went away",
+    "streamError": "Could not attach: {{error}}",
+    "streamWaiting": "Waiting for data…",
     "footnote": "Closing this window leaves the session running. To send data or close it, use the process that opened the port \u2014 for example `binate send --session <id>`."
   },
   "statusBar": {
