@@ -426,8 +426,7 @@ where
             _ => return None,
         };
 
-        let format_byte;
-        if next == ZPAD {
+        let format_byte = if next == ZPAD {
             // Two ZPADs -- next should be ZDLE
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             match recv_fn(1, remaining) {
@@ -435,19 +434,19 @@ where
                 _ => continue,
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            format_byte = match recv_fn(1, remaining) {
+            match recv_fn(1, remaining) {
                 Some(b) if !b.is_empty() => b[0],
                 _ => continue,
-            };
+            }
         } else if next == ZDLE {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            format_byte = match recv_fn(1, remaining) {
+            match recv_fn(1, remaining) {
                 Some(b) if !b.is_empty() => b[0],
                 _ => continue,
-            };
+            }
         } else {
             continue;
-        }
+        };
 
         match format_byte {
             ZHEX => {

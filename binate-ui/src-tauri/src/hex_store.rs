@@ -152,7 +152,10 @@ impl HexStore {
         let ts = Self::now_timestamp();
         let mut new_entries: Vec<HexEntry> = Vec::new();
         if !self.rx_pending.is_empty() {
-            let bytes: Vec<u8> = self.rx_pending.drain(..).collect();
+            // `mem::take` rather than `drain(..).collect()`: both leave the
+            // buffer empty, but take hands over the existing allocation
+            // instead of copying it out byte for byte (clippy::drain_collect).
+            let bytes: Vec<u8> = std::mem::take(&mut self.rx_pending);
             let entry = HexEntry {
                 direction: "RX".to_string(),
                 offset: self.rx_offset,
@@ -164,7 +167,10 @@ impl HexStore {
             new_entries.push(entry);
         }
         if !self.tx_pending.is_empty() {
-            let bytes: Vec<u8> = self.tx_pending.drain(..).collect();
+            // `mem::take` rather than `drain(..).collect()`: both leave the
+            // buffer empty, but take hands over the existing allocation
+            // instead of copying it out byte for byte (clippy::drain_collect).
+            let bytes: Vec<u8> = std::mem::take(&mut self.tx_pending);
             let entry = HexEntry {
                 direction: "TX".to_string(),
                 offset: self.tx_offset,
