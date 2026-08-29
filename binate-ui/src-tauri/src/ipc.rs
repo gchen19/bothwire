@@ -50,6 +50,32 @@ pub fn looks_like_session_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok()
 }
 
+/// Recover the session id from a socket address, if it is one.
+///
+/// `/tmp/binate-<uuid>.sock` → `Some(uuid)`; the app socket, a test fixture, or
+/// anything else → `None`. Callers use this to tell "I am talking to a session"
+/// from "I am talking to something else" by address alone — the CLI needs that
+/// to decide whether to introduce itself with `client_hello` (gh #221), and
+/// deciding by "not the app socket" was wrong: every fixture socket in the test
+/// suite is also not the app socket.
+pub fn session_id_from_socket_path(addr: &str) -> Option<String> {
+    // Mirrors `socket_path` — keep the two in step. Raw strings on purpose:
+    // in a normal string `\b` is a backspace byte, so the Windows prefix
+    // would silently match nothing.
+    #[cfg(not(windows))]
+    let (prefix, suffix) = ("/tmp/binate-", ".sock");
+    #[cfg(windows)]
+    let (prefix, suffix) = (r"\\.\pipe\binate-", "");
+
+    let rest = addr.strip_prefix(prefix)?;
+    let id = if suffix.is_empty() {
+        rest
+    } else {
+        rest.strip_suffix(suffix)?
+    };
+    looks_like_session_id(id).then(|| id.to_string())
+}
+
 /// Both `NotFound` (no socket file / pipe) and `ConnectionRefused` (a socket
 /// file lingers but nothing is listening — the server crashed or quit) mean the
 /// same thing to a client: nothing is serving this address. Shared by the CLI
@@ -616,6 +642,24 @@ mod tests {
         assert!(list_session_ids().contains(&id));
         std::fs::remove_file(&addr).unwrap();
         assert!(!list_session_ids().contains(&id));
+    }
+
+    /// Only a real session address gets a session id — the CLI keys its
+    /// `client_hello` off this, and a false positive would send a hello to
+    /// something that has no activity log to record it (gh #221).
+    #[test]
+    fn test_session_id_from_socket_path() {
+        let id = unique_session_id();
+        assert_eq!(
+            session_id_from_socket_path(&session_socket_path(&id)).as_deref(),
+            Some(id.as_str())
+        );
+        assert_eq!(session_id_from_socket_path(&app_socket_path()), None);
+        assert_eq!(
+            session_id_from_socket_path(&socket_path("test-fixture-1")),
+            None
+        );
+        assert_eq!(session_id_from_socket_path("/tmp/unrelated.sock"), None);
     }
 
     #[test]

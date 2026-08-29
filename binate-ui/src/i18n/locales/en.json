@@ -32,6 +32,10 @@
     "externalSessionHint": "Owned by another process. Read-only here.",
     "externalSessionMenuNote": "External session — not managed by this window"
   },
+  "activity": {
+    "title": "Recent activity",
+    "empty": "Nothing recorded yet."
+  },
   "externalSession": {
     "title": "External session",
     "subtitle": "This session belongs to another process. Binate is showing it, not driving it.",

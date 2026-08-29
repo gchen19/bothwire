@@ -216,6 +216,11 @@ pub struct ScriptDeps {
     /// (gh #172). `None` for GUI-hosted sessions — whose process must never be
     /// killed via `direct_disconnect` — which report `host: "gui"` and no pid.
     pub host_pid: Option<u32>,
+    /// Who is attached and what they've done (gh #221). Supersedes the bare
+    /// count below for display purposes; `attached_clients` stays because the
+    /// count is what `session_info` has always reported and what the driven
+    /// indicator keys off.
+    pub activity: Arc<crate::activity::ActivityLog>,
     /// How many socket clients are attached right now (gh #182).
     ///
     /// A script, the `binate` CLI, or an MCP tool call all show up here. The
@@ -621,11 +626,14 @@ struct AttachedClientGuard<'a> {
     deps: &'a Arc<ScriptDeps>,
     session_id: &'a str,
     counted: bool,
+    /// This connection's id in the roster, once counted (gh #221).
+    client_id: u64,
 }
 
 impl AttachedClientGuard<'_> {
     fn mark_attached(&mut self) {
         if !self.counted {
+            self.client_id = self.deps.activity.attach(crate::activity::now_ms());
             emit_client_count(self.deps, self.session_id, 1);
             self.counted = true;
         }
@@ -635,6 +643,9 @@ impl AttachedClientGuard<'_> {
 impl Drop for AttachedClientGuard<'_> {
     fn drop(&mut self) {
         if self.counted {
+            self.deps
+                .activity
+                .detach(self.client_id, crate::activity::now_ms());
             emit_client_count(self.deps, self.session_id, -1);
         }
     }
@@ -650,6 +661,7 @@ fn handle_client(
         deps,
         session_id,
         counted: false,
+        client_id: 0,
     };
     // Set a read timeout so we periodically check if we should stop
     stream
@@ -707,12 +719,14 @@ fn handle_client(
         };
 
         // Anything but a probe means a real client is driving this session.
-        if cmd != "ping" {
+        if !is_probe_command(&cmd) {
             attached.mark_attached();
         }
 
         let response = match cmd.as_str() {
             "ping" => handle_ping(deps),
+            "client_hello" => handle_client_hello(&parsed, deps, attached.client_id, session_id),
+            "activity_log" => handle_activity_log(&parsed, deps),
             "subscribe" => handle_subscribe(&parsed, deps, &writer, &subs),
             "unsubscribe" => {
                 teardown_subscriptions(&subs, deps);
@@ -720,6 +734,37 @@ fn handle_client(
             }
             _ => dispatch_command(&line, deps),
         };
+
+        // Record what changed, attributed to this connection (gh #221). Reads
+        // are excluded by `describe_command` — a discovery sweep every 5 s
+        // would otherwise bury the writes that matter.
+        if let Some(detail) = crate::activity::describe_command(&cmd, &parsed) {
+            let ok = serde_json::from_str::<serde_json::Value>(&response)
+                .ok()
+                .and_then(|v| v.get("ok").and_then(|o| o.as_bool()))
+                .unwrap_or(false);
+            let detail = if ok {
+                detail
+            } else {
+                // On failure the reason is more useful than the request size.
+                serde_json::from_str::<serde_json::Value>(&response)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("error")
+                            .and_then(|e| e.as_str())
+                            .map(|e| e.to_string())
+                    })
+                    .or(detail)
+            };
+            deps.activity.record_command(
+                attached.client_id,
+                crate::activity::now_ms(),
+                &cmd,
+                detail,
+                ok,
+            );
+            emit_activity(deps, session_id);
+        }
 
         if write_line(&writer, &response).is_err() {
             break;
@@ -748,6 +793,16 @@ fn write_raw(writer: &Arc<Mutex<LocalWriter>>, line: &str) {
     }
 }
 
+/// Commands a connection can issue without becoming a *client*.
+///
+/// These are the pure observations: liveness (`ping`) and reading the activity
+/// log itself. Discovery polls them on an interval, and if that counted, the
+/// GUI's "driven by an outside client" indicator (gh #182) would be lit
+/// permanently and mean nothing (gh #186, gh #221).
+fn is_probe_command(cmd: &str) -> bool {
+    matches!(cmd, "ping" | "activity_log")
+}
+
 /// Commands that bypass the pause gate: read-only introspection plus `log`.
 /// These never mutate the device or block on serial I/O, so answering them
 /// while a run is paused (or while another client holds a long `wait_for`) is
@@ -758,6 +813,8 @@ fn is_pause_exempt(cmd: &str) -> bool {
         cmd,
         "log"
             | "ping"
+            | "client_hello"
+            | "activity_log"
             | "session_info"
             | "modem_status"
             | "hex_dump"
@@ -1138,6 +1195,71 @@ fn handle_session_info(deps: &ScriptDeps) -> String {
     session_snapshot(deps, 1)
 }
 
+/// `client_hello` — let a connection say who it is (gh #221).
+///
+/// Optional by design: the CLI, the MCP and the Python client send it, but a
+/// third-party script that predates the protocol keeps working and simply shows
+/// up as `client <n>`. Rejecting anonymous clients would break them for nothing.
+fn handle_client_hello(
+    parsed: &serde_json::Value,
+    deps: &ScriptDeps,
+    client_id: u64,
+    session_id: &str,
+) -> String {
+    let str_field = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    };
+    let info = deps.activity.introduce(
+        client_id,
+        str_field("name"),
+        str_field("kind"),
+        parsed.get("pid").and_then(|v| v.as_u64()).map(|p| p as u32),
+        crate::activity::now_ms(),
+    );
+    match info {
+        Some(info) => {
+            // The roster changed, so anyone rendering "who is attached" needs
+            // to hear about it — the count didn't move, only the names.
+            emit_client_count(deps, session_id, 0);
+            emit_activity(deps, session_id);
+            serde_json::json!({"ok": true, "client": info}).to_string()
+        }
+        // Only a `ping`-only connection is unregistered, and a prober has no
+        // business introducing itself.
+        None => error_response("This connection is not registered as a client"),
+    }
+}
+
+/// `activity_log` — recent attach/detach and write commands for this session.
+fn handle_activity_log(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let limit = parsed
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(100)
+        .min(crate::activity::ACTIVITY_CAPACITY as u64) as usize;
+    serde_json::json!({
+        "ok": true,
+        "entries": deps.activity.entries(limit),
+        "clients": deps.activity.clients(),
+    })
+    .to_string()
+}
+
+/// Tell the owner's UI that this session's activity log moved.
+fn emit_activity(deps: &ScriptDeps, session_id: &str) {
+    (deps.event_sink)(
+        "session-activity",
+        serde_json::json!({
+            "sessionId": session_id,
+            "entries": deps.activity.entries(20),
+            "clients": deps.activity.clients(),
+        }),
+    );
+}
+
 /// `ping` — the same snapshot as `session_info`, from a connection that does
 /// **not** count as a driving client (gh #186).
 ///
@@ -1192,6 +1314,9 @@ fn session_snapshot(deps: &ScriptDeps, self_clients: usize) -> String {
         "host": host,
         "pid": pid,
         "clients": clients,
+        // Who, not just how many (gh #221). Anonymous connections appear as
+        // `client <n>` rather than being omitted.
+        "client_list": deps.activity.clients(),
         "run_active": run_active,
     })
     .to_string()
@@ -1745,6 +1870,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: no_shutdown(),
             host_pid: None,
+            activity: Arc::new(crate::activity::ActivityLog::new()),
             attached_clients: Arc::new(AtomicUsize::new(0)),
         });
 
@@ -1777,6 +1903,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: no_shutdown(),
             host_pid: None,
+            activity: Arc::new(crate::activity::ActivityLog::new()),
             attached_clients: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -2264,6 +2391,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: no_shutdown(),
             host_pid: None,
+            activity: Arc::new(crate::activity::ActivityLog::new()),
             attached_clients: Arc::new(AtomicUsize::new(0)),
         };
         let resp = dispatch_command(r#"{"cmd": "decoder_list"}"#, &deps);
@@ -2288,6 +2416,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: no_shutdown(),
             host_pid: None,
+            activity: Arc::new(crate::activity::ActivityLog::new()),
             attached_clients: Arc::new(AtomicUsize::new(0)),
         };
 
@@ -2328,6 +2457,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: no_shutdown(),
             host_pid: None,
+            activity: Arc::new(crate::activity::ActivityLog::new()),
             attached_clients: Arc::new(AtomicUsize::new(0)),
         };
 
@@ -2624,6 +2754,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: no_shutdown(),
             host_pid: None,
+            activity: Arc::new(crate::activity::ActivityLog::new()),
             attached_clients: Arc::new(AtomicUsize::new(0)),
         });
 
@@ -2931,6 +3062,146 @@ mod tests {
         let _ = std::fs::remove_file(&socket_path);
     }
 
+    // ── Client identity + activity log (gh #221) ─────────────────────────
+
+    /// The count told you *someone* was there; the roster tells you who.
+    #[test]
+    fn test_client_hello_names_the_connection_in_the_snapshot() {
+        let socket_path = ipc::socket_path(&format!("test-hello-{}", std::process::id()));
+        let deps = make_arc_deps();
+        let activity = deps.activity.clone();
+
+        let mut server = ScriptServer::with_path(&socket_path);
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut stream = LocalStream::connect(&socket_path).expect("connect");
+        stream
+            .write_all(
+                b"{\"cmd\":\"client_hello\",\"name\":\"binate-mcp\",\"kind\":\"mcp\",\"pid\":8421}\n",
+            )
+            .unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let (reader, mut writer) = stream.into_split().expect("split");
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("hello response");
+        let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["client"]["name"], "binate-mcp");
+
+        // …and `session_info` now carries the roster, not just a number.
+        writer.write_all(b"{\"cmd\":\"session_info\"}\n").unwrap();
+        let mut info_line = String::new();
+        reader.read_line(&mut info_line).expect("session_info");
+        let info: serde_json::Value = serde_json::from_str(info_line.trim()).unwrap();
+        assert_eq!(info["client_list"][0]["name"], "binate-mcp");
+        assert_eq!(info["client_list"][0]["pid"], 8421);
+
+        // The write is in the log, attributed.
+        writer
+            .write_all(b"{\"cmd\":\"send\",\"data\":\"AT\"}\n")
+            .unwrap();
+        let mut send_line = String::new();
+        reader.read_line(&mut send_line).ok();
+        let entries = activity.entries(20);
+        let send = entries.iter().find(|e| e.action == "send").expect("logged");
+        assert_eq!(send.client, "binate-mcp (pid 8421)");
+        // No serial port in this fixture, so the send failed — and the log says
+        // so, with the session's own reason rather than a byte count.
+        assert!(!send.ok);
+        assert_eq!(send.detail.as_deref(), Some("No serial connection"));
+
+        server.stop();
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
+    /// Introducing yourself *is* declaring you're a client, so a connection
+    /// that has only probed so far gets promoted rather than refused — a probe
+    /// stays anonymous only for as long as it says nothing but `ping`.
+    #[test]
+    fn test_hello_after_a_ping_promotes_the_connection() {
+        let socket_path = ipc::socket_path(&format!("test-hello-probe-{}", std::process::id()));
+        let deps = make_arc_deps();
+        let attached = deps.attached_clients.clone();
+        let activity = deps.activity.clone();
+        let mut server = ScriptServer::with_path(&socket_path);
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut stream = LocalStream::connect(&socket_path).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        stream.write_all(b"{\"cmd\":\"ping\"}\n").unwrap();
+        let (reader, mut writer) = stream.into_split().expect("split");
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            attached.load(Ordering::SeqCst),
+            0,
+            "a probe is not a client"
+        );
+
+        writer
+            .write_all(b"{\"cmd\":\"client_hello\",\"name\":\"binate\",\"kind\":\"cli\"}\n")
+            .unwrap();
+        let mut hello = String::new();
+        reader.read_line(&mut hello).unwrap();
+        let resp: serde_json::Value = serde_json::from_str(hello.trim()).unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["client"]["name"], "binate");
+        assert_eq!(attached.load(Ordering::SeqCst), 1, "now it is one");
+        assert_eq!(activity.clients()[0].kind.as_deref(), Some("cli"));
+
+        server.stop();
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
+    /// The log is fetchable, so a window opened later isn't blind.
+    #[test]
+    fn test_activity_log_command_returns_recent_entries() {
+        let socket_path = ipc::socket_path(&format!("test-activity-{}", std::process::id()));
+        let mut server = ScriptServer::with_path(&socket_path);
+        server.start(make_arc_deps());
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut stream = LocalStream::connect(&socket_path).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        stream.write_all(b"{\"cmd\":\"send_break\"}\n").unwrap();
+        let (reader, mut writer) = stream.into_split().expect("split");
+        let mut reader = BufReader::new(reader);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+
+        writer.write_all(b"{\"cmd\":\"activity_log\"}\n").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        let actions: Vec<&str> = resp["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["action"].as_str().unwrap())
+            .collect();
+        assert!(actions.contains(&"attach"), "{actions:?}");
+        assert!(actions.contains(&"send_break"), "{actions:?}");
+        assert!(!actions.contains(&"activity_log"), "reads aren't logged");
+
+        server.stop();
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
+    /// Reading the log is an observation, not a use of the session — polling
+    /// it must not light the "driven by an outside client" indicator either.
+    #[test]
+    fn test_probe_commands_do_not_count_as_clients() {
+        assert!(is_probe_command("ping"));
+        assert!(is_probe_command("activity_log"));
+        assert!(!is_probe_command("client_hello"));
+        assert!(!is_probe_command("send"));
+        assert!(!is_probe_command("session_info"));
+    }
+
     /// `ping` answers while a run is paused — it is the liveness probe, so it
     /// must never sit behind the pause gate (gh #171 semantics, gh #186 user).
     #[test]
@@ -2993,6 +3264,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: no_shutdown(),
             host_pid: None,
+            activity: Arc::new(crate::activity::ActivityLog::new()),
             attached_clients: Arc::new(AtomicUsize::new(0)),
         })
     }

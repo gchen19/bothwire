@@ -32,6 +32,10 @@
     "externalSessionHint": "Pertenece a otro proceso. Aquí es de solo lectura.",
     "externalSessionMenuNote": "Sesión externa — no gestionada por esta ventana"
   },
+  "activity": {
+    "title": "Actividad reciente",
+    "empty": "Nada registrado todavía."
+  },
   "externalSession": {
     "title": "Sesión externa",
     "subtitle": "Esta sesión pertenece a otro proceso. Binate la muestra, no la controla.",

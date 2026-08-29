@@ -1,9 +1,12 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { ArrowSquareOut, Warning, Broadcast } from "@phosphor-icons/react";
 import type { SessionInfo } from "./Sidebar";
 import { useExternalFollow } from "../hooks/useExternalFollow";
 import ExternalSessionControls from "./ExternalSessionControls";
+import { describeClient } from "../utils/externalSessions";
+import ActivityFeed, { type ActivityEntry } from "./ActivityFeed";
 
 /**
  * What the app shows for a session it doesn't own (gh #186).
@@ -25,6 +28,30 @@ export default function ExternalSessionPane({ session }: { session: SessionInfo 
   const { t } = useTranslation();
   const { attached, rxText, hexEntries, ended, error } = useExternalFollow(session.id);
   const outputRef = useRef<HTMLPreElement>(null);
+
+  // Who touched this session, and when (gh #221). Polled rather than pushed:
+  // the far side is another process, and `activity_log` is a probe there, so
+  // asking repeatedly costs nothing and never registers us as a client.
+  const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    const fetchLog = () => {
+      invoke<{ entries?: ActivityEntry[] }>("external_session_activity", {
+        sessionId: session.id,
+        limit: 50,
+      })
+        .then((result) => {
+          if (!cancelled) setActivity(result?.entries ?? []);
+        })
+        .catch(() => {});
+    };
+    fetchLog();
+    const timer = setInterval(fetchLog, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [session.id]);
 
   // Follow the tail, the way a terminal does — but only when already at the
   // bottom would be wrong here: there is no scroll-back-to-read affordance yet,
@@ -57,7 +84,14 @@ export default function ExternalSessionPane({ session }: { session: SessionInfo 
       : []),
     [t("externalSession.bytesSent"), String(session.bytesSent ?? 0)],
     [t("externalSession.bytesReceived"), String(session.bytesReceived ?? 0)],
-    [t("externalSession.clients"), String(session.clientCount ?? 0)],
+    [
+      t("externalSession.clients"),
+      // Who, not just how many (gh #221) — an anonymous client still shows as
+      // `client <n>`, which at least distinguishes two of them.
+      session.clients && session.clients.length > 0
+        ? session.clients.map(describeClient).join(", ")
+        : String(session.clientCount ?? 0),
+    ],
     [t("externalSession.sessionId"), session.id],
   ];
 
@@ -121,6 +155,8 @@ export default function ExternalSessionPane({ session }: { session: SessionInfo 
           </div>
         )}
       </div>
+
+      <ActivityFeed entries={activity} />
 
       <ExternalSessionControls session={session} />
 

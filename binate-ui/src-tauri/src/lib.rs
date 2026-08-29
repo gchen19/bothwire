@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod app_control_server;
 pub mod bus;
 pub mod decoders;
@@ -501,6 +502,7 @@ fn build_script_deps(
         shutdown,
         // GUI-hosted: never expose a killable pid to `direct_disconnect`.
         host_pid: None,
+        activity: Arc::new(crate::activity::ActivityLog::new()),
         attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     })
 }
@@ -1250,6 +1252,20 @@ fn external_session_break(
 ) -> Result<external_control::ControlResult, String> {
     ensure_external(&session_id, &state)?;
     external_control::send_break(&session_id)
+}
+
+/// Read an external session's recent activity + client roster (gh #221).
+///
+/// A read, not a use: the far side treats `activity_log` as a probe, so polling
+/// this never marks the app as a client driving that session.
+#[tauri::command]
+fn external_session_activity(
+    session_id: String,
+    limit: Option<usize>,
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
+    ensure_external(&session_id, &state)?;
+    external_control::activity_log(&session_id, limit.unwrap_or(50))
 }
 
 /// Ask an external session to end itself (gh #220).
@@ -4094,6 +4110,7 @@ pub fn run() {
             external_follow_stop,
             external_session_send,
             external_session_break,
+            external_session_activity,
             external_session_shutdown,
             set_auto_reconnect,
             get_auto_reconnect,

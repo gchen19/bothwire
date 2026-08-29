@@ -163,7 +163,16 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 {"cmd": "session_info"}
 {"cmd": "ping"}
 {"cmd": "shutdown"}
+{"cmd": "client_hello", "name": "my-test.py", "kind": "script", "pid": 4242}
+{"cmd": "activity_log", "limit": 50}
 ```
+
+`client_hello` names the connection in Binate's activity log (gh #221) — the Python
+client sends it automatically on connect (pass `Binate(name="…")` to override).
+It is optional: a client that never says hello shows up as `client <n>` and works
+exactly as before. `activity_log` returns recent attach/detach and write commands
+with their attribution; like `ping`, it is a *probe* — polling it does not mark you
+as a client driving the session.
 
 `shutdown` asks the session's owner to end it: a headless `binate direct` takes its
 normal Ctrl-C exit path, and the app closes the session in its registry. It is the

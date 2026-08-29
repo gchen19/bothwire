@@ -184,14 +184,50 @@ fn spawn_line_reader(reader: ipc::LocalReader) -> mpsc::Receiver<String> {
 /// stream closes the connection on both platforms (a split half would keep a
 /// Windows named pipe open while the other half lives), so the server's
 /// per-client handler always sees EOF promptly after each one-shot command.
+/// How this server introduces itself on a session socket (gh #221), so the
+/// app's activity log attributes writes to `binate-mcp` rather than "1 client".
+fn client_hello_line() -> String {
+    json!({
+        "cmd": "client_hello",
+        "name": "binate-mcp",
+        "kind": "mcp",
+        "pid": std::process::id(),
+    })
+    .to_string()
+}
+
 fn send_socket_command_timeout(
     socket_path: &str,
     cmd: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let mut stream = connect_socket(socket_path)?;
+    send_socket_command_inner(socket_path, cmd, timeout, false)
+}
 
-    let mut line = cmd.to_string();
+/// As above, but introducing ourselves first (gh #221). Only per-session
+/// sockets keep an activity log, so only they get a hello — the app socket
+/// would answer "Unknown command" and cost a round trip for nothing.
+fn send_socket_command_with_hello(
+    socket_path: &str,
+    cmd: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    send_socket_command_inner(socket_path, cmd, timeout, true)
+}
+
+fn send_socket_command_inner(
+    socket_path: &str,
+    cmd: Value,
+    timeout: Duration,
+    says_hello: bool,
+) -> Result<Value, String> {
+    let mut stream = connect_socket(socket_path)?;
+    let mut line = String::new();
+    if says_hello {
+        line.push_str(&client_hello_line());
+        line.push('\n');
+    }
+    line.push_str(&cmd.to_string());
     line.push('\n');
     stream
         .write_all(line.as_bytes())
@@ -202,11 +238,20 @@ fn send_socket_command_timeout(
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut resp = String::new();
-        let outcome = match reader.read_line(&mut resp) {
+        let mut outcome = match reader.read_line(&mut resp) {
             Ok(0) => Err("connection closed without a response".to_string()),
-            Ok(_) => Ok(resp),
+            Ok(_) => Ok(resp.clone()),
             Err(e) => Err(format!("read: {}", e)),
         };
+        if says_hello && outcome.is_ok() {
+            // First line was the hello ack; the answer we want is the next one.
+            resp.clear();
+            outcome = match reader.read_line(&mut resp) {
+                Ok(0) => Err("connection closed without a response".to_string()),
+                Ok(_) => Ok(resp),
+                Err(e) => Err(format!("read: {}", e)),
+            };
+        }
         let _ = tx.send(outcome);
         // `stream` (inside `reader`) drops here → connection fully closed.
     });
@@ -279,7 +324,9 @@ fn send_session_cmd_timeout(
     timeout: Duration,
 ) -> Result<Value, String> {
     let path = session_socket(session_id);
-    send_socket_command_timeout(&path, cmd, timeout).map_err(|e| {
+    // Session commands introduce themselves so the app's activity log can
+    // attribute them to `binate-mcp` rather than "1 client" (gh #221).
+    send_socket_command_with_hello(&path, cmd, timeout).map_err(|e| {
         if e.starts_with("Timed out") {
             format!(
                 "{} The session served no response in time — it may be busy (a long `wait_for` \
@@ -3368,30 +3415,38 @@ mod tests {
                         let _ = stream.set_nonblocking(false);
                         let (reader, mut writer) = stream.into_split().unwrap();
                         let mut reader = BufReader::new(reader);
-                        let mut line = String::new();
-                        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
-                            continue;
+                        // Answer *every* line on the connection, like the real
+                        // script server: since gh #221 a client introduces
+                        // itself with `client_hello` before its actual command.
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                                break;
+                            };
+                            let resp = match v.get("cmd").and_then(|c| c.as_str()) {
+                                Some("client_hello") => json!({"ok": true}),
+                                Some("session_info") => json!({
+                                    "ok": true, "connected": true, "port": port,
+                                    "bytes_sent": 4, "bytes_received": buffer.len(),
+                                }),
+                                Some("get_buffer") => json!({"ok": true, "buffer": buffer}),
+                                Some("send") | Some("send_hex") => json!({"ok": true}),
+                                Some("wait_for") => json!({
+                                    "ok": true,
+                                    "match": v.get("pattern").cloned().unwrap_or(Value::Null),
+                                    "buffer": buffer,
+                                }),
+                                _ => json!({"ok": false, "error": "unknown cmd"}),
+                            };
+                            let mut out = resp.to_string();
+                            out.push('\n');
+                            if writer.write_all(out.as_bytes()).is_err() {
+                                break;
+                            }
                         }
-                        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                            continue;
-                        };
-                        let resp = match v.get("cmd").and_then(|c| c.as_str()) {
-                            Some("session_info") => json!({
-                                "ok": true, "connected": true, "port": port,
-                                "bytes_sent": 4, "bytes_received": buffer.len(),
-                            }),
-                            Some("get_buffer") => json!({"ok": true, "buffer": buffer}),
-                            Some("send") | Some("send_hex") => json!({"ok": true}),
-                            Some("wait_for") => json!({
-                                "ok": true,
-                                "match": v.get("pattern").cloned().unwrap_or(Value::Null),
-                                "buffer": buffer,
-                            }),
-                            _ => json!({"ok": false, "error": "unknown cmd"}),
-                        };
-                        let mut out = resp.to_string();
-                        out.push('\n');
-                        let _ = writer.write_all(out.as_bytes());
                         let _ = writer.flush();
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {

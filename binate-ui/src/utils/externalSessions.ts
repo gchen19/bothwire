@@ -29,6 +29,24 @@ export interface ExternalSessionRow {
   unresponsive: boolean;
   /** A script run owns the session right now (gh #220). */
   run_active: boolean;
+  /** Who is attached, not just how many (gh #221). */
+  client_list?: ClientIdentity[];
+}
+
+/** One attached client, as `client_hello` described it (gh #221). */
+export interface ClientIdentity {
+  id: number;
+  name?: string | null;
+  kind?: string | null;
+  pid?: number | null;
+}
+
+/** Render a client the way the backend's activity log does. */
+export function describeClient(client: ClientIdentity): string {
+  if (client.name && client.pid) return `${client.name} (pid ${client.pid})`;
+  if (client.name) return client.name;
+  if (client.pid) return `client ${client.id} (pid ${client.pid})`;
+  return `client ${client.id}`;
 }
 
 export interface DiscoveryResult {
@@ -69,6 +87,7 @@ export function toExternalSessionInfo(
     externalPid: row.pid ?? undefined,
     unresponsive: row.unresponsive,
     runActive: row.run_active,
+    clients: row.client_list ?? [],
     clientCount: row.clients,
     bytesSent: row.bytes_sent,
     bytesReceived: row.bytes_received,

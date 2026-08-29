@@ -46,6 +46,8 @@ export interface SessionInfo {
   unresponsive?: boolean;
   /** A script run owns this (external) session right now — gh #220. */
   runActive?: boolean;
+  /** Who is attached (gh #221) — richer than `clientCount`, when known. */
+  clients?: Array<{ id: number; name?: string | null; kind?: string | null; pid?: number | null }>;
   bytesSent?: number;
   bytesReceived?: number;
 }

@@ -78,6 +78,18 @@ impl CliConfig {
 // ─── Socket client ───────────────────────────────────────────────────────────
 
 /// Send a JSON command to a Unix domain socket and return the response.
+/// How this process introduces itself on a session socket (gh #221), so the
+/// app's activity log can say "binate (pid 8421)" instead of "1 client".
+fn client_hello_line() -> String {
+    serde_json::json!({
+        "cmd": "client_hello",
+        "name": "binate",
+        "kind": "cli",
+        "pid": std::process::id(),
+    })
+    .to_string()
+}
+
 fn send_socket_command(
     socket_path: &str,
     cmd: &serde_json::Value,
@@ -99,7 +111,17 @@ fn send_socket_command(
     })?;
     stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
 
-    let mut msg = serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?;
+    // Introduce ourselves first on a *session* socket — nothing else keeps an
+    // activity log, and anything else would just answer "Unknown command". The
+    // hello's own reply is skipped below (gh #221). Keyed off the address
+    // *shape*: "not the app socket" also matched every test fixture.
+    let says_hello = ipc::session_id_from_socket_path(socket_path).is_some();
+    let mut msg = String::new();
+    if says_hello {
+        msg.push_str(&client_hello_line());
+        msg.push('\n');
+    }
+    msg.push_str(&serde_json::to_string(cmd).map_err(|e| format!("Encode error: {}", e))?);
     msg.push('\n');
     stream
         .write_all(msg.as_bytes())
@@ -112,7 +134,14 @@ fn send_socket_command(
             Ok(0) => break,
             Ok(n) => {
                 response.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if response.contains('\n') {
+                // Two lines are expected when we said hello: its ack, then the
+                // answer we actually asked for. Count *terminators*, not what
+                // `lines()` yields — that counts a half-read final line too, so
+                // any response bigger than `buf` (a `hex_dump` of a busy
+                // session, easily) would break the loop mid-line and fail to
+                // parse.
+                let wanted = if says_hello { 2 } else { 1 };
+                if response.matches('\n').count() >= wanted {
                     break;
                 }
             }
@@ -123,7 +152,11 @@ fn send_socket_command(
         }
     }
 
-    let line = response.lines().next().unwrap_or("");
+    let mut lines = response.lines().filter(|l| !l.trim().is_empty());
+    if says_hello {
+        lines.next(); // the hello ack
+    }
+    let line = lines.next().unwrap_or("");
     serde_json::from_str(line).map_err(|e| format!("JSON parse error: {}", e))
 }
 
@@ -1960,6 +1993,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         // A headless `binate direct` session: report our own pid so the MCP can
         // adopt and stop it even when it didn't spawn us (gh #172).
         host_pid: Some(std::process::id()),
+        activity: Arc::new(app_lib::activity::ActivityLog::new()),
         attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     let mut script_server = ScriptServer::new(&session_id);
@@ -5985,6 +6019,55 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// Regression: a session-socket response larger than the 4 KiB read buffer
+    /// must not be truncated by the `client_hello` two-line accounting (gh #221).
+    #[test]
+    fn test_send_socket_command_handles_large_session_response() {
+        use app_lib::decoders::DecoderEngine;
+        use app_lib::hex_store::HexStore;
+        use app_lib::logger::SessionLogger;
+        use app_lib::script_server::{
+            null_sink, BreakpointGate, ReceiveBuffer, RxObservers, ScriptDeps, ScriptServer,
+            StepGate,
+        };
+
+        // A real UUID: `send_socket_command` only says hello on a *session*
+        // address, and that is keyed off the address shape.
+        let session_id = format!("{:08x}-0000-4000-8000-000000000001", std::process::id());
+        let socket_path = ipc::session_socket_path(&session_id);
+        let hex_store = Arc::new(Mutex::new(HexStore::new()));
+        let deps = Arc::new(ScriptDeps {
+            session: Arc::new(Mutex::new(None)),
+            hex_store: hex_store.clone(),
+            decoder_engine: Arc::new(Mutex::new(DecoderEngine::with_defaults())),
+            receive_buffer: Arc::new(ReceiveBuffer::new()),
+            logger: Arc::new(Mutex::new(SessionLogger::new())),
+            rx_observers: Arc::new(RxObservers::new()),
+            event_sink: null_sink(),
+            breakpoint_gate: Arc::new(BreakpointGate::new()),
+            step_gate: Arc::new(StepGate::new()),
+            current_run_id: Arc::new(Mutex::new(None)),
+            shutdown: app_lib::script_server::no_shutdown(),
+            host_pid: None,
+            activity: Arc::new(app_lib::activity::ActivityLog::new()),
+            attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let mut server = ScriptServer::new(&session_id);
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        // ~200 hex lines ≈ 30 KB of JSON — well past one 4 KiB read.
+        hex_store.lock().unwrap().append_rx(&[0x41u8; 16 * 200]);
+
+        let resp = send_socket_command(&socket_path, &serde_json::json!({"cmd": "hex_dump"}));
+        server.stop();
+        let _ = std::fs::remove_file(&socket_path);
+
+        let resp = resp.expect("hex_dump should parse");
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["entries"].as_array().unwrap().len(), 200);
+    }
+
     #[test]
     fn test_streaming_client_connect_nonexistent_path() {
         let mut client = StreamingSocketClient::new(&ipc::socket_path("no-such-socket-xyz"));
@@ -6021,6 +6104,7 @@ mod tests {
             current_run_id: Arc::new(Mutex::new(None)),
             shutdown: app_lib::script_server::no_shutdown(),
             host_pid: None,
+            activity: Arc::new(app_lib::activity::ActivityLog::new()),
             attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });
         let mut server = ScriptServer::new(&session_id);

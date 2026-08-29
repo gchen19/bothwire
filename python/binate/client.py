@@ -98,7 +98,7 @@ class Binate:
         ser.close()
     """
 
-    def __init__(self, socket_path=None):
+    def __init__(self, socket_path=None, name=None):
         """Connect to a Binate session.
 
         Args:
@@ -106,6 +106,8 @@ class Binate:
                 path on macOS/Linux or a ``\\\\.\\pipe\\binate-*`` pipe name on
                 Windows. If None, reads from the BINATE_SOCKET environment
                 variable.
+            name: How this script identifies itself in Binate's activity log
+                (gh #221). Defaults to the script's filename.
 
         Raises:
             BinateError: If the address is not set or connection fails.
@@ -122,6 +124,7 @@ class Binate:
             )
 
         self._socket_path = socket_path
+        self._client_name = name or os.path.basename(sys.argv[0]) or "python-script"
         if _IS_WINDOWS:
             try:
                 self._sock = _PipeConnection(_connect_pipe(socket_path))
@@ -135,6 +138,26 @@ class Binate:
                 raise BinateError(f"Cannot connect to Binate at {socket_path}: {e}")
 
         self._recv_buf = b""
+        self._say_hello()
+
+    def _say_hello(self):
+        """Tell the session who is driving it (gh #221).
+
+        Best-effort: an older Binate answers "Unknown command" and the script
+        carries on, showing up in the activity log as an anonymous client. The
+        point is attribution, never a handshake the caller has to succeed at.
+        """
+        try:
+            self._command(
+                {
+                    "cmd": "client_hello",
+                    "name": self._client_name,
+                    "kind": "script",
+                    "pid": os.getpid(),
+                }
+            )
+        except BinateError:
+            pass
 
     def close(self):
         """Close the connection to Binate."""

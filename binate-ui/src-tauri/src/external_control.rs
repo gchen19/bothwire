@@ -116,6 +116,47 @@ pub fn send_break(session_id: &str) -> Result<ControlResult, String> {
     )
 }
 
+/// Read a session's recent activity (gh #221).
+///
+/// Unlike everything else in this module this is an *observation*: the far
+/// side treats `activity_log` as a probe, so polling it doesn't register the
+/// app as a client driving the session.
+pub fn activity_log(session_id: &str, limit: usize) -> Result<serde_json::Value, String> {
+    let socket_path = ipc::session_socket_path(session_id);
+    let mut stream = LocalStream::connect(&socket_path).map_err(|e| {
+        if ipc::error_means_not_running(e.kind()) {
+            format!("Session {} is no longer listening", session_id)
+        } else {
+            format!("Connect {}: {}", socket_path, e)
+        }
+    })?;
+    stream.set_read_timeout(Some(CONTROL_TIMEOUT)).ok();
+    let mut line = serde_json::json!({"cmd": "activity_log", "limit": limit}).to_string();
+    line.push('\n');
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("Write {}: {}", socket_path, e))?;
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut response = String::new();
+        let parsed = match stream.into_split() {
+            Ok((reader, _writer)) => BufReader::new(reader)
+                .read_line(&mut response)
+                .ok()
+                .filter(|n| *n > 0)
+                .and_then(|_| serde_json::from_str::<serde_json::Value>(response.trim()).ok()),
+            Err(_) => None,
+        };
+        let _ = tx.send(parsed);
+    });
+    rx.recv_timeout(CONTROL_TIMEOUT)
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("Session {} did not return its activity log", session_id))
+}
+
 /// Ask the session to end itself (gh #220's `shutdown`).
 ///
 /// This is the labelled, deliberate action — the app never closes an external
