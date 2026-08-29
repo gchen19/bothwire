@@ -1673,11 +1673,17 @@ function App() {
           )}
         </div>
 
-        {/* The serial status bar reports the selected session's port/baud/TX/RX
-            — meaningless (and misleading) while the Modbus panel owns the
-            content area (gh #191), and wrong for a session another process owns,
-            whose counters live in its own pane (gh #186). */}
-        {!showModbusPanel && !isExternalSelected && (
+        {/* The status bar reports the selected session's state — so it needs a
+            selected session. Without `hasSession` the empty home screen showed a
+            full-width accent band reading "Disconnected / TX: 0 / RX: 0" with
+            live CTS/DSR/DCD indicators, describing a serial port that does not
+            exist (gh #234). The bar is also meaningless while the Modbus panel
+            owns the content area (gh #191), and wrong for a session another
+            process owns, whose counters live in its own pane (gh #186).
+
+            SSH and Shell sessions keep it: `StatusBar` already renders a form
+            for them rather than port/baud. */}
+        {hasSession && !showModbusPanel && !isExternalSelected && (
           <StatusBar
             connected={connected}
             portName={portName}

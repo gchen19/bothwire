@@ -82,7 +82,7 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
   };
 
   return (
-    <div className="status-bar">
+    <div className="status-bar" data-testid="status-bar">
       <div className="status-bar-left">
         <span
           className={`status-indicator ${

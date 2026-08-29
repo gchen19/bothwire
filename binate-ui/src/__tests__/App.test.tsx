@@ -125,9 +125,13 @@ describe("App", () => {
     expect(screen.getByText("Sessions")).toBeInTheDocument();
   });
 
-  it("shows the status bar with Disconnected", () => {
+  // Was "shows the status bar with Disconnected" — which asserted the gh #234
+  // bug: with no session at all there is nothing whose connection state that
+  // could describe.
+  it("shows no status bar until a session exists", () => {
     render(<App />);
-    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.queryByTestId("status-bar")).not.toBeInTheDocument();
+    expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
   });
 
   it("shows empty session state initially", () => {
@@ -146,6 +150,89 @@ describe("App", () => {
   it("decoder pane is hidden by default", () => {
     render(<App />);
     expect(screen.queryByTestId("decoder-pane")).not.toBeInTheDocument();
+  });
+
+  // gh #234 — the status bar describes the selected session, so it needs one.
+  // The empty home screen used to render a full-width accent band reading
+  // "Disconnected / TX: 0 / RX: 0" about a serial port that does not exist.
+  describe("status bar (gh #234)", () => {
+    const handlerFor = (event: string) =>
+      vi.mocked(listen).mock.calls.find((c) => c[0] === event)?.[1] as
+        | ((e: { payload: any }) => void)
+        | undefined;
+
+    it("is absent on the empty home screen", async () => {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+        return Promise.resolve([] as any);
+      });
+      render(<App />);
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_settings"));
+      expect(screen.getByText("No active sessions")).toBeInTheDocument();
+      expect(screen.queryByTestId("status-bar")).not.toBeInTheDocument();
+    });
+
+    it("appears once a serial session exists", async () => {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+        return Promise.resolve([] as any);
+      });
+      render(<App />);
+      await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+
+      act(() =>
+        handlerFor("sessions-changed")!({
+          payload: [
+            {
+              id: "s1",
+              sessionType: "serial",
+              name: "/dev/ttyUSB0",
+              port: "/dev/ttyUSB0",
+              baud: 115200,
+              connected: true,
+            },
+          ],
+        })
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId("status-bar")).toBeInTheDocument()
+      );
+    });
+
+    it("stays absent for a session another process owns (no gh #186 regression)", async () => {
+      // External rows arrive from the discovery sweep, not `sessions-changed`.
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+        if (cmd === "discover_external_sessions") {
+          return Promise.resolve({
+            sessions: [
+              {
+                id: "ext1",
+                socket: "/tmp/binate-ext1.sock",
+                port: "/dev/ttyUSB1",
+                connected: true,
+                host: "direct",
+                pid: 4242,
+                bytes_sent: 0,
+                bytes_received: 0,
+                clients: 0,
+                unresponsive: false,
+                run_active: false,
+              },
+            ],
+            reaped: [],
+          } as any);
+        }
+        return Promise.resolve([] as any);
+      });
+      render(<App />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("external-session-pane")).toBeInTheDocument()
+      );
+      expect(screen.queryByTestId("status-bar")).not.toBeInTheDocument();
+    });
   });
 
   it("script panel is hidden by default", () => {
