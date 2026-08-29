@@ -19,11 +19,12 @@ covers *how to wire up a runner that builds it*.
 ## 0. Windows CI topology — read this first
 
 All **gating** Windows CI runs on **one** fully-provisioned box —
-**windows-runner** — whose runner is **interactive** (a scheduled task
-under a logged-in desktop user, *not* AutoLogon — see the reboot caveat in
-§4) so it can run both the headless build and the WebView2-driven E2E suite on
-the same machine. The windows-runner-2/3 boxes are demoted to a **non-gating** build
-smoke job.
+**windows-runner** — whose runner is **interactive** (a scheduled task in
+a logged-in desktop session, reached unattended via AutoLogon — see §4) so it
+can run both the headless build and the WebView2-driven E2E suite on the same
+machine. There is deliberately **no runner service** on this box; a session-0
+service cannot host WebView2 (gh #199). The windows-runner-2/3 boxes are demoted to a
+**non-gating** build smoke job.
 
 | Job | `runs-on` label | Box | Runner mode | Gating? |
 |-----|-----------------|-----|-------------|---------|
@@ -303,12 +304,36 @@ interactive task):**
 4. Sets AC sleep/hibernate to **Never** so the box can't sleep out from under
    a CI run.
 
-**Reboot caveat (no AutoLogon):** this deliberately does *not* configure
-AutoLogon, matching the other-project runner already on the box. After a reboot,
-someone must log in as the desktop user for the at-logon trigger to fire and
-the runner to come back. If you want it to survive reboots unattended, add
-AutoLogon separately (Sysinternals `Autologon64.exe` stores the password as an
-encrypted LSA secret) — but that stores a credential, so it's opt-in.
+**Reboot behaviour — AutoLogon is required, and on windows-runner it is configured.**
+The script itself does *not* set up AutoLogon: `LogonType=Interactive` stores no
+password, so the at-logon trigger only fires once somebody actually logs in.
+Without AutoLogon a reboot leaves the runner offline until a human notices —
+which is precisely what happened before gh #199 (the runner sat offline for five
+days, and "just start the service" then looked like a safe recovery; it isn't).
+
+So on **windows-runner**, AutoLogon *is* configured, via Sysinternals
+`Autologon64.exe` — it sets `AutoAdminLogon` / `DefaultUserName` /
+`DefaultDomainName` under
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon` and stores the
+password as an encrypted LSA secret (**not** a readable `DefaultPassword`
+registry value; if you see one of those, someone configured AutoLogon the unsafe
+way — remove it and re-run `Autologon64.exe`). Reboot recovery is therefore
+automatic: boot → AutoLogon as `user` → at-logon trigger → runner online.
+
+Verify with:
+
+```powershell
+$w = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+Get-ItemProperty $w | Select-Object AutoAdminLogon, DefaultUserName, DefaultDomainName
+# AutoAdminLogon should be 1; DefaultPassword should NOT be present
+(Get-ScheduledTask -TaskName 'Binate E2E Runner (interactive)').Triggers.CimClass.CimClassName
+# MSFT_TaskLogonTrigger
+```
+
+This does store a credential on the box, so it is a deliberate trade: a CI
+runner that cannot silently disappear for days, at the cost of a machine that
+logs itself in. If you provision a second box without AutoLogon, expect to babysit
+it after every reboot.
 
 **Recovering an offline runner — do NOT start the service (gh #199).** When the
 box shows offline, the fix is to log in as the desktop user and start the
@@ -319,14 +344,28 @@ Start-ScheduledTask -TaskName 'Binate E2E Runner (interactive)'
 Get-ScheduledTask -TaskName 'Binate E2E Runner (interactive)' | Select-Object State
 ```
 
-Starting the leftover `actions.runner.gchen19-Binate.windows-runner`
-service instead *looks* like it works — the box goes online and `Tauri
-(Windows)` passes, because a build needs no desktop — but the service runs as
+Starting the `actions.runner.gchen19-Binate.windows-runner` service
+instead *looks* like it works — the box goes online and `Tauri (Windows)`
+passes, because a build needs no desktop — but the service runs as
 `NT AUTHORITY\NETWORK SERVICE` in session 0, so every E2E spec dies on
 `DevToolsActivePort file doesn't exist`. That happened on 2026-07-31 and cost
-three 15-minute red runs. Keep the service `Disabled`; `e2e.ps1` now preflights
-for session 0 and a service account and fails in about a second with this
-explanation instead.
+three 15-minute red runs.
+
+Two things now stand between that mistake and a red board:
+
+1. **The service is deleted on windows-runner**, not merely `Disabled` —
+   `binate-ui/scripts/remove-runner-service.ps1` (run elevated). `Disabled` only
+   made the wrong recovery a bad idea; deleting makes it unreachable. The script
+   refuses to run unless the interactive task is Running with a live
+   `Runner.Listener`, so it can't take the box offline, and it leaves the runner
+   *registration* alone — only the Windows service goes. If you ever need it
+   back: `C:\actions-runner-Binate\config.cmd --runasservice`.
+2. **`e2e.ps1` preflights** for session 0 and for a service account, and fails in
+   about a second naming this cause and the correct recovery — instead of seven
+   two-minute WebDriver timeouts that name nothing.
+
+On a newly provisioned box, run `remove-runner-service.ps1` right after
+`convert-runner-interactive.ps1`.
 
 ---
 
@@ -345,16 +384,19 @@ Power Management), which can otherwise perturb a com0com/serial E2E run.
 The conversion script starts the runner for you; confirm it interactively:
 
 ```powershell
-# Service should be Stopped + Disabled; the task should be Running.
-Get-Service actions.runner.gchen19-Binate.windows-runner | Select Status,StartType
+# The service should not exist at all (Stopped + Disabled if you haven't yet run
+# remove-runner-service.ps1); the task should be Running.
+Get-Service actions.runner.gchen19-Binate.windows-runner -ErrorAction SilentlyContinue |
+    Select Status,StartType
 Get-ScheduledTask -TaskName 'Binate E2E Runner (interactive)' | Select State
 Get-Process Runner.Listener -ErrorAction SilentlyContinue | Select Id,StartTime
 ```
 
 On GitHub (Settings → Actions → Runners) `windows-runner` should show
-**Idle/online**. For a true unattended check, **reboot**, log back in as the
-desktop user, and confirm the runner returns to `Listening for Jobs` on its
-own (see the reboot caveat in §4).
+**Idle/online**. For a true unattended check, **reboot** and — without touching
+the box — confirm the runner returns to `Listening for Jobs` on its own. That is
+the one test that proves AutoLogon plus the at-logon trigger actually close the
+loop; everything else only proves the runner is up *right now*.
 
 ---
 

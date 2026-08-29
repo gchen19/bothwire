@@ -218,6 +218,23 @@ one (msedgedriver fails with *"session not created: DevToolsActivePort file
 doesn't exist"*). The standard Windows + GUI CI pattern is AutoLogon + a
 Startup-folder shortcut to `run.cmd` in the user's session.
 
+> **Which launcher a given box uses — check before running anything below.**
+> There are two interactive-runner recipes in this repo and they are *not*
+> interchangeable: running both on one box gives you two launchers fighting over
+> the same runner.
+>
+> - **`scripts/set-runner-interactive.ps1`** — AutoLogon + a Startup-folder
+>   shortcut (the original `binate-win` recipe, described here).
+> - **`binate-ui/scripts/convert-runner-interactive.ps1`** — AutoLogon (set up
+>   separately) + an at-logon **scheduled task**, which auto-restarts the runner
+>   3× on exit. This is what **windows-runner** runs today; see
+>   [WindowsRunnerSetup.md](WindowsRunnerSetup.md) §4.
+>
+> Either way the runner service must be gone, not merely disabled — starting it
+> is the recovery that caused gh #199. On the scheduled-task path,
+> `binate-ui/scripts/remove-runner-service.ps1` does that with a safety
+> preflight; `set-runner-interactive.ps1` folds it into step 1.
+
 Two one-shot setup scripts live in [`scripts/`](../scripts/). Both are
 idempotent and prompt for the Windows password interactively when needed —
 the password never leaves the box.

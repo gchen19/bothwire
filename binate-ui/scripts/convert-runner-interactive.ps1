@@ -10,9 +10,18 @@
 # It mirrors the existing, working "other-project E2E Runner (interactive)" task on
 # this machine: an interactive scheduled task triggered at logon that launches
 # run.cmd. LogonType=Interactive stores NO password - it attaches to whatever
-# desktop session user is already logged into. (Reboot caveat: after a reboot
-# someone must log in as user - or configure AutoLogon separately - for the
-# interactive runner to start, exactly as the other-project runner behaves today.)
+# desktop session user is already logged into.
+#
+# Reboot caveat: because the trigger is at-logon, someone must log in as user
+# before the runner comes back. On windows-runner that is handled by AutoLogon
+# (Sysinternals Autologon64.exe), configured separately - see
+# docs/WindowsRunnerSetup.md section 4. Without it the runner can sit offline
+# indefinitely and nobody notices; that is exactly how gh #199 started (five
+# days offline, then someone "fixed" it by starting the service).
+#
+# Then run remove-runner-service.ps1 to delete the service outright. This script
+# only Stops + Disables it, which is not enough: starting it remains a reachable
+# and always-wrong recovery.
 
 $ErrorActionPreference = 'Stop'
 

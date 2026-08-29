@@ -194,12 +194,13 @@ jobs:
   #
   # Topology: windows-runner is the one fully-provisioned Windows box and
   # runs BOTH this build job (`binate-win-build`) and the `E2E (Windows)` job
-  # (`binate-win-e2e`) below. Its runner is interactive — a scheduled task under
-  # a logged-in desktop user, NOT AutoLogon and NOT the runner service — which
-  # E2E needs for WebView2: a session-0 service has no window station, so every
-  # spec dies on "DevToolsActivePort file doesn't exist" (gh #199; e2e.ps1
-  # preflights this). Because both jobs land on the same single runner, E2E
-  # reuses this job's freshly-built binate-ui.exe (clean:false + wdio mtime-skip)
+  # (`binate-win-e2e`) below. Its runner is interactive — a scheduled task in a
+  # logged-in desktop session (reached unattended via AutoLogon), and there is no
+  # runner service at all — which E2E needs for WebView2: a session-0 service has
+  # no window station, so every spec dies on "DevToolsActivePort file doesn't
+  # exist" (gh #199; e2e.ps1 preflights this). Because both jobs land on the same
+  # single runner, E2E reuses this job's freshly-built binate-ui.exe
+  # (clean:false + wdio mtime-skip)
   # rather than doing a cold rebuild. windows-runner-2 / windows-runner-3 no longer
   # run E2E — they carry `binate-win-smoke` and run only the non-gating
   # `windows-smoke` job below (they proved flaky for interactive WebView2 E2E,
@@ -211,8 +212,9 @@ jobs:
     timeout-minutes: 45  # backstop: never let a hung build/test wedge the single Windows runner
     # The runner is interactive (a logged-in desktop user), but Rust is installed
     # machine-level at C:\rust\{cargo,rustup} (ACL'd for the interactive user and
-    # NETWORK SERVICE alike) so the build + E2E jobs share one toolchain no matter
-    # which account the runner runs as. See docs/WindowsRunnerSetup.md.
+    # NETWORK SERVICE alike, from when a service was still an option) so the
+    # build + E2E jobs share one toolchain no matter which account the runner
+    # runs as. See docs/WindowsRunnerSetup.md.
     env:
       CARGO_HOME: C:\rust\cargo
       RUSTUP_HOME: C:\rust\rustup
