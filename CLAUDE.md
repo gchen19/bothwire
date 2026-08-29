@@ -514,6 +514,16 @@ Persistent defaults are stored in `~/.config/binate/cli.json` via `CLIConfig`. T
 - `scripts/install-mcp.sh` — builds `binate-mcp` Release, installs to a stable path, registers with Claude Code (gh #163)
 - `scripts/uninstall-mcp.sh` — removes the `binate-mcp` binary + Claude Code registration
 - `scripts/generate-manpage.sh` — generates roff man page from `--experimental-dump-help` or fallback
+- `scripts/test-install.sh` — **tests the two installers** (gh #210), gating in the Linux `Tauri
+  (Rust + TypeScript)` job. They're shell, so `cargo test` never sees them, and they carry logic
+  that has broken before. Hermetic and ~1 s: each case builds a throwaway project holding the real
+  scripts, the real `docs/binate.1` and a **stub** binary, so it never touches this checkout's
+  `target/`. A fake `sudo` and a fake `claude` sit first on PATH — the fake sudo makes the
+  escalation decision an assertion rather than a guess (and can never block CI on a password
+  prompt), and the fake claude records what the MCP registration was pointed at.
+  Note the fresh-inode property (gh #173) is checked with a **hard-link witness**, not by
+  comparing inode numbers: ext4 hands the just-freed inode straight back, so a correct
+  unlink-then-copy is indistinguishable from a broken in-place overwrite by number alone.
 - `HomebrewFormula/binate-cli.rb` — Homebrew formula for source-based install
 
 ## Dependencies

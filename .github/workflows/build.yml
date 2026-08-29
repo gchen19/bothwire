@@ -65,6 +65,16 @@ jobs:
           echo "== npm audit (full incl. dev — report only) =="
           npm audit || true
 
+      - name: Installer tests (gating)
+        # scripts/install-{cli,mcp}.sh are shell, so `cargo test` never sees
+        # them — and they carry logic that has broken before: the fresh-inode
+        # copy (gh #173), the sudo decision, and pointing Claude Code at the
+        # installed path rather than the volatile target/ one (gh #163).
+        # Hermetic and ~1 s: stub binaries, a fake sudo, a fake claude, temp
+        # prefixes. Never touches this checkout's target/ (gh #210).
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/test-install.sh
+
       - name: Rust tests
         working-directory: binate-ui/src-tauri
         run: cargo test

@@ -66,12 +66,17 @@ fi
 DEST="$INSTALL_DIR/binate-mcp"
 echo ""
 echo "Installing binary to $DEST..."
-mkdir -p "$INSTALL_DIR"
 # The destination may be root-owned (e.g. /usr/local/bin); fall back to sudo.
-if rm -f "$DEST" 2>/dev/null && cp "$BINARY" "$DEST" 2>/dev/null; then
+# `mkdir -p` belongs INSIDE this chain, not before it: a prefix whose bin/ does
+# not exist yet and is not user-creatable (a fresh /usr/local/bin) would
+# otherwise die on a bare `mkdir: Permission denied` under `set -e`, never
+# reaching either the sudo fallback or the friendly message below. install-cli.sh
+# has always had it this way round (gh #210).
+if mkdir -p "$INSTALL_DIR" 2>/dev/null && rm -f "$DEST" 2>/dev/null && cp "$BINARY" "$DEST" 2>/dev/null; then
     chmod 755 "$DEST"
 elif command -v sudo >/dev/null 2>&1; then
     echo "  (need elevated permissions to write $INSTALL_DIR)"
+    sudo mkdir -p "$INSTALL_DIR"
     sudo rm -f "$DEST"
     sudo cp "$BINARY" "$DEST"
     sudo chmod 755 "$DEST"
