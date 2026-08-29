@@ -204,6 +204,14 @@ describe("App", () => {
       // External rows arrive from the discovery sweep, not `sessions-changed`.
       vi.mocked(invoke).mockImplementation((cmd: string) => {
         if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+        // Answer this in its real shape rather than letting it fall through to
+        // the blanket `[]`. `[].entries` is `Array.prototype.entries` — a
+        // function — and `ExternalSessionPane` polls this command on a timer,
+        // so the stray value landed in `setActivity` after the test had
+        // finished and crashed the whole run (gh #267).
+        if (cmd === "external_session_activity") {
+          return Promise.resolve({ entries: [], clients: [] } as any);
+        }
         if (cmd === "discover_external_sessions") {
           return Promise.resolve({
             sessions: [

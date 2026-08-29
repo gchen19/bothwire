@@ -41,7 +41,14 @@ export default function ExternalSessionPane({ session }: { session: SessionInfo 
         limit: 50,
       })
         .then((result) => {
-          if (!cancelled) setActivity(result?.entries ?? []);
+          // `Array.isArray`, not `?? []`. The far side is another process, so
+          // the response shape is not ours to assume — and `??` only catches
+          // null/undefined. A response of `[]` yields `[].entries`, which is
+          // `Array.prototype.entries`: a *function*, which React's state setter
+          // treats as an updater and calls, throwing "Cannot convert undefined
+          // or null to object" from inside `useState` (gh #267).
+          if (cancelled) return;
+          setActivity(Array.isArray(result?.entries) ? result.entries : []);
         })
         .catch(() => {});
     };
