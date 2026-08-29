@@ -125,22 +125,63 @@ The `E2E (Windows)` job drives the real `.exe` through `tauri-driver` →
 cargo install tauri-driver
 # ~5-10 min on first install (compiles a couple dozen crates)
 
-# 2b. msedgedriver matching the box's installed Edge
-$edgeVer = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}' -ErrorAction SilentlyContinue).pv
-if (-not $edgeVer) {
-    # Fallback: read the Application directory name (a version folder)
-    $edgeVer = (Get-ChildItem 'C:\Program Files (x86)\Microsoft\Edge\Application' |
-                Where-Object Name -match '^\d' | Select-Object -First 1).Name
-}
-Write-Host "Edge version: $edgeVer"
-
-$dir = 'C:\Users\user\tools\msedgedriver'
-New-Item -ItemType Directory -Force $dir | Out-Null
-Set-Location $dir
-& curl.exe -fLsS -o edgedriver_win64.zip "https://msedgedriver.microsoft.com/$edgeVer/edgedriver_win64.zip"
-Expand-Archive -Force edgedriver_win64.zip -DestinationPath .
-& .\msedgedriver.exe --version  # confirm it matches $edgeVer
+# 2b. msedgedriver matching the box's WebView2 runtime
+powershell -ExecutionPolicy Bypass -File binate-ui\scripts\sync-msedgedriver.ps1
 ```
+
+### 2b. Keeping msedgedriver in step (gh #216)
+
+**This is not a one-time step.** The WebView2 Evergreen runtime auto-updates on
+Microsoft's schedule; msedgedriver is a file someone copied onto the box. They
+drift, and msedgedriver refuses to drive a runtime of a different *major*
+version — reported as the same opaque `session not created: DevToolsActivePort
+file doesn't exist` that every other E2E environment fault produces. That is the
+third distinct way gh #199's symptom has been reached.
+
+[`binate-ui/scripts/sync-msedgedriver.ps1`](../binate-ui/scripts/sync-msedgedriver.ps1)
+closes the loop: it reads the runtime version from the registry, resolves the
+matching driver (the exact build when Microsoft publishes one, else the newest in
+that major series via `LATEST_RELEASE_<major>_WINDOWS`), verifies the downloaded
+binary reports the version asked for, and installs it into
+`C:\rust\tools\msedgedriver` — the directory `build.yml` prepends to PATH for
+the E2E job. The old driver is kept alongside as `msedgedriver.<major>.bak`.
+
+```powershell
+# See what's out of step, change nothing:
+powershell -ExecutionPolicy Bypass -File binate-ui\scripts\sync-msedgedriver.ps1 -DryRun -PruneDuplicates
+
+# Do it:
+powershell -ExecutionPolicy Bypass -File binate-ui\scripts\sync-msedgedriver.ps1 -PruneDuplicates
+```
+
+Two things worth knowing:
+
+- **`LATEST_RELEASE_<major>_WINDOWS` is served as UTF-16 with a BOM.** Read as
+  text it gives NUL-separated digits that look like a version and match nothing.
+  Decode the bytes (`[Text.Encoding]::Unicode.GetString($resp.Content)`).
+- **`tauri-driver` resolves msedgedriver from PATH** (we pass no
+  `--native-driver`), so a second copy earlier on PATH is the one that actually
+  runs. This box carried two at different builds for a while, which meant
+  reproducing a CI driver problem by hand silently exercised a *different binary*
+  than CI did. `-PruneDuplicates` moves the extras aside; `e2e.ps1`'s preflight
+  warns when it sees one.
+
+### Why the sync is not wired into the E2E job
+
+Deliberate, and worth not undoing. `e2e.ps1`'s preflight stays **fail-fast**:
+auto-fetching inside the job would hide the drift and put a network dependency in
+every run. The argument is in the numbers — the preflight identified a WebView2
+major bump *by name* in 24 seconds, where the same condition cost 15 minutes of
+unexplained `DevToolsActivePort` timeouts before gh #207. The failure message
+names this script as the fix; that is the whole contract.
+
+### Why the WebView2 runtime is not pinned
+
+Considered and rejected. Disabling Evergreen's auto-update would make version
+moves deliberate, but a stale WebView2 runtime is its own risk — it is the
+browser engine the shipped app runs on, and users get the updated one whether we
+do or not. Testing against a frozen engine trades a loud, cheap, well-diagnosed
+CI failure for a quiet divergence from what users actually run.
 
 ---
 

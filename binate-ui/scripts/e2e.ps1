@@ -132,13 +132,30 @@ DevToolsActivePort file doesn't exist" (gh #199).
   driver  : $driverVersion  ($($cmd.Source))
   runtime : $runtimeVersion
 
-Download the msedgedriver matching $runtimeVersion from
-https://developer.microsoft.com/microsoft-edge/tools/webdriver/ and replace the
-copy that PATH resolves first.
+Re-sync the driver, then re-run:
+
+  powershell -ExecutionPolicy Bypass -File binate-ui\scripts\sync-msedgedriver.ps1
+
+That reads the runtime version, fetches the matching driver and installs it over
+$($cmd.Source)'s directory. It is deliberately NOT run from inside this job:
+auto-fetching would hide the drift and put a network dependency in every E2E
+run, so this stays fail-fast and the sync stays a documented one-liner (gh #216).
 "@
     }
     if ($driverVersion -ne $runtimeVersion) {
         Write-Host "preflight: WARNING - driver and runtime build differ (majors match, so proceeding)."
+    }
+
+    # tauri-driver resolves msedgedriver from PATH, so a second copy earlier on
+    # PATH is the one that actually runs. This box carried two at different
+    # builds, which meant reproducing a CI driver problem by hand silently
+    # exercised a different binary than CI did (gh #216).
+    $others = @(Get-Command msedgedriver.exe -All -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Source } |
+                Where-Object { $_ -and $_ -ne $cmd.Source })
+    foreach ($dup in $others) {
+        Write-Host "preflight: WARNING - a second msedgedriver is on PATH: $dup"
+        Write-Host "preflight:           run sync-msedgedriver.ps1 -PruneDuplicates to remove it."
     }
 }
 

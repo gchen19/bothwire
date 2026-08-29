@@ -176,9 +176,13 @@ on the self-hosted Windows runner (labels `windows`, `binate-win`):
 **Additional runner prereqs (one-time install on the box):**
 
 - `cargo install tauri-driver` → puts `tauri-driver.exe` in `%CARGO_HOME%\bin`.
-- A `msedgedriver.exe` whose version matches the box's installed Edge. The job
-  expects it at `C:\Users\user\tools\msedgedriver\msedgedriver.exe`. Download
-  the matching build from `https://msedgedriver.microsoft.com/<version>/edgedriver_win64.zip`.
+- An `msedgedriver.exe` whose **major version matches the box's WebView2 runtime**
+  — not the same thing as a one-time install, because the Evergreen runtime
+  auto-updates and the driver doesn't. The E2E job prepends
+  `C:\rust\tools\msedgedriver` to PATH and expects it there. Install or re-sync
+  it with `binate-ui\scripts\sync-msedgedriver.ps1`; `e2e.ps1`'s preflight fails
+  fast and names that script when the two have drifted (gh #216, and see
+  [WindowsRunnerSetup.md §2b](WindowsRunnerSetup.md#2b-keeping-msedgedriver-in-step-gh-216)).
 - **com0com** null-modem driver + virtual COM pairs for the full E2E serial
   specs — one-time provisioning in [WindowsRunnerSetup.md §2.5](WindowsRunnerSetup.md#25-install-com0com--provision-virtual-com-pairs-full-e2e).
 
