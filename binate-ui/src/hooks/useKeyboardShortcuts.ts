@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { eventToShortcut } from "../keybindings";
+import { eventToShortcut, resolveShortcut } from "../keybindings";
 
 export type ShortcutHandlers = Record<string, () => void>;
 
@@ -34,10 +34,18 @@ export default function useKeyboardShortcuts(
       const pressed = eventToShortcut(e);
       if (!pressed) return;
 
-      // Find the action whose binding matches the pressed combo.
+      // Find the action whose binding matches the pressed combo. The *binding*
+      // is resolved to this platform's modifier so a `Cmd+…` value that reached
+      // this hook without passing `resolveKeybindings` still matches a Ctrl
+      // press on Linux/Windows (gh #233).
+      //
+      // The pressed combo is deliberately NOT resolved. Doing both sides would
+      // also make a Super press match a Ctrl binding — harmless in practice,
+      // since the window manager eats Super long before this listener runs, but
+      // it would mean the hook could not tell the two keys apart at all.
       let matchedAction: string | null = null;
       for (const [actionId, shortcut] of Object.entries(bindingsRef.current)) {
-        if (shortcut && shortcut === pressed) {
+        if (shortcut && resolveShortcut(shortcut) === pressed) {
           matchedAction = actionId;
           break;
         }

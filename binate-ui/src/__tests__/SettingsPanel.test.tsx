@@ -1,7 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import SettingsPanel from "../components/SettingsPanel";
+import { __setPlatformForTests } from "../platform";
+
+// Shortcut labels are platform-dependent since gh #233, so the suite must not
+// depend on whichever machine is running it.
+afterEach(() => __setPlatformForTests(null));
 
 // Mock Tauri invoke — route each command to a canned response so the panel
 // can render. Add a new branch when you wire a new IPC command into the panel.
@@ -79,12 +84,29 @@ describe("SettingsPanel", () => {
   });
 
   it("renders keyboard shortcut rows with current bindings", async () => {
+    __setPlatformForTests("macos");
     render(
       <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
     );
     const toggleHex = await screen.findByTestId("keybinding-button-toggle_hex");
     expect(toggleHex).toHaveTextContent("Cmd+Shift+H");
     // An action that ships unbound should render "Unbound".
+    expect(screen.getByTestId("keybinding-button-send_file")).toHaveTextContent(
+      "Unbound"
+    );
+  });
+
+  // The panel is where a Linux user finds out what to press, so it has to show
+  // the binding that will actually fire — not the macOS one the settings file
+  // still holds (gh #233).
+  it("renders the platform's shortcut, not the stored macOS one, off macOS", async () => {
+    __setPlatformForTests("linux");
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    const toggleHex = await screen.findByTestId("keybinding-button-toggle_hex");
+    expect(toggleHex).toHaveTextContent("Ctrl+Shift+H");
+    expect(toggleHex).not.toHaveTextContent("Cmd");
     expect(screen.getByTestId("keybinding-button-send_file")).toHaveTextContent(
       "Unbound"
     );

@@ -9,7 +9,7 @@ import { flushSettings, setCachedSettings } from "../settingsSync";
 import {
   KEY_ACTIONS,
   KEY_CATEGORIES,
-  DEFAULT_KEYBINDINGS,
+  platformDefaultKeybindings,
   resolveKeybindings,
   eventToShortcut,
   detectConflicts,
@@ -256,7 +256,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   };
 
   const resetBinding = (actionId: string) =>
-    updateBinding(actionId, DEFAULT_KEYBINDINGS[actionId] ?? "");
+    updateBinding(actionId, platformDefaultKeybindings()[actionId] ?? "");
 
   const handleRecordKey = (actionId: string, e: React.KeyboardEvent) => {
     e.preventDefault();
@@ -742,7 +742,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                     shortcut !== "" && (conflicts[shortcut]?.length ?? 0) > 1;
                   const warnings = warningsFor(shortcut);
                   const isDefault =
-                    shortcut === (DEFAULT_KEYBINDINGS[action.id] ?? "");
+                    shortcut === (platformDefaultKeybindings()[action.id] ?? "");
                   return (
                     <div
                       key={action.id}

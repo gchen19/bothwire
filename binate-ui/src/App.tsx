@@ -97,7 +97,7 @@ import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import useViewportNarrow from "./hooks/useViewportNarrow";
-import { DEFAULT_KEYBINDINGS, resolveKeybindings } from "./keybindings";
+import { platformDefaultKeybindings, resolveKeybindings } from "./keybindings";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
 
@@ -236,7 +236,7 @@ function App() {
   // Theme is a mode plus a named theme per appearance (gh #181), not a single
   // enum — so it is held as the settings slice rather than one string.
   const [themePrefs, setThemePrefs] = useState<ThemePreferences>({ mode: "dark" });
-  const [keybindings, setKeybindings] = useState<Record<string, string>>(DEFAULT_KEYBINDINGS);
+  const [keybindings, setKeybindings] = useState<Record<string, string>>(platformDefaultKeybindings);
 
   // Load persisted settings once on mount. Panel visibility — including the
   // sessions-pane mode — is seeded by usePanelVisibility, which owns both

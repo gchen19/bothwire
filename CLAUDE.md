@@ -24,6 +24,28 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
   - `src/__tests__/themeTokens.test.ts` parses `styles.css` and enforces the invariants: every theme block declares `color-scheme`, defines an identical token set, and clears its ANSI contrast floor (4.5:1 light, 3:1 dark, ANSI black exempted by convention). Add a token to one block and the test tells you about the others.
   - **Mode vs theme (gh #181).** `mode` (`system` / `light` / `dark`) picks an *appearance*; `theme_light` / `theme_dark` name which theme each appearance uses. "System" therefore means "my light theme by day, my dark theme at night" rather than a hardcoded pair. The pre-#181 single `theme` field is still read on load (migrated into `mode`) and still written on save, so a downgrade doesn't lose the setting.
   - **Adding a theme** is two steps, no resolver changes: append an entry to `THEMES` in `src/theme.ts` (`{ name, label, appearance }`) and add a `:root[data-theme="<name>"] { … }` block to `styles.css` defining the *full* token set plus `color-scheme`. The token/registry tests fail if either half is missing, so a half-finished theme can't ship. An unknown or wrong-appearance theme name falls back to the appearance default **and warns** — it never silently renders dark.
+- **Keyboard shortcuts are platform-resolved (gh #233).** `src-tauri/src/settings.rs`'s
+  `DEFAULT_KEYBINDINGS` and `src/keybindings.ts`'s `KEY_ACTIONS.default` are the **storage**
+  form and are macOS-shaped (`Cmd` = `metaKey`). They are written into settings.json on every
+  platform, but `Cmd` is Super/Windows on Linux and Windows and the window manager takes it
+  first — so a `Cmd+…` binding there can never fire. `platformDefaultKeybindings()` translates
+  at load and `resolveKeybindings()` handles the upgrade: a stored value *identical to* the
+  macOS default is treated as an untouched default and becomes this platform's default, while
+  anything the user actually chose is kept and only passed through `resolveShortcut`. That
+  identity test is why the two default tables must stay byte-identical.
+  - The swap is **not** a blanket `Cmd` → `Ctrl`. `Ctrl+B`, `Ctrl+W`, `Ctrl+[` (ESC) and
+    `Ctrl+]` (GS) are control bytes the device is owed, so the four bare `Cmd+<key>` defaults
+    carry an explicit `defaultOther` with a `Shift` added. A test asserts no platform default
+    ever trips `terminalConflictReason`.
+  - `useKeyboardShortcuts` resolves the **binding** but deliberately not the pressed combo, so
+    a Super press can't stand in for a Ctrl one.
+  - Anything user-visible goes through `modifierLabel()` / `formatShortcut()`; never bake a
+    modifier into a translation. `hexView.searchHint` interpolates `{{mod}}` for exactly this
+    reason — it used to read "Cmd+F to search" on Linux.
+  - Platform detection lives in `src/platform.ts` and is **synchronous** (Tauri's `os` plugin
+    is async, and a shortcut table that is briefly wrong is one that misfires on the first
+    keypress). `__setPlatformForTests` pins it; every test touching shortcuts must, or it
+    asserts whatever machine ran it.
 - **Toolbar gates are capabilities, not session types (gh #236).** `hasTerminal`
   (`isSerialSession || isProcessSession`) gates what works for any terminal — Clear, Log + log
   format, font size, Macros. `isSerialSession` gates what needs a real UART — DTR/RTS,

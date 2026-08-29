@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import App from "../App";
 import { __resetSettingsSync } from "../settingsSync";
+import { __setPlatformForTests } from "../platform";
 
 // Shared holder so tests can inspect the last-created mock terminal instance.
 const termHolder = vi.hoisted(() => ({ current: null as any }));
@@ -112,6 +113,11 @@ function stubMatchMedia(initialNarrow: boolean) {
 
 describe("App", () => {
   beforeEach(() => {
+    // The shortcut assertions below press metaKey, which is only the command
+    // modifier on macOS — elsewhere the same actions are on Ctrl (gh #233).
+    // Pin the platform so the suite asserts one thing rather than whatever the
+    // machine running it happens to be.
+    __setPlatformForTests("macos");
     vi.clearAllMocks();
     __resetSettingsSync();
   });
@@ -150,6 +156,28 @@ describe("App", () => {
   it("decoder pane is hidden by default", () => {
     render(<App />);
     expect(screen.queryByTestId("decoder-pane")).not.toBeInTheDocument();
+  });
+
+  afterEach(() => __setPlatformForTests(null));
+
+  // The other half of gh #233, end to end: on Linux and Windows the user
+  // presses Ctrl, and the settings file still holds the macOS-shaped defaults
+  // the Rust side has always written. The panel must open anyway.
+  it("opens a panel from Ctrl on Linux, from a macOS-shaped settings file", async () => {
+    __setPlatformForTests("linux");
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+      return Promise.resolve([] as any);
+    });
+
+    render(<App />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_settings"));
+
+    // Ctrl+Shift+P, not Cmd+Shift+P — same `toggle_script` action.
+    fireEvent.keyDown(window, { key: "P", ctrlKey: true, shiftKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("script-panel-splitter")).toBeInTheDocument()
+    );
   });
 
   // gh #234 — the status bar describes the selected session, so it needs one.

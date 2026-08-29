@@ -499,7 +499,7 @@
     "noMatches": "No matches"
   },
   "hexView": {
-    "searchHint": "Cmd+F to search",
+    "searchHint": "{{mod}}+F to search",
     "autoScrollOn": "Auto-scroll ON",
     "autoScrollOff": "Auto-scroll OFF",
     "clearTitle": "Clear hex view",

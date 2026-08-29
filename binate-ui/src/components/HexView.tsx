@@ -5,6 +5,7 @@ import { ArrowDown, Trash } from "@phosphor-icons/react";
 import type { AppSettings, HexColorRule } from "./SettingsPanel";
 import { readToken } from "../theme";
 import useThemeSignal from "../hooks/useThemeSignal";
+import { modifierLabel } from "../keybindings";
 
 interface HexEntryJson {
   direction: string;
@@ -209,7 +210,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
           {" "}
           <span className="hex-tx-dot" title="TX">● TX</span>
         </span>
-        <span className="hex-view-hint">{t("hexView.searchHint")}</span>
+        <span className="hex-view-hint">{t("hexView.searchHint", { mod: modifierLabel() })}</span>
         <div className="hex-view-actions">
           <button
             className={`hex-view-btn ${autoScroll ? "active" : ""}`}

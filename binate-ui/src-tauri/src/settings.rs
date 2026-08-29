@@ -159,6 +159,16 @@ pub struct AppSettings {
 /// favours the safest macOS modifier ranges (Cmd+Shift+letter) and reserves
 /// Ctrl+digit for macro slots. An empty string marks an action that ships
 /// unbound but is still remappable.
+/// Default keybindings, in **storage form**.
+///
+/// These are macOS-shaped (`Cmd` = `metaKey`) and are written into settings.json
+/// on every platform. They are not what a Linux or Windows user gets: `Cmd` is
+/// the Super/Windows key there, and the window manager claims it before the app
+/// sees anything, so a `Cmd+…` binding can never fire. The frontend translates
+/// at load — see `platformDefaultKeybindings` / `resolveKeybindings` in
+/// `src/keybindings.ts` (gh #233). Keep this table and the `KEY_ACTIONS`
+/// `default` column in step; the frontend's upgrade path keys off them being
+/// identical.
 pub const DEFAULT_KEYBINDINGS: &[(&str, &str)] = &[
     // Connection management
     ("new_connection", "Cmd+Shift+N"),

@@ -3,27 +3,47 @@
 //
 // Canonical shortcut string format: modifiers in fixed order
 // (Cmd, Ctrl, Alt, Shift) joined by "+" followed by the key, e.g.
-// "Cmd+Shift+H", "Ctrl+1", "Cmd+]". The default table mirrors the Rust
-// `DEFAULT_KEYBINDINGS` in `src-tauri/src/settings.rs` and the design in
+// "Cmd+Shift+H", "Ctrl+1", "Cmd+]". The `default` column mirrors the Rust
+// `DEFAULT_KEYBINDINGS` in `src-tauri/src/settings.rs` — that is what gets
+// written to settings.json — and the design in
 // `docs/keyboard-shortcut-customization.md`.
+//
+// Defaults are macOS-shaped in storage but **not** what a Linux or Windows user
+// gets (gh #233): `Cmd` is `metaKey`, i.e. Super/Windows, which the window
+// manager grabs. `platformDefaultKeybindings()` translates. See `defaultOther`
+// below for why that is not a blanket Cmd->Ctrl substitution.
+
+import { isMacOS, primaryModifier } from "./platform";
 
 export interface KeyActionDef {
   id: string;
   label: string;
   category: string;
-  /** Default canonical shortcut. Empty string = ships unbound but remappable. */
+  /**
+   * Default canonical shortcut, in macOS form — the value the Rust settings
+   * default writes. Empty string = ships unbound but remappable.
+   */
   default: string;
+  /**
+   * Default on Linux and Windows, when swapping `Cmd` for `Ctrl` would land on
+   * a **terminal control character**. `Ctrl+B`, `Ctrl+W` and `Ctrl+[` (ESC) are
+   * bytes the device is entitled to receive; the app must not eat them, which
+   * is the same rule `terminalConflictReason` already enforces for user
+   * bindings. Where this is absent, `Cmd` -> `Ctrl` is safe: `Ctrl+Shift+<x>`
+   * and `Ctrl+<digit>` are not control characters.
+   */
+  defaultOther?: string;
 }
 
 export const KEY_ACTIONS: KeyActionDef[] = [
   // Connection management
   { id: "new_connection", label: "New Connection", category: "Connection", default: "Cmd+Shift+N" },
-  { id: "close_session", label: "Close Session", category: "Connection", default: "Cmd+W" },
+  { id: "close_session", label: "Close Session", category: "Connection", default: "Cmd+W", defaultOther: "Ctrl+Shift+W" },
   { id: "reconnect", label: "Reconnect / Disconnect", category: "Connection", default: "Cmd+Shift+R" },
-  { id: "next_session", label: "Next Session", category: "Connection", default: "Cmd+]" },
-  { id: "prev_session", label: "Previous Session", category: "Connection", default: "Cmd+[" },
+  { id: "next_session", label: "Next Session", category: "Connection", default: "Cmd+]", defaultOther: "Ctrl+Shift+]" },
+  { id: "prev_session", label: "Previous Session", category: "Connection", default: "Cmd+[", defaultOther: "Ctrl+Shift+[" },
   // Terminal & data
-  { id: "send_break", label: "Send Break", category: "Terminal & Data", default: "Cmd+B" },
+  { id: "send_break", label: "Send Break", category: "Terminal & Data", default: "Cmd+B", defaultOther: "Ctrl+Shift+B" },
   { id: "clear_terminal", label: "Clear Terminal", category: "Terminal & Data", default: "Cmd+Shift+X" },
   { id: "send_file", label: "Send File", category: "Terminal & Data", default: "" },
   { id: "cycle_line_ending", label: "Cycle Line Ending", category: "Terminal & Data", default: "Cmd+Shift+E" },
@@ -57,19 +77,78 @@ export const KEY_CATEGORIES: string[] = KEY_ACTIONS.reduce<string[]>((acc, a) =>
   return acc;
 }, []);
 
-/** The built-in defaults as an id -> shortcut map. */
+/**
+ * The built-in defaults in **storage form** (macOS-shaped), matching the Rust
+ * `DEFAULT_KEYBINDINGS`. This is what a settings file contains; it is not
+ * necessarily what the running app uses — see [[platformDefaultKeybindings]].
+ */
 export const DEFAULT_KEYBINDINGS: Record<string, string> = Object.fromEntries(
   KEY_ACTIONS.map((a) => [a.id, a.default]),
 );
 
 /**
- * Merge stored bindings over the built-in defaults so newly added actions
+ * The defaults this platform should actually use (gh #233).
+ *
+ * On macOS these are `DEFAULT_KEYBINDINGS` unchanged. Elsewhere each `Cmd`
+ * becomes `Ctrl`, except where an action declares a `defaultOther` because the
+ * naive swap would land on a terminal control character.
+ */
+export function platformDefaultKeybindings(): Record<string, string> {
+  return Object.fromEntries(
+    KEY_ACTIONS.map((a) => [a.id, platformDefaultFor(a)]),
+  );
+}
+
+/** The default for one action on this platform. */
+export function platformDefaultFor(action: KeyActionDef): string {
+  if (isMacOS() || !action.default) return action.default;
+  return action.defaultOther ?? resolveShortcut(action.default);
+}
+
+/**
+ * Rewrite a shortcut into the form this platform can actually receive.
+ *
+ * `Mod` is the platform-neutral spelling of "the command modifier". A literal
+ * `Cmd` off macOS is treated the same way, because `Cmd` is `metaKey` — the
+ * Super/Windows key, which the window manager takes before the app sees it. A
+ * binding that can never fire is not a binding worth preserving verbatim, and
+ * every `Cmd+…` in a settings file got there from the macOS-shaped defaults
+ * rather than from a Linux user pressing Super (which `eventToShortcut` cannot
+ * even produce there).
+ */
+export function resolveShortcut(shortcut: string): string {
+  const norm = normalizeShortcut(shortcut);
+  if (!norm) return "";
+  if (isMacOS()) return norm;
+  const parts = norm.split("+");
+  const key = parts.pop() ?? "";
+  const mods = new Set(parts.map((m) => (m === "Cmd" ? "Ctrl" : m)));
+  return [...MODIFIER_ORDER.filter((m) => mods.has(m)), key]
+    .filter(Boolean)
+    .join("+");
+}
+
+/**
+ * Merge stored bindings over this platform's defaults, so newly added actions
  * always have a value even if the persisted map predates them.
+ *
+ * A stored value that is *identical to the macOS default* is treated as an
+ * untouched default rather than as a choice, and yields this platform's default
+ * instead (gh #233). That is the whole upgrade path: the Rust side has always
+ * written the macOS table into settings.json on every platform, so without this
+ * every existing Linux and Windows install would keep the fourteen bindings
+ * that cannot fire. A binding the user actually changed is theirs, and is only
+ * passed through `resolveShortcut`.
  */
 export function resolveKeybindings(
   stored: Record<string, string> | undefined | null,
 ): Record<string, string> {
-  return { ...DEFAULT_KEYBINDINGS, ...(stored ?? {}) };
+  const out = platformDefaultKeybindings();
+  for (const [id, shortcut] of Object.entries(stored ?? {})) {
+    if (shortcut === DEFAULT_KEYBINDINGS[id]) continue; // untouched default
+    out[id] = resolveShortcut(shortcut);
+  }
+  return out;
 }
 
 const MODIFIER_ORDER = ["Cmd", "Ctrl", "Alt", "Shift"] as const;
@@ -78,6 +157,9 @@ const MODIFIER_ORDER = ["Cmd", "Ctrl", "Alt", "Shift"] as const;
 const MODIFIER_ALIASES: Record<string, string> = {
   cmd: "Cmd",
   command: "Cmd",
+  // The platform-neutral spelling. Normalizes to the storage form (`Cmd`);
+  // `resolveShortcut` turns it into what this platform can receive (gh #233).
+  mod: "Cmd",
   meta: "Cmd",
   super: "Cmd",
   win: "Cmd",
@@ -180,8 +262,8 @@ export function detectConflicts(
   return conflicts;
 }
 
-/** macOS / window-manager reserved combinations the app should never claim. */
-const RESERVED_SHORTCUTS: Record<string, string> = {
+/** macOS combinations the system takes before the app sees them. */
+const RESERVED_MACOS: Record<string, string> = {
   "Cmd+Space": "Reserved by Spotlight",
   "Cmd+Tab": "Reserved by the app switcher",
   "Cmd+Q": "Reserved to quit the app",
@@ -195,18 +277,66 @@ const RESERVED_SHORTCUTS: Record<string, string> = {
 };
 
 /**
+ * Windows / Linux equivalents (gh #233). Before this, a Windows user rebinding
+ * a key was told that `Cmd+H` is "Reserved to hide the app" — advice for an
+ * operating system they are not running, about a modifier they cannot press.
+ *
+ * `Cmd` here is `metaKey`, i.e. Super / the Windows key. Those entries stay
+ * reachable because `eventToShortcut` still reports a Super press, even though
+ * nothing can bind to it.
+ */
+const RESERVED_OTHER: Record<string, string> = {
+  "Alt+Tab": "Reserved by the window switcher",
+  "Alt+F4": "Reserved to close the window",
+  "Cmd+L": "Reserved to lock the screen",
+  "Cmd+D": "Reserved to show the desktop",
+  "Cmd+Tab": "Reserved by the window switcher",
+  "Ctrl+Alt+Delete": "Reserved by the operating system",
+  "Ctrl+Shift+Escape": "Reserved by Task Manager",
+};
+
+/**
  * Returns a human-readable reason if the shortcut is known to be reserved by
- * the OS (so it would never reach the app), otherwise null.
+ * the OS (so it would never reach the app), otherwise null. Platform-aware:
+ * the answer depends on which window manager is going to eat the keystroke.
  */
 export function reservedReason(shortcut: string): string | null {
   const norm = normalizeShortcut(shortcut);
   if (!norm) return null;
-  if (RESERVED_SHORTCUTS[norm]) return RESERVED_SHORTCUTS[norm];
-  // Cmd+digit collides with Mission Control / Spaces switching.
-  if (/^Cmd\+[0-9]$/.test(norm)) {
-    return "Cmd+digit may be intercepted by Mission Control / Spaces";
+  if (isMacOS()) {
+    if (RESERVED_MACOS[norm]) return RESERVED_MACOS[norm];
+    // Cmd+digit collides with Mission Control / Spaces switching.
+    if (/^Cmd\+[0-9]$/.test(norm)) {
+      return "Cmd+digit may be intercepted by Mission Control / Spaces";
+    }
+    return null;
+  }
+  if (RESERVED_OTHER[norm]) return RESERVED_OTHER[norm];
+  // A bare Super chord never reaches the app: the window manager claims the key
+  // itself, which is the whole reason the Cmd-shaped defaults were dead here.
+  if (/^Cmd(\+|$)/.test(norm)) {
+    return "The Super / Windows key is claimed by the window manager";
   }
   return null;
+}
+
+/**
+ * How a shortcut should be written for this platform's user.
+ *
+ * One formatter so a label and a hint string can never disagree — the hex
+ * pane's search hint used to read "Cmd+F" on Linux because it was baked into
+ * the translations (gh #233).
+ */
+export function formatShortcut(shortcut: string): string {
+  return resolveShortcut(shortcut);
+}
+
+/**
+ * The command modifier as it should be shown to this platform's user: `Cmd` or
+ * `Ctrl`. For interpolating into translated strings.
+ */
+export function modifierLabel(): string {
+  return primaryModifier();
 }
 
 /**
