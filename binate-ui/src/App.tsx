@@ -1037,7 +1037,7 @@ function App() {
     toggle_sidebar: handleCycleSidebar,
     open_settings: () => setShowSettings(true),
     toggle_logging: () => {
-      if (connected && (isSerialSession || isRouterSession)) handleLogToggle();
+      if (connected && (hasTerminal || isRouterSession)) handleLogToggle();
     },
     open_macro_list: toggleMacroList,
     run_macro_1: () => runMacroSlot(1),
@@ -1251,6 +1251,7 @@ function App() {
                 className="toolbar-btn"
                 onClick={handleClear}
                 title={t("toolbar.clearTerminal")}
+                data-testid="toolbar-clear"
               >
                 <Eraser size={14} />
                 <span>{t("toolbar.clear")}</span>
@@ -1303,8 +1304,12 @@ function App() {
             </>
           )}
 
-          {/* Serial + Router: logging */}
-          {(isSerialSession || isRouterSession) && (
+          {/* Any session with a terminal, plus Router: logging.
+              Terminal-generic, not serial-only: `make_reader_callback` feeds
+              `entry.logger` for a PTY session exactly as for a serial one
+              (lib.rs), so an SSH or Shell session was being denied a control the
+              backend had always supported (gh #236). */}
+          {(hasTerminal || isRouterSession) && (
             <>
               <div className="toolbar-separator" />
 

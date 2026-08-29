@@ -549,7 +549,8 @@
     "sendFileError": "Send file error: {{error}}",
     "loggingStopped": "Logging stopped.",
     "saveSessionLog": "Save session log",
-    "loggingTo": "Logging to: {{path}}"
+    "loggingTo": "Logging to: {{path}}",
+    "loggingFailed": "Could not start logging: {{error}}"
   },
   "transferDialog": {
     "title": "File Transfer",

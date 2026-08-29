@@ -24,6 +24,20 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
   - `src/__tests__/themeTokens.test.ts` parses `styles.css` and enforces the invariants: every theme block declares `color-scheme`, defines an identical token set, and clears its ANSI contrast floor (4.5:1 light, 3:1 dark, ANSI black exempted by convention). Add a token to one block and the test tells you about the others.
   - **Mode vs theme (gh #181).** `mode` (`system` / `light` / `dark`) picks an *appearance*; `theme_light` / `theme_dark` name which theme each appearance uses. "System" therefore means "my light theme by day, my dark theme at night" rather than a hardcoded pair. The pre-#181 single `theme` field is still read on load (migrated into `mode`) and still written on save, so a downgrade doesn't lose the setting.
   - **Adding a theme** is two steps, no resolver changes: append an entry to `THEMES` in `src/theme.ts` (`{ name, label, appearance }`) and add a `:root[data-theme="<name>"] { … }` block to `styles.css` defining the *full* token set plus `color-scheme`. The token/registry tests fail if either half is missing, so a half-finished theme can't ship. An unknown or wrong-appearance theme name falls back to the appearance default **and warns** — it never silently renders dark.
+- **Toolbar gates are capabilities, not session types (gh #236).** `hasTerminal`
+  (`isSerialSession || isProcessSession`) gates what works for any terminal — Clear, Log + log
+  format, font size, Macros. `isSerialSession` gates what needs a real UART — DTR/RTS,
+  auto-reconnect, Break, echo, Send File, Transfer, Hex, Decoder, Script. Logging is
+  terminal-generic because `make_reader_callback` feeds `entry.logger` for a `SessionBackend::Pty`
+  exactly as for a `Serial`, so gating it on serial denied SSH/Shell a control the backend always
+  supported. `App.test.tsx`'s "toolbar controls by session type" block asserts both directions —
+  widening a gate too far fails as loudly as leaving one too narrow.
+  - **Tauri commands resolve arguments by parameter name.** `invoke("log_start", { path, format })`
+    against `fn log_start(path, timestamped: bool, …)` was rejected before the body ran, so the Log
+    button silently did nothing on every platform and session type for as long as the hook has
+    existed (gh #265). Nothing caught it because the single call site had no test and the `catch`
+    logged to the console only. When adding an `invoke`, match the Rust parameter names exactly and
+    pin the payload in a test; surface failures to the user, not just `console.error`.
 - **Settings persistence:** `update_settings` replaces the *whole* `AppSettings` struct, so every writer has to send the full object back. `src/settingsSync.ts` holds one process-wide cache of the last-known struct plus the two write paths — `persistSettings(patch)` (immediate, for discrete actions like font size) and `persistSettingsDebounced(patch)` (coalesced, for togglable UI state). Never call `invoke("update_settings")` with a struct assembled from a hook-local cache; that is how one hook's write clobbers another's field (gh #193). New persisted UI state: seed it in the owning hook's mount effect, re-apply it from `App.handleSettingsChanged` (so Reset to Defaults reaches it), and write it back from an effect on the state — not from each call site — so toolbar buttons and keybindings are covered by one path. `usePanelVisibility` is the worked example.
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols

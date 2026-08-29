@@ -549,7 +549,8 @@
     "sendFileError": "Error al enviar archivo: {{error}}",
     "loggingStopped": "Registro detenido.",
     "saveSessionLog": "Guardar registro de sesión",
-    "loggingTo": "Registrando en: {{path}}"
+    "loggingTo": "Registrando en: {{path}}",
+    "loggingFailed": "No se pudo iniciar el registro: {{error}}"
   },
   "transferDialog": {
     "title": "Transferencia de archivos",

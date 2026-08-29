@@ -176,12 +176,20 @@ export default function useSerialControls(
         });
         if (!selected) return;
 
-        const format = logTimestamped ? "timestamped" : "raw";
-        await invoke("log_start", { path: selected, format });
+        // `timestamped`, not `format`: Tauri resolves command arguments by
+        // parameter name, and `log_start` takes a required `timestamped: bool`
+        // (lib.rs). Sending `format` left it missing, so every call was rejected
+        // before the body ran and the button silently did nothing (gh #265).
+        await invoke("log_start", { path: selected, timestamped: logTimestamped });
         setLogging(true);
         terminalRef.current?.writeln(`\r\n\x1b[33m${i18n.t("serialControls.loggingTo", { path: selected })}\x1b[0m`);
       } catch (e) {
+        // Tell the user, not only the console. A console-only failure is how a
+        // dead button survived this long (gh #265).
         console.error("Failed to start logging:", e);
+        terminalRef.current?.writeln(
+          `\r\n\x1b[31m${i18n.t("serialControls.loggingFailed", { error: String(e) })}\x1b[0m`
+        );
       }
     }
   }, [logging, logTimestamped, terminalRef]);

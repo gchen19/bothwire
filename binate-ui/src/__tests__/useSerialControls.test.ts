@@ -8,6 +8,13 @@ import type { AppSettings } from "../components/SettingsPanel";
 // get_settings returns a real settings object.
 const mockInvoke = vi.mocked(invoke);
 
+// `vi.mock` is hoisted above every declaration in the file, so the dialog spy has
+// to be created with `vi.hoisted` to exist when the factory runs. It is mocked at
+// module scope because `handleLogToggle` reaches the plugin through a dynamic
+// `import()` (gh #265).
+const { mockSave } = vi.hoisted(() => ({ mockSave: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: mockSave, open: vi.fn() }));
+
 const baseSettings: AppSettings = {
   font_size: 18,
   font_family: "Fira Code",
@@ -136,5 +143,85 @@ describe("useSerialControls — settings as single source of truth", () => {
 
     act(() => result.current.handleFontSizeChange(1));
     expect(result.current.fontSize).toBe(72);
+  });
+});
+
+// ── Session logging (gh #265) ────────────────────────────────────────────────
+//
+// The Log button opened its save dialog, took a path, and then did nothing: the
+// call sent `{ path, format }` while `log_start` takes a required
+// `timestamped: bool` (lib.rs). Tauri resolves arguments by parameter name, so
+// every call was rejected before the body ran — and the catch logged to the
+// console only, so the failure was invisible. These pin the payload on both
+// sides; a rename in either place fails here.
+
+describe("useSerialControls: log_start payload (gh #265)", () => {
+  const terminalRef = { current: { writeln: vi.fn() } } as never;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockInvoke.mockResolvedValue(undefined as never);
+    mockSave.mockResolvedValue("/tmp/session.log");
+  });
+
+  it("sends `timestamped`, not `format`", async () => {
+    const { result } = renderHook(() => useSerialControls(terminalRef));
+    await act(async () => {
+      await result.current.handleLogToggle();
+    });
+
+    const call = mockInvoke.mock.calls.find((c) => c[0] === "log_start");
+    expect(call, "log_start was never invoked").toBeDefined();
+    const args = call![1] as Record<string, unknown>;
+    expect(args).toEqual({ path: "/tmp/session.log", timestamped: false });
+    // The old shape, spelled out so a revert is unmistakable.
+    expect(args).not.toHaveProperty("format");
+    expect(typeof args.timestamped).toBe("boolean");
+  });
+
+  it("carries the Timestamped selection through to the backend", async () => {
+    const { result } = renderHook(() => useSerialControls(terminalRef));
+    act(() => result.current.setLogTimestamped(true));
+    await act(async () => {
+      await result.current.handleLogToggle();
+    });
+
+    const call = mockInvoke.mock.calls.find((c) => c[0] === "log_start");
+    expect((call![1] as Record<string, unknown>).timestamped).toBe(true);
+  });
+
+  it("latches only when the backend accepted the call", async () => {
+    const { result } = renderHook(() => useSerialControls(terminalRef));
+    await act(async () => {
+      await result.current.handleLogToggle();
+    });
+    expect(result.current.logging).toBe(true);
+  });
+
+  it("tells the user when log_start fails, rather than only the console", async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === "log_start"
+        ? Promise.reject(new Error("missing required key timestamped"))
+        : (Promise.resolve(undefined) as never)
+    );
+    const { result } = renderHook(() => useSerialControls(terminalRef));
+    await act(async () => {
+      await result.current.handleLogToggle();
+    });
+
+    expect(result.current.logging).toBe(false);
+    const written = (terminalRef as unknown as { current: { writeln: ReturnType<typeof vi.fn> } })
+      .current.writeln.mock.calls.flat().join("\n");
+    expect(written).toMatch(/missing required key timestamped/);
+  });
+
+  it("does not invoke anything when the save dialog is cancelled", async () => {
+    mockSave.mockResolvedValue(null);
+    const { result } = renderHook(() => useSerialControls(terminalRef));
+    await act(async () => {
+      await result.current.handleLogToggle();
+    });
+    expect(mockInvoke.mock.calls.some((c) => c[0] === "log_start")).toBe(false);
+    expect(result.current.logging).toBe(false);
   });
 });

@@ -937,4 +937,83 @@ describe("App", () => {
     });
   });
 
+  // ── Toolbar controls by session type (gh #236) ───────────────────────────────
+  //
+  // The toolbar gates by session *type*, and #236 asks which of those gates are
+  // capability-shaped and which are accidents. These assert both directions:
+  // widening a gate too far fails as loudly as leaving one too narrow, so the
+  // next session type added can't quietly inherit the wrong set.
+
+  describe("toolbar controls by session type (gh #236)", () => {
+    /** Works the same for a shell as for a UART. */
+    const TERMINAL_GENERIC = [
+      "toolbar-clear",
+      "log-toggle",
+      "log-format-select",
+      "font-size-decrease",
+      "font-size-increase",
+      "macro-toggle",
+    ];
+    /** Needs a real serial port behind it. */
+    const SERIAL_ONLY = [
+      "auto-reconnect-toggle",
+      "echo-toggle",
+      "send-file-btn",
+      "transfer-btn",
+      "hex-view-toggle",
+      "decoder-toggle",
+      "script-toggle",
+    ];
+
+    const handlerFor = (event: string) =>
+      vi.mocked(listen).mock.calls.find((c) => c[0] === event)?.[1] as
+        | ((e: { payload: any }) => void)
+        | undefined;
+
+    async function renderWithSession(sessionType: string) {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+        return Promise.resolve([] as any);
+      });
+      render(<App />);
+      await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+      act(() =>
+        handlerFor("sessions-changed")!({
+          payload: [
+            {
+              id: "s1",
+              sessionType,
+              name: sessionType === "serial" ? "/dev/ttyUSB0" : "localhost",
+              port: sessionType === "serial" ? "/dev/ttyUSB0" : undefined,
+              baud: sessionType === "serial" ? 115200 : undefined,
+              connected: true,
+            },
+          ],
+        })
+      );
+      await waitFor(() => expect(screen.getByTestId("modbus-toggle")).toBeInTheDocument());
+    }
+
+    /** Which of `ids` the toolbar is currently rendering. */
+    const present = (ids: string[]) => ids.filter((id) => screen.queryByTestId(id) !== null);
+
+    it("a serial session gets every control", async () => {
+      await renderWithSession("serial");
+      const all = [...TERMINAL_GENERIC, ...SERIAL_ONLY];
+      expect(present(all)).toEqual(all);
+    });
+
+    it.each(["ssh", "shell"])(
+      "a %s session gets every terminal-generic control",
+      async (type) => {
+        await renderWithSession(type);
+        expect(present(TERMINAL_GENERIC)).toEqual(TERMINAL_GENERIC);
+      }
+    );
+
+    it.each(["ssh", "shell"])("a %s session gets no serial-only control", async (type) => {
+      await renderWithSession(type);
+      expect(present(SERIAL_ONLY)).toEqual([]);
+    });
+  });
 });
