@@ -1453,6 +1453,59 @@ fn discover_sessions(registry: &DirectRegistry) -> (Vec<Value>, Vec<String>) {
     (sessions, prune)
 }
 
+/// `sessions_list`, degrading to discovery when the app is down (gh #261).
+///
+/// A bare error on the first call is the moment an agent gives up on the MCP and
+/// reaches for `stty`/`dd` instead — and "the app is down" is the *normal* state
+/// on a machine driving a device headlessly, not an exceptional one. Headless
+/// sessions are real sessions; listing them is the honest answer.
+///
+/// The shape stays a superset of the app's, so callers reading `sessions` keep
+/// working, and `app_running: false` says where these came from. Errors that are
+/// not "nothing is listening" pass through untouched: a wedged app is a
+/// different problem from an absent one, and papering over it would hide it.
+fn sessions_list_or_discover(registry: &DirectRegistry) -> Result<Value, String> {
+    match send_app_cmd(json!({"cmd": "list_sessions"})) {
+        Ok(v) => Ok(v),
+        Err(e) if is_not_running_error(&e) => {
+            let (sessions, _pruned) = discover_sessions(registry);
+            Ok(json!({
+                "ok": true,
+                "app_running": false,
+                "sessions": sessions,
+                "note": "The Binate app is not running; these are live headless sessions found by \
+                         probing the session sockets. Start one with `serial_probe` or \
+                         `direct_connect`.",
+            }))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `app_status`, answering "is anything alive?" in one call even with the app
+/// down (gh #261) — rather than erroring, which is the least useful reply to
+/// precisely that question.
+fn app_status_or_offline(registry: &DirectRegistry) -> Result<Value, String> {
+    match send_app_cmd(json!({"cmd": "app_status"})) {
+        // Untouched when the app answers. The issue asks for degradation when
+        // it is *down*; re-shaping the working path as well would be gratuitous
+        // breakage — and was: it broke the coexistence E2E, which reads the
+        // app's own `{ok, running}` and is the check that a GUI is reachable
+        // from the MCP at all.
+        Ok(v) => Ok(v),
+        Err(e) if is_not_running_error(&e) => {
+            let (sessions, _pruned) = discover_sessions(registry);
+            Ok(json!({
+                "app": {"running": false, "reason": e},
+                "sessions": sessions,
+                "note": "No GUI app, but the sessions above are live and every serial tool works \
+                         against them. `serial_probe` starts a new headless session.",
+            }))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// One-call health report (gh #166): app liveness + latency, per-session
 /// liveness, tracked headless sessions, and whether the `binate` CLI the
 /// headless path shells out to actually exists.
@@ -1866,6 +1919,61 @@ struct RouterTrafficArgs {
 
 // ── Tool handler ────────────────────────────────────────────────────────────
 
+/// Which slice of the tool surface this process exposes (gh #261).
+///
+/// Not a feature flag — a *reachability* one. At 34 tools the advertised schema
+/// runs to ~16,200 chars (~4,050 tokens), which is enough for a harness to defer
+/// the whole server: the agent then sees tool names with no schemas and must
+/// spend a search round-trip before its first call. Bash is always resident, so
+/// the raw `stty`/`dd`/pyserial path wins on reachability before anything is
+/// compared on merit — the behaviour epic #168 set out to stop. Dropping the
+/// bridge and streaming tools removes 11 of 34 and about a third of the schema.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ToolProfile {
+    /// Serial, session, hex and decoder tools — the "poke at a device" set.
+    Core,
+    /// Everything, including `router_*` and `follow_*`.
+    Full,
+}
+
+/// Tools present only under [`ToolProfile::Full`].
+///
+/// The router set drives the serial-to-serial bridge; the follow set runs
+/// bounded streaming collectors. Both are real features and neither is on the
+/// common path: an agent asked to read a sensor never needs them, and their
+/// schemas are among the largest here.
+const EXTENDED_TOOLS: &[&str] = &[
+    "follow_hex",
+    "follow_decoder",
+    "follow_traffic",
+    "router_start",
+    "router_stop",
+    "router_pause",
+    "router_resume",
+    "router_emergency_stop",
+    "router_status",
+    "router_traffic",
+    "router_clear",
+];
+
+/// Read the profile from `BINATE_MCP_TOOLS`. Defaults to `core`; an
+/// unrecognised value warns on stderr and falls back to `core` rather than
+/// refusing to start, because a typo in an MCP config should not leave the
+/// agent with no serial tools at all.
+fn tool_profile() -> ToolProfile {
+    match std::env::var("BINATE_MCP_TOOLS").ok().as_deref() {
+        Some("full") => ToolProfile::Full,
+        None | Some("") | Some("core") => ToolProfile::Core,
+        Some(other) => {
+            eprintln!(
+                "binate-mcp: unknown BINATE_MCP_TOOLS={:?} (expected \"core\" or \"full\"); using \"core\"",
+                other
+            );
+            ToolProfile::Core
+        }
+    }
+}
+
 #[derive(Clone)]
 struct BinateTools {
     tool_router: ToolRouter<Self>,
@@ -1875,8 +1983,18 @@ struct BinateTools {
 
 impl BinateTools {
     fn new() -> Self {
+        Self::with_profile(tool_profile())
+    }
+
+    fn with_profile(profile: ToolProfile) -> Self {
+        let mut router = Self::tool_router();
+        if profile == ToolProfile::Core {
+            for name in EXTENDED_TOOLS {
+                router.remove_route(name);
+            }
+        }
         Self {
-            tool_router: Self::tool_router(),
+            tool_router: router,
             // Adopt any headless sessions a previous MCP process persisted,
             // so they stay stoppable across restarts (gh #165).
             direct_registry: Arc::new(DirectRegistry::load(default_registry_path())),
@@ -2067,7 +2185,11 @@ impl BinateTools {
 
     #[tool(description = "List every open session with id, name, port, baud, connected, selected.")]
     async fn sessions_list(&self) -> String {
-        json_tool_result(send_app_cmd(json!({"cmd": "list_sessions"})))
+        let registry = self.direct_registry.clone();
+        let res = tokio::task::spawn_blocking(move || sessions_list_or_discover(&registry))
+            .await
+            .unwrap_or_else(|e| Err(format!("task failed: {}", e)));
+        json_tool_result(res)
     }
 
     #[tool(description = "Make a specific session the active one (focused in the GUI).")]
@@ -2218,7 +2340,11 @@ impl BinateTools {
         description = "App-level status: whether Binate is running, version, session/profile counts."
     )]
     async fn app_status(&self) -> String {
-        json_tool_result(send_app_cmd(json!({"cmd": "app_status"})))
+        let registry = self.direct_registry.clone();
+        let res = tokio::task::spawn_blocking(move || app_status_or_offline(&registry))
+            .await
+            .unwrap_or_else(|e| Err(format!("task failed: {}", e)));
+        json_tool_result(res)
     }
 
     #[tool(
@@ -3719,6 +3845,192 @@ mod tests {
             let _ = std::fs::remove_file(session_socket(id));
             let _ = std::fs::remove_file(&fake);
         });
+    }
+
+    // ── Tool profile + app-down degradation (gh #261) ─────────────────────
+    //
+    // Agents were defecting to raw `stty`/`dd`/pyserial rather than the MCP.
+    // Two causes, both here: a tool surface large enough to get deferred by the
+    // harness, and app-level tools that hard-fail on call one — which is
+    // precisely when an agent gives up.
+
+    /// Serializes tests that mutate `BINATE_MCP_TOOLS` (env vars are
+    /// process-global and cargo runs tests in parallel threads).
+    static TOOL_PROFILE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn test_tool_profile_defaults_to_core() {
+        let _guard = TOOL_PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("BINATE_MCP_TOOLS");
+        assert_eq!(tool_profile(), ToolProfile::Core);
+    }
+
+    #[test]
+    fn test_tool_profile_reads_the_env() {
+        let _guard = TOOL_PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BINATE_MCP_TOOLS", "full");
+        assert_eq!(tool_profile(), ToolProfile::Full);
+        std::env::set_var("BINATE_MCP_TOOLS", "core");
+        assert_eq!(tool_profile(), ToolProfile::Core);
+        std::env::remove_var("BINATE_MCP_TOOLS");
+    }
+
+    /// A typo in an MCP config must degrade to a working server, not none.
+    #[test]
+    fn test_unknown_tool_profile_falls_back_to_core() {
+        let _guard = TOOL_PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for bogus in ["FULL", "everything", "1", ""] {
+            std::env::set_var("BINATE_MCP_TOOLS", bogus);
+            assert_eq!(tool_profile(), ToolProfile::Core, "{bogus:?}");
+        }
+        std::env::remove_var("BINATE_MCP_TOOLS");
+    }
+
+    #[test]
+    fn test_core_router_drops_exactly_the_extended_tools() {
+        let core = BinateTools::with_profile(ToolProfile::Core);
+        let full = BinateTools::with_profile(ToolProfile::Full);
+        for name in EXTENDED_TOOLS {
+            assert!(full.tool_router.has_route(name), "full is missing {name}");
+            assert!(!core.tool_router.has_route(name), "core still has {name}");
+        }
+        assert_eq!(
+            full.tool_router.list_all().len() - core.tool_router.list_all().len(),
+            EXTENDED_TOOLS.len(),
+            "core must differ from full by exactly the extended set"
+        );
+    }
+
+    /// The set that carries the common workflow has to survive the trim, or the
+    /// whole change is self-defeating.
+    #[test]
+    fn test_core_keeps_the_common_workflow() {
+        let core = BinateTools::with_profile(ToolProfile::Core);
+        for name in [
+            "ports_list",
+            "serial_probe",
+            "serial_send",
+            "serial_receive",
+            "hex_dump",
+            "health",
+            "sessions_list",
+            "app_status",
+        ] {
+            assert!(core.tool_router.has_route(name), "core is missing {name}");
+        }
+    }
+
+    /// With the app down, `sessions_list` answers with the live headless
+    /// sessions instead of an error — the error is what sent agents to bash.
+    #[test]
+    fn test_sessions_list_falls_back_to_discovery_when_the_app_is_down() {
+        let _guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BINATE_MCP_APP_SOCKET", fake_socket_path("no-app-sessions"));
+
+        let id = "0a99c333-0000-4000-8000-00000000c333";
+        let stop = spawn_fake_direct_session_server(id, "/dev/fallback", 4242);
+        let registry = DirectRegistry::default();
+
+        let out = sessions_list_or_discover(&registry).expect("must not error with the app down");
+        assert_eq!(out["app_running"], false);
+        assert!(
+            out["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["session_id"] == json!(id)),
+            "headless session missing from {out}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
+    }
+
+    /// "Is anything alive?" must be answerable in one call with the app down.
+    #[test]
+    fn test_app_status_reports_offline_rather_than_erroring() {
+        let _guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BINATE_MCP_APP_SOCKET", fake_socket_path("no-app-status"));
+
+        let registry = DirectRegistry::default();
+        let out = app_status_or_offline(&registry).expect("must not error with the app down");
+        assert_eq!(out["app"]["running"], false);
+        assert!(out["app"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("isn't running"));
+        assert!(out["sessions"].is_array());
+
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
+    }
+
+    /// The *working* path must stay byte-identical to the app's own reply —
+    /// the coexistence E2E reads `{ok, running}` from it, and re-shaping a path
+    /// that already worked buys nothing (gh #261).
+    // `spawn_fake_app_server` is `#[cfg(unix)]` — it binds a Unix-domain
+    // socket the fake app listens on — so this pair is Unix-only too. The
+    // behaviour they pin is platform-independent; only the fixture is not.
+    #[cfg(unix)]
+    #[test]
+    fn test_app_status_passes_a_live_app_response_through_unchanged() {
+        let _guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // `spawn_fake_app_server`, not `spawn_fake_server`: `send_app_cmd` runs a
+        // liveness preflight first, and a single-shot fake answers that and then
+        // exits, leaving the real command with nothing listening.
+        let path = fake_socket_path("live-app-status");
+        let stop = spawn_fake_app_server(&path, vec!["s1".into()]);
+        std::env::set_var("BINATE_MCP_APP_SOCKET", &path);
+
+        let registry = DirectRegistry::default();
+        let out = app_status_or_offline(&registry).expect("app is up");
+        assert_eq!(out["ok"], true);
+        assert_eq!(
+            out["running"], true,
+            "a live app's reply must not be re-shaped"
+        );
+        assert!(
+            out.get("app").is_none(),
+            "no wrapper on the working path: {out}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
+    }
+
+    /// Likewise `sessions_list`: only the app-down branch is new.
+    // `spawn_fake_app_server` is `#[cfg(unix)]` — it binds a Unix-domain
+    // socket the fake app listens on — so this pair is Unix-only too. The
+    // behaviour they pin is platform-independent; only the fixture is not.
+    #[cfg(unix)]
+    #[test]
+    fn test_sessions_list_passes_a_live_app_response_through_unchanged() {
+        let _guard = APP_SOCKET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = fake_socket_path("live-app-sessions");
+        let stop = spawn_fake_app_server(&path, vec!["abc".into()]);
+        std::env::set_var("BINATE_MCP_APP_SOCKET", &path);
+
+        let registry = DirectRegistry::default();
+        let out = sessions_list_or_discover(&registry).expect("app is up");
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["sessions"][0]["id"], "abc");
+        assert!(
+            out.get("app_running").is_none(),
+            "the app answered; no fallback marker belongs here: {out}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        std::env::remove_var("BINATE_MCP_APP_SOCKET");
+    }
+
+    /// A wedged app is a different problem from an absent one. Only
+    /// "nothing is listening" degrades; anything else still surfaces.
+    #[test]
+    fn test_a_non_not_running_error_is_not_swallowed() {
+        assert!(is_not_running_error(
+            "Binate isn't running (nothing is listening at /x)"
+        ));
+        assert!(!is_not_running_error("Timed out after 10s"));
+        assert!(!is_not_running_error("JSON parse error"));
     }
 
     // ── Slow-command ceiling (gh #166) ────────────────────────────────────

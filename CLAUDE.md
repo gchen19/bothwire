@@ -666,6 +666,25 @@ Wrap the existing CLI socket protocol as an MCP (Model Context Protocol) server 
 
 **Architecture:** Standalone `binate-mcp` binary at `binate-ui/src-tauri/src/bin/binate_mcp.rs` — speaks MCP over stdio (rmcp 1.5 + tokio) and translates tool calls to the existing `/tmp/binate-*.sock` JSON protocol. No changes to the app or existing CLI. See `docs/MCP-Server.md` for the setup guide and integration test plan.
 
+**Tool profile (gh #261).** `BINATE_MCP_TOOLS` selects how much of the surface the server
+advertises — `core` (the default) or `full`. This is a *reachability* setting, not a feature flag:
+at 34 tools the advertised schema is ~16,200 chars (~4,050 tokens), enough for a harness to defer
+the whole server, and a deferred server costs the agent a search round-trip before its first call
+while `bash` is always resident. That is why agents fall back to `stty`/`dd`/pyserial — not
+latency; the MCP answers in ~1 ms. `core` drops the 11 `router_*` / `follow_*` tools, taking the
+surface to 23 tools / ~11,100 chars (~2,780 tokens). Set `BINATE_MCP_TOOLS=full` in the MCP config
+to get the bridge and streaming tools back. An unrecognised value warns on stderr and falls back
+to `core`, because a typo should not leave an agent with no serial tools at all. The counts are
+pinned by `tests/mcp_stdio.rs`, which drives the real binary over stdio in both profiles.
+
+**App-down behaviour (gh #261).** `sessions_list` and `app_status` no longer error when the GUI
+isn't running: `sessions_list` falls back to `discover_sessions()` and returns the live headless
+sessions with `app_running: false`, and `app_status` reports `{"app": {"running": false}}` plus
+those sessions. Headless is the *normal* state on a machine driving a device from the CLI, and an
+error on call one is exactly the moment an agent gives up on the MCP. Only "nothing is listening"
+degrades — a wedged or slow app still surfaces its error, because that is a different problem and
+hiding it would be worse.
+
 **Install:** `./scripts/install-mcp.sh` builds the release binary, installs it to a **stable** path (`/usr/local/bin/binate-mcp`), and registers it with Claude Code at user scope. Always point the MCP config at the installed path, **never** at `binate-ui/src-tauri/target/release/binate-mcp` — a `cargo clean` deletes that and Claude Code then shows `binate ✘ Failed to connect` with zero tools (gh #163). `./scripts/uninstall-mcp.sh` reverses it.
 
 - [x] MCP server binary with stdio transport (using `rmcp` crate)

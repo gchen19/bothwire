@@ -28,11 +28,24 @@ struct McpChild {
 
 impl McpChild {
     fn spawn() -> Self {
+        Self::spawn_with_profile(None)
+    }
+
+    /// `profile` is the `BINATE_MCP_TOOLS` value, or `None` to leave it unset
+    /// and exercise the default (gh #261).
+    fn spawn_with_profile(profile: Option<&str>) -> Self {
         // Point the session registry at a throwaway file and the app socket at
         // an address nothing serves: the handshake must not depend on — or
         // disturb — a real Binate on the machine.
         let registry = std::env::temp_dir().join(format!("mcp-stdio-{}.json", std::process::id()));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_binate-mcp"))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_binate-mcp"));
+        // Explicitly cleared when unset, so a `BINATE_MCP_TOOLS` in the
+        // developer's own environment cannot change what this asserts.
+        match profile {
+            Some(p) => cmd.env("BINATE_MCP_TOOLS", p),
+            None => cmd.env_remove("BINATE_MCP_TOOLS"),
+        };
+        let mut child = cmd
             .env("BINATE_MCP_REGISTRY", &registry)
             .env(
                 "BINATE_MCP_APP_SOCKET",
@@ -109,6 +122,102 @@ fn spawn_line_reader(stdout: ChildStdout) -> mpsc::Receiver<String> {
 
 /// The full startup handshake plus `tools/list` — the two exchanges an MCP
 /// client makes before it can show a single tool.
+/// Tools the `core` profile drops (gh #261) — mirrors `EXTENDED_TOOLS` in
+/// binate_mcp.rs. Duplicated rather than imported because this is an
+/// integration test driving the built binary, with no access to its internals;
+/// `full_profile_adds_exactly_the_extended_tools` pins the two together through
+/// the wire protocol, which is the contract that actually matters.
+const EXTENDED_TOOL_NAMES: &[&str] = &[
+    "follow_hex",
+    "follow_decoder",
+    "follow_traffic",
+    "router_start",
+    "router_stop",
+    "router_pause",
+    "router_resume",
+    "router_emergency_stop",
+    "router_status",
+    "router_traffic",
+    "router_clear",
+];
+
+/// Tools exposed by default. The point of gh #261 is that this number stays
+/// small enough that a harness does not defer the server — if it climbs back
+/// toward the old 34, the reachability problem is back.
+const CORE_TOOL_COUNT: usize = 23;
+
+/// Drive a handshake and return the advertised tool names.
+fn list_tools_for(profile: Option<&str>) -> Vec<String> {
+    let mut mcp = McpChild::spawn_with_profile(profile);
+    mcp.send(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "binate-tests", "version": "0"},
+        }
+    }));
+    let init = mcp.response(1);
+    assert!(
+        init.get("error").is_none(),
+        "initialize failed: {}",
+        init["error"]
+    );
+    mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    mcp.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}));
+    let listed = mcp.response(2);
+    assert!(
+        listed.get("error").is_none(),
+        "tools/list failed: {}",
+        listed["error"]
+    );
+    tool_names(listed["result"]["tools"].as_array().expect("tools array"))
+}
+
+/// `full` is the old surface exactly — nothing lost, nothing invented.
+#[test]
+fn full_profile_adds_exactly_the_extended_tools() {
+    let core: std::collections::BTreeSet<String> = list_tools_for(None).into_iter().collect();
+    let full: std::collections::BTreeSet<String> =
+        list_tools_for(Some("full")).into_iter().collect();
+
+    assert!(core.is_subset(&full), "core must be a subset of full");
+    let added: Vec<String> = full.difference(&core).cloned().collect();
+    let mut expected: Vec<String> = EXTENDED_TOOL_NAMES.iter().map(|s| s.to_string()).collect();
+    expected.sort();
+    assert_eq!(added, expected, "full adds exactly the extended tools");
+    assert_eq!(core.len(), CORE_TOOL_COUNT);
+}
+
+/// The common workflow has to be reachable without setting anything.
+#[test]
+fn core_profile_keeps_the_tools_the_common_workflow_needs() {
+    let core = list_tools_for(None);
+    for name in [
+        "ports_list",
+        "serial_probe",
+        "serial_connect",
+        "serial_send",
+        "serial_receive",
+        "hex_dump",
+        "sessions_list",
+        "sessions_discover",
+        "app_status",
+        "health",
+    ] {
+        assert!(core.contains(&name.to_string()), "core is missing {}", name);
+    }
+}
+
+/// A typo in an MCP config must not leave the agent with no serial tools.
+#[test]
+fn an_unknown_profile_falls_back_to_core_rather_than_failing_to_start() {
+    assert_eq!(list_tools_for(Some("bogus")).len(), CORE_TOOL_COUNT);
+    assert_eq!(list_tools_for(Some("")).len(), CORE_TOOL_COUNT);
+}
+
 #[test]
 fn mcp_server_completes_initialize_and_lists_every_tool() {
     let mut mcp = McpChild::spawn();
@@ -158,14 +267,22 @@ fn mcp_server_completes_initialize_and_lists_every_tool() {
         .as_array()
         .unwrap_or_else(|| panic!("no tools array: {}", listed));
 
-    // The "zero tools" symptom, pinned: the count must match the tool methods
-    // in binate_mcp.rs. Bump this when adding or removing a `#[tool]`.
+    // The "zero tools" symptom, pinned. The default profile is `core`, which
+    // omits the router + follow tools (gh #261) — so this is the number an
+    // agent actually sees unless BINATE_MCP_TOOLS=full is set.
     assert_eq!(
         tools.len(),
-        34,
-        "tool count changed — update this assertion (and the docs) if intentional; names: {:?}",
+        CORE_TOOL_COUNT,
+        "core tool count changed — update this assertion (and the docs) if intentional; names: {:?}",
         tool_names(tools)
     );
+    for name in EXTENDED_TOOL_NAMES {
+        assert!(
+            !tool_names(tools).contains(&name.to_string()),
+            "{} is an extended tool and must not appear in the core profile",
+            name
+        );
+    }
 
     // Duplicate names silently shadow each other in a client's tool list.
     let mut names = tool_names(tools);
@@ -202,8 +319,8 @@ fn mcp_server_completes_initialize_and_lists_every_tool() {
         "health",
         "direct_connect",
         "direct_disconnect",
-        "follow_hex",
-        "router_start",
+        // `follow_hex` and `router_start` moved to the full profile (gh #261);
+        // `full_profile_adds_exactly_the_extended_tools` covers them.
     ] {
         assert!(
             names.iter().any(|n| n == expected),

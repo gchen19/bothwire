@@ -362,7 +362,8 @@ plus endpoints generating traffic.
   appended, and `sessions_discover` reports such sessions as
   `unresponsive (busy, paused, or wedged)` rather than dead.
 - **Request ceiling**: 10 s per command by default, overridable with the
-  `BINATE_MCP_TIMEOUT_SECS` env var. `serial_receive` / `serial_probe` with
+  `BINATE_MCP_TIMEOUT_SECS` env var. Tool surface size is set by
+  `BINATE_MCP_TOOLS` (`core` default / `full`) — see "Tool profile" below. `serial_receive` / `serial_probe` with
   `wait_for` automatically extend the socket deadline past `timeout_sec`
   (plus 5 s grace), so long waits are no longer cut off at 10 s
   (`timeout_sec` itself is clamped to 120 s).
@@ -388,3 +389,47 @@ plus endpoints generating traffic.
 - **Windows split-half gotcha**: `into_split` halves of a named pipe share one handle — the connection only closes once *both* halves drop, so dropping just the send half does **not** EOF the peer (unlike Unix, where `LocalWriter::shutdown` is a real `SHUT_RDWR`). Two consequences baked into the code: (1) `send_socket_command` never splits — the whole stream moves into the one-shot reader thread, which drops it (a real close) after reading the response; (2) `collect_events` teardown drops its channel receiver *first*, then sends `unsubscribe` — the server's `{"ok":true}` response is the line that makes the reader thread's send fail, exit, and release its RecvHalf. Test fakes must likewise close server-side (after answering `unsubscribe`) rather than wait on client EOF, and every socket test runs under a 30 s `with_watchdog` so a regression fails fast instead of stalling CI.
 - The `router_*` tools are thin `send_app_cmd` wrappers over the router command family in `app_control_server.rs`, which holds an optional `Arc<Mutex<RouterEngine>>` (`AppControlDeps.router_engine`; `None` yields a clear "Router engine not available" error).
 - Otherwise does **not** modify the existing CLI — the app-side change is the additive router command set on the control socket.
+
+
+## Tool profile — `BINATE_MCP_TOOLS` (gh #261)
+
+The server advertises **23 tools by default** (`core`), not all 34.
+
+This is about *reachability*, not features. The full surface's schema is ~16,200 chars
+(~4,050 tokens), which is enough for a harness to defer the server: the agent then sees tool
+names with no schemas and has to spend a search round-trip before it can call anything. `bash` is
+always resident, so the raw `stty` / `dd` / pyserial path wins that comparison before merit
+enters into it — which is the behaviour epic #168 exists to stop. It was never a latency
+problem; measured over stdio, `ports_list` answers in ~1 ms.
+
+| profile | tools | schema | contents |
+|---|---|---|---|
+| `core` (default) | 23 | ~11,100 chars (~2,780 tokens) | serial, session, hex, decoder, health |
+| `full` | 34 | ~16,200 chars (~4,050 tokens) | adds `router_*` (8) and `follow_*` (3) |
+
+Set it in the MCP server config when you need the serial-to-serial bridge or the streaming
+collectors:
+
+```json
+{ "command": "/usr/local/bin/binate-mcp", "env": { "BINATE_MCP_TOOLS": "full" } }
+```
+
+An unrecognised value warns on stderr and falls back to `core` — a typo in a config should not
+leave an agent with no serial tools at all.
+
+## Behaviour with the app down (gh #261)
+
+`serial_connect` already fell back to a headless session (gh #167) and stale-socket errors
+already steered to `serial_probe` (gh #164), but `sessions_list` and `app_status` still returned
+a bare error. An agent that opens with `sessions_list` — a natural first call — got an error on
+call one, which is precisely when it defects to bash.
+
+Both now degrade instead:
+
+- `sessions_list` falls back to `discover_sessions()` and returns the live headless sessions,
+  with `app_running: false` and a note saying where they came from.
+- `app_status` returns `{"app": {"running": false, "reason": …}, "sessions": [...]}`, so
+  "is anything alive?" is answerable in one call.
+
+Only "nothing is listening" degrades. A timeout, a wedged app, or a parse failure still surfaces
+as an error — those are different problems, and hiding them would make them harder to find.
