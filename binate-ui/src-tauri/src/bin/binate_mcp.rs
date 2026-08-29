@@ -2644,6 +2644,22 @@ mod tests {
         ))
     }
 
+    // These socket tests deliberately run **concurrently**, sharing the
+    // machine-global `\\.\pipe\` namespace on Windows (gh #208).
+    //
+    // Serializing them (`--test-threads=1`, or a mutex) was considered and
+    // rejected. The cross-test churn is not noise to be suppressed: it is the
+    // cheapest available reproduction of the condition production must survive
+    // — a busy box where other processes create and destroy pipes while Binate
+    // enumerates. Serializing would have made the flake disappear while leaving
+    // `sessions_discover` able to miss a just-started headless session on a
+    // user's machine, where nothing can be serialized. The fix therefore went
+    // into `ipc::list_session_ids` (multi-pass union), and these tests keep
+    // exercising it under churn. See `ipc::tests` for the measured rates.
+    //
+    // The tests do have to tolerate *latency* — a fake server thread must reach
+    // `accept()` — which is what `discover_until_found` is for.
+
     /// Hard ceiling for a socket-test body. A hang (e.g. a Windows
     /// named-pipe blocking-read regression) then costs ~30 s and fails with
     /// a clear message instead of stalling CI until the 45-minute job
@@ -3434,6 +3450,35 @@ mod tests {
         stop
     }
 
+    /// `discover_sessions` until `id` shows up, or the deadline passes.
+    ///
+    /// These tests assert that a just-bound session *becomes* discoverable, not
+    /// that it is discoverable in the same instant it was bound. Two reasons,
+    /// both real (gh #208):
+    ///
+    /// * The test binary is multi-threaded and `\\.\pipe\` is machine-global,
+    ///   so concurrent tests churn the namespace this one is enumerating.
+    ///   `ipc::list_session_ids` unions several passes to survive that, but the
+    ///   residual is not provably zero, and no production caller needs it to be.
+    /// * A fake server thread has to reach `accept()` before a probe succeeds.
+    ///
+    /// Returns the discovered entry. On timeout it panics with the last
+    /// session list, which is what made the original flake diagnosable.
+    fn discover_until_found(registry: &DirectRegistry, id: &str) -> Value {
+        use std::time::Instant;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (sessions, _pruned) = discover_sessions(registry);
+            if let Some(found) = sessions.iter().find(|s| s["session_id"] == json!(id)) {
+                return found.clone();
+            }
+            if Instant::now() >= deadline {
+                panic!("session {id} not discovered within 5s; last saw {sessions:?}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn test_discover_sessions_labels_external_headless() {
         with_watchdog(|| {
@@ -3443,11 +3488,7 @@ mod tests {
             let stop = spawn_fake_direct_session_server(id, "/dev/fake-ext", std::process::id());
             let registry = DirectRegistry::default();
 
-            let (sessions, _pruned) = discover_sessions(&registry);
-            let found = sessions
-                .iter()
-                .find(|s| s["session_id"] == json!(id))
-                .unwrap_or_else(|| panic!("session {} not discovered in {:?}", id, sessions));
+            let found = discover_until_found(&registry, id);
             assert_eq!(found["alive"], true);
             assert_eq!(found["source"], "headless (external)");
 
@@ -3482,11 +3523,7 @@ mod tests {
             let stop = spawn_fake_session_server(id, "/dev/fake-disc", "");
             let registry = DirectRegistry::default();
 
-            let (sessions, _pruned) = discover_sessions(&registry);
-            let found = sessions
-                .iter()
-                .find(|s| s["session_id"] == json!(id))
-                .unwrap_or_else(|| panic!("session {} not discovered in {:?}", id, sessions));
+            let found = discover_until_found(&registry, id);
             assert_eq!(found["alive"], true);
             assert_eq!(found["port"], "/dev/fake-disc");
             assert_eq!(found["connected"], true);

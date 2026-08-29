@@ -70,22 +70,92 @@ pub fn socket_available(addr: &str) -> bool {
     }
     #[cfg(windows)]
     {
-        // Named pipes don't answer `Path::exists`; enumerate the pipe namespace.
+        // Named pipes don't answer `Path::exists`; enumerate the pipe
+        // namespace. A hit is conclusive, but a *miss* is not — see
+        // `ENUM_PASSES`: one listing can omit a live pipe. So a miss (or a
+        // failed listing) falls through to a probe connect, which is
+        // authoritative. Without that, a live app or a just-started headless
+        // session reads as "not running" (gh #208).
         let name = addr.rsplit('\\').next().unwrap_or(addr);
-        match std::fs::read_dir(r"\\.\pipe\") {
-            Ok(rd) => rd
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy() == name),
-            // If enumeration fails, fall back to a probe connect.
-            Err(_) => LocalStream::connect(addr).is_ok(),
+        let listed = std::fs::read_dir(r"\\.\pipe\").is_ok_and(|rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy() == name)
+        });
+        if listed {
+            return true;
+        }
+        match LocalStream::connect(addr) {
+            Ok(_) => true,
+            // A busy single-client pipe refuses the *connect*, not the
+            // existence question — only "nothing is there" means unavailable.
+            Err(e) => !error_means_not_running(e.kind()),
         }
     }
 }
 
+/// Number of enumeration passes [`list_session_ids`] unions together on
+/// Windows, and the gap between them. Unix has no such problem — one
+/// `read_dir("/tmp")` is authoritative — so these don't exist there and it pays
+/// nothing.
+///
+/// On Windows the `\\.\pipe\` namespace **does not enumerate reliably**: a
+/// single listing can silently omit a pipe that exists for its whole duration.
+/// The listing is not atomic — `FindNextFile` resumes NPFS's directory query by
+/// index across several buffer fills, so entries can be skipped when other
+/// processes create and destroy pipes mid-listing. This is the enumerate-side
+/// half of the hazard already documented on `binate_mcp::connect_socket` for
+/// the connect side (gh #208).
+///
+/// Measured on windows-runner with the `diag_*` tests below — bind a pipe, then
+/// immediately list for it:
+///
+/// | namespace | 1 pass | 2 passes | 3 passes | 3 passes, 2 ms apart |
+/// |---|---|---|---|---|
+/// | quiet | 0 % | — | — | — |
+/// | 3 threads churning | 8.5 % | 0.50 % | 0.25 % | **0 %** |
+///
+/// So misses are near-independent per listing, and spacing the passes out beats
+/// simply adding more of them — three passes 2 ms apart cost ~4 ms and drove
+/// 400 trials of the pathological case to zero.
+#[cfg(windows)]
+const ENUM_PASSES: usize = 3;
+#[cfg(windows)]
+const ENUM_PASS_GAP: Duration = Duration::from_millis(2);
+
 /// Enumerate active per-session socket ids (excludes the app socket and any
 /// non-UUID sockets under the `binate-` prefix — see [`looks_like_session_id`]).
 /// Used by the CLI's headless-discovery fallback and the MCP's probing.
+///
+/// On Windows this unions `ENUM_PASSES` listings of the pipe namespace, because
+/// one listing can miss a live pipe. Callers therefore get "every id seen in any
+/// recent pass" — a session that goes away mid-call may linger for one call,
+/// which is harmless: every consumer probes the socket before believing it
+/// (`discover_sessions`, the CLI's auto-discovery), so a stale id reads as dead
+/// rather than being trusted. A *missed* id has no such backstop, which is why
+/// the bias is deliberately toward over-reporting.
 pub fn list_session_ids() -> Vec<String> {
+    #[cfg(not(windows))]
+    {
+        enumerate_session_ids()
+    }
+    #[cfg(windows)]
+    {
+        let mut ids = enumerate_session_ids();
+        for _ in 1..ENUM_PASSES {
+            std::thread::sleep(ENUM_PASS_GAP);
+            for id in enumerate_session_ids() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+}
+
+/// One listing of the socket/pipe namespace. See [`list_session_ids`] for why
+/// Windows callers must not rely on a single pass.
+fn enumerate_session_ids() -> Vec<String> {
     #[cfg(not(windows))]
     let (dir, suffix) = ("/tmp", ".sock");
     #[cfg(windows)]
@@ -557,5 +627,221 @@ mod tests {
         let mut buf = [0u8; 5];
         b.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"ping\n");
+    }
+
+    // ── Windows `\\.\pipe\` enumeration robustness (gh #208) ──────────────
+    //
+    // Separate from the helpers above: these cover the multi-pass union and its
+    // diagnostics, and they name fixtures per *run* because the pipe namespace
+    // is machine-global on Windows.
+
+    /// A UUID unique to this test run, so concurrently-running tests — and the
+    /// machine-global `\\.\pipe\` namespace they all share on Windows — can't
+    /// collide.
+    fn unique_id(tag: u16) -> String {
+        format!(
+            "{:08x}-{:04x}-4000-8000-{:012x}",
+            std::process::id(),
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64
+                & 0xffff_ffff_ffff
+        )
+    }
+
+    /// Bound socket → listed. The Windows half of this is the whole point of
+    /// [`ENUM_PASSES`]; on Unix it pins the `/tmp/binate-*.sock` contract.
+    #[test]
+    fn list_session_ids_finds_a_bound_socket() {
+        let id = unique_id(1);
+        let path = session_socket_path(&id);
+        let listener = LocalListener::bind(&path).unwrap();
+
+        let ids = list_session_ids();
+        assert!(ids.contains(&id), "{id} missing from {ids:?}");
+
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Non-UUID names under the `binate-` prefix are test fixtures and
+    /// unrelated files, never sessions (gh #172). The multi-pass union must not
+    /// have loosened that.
+    #[test]
+    fn list_session_ids_ignores_non_uuid_sockets() {
+        let path = socket_path(&format!("pair-{}-fixture", std::process::id()));
+        let listener = LocalListener::bind(&path).unwrap();
+
+        let ids = list_session_ids();
+        assert!(
+            !ids.iter().any(|id| id.contains("fixture")),
+            "fixture socket leaked into {ids:?}"
+        );
+
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The app socket is not a session.
+    #[test]
+    fn list_session_ids_excludes_the_app_socket() {
+        assert!(!list_session_ids().iter().any(|id| id == "app"));
+    }
+
+    /// Regression for gh #208: a pipe bound moments ago must be discoverable
+    /// even while other processes thrash the namespace — which is what a
+    /// multi-threaded test binary, and a busy dev box, actually look like. A
+    /// single `read_dir(r"\\.\pipe\")` misses it often enough that this test
+    /// failed 3/3 runs (2–7 misses out of 40) while `ENUM_PASSES` was 1.
+    #[cfg(windows)]
+    #[test]
+    fn list_session_ids_survives_pipe_namespace_churn() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        const ITERS: usize = 40;
+        let stop = Arc::new(AtomicBool::new(false));
+        let churners = spawn_churners(&stop, 3);
+        // Let the churn actually get going — without this the loop below can
+        // finish before the threads have bound anything, and the test passes
+        // for the wrong reason (it did, while being written).
+        std::thread::sleep(Duration::from_millis(50));
+
+        let mut missed = Vec::new();
+        for i in 0..ITERS {
+            let id = unique_id(0x200 + i as u16);
+            let listener = LocalListener::bind(&session_socket_path(&id)).unwrap();
+            if !list_session_ids().contains(&id) {
+                missed.push(i);
+            }
+            drop(listener);
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        for c in churners {
+            let _ = c.join();
+        }
+        assert!(
+            missed.is_empty(),
+            "{}/{ITERS} just-bound pipes were not enumerated (iterations {missed:?})",
+            missed.len()
+        );
+    }
+
+    // ── Diagnostics ───────────────────────────────────────────────────────
+    //
+    // Ignored by default: these measure the hazard rather than assert on it,
+    // and they produced the numbers in the `ENUM_PASSES` table. Re-run them on
+    // a new box or a new Windows build before changing the pass count:
+    //
+    //   cargo test -p binate-ui --lib ipc::tests::diag -- --ignored --nocapture
+
+    /// Background threads that bind and drop pipes as fast as they can, to
+    /// widen the enumeration race the way concurrent tests do.
+    #[cfg(windows)]
+    fn spawn_churners(
+        stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        threads: u16,
+    ) -> Vec<std::thread::JoinHandle<()>> {
+        use std::sync::atomic::Ordering;
+        (0..threads)
+            .map(|t| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let held: Vec<_> = (0..150)
+                            .filter_map(|n| {
+                                LocalListener::bind(&socket_path(&format!(
+                                    "churn-{}-{t}-{n}",
+                                    std::process::id()
+                                )))
+                                .ok()
+                            })
+                            .collect();
+                        drop(held);
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// How often does a *single* listing miss a just-bound pipe?
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn diag_single_pass_miss_rate() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        const ITERS: usize = 400;
+        for threads in [0u16, 3] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let churners = spawn_churners(&stop, threads);
+            std::thread::sleep(Duration::from_millis(50));
+
+            let mut misses = 0;
+            for i in 0..ITERS {
+                let id = unique_id(0x300 + i as u16);
+                let listener = LocalListener::bind(&session_socket_path(&id)).unwrap();
+                if !enumerate_session_ids().contains(&id) {
+                    misses += 1;
+                }
+                drop(listener);
+            }
+
+            stop.store(true, Ordering::Relaxed);
+            for c in churners {
+                let _ = c.join();
+            }
+            println!(
+                "1 pass, {threads} churners: misses={misses}/{ITERS} ({:.2}%)",
+                100.0 * misses as f64 / ITERS as f64
+            );
+        }
+    }
+
+    /// Does an extra immediate pass help, and does spacing them out help more?
+    /// Every variant is measured under the same churn so the rates compare.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn diag_passes_and_gap() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        const ITERS: usize = 400;
+        let stop = Arc::new(AtomicBool::new(false));
+        let churners = spawn_churners(&stop, 3);
+        std::thread::sleep(Duration::from_millis(50));
+
+        for (passes, gap_ms) in [(2usize, 0u64), (3, 0), (4, 0), (3, 2), (3, 10)] {
+            let mut misses = 0;
+            for i in 0..ITERS {
+                let id = unique_id(0x400 + i as u16);
+                let listener = LocalListener::bind(&session_socket_path(&id)).unwrap();
+                let mut found = false;
+                for p in 0..passes {
+                    if p > 0 && gap_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(gap_ms));
+                    }
+                    found = found || enumerate_session_ids().contains(&id);
+                }
+                if !found {
+                    misses += 1;
+                }
+                drop(listener);
+            }
+            println!(
+                "{passes} passes, gap={gap_ms}ms: misses={misses}/{ITERS} ({:.2}%)",
+                100.0 * misses as f64 / ITERS as f64
+            );
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        for c in churners {
+            let _ = c.join();
+        }
     }
 }
