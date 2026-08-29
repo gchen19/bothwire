@@ -51,6 +51,36 @@ export XDG_CONFIG_HOME="$E2E_STATE_DIR/config"
 export XDG_DATA_HOME="$E2E_STATE_DIR/data"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 
+# 2b. Isolate the IPC socket namespace (gh #262). Socket addresses are global to
+#     the machine, so without this the app under test performs gh #186 external-
+#     session discovery against the real /tmp and finds every other Binate on the
+#     box — another agent's e2e run, a developer's app, a stray `binate direct`.
+#     Each one adds a row to the sessions pane, which breaks every visual
+#     baseline containing the sidebar, intermittently and only when the box is
+#     busy. ipc.rs reads BINATE_SOCKET_DIR and defaults to /tmp when unset, so
+#     production paths are untouched.
+#
+#     The directory is short on purpose: a Unix socket address is capped at ~108
+#     bytes (sun_path) and a session address spends 55 of them on
+#     "/binate-<uuid>.sock". Guard it rather than discover the limit as an
+#     opaque bind failure mid-run.
+#     Deliberately NOT under $E2E_STATE_DIR: that follows $TMPDIR, which on a
+#     self-hosted runner is the 46-character
+#     /home/user/actions-runner-binate/_work/_temp — a socket address there
+#     comes to ~127 bytes and cannot bind. Anchor at /tmp with a short name so
+#     the budget holds wherever the run happens, and keep the guard for the
+#     case where even /tmp is remapped.
+BINATE_SOCKET_DIR="$(mktemp -d /tmp/bnt.XXXXXX)"
+export BINATE_SOCKET_DIR
+SOCK_ADDR_LEN=$(( ${#BINATE_SOCKET_DIR} + 55 ))
+if (( SOCK_ADDR_LEN > 100 )); then
+  echo "[e2e] ERROR: BINATE_SOCKET_DIR is too long ($BINATE_SOCKET_DIR)." >&2
+  echo "[e2e]        A session socket address would be ~${SOCK_ADDR_LEN} bytes, over the" >&2
+  echo "[e2e]        ~108-byte sun_path limit." >&2
+  exit 1
+fi
+echo "[e2e] socket namespace: $BINATE_SOCKET_DIR"
+
 # 3. Font-environment fingerprint. Visual baselines are only valid for the exact
 #    font set they were captured against; an unrelated package install can shift
 #    WebKit's fontconfig fallback and break the visual spec with a cryptic pixel
@@ -106,8 +136,10 @@ prekill() {
 }
 cleanup() {
   prekill
-  # Drop the throwaway app-state dir created for this run (gh #134).
+  # Drop the throwaway app-state dir created for this run (gh #134) and the
+  # separate short-path socket dir (gh #262).
   [[ -n "${E2E_STATE_DIR:-}" ]] && rm -rf "$E2E_STATE_DIR" 2>/dev/null || true
+  [[ -n "${BINATE_SOCKET_DIR:-}" ]] && rm -rf "$BINATE_SOCKET_DIR" 2>/dev/null || true
 }
 # Pre-flight kills strays only — must NOT remove the state dir we just created.
 prekill

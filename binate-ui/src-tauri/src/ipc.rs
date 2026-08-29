@@ -15,18 +15,57 @@ use std::time::Duration;
 
 // ── Address helpers ───────────────────────────────────────────────────────────
 
+/// Directory holding the Unix socket files. `/tmp` unless overridden.
+///
+/// `BINATE_SOCKET_DIR` exists **for test isolation** (gh #262) and is never set
+/// in production, so the default path is byte-identical to what shipped before.
+///
+/// The problem it solves: socket addresses are a machine-global namespace, so a
+/// Binate under test discovers gh #186 external sessions belonging to every
+/// other Binate on the host — another agent's e2e run, a developer's app, a
+/// stray `binate direct`. `scripts/e2e.sh` already isolates the WebDriver port
+/// and the XDG config/data dirs per run; this closes the same hole for sockets.
+///
+/// Read fresh rather than cached in a `OnceLock`: it is consulted once per
+/// socket operation (never in a hot loop), and caching would freeze whatever
+/// value happened to be set when the first socket was touched — which is
+/// exactly wrong for a knob that exists so a test process can control it.
+///
+/// **Keep the path short.** `sun_path` is ~108 bytes, and a session address is
+/// `{dir}/binate-{uuid}.sock` — 50 characters of that budget before the
+/// directory. A deep temp dir will fail to bind, not fall back.
+#[cfg(not(windows))]
+fn socket_dir() -> String {
+    std::env::var("BINATE_SOCKET_DIR").unwrap_or_else(|_| "/tmp".to_string())
+}
+
+/// Build a Unix socket address from an explicit directory. Split out from
+/// [`socket_path`] so the naming contract can be unit-tested without touching
+/// process-global environment state (which would race other tests).
+#[cfg(not(windows))]
+fn socket_path_in(dir: &str, name: &str) -> String {
+    format!("{}/binate-{}.sock", dir.trim_end_matches('/'), name)
+}
+
 /// Resolve a logical socket name to its platform address string.
 ///
-/// * Unix:    `/tmp/binate-{name}.sock`
+/// * Unix:    `{socket_dir()}/binate-{name}.sock` (`/tmp` by default)
 /// * Windows: `\\.\pipe\binate-{name}`
 pub fn socket_path(name: &str) -> String {
     #[cfg(windows)]
     {
+        // Named pipes have no containing directory, so BINATE_SOCKET_DIR is a
+        // deliberate no-op here rather than a half-applied prefix. The visual
+        // suite that motivated gh #262 is Linux-only (visual.e2e.ts skips on
+        // win32), and the Windows specs do no baseline comparison — so the
+        // isolation buys nothing there today. If Windows ever needs it, it wants
+        // a pipe-name prefix plus matching strip logic in
+        // `enumerate_session_ids`, not this variable.
         format!(r"\\.\pipe\binate-{}", name)
     }
     #[cfg(not(windows))]
     {
-        format!("/tmp/binate-{}.sock", name)
+        socket_path_in(&socket_dir(), name)
     }
 }
 
@@ -182,8 +221,12 @@ pub fn list_session_ids() -> Vec<String> {
 /// One listing of the socket/pipe namespace. See [`list_session_ids`] for why
 /// Windows callers must not rely on a single pass.
 fn enumerate_session_ids() -> Vec<String> {
+    // Must be the same directory socket_path() writes into, or discovery would
+    // scan one place while sessions bind in another (gh #262).
     #[cfg(not(windows))]
-    let (dir, suffix) = ("/tmp", ".sock");
+    let (dir, suffix) = (socket_dir(), ".sock");
+    #[cfg(not(windows))]
+    let dir = dir.as_str();
     #[cfg(windows)]
     let (dir, suffix) = (r"\\.\pipe\", "");
 
@@ -470,6 +513,47 @@ mod tests {
         uuid::Uuid::new_v4().to_string()
     }
 
+    /// The address contract with an explicit directory (gh #262). Tested
+    /// through the pure helper rather than by setting BINATE_SOCKET_DIR,
+    /// because environment variables are process-global and cargo runs tests in
+    /// parallel threads — a test that mutated the env could change the address
+    /// another test is mid-way through asserting.
+    #[cfg(not(windows))]
+    #[test]
+    fn test_socket_path_in_directory() {
+        assert_eq!(
+            socket_path_in("/tmp", "app"),
+            "/tmp/binate-app.sock",
+            "the default directory must produce the historical address"
+        );
+        let id = unique_session_id();
+        assert_eq!(
+            socket_path_in("/run/binate-e2e", &id),
+            format!("/run/binate-e2e/binate-{}.sock", id)
+        );
+        // A trailing slash is a plausible way to set the variable and must not
+        // produce a doubled separator — "//" would still resolve, but the
+        // address string is compared against read_dir output during discovery.
+        assert_eq!(
+            socket_path_in("/tmp/", "app"),
+            "/tmp/binate-app.sock",
+            "a trailing slash must not double the separator"
+        );
+    }
+
+    /// socket_dir() falls back to /tmp when the override is absent. Guarded so
+    /// it reports honestly if the suite is ever run under the e2e harness's
+    /// environment rather than silently asserting the wrong thing.
+    #[cfg(not(windows))]
+    #[test]
+    fn test_socket_dir_defaults_to_tmp() {
+        if std::env::var("BINATE_SOCKET_DIR").is_ok() {
+            eprintln!("skipping: BINATE_SOCKET_DIR is set in this environment");
+            return;
+        }
+        assert_eq!(socket_dir(), "/tmp");
+    }
+
     #[test]
     fn test_socket_path_shapes() {
         let app = app_socket_path();
@@ -480,6 +564,8 @@ mod tests {
         assert!(session.contains("binate-abc"), "got: {}", session);
         #[cfg(not(windows))]
         {
+            // The production default is unchanged by gh #262: BINATE_SOCKET_DIR
+            // is never set outside the e2e harness, and this asserts it.
             assert_eq!(app, "/tmp/binate-app.sock");
             assert_eq!(session, "/tmp/binate-abc.sock");
         }
