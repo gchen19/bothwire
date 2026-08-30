@@ -12,6 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { readToken } from "../theme";
 import useThemeSignal from "../hooks/useThemeSignal";
+import useViewerMetrics from "../hooks/useViewerMetrics";
 import { fixedWindow, variableWindow, type WindowSlice } from "../virtualWindow";
 
 interface DecodedField {
@@ -52,13 +53,13 @@ const MAX_DECODER_MESSAGES = 10_000;
  * (kept in sync with styles.css). Used to window the list so only on-screen
  * rows are mounted regardless of how many thousands of messages exist.
  */
-const COLLAPSED_ROW_HEIGHT = 24;
+const COLLAPSED_ROW_HEIGHT_FALLBACK = 24;
 
 /** Vertical padding of the `.decoder-fields` block (2px top + 4px bottom). */
 const FIELDS_VPAD = 6;
 
 /** Estimated height of one `.decoder-field` line (10px font x 1.6 line-height). */
-const FIELD_ROW_HEIGHT = 16;
+const FIELD_ROW_HEIGHT_FALLBACK = 16;
 
 /** Extra rows rendered above/below the viewport to avoid blank edges on scroll. */
 const OVERSCAN = 20;
@@ -67,6 +68,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const { t } = useTranslation();
   // Re-render (and thus rebuild colorMap from tokens) on theme change.
   useThemeSignal();
+  const metrics = useViewerMetrics();
   const [messages, setMessages] = useState<DecodedMessage[]>([]);
   const [decoders, setDecoders] = useState<DecoderInfo[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -229,17 +231,23 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     : messages;
 
   /**
-   * Height of one row for windowing: collapsed rows are a fixed
-   * COLLAPSED_ROW_HEIGHT; expanded rows use the measured DOM height when
-   * available, otherwise an estimate from the field count.
+   * Height of one row for windowing: collapsed rows are a fixed height;
+   * expanded rows use the measured DOM height when available, otherwise an
+   * estimate from the field count.
+   *
+   * The heights track the viewer font size (gh #237) — a row that stays 24px
+   * while its type grows makes the virtual list mis-position everything past
+   * the first screen.
    */
+  const collapsedRowH = metrics.decoderRow || COLLAPSED_ROW_HEIGHT_FALLBACK;
+  const fieldRowH = metrics.decoderFieldRow || FIELD_ROW_HEIGHT_FALLBACK;
   const rowHeight = (m: DecodedMessage, key: string): number => {
     if (m.fields.length === 0 || !expandedMessages.has(key)) {
-      return COLLAPSED_ROW_HEIGHT;
+      return collapsedRowH;
     }
     return (
       measuredHeightsRef.current.get(key) ??
-      COLLAPSED_ROW_HEIGHT + FIELDS_VPAD + m.fields.length * FIELD_ROW_HEIGHT
+      collapsedRowH + FIELDS_VPAD + m.fields.length * fieldRowH
     );
   };
 
@@ -262,7 +270,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const total = filteredMessages.length;
   let slice: WindowSlice;
   if (expandedMessages.size === 0) {
-    slice = fixedWindow(total, COLLAPSED_ROW_HEIGHT, scrollTop, viewportH, OVERSCAN);
+    slice = fixedWindow(total, collapsedRowH, scrollTop, viewportH, OVERSCAN);
   } else {
     const heights = filteredMessages.map((m) => rowHeight(m, messageKey(m)));
     slice = variableWindow(heights, scrollTop, viewportH, OVERSCAN);
@@ -270,7 +278,17 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   const visibleMessages = filteredMessages.slice(slice.start, slice.end);
 
   return (
-    <div className="decoder-pane" data-testid="decoder-pane">
+    <div
+      className="decoder-pane"
+      data-testid="decoder-pane"
+      style={
+        {
+          "--viewer-font-size": `${metrics.fontSize}px`,
+          "--decoder-row-height": `${collapsedRowH}px`,
+          "--decoder-field-row-height": `${fieldRowH}px`,
+        } as React.CSSProperties
+      }
+    >
       <div className="decoder-pane-toolbar">
         <div className="decoder-pane-toolbar-left">
           <Waveform size={14} className="decoder-pane-icon" />

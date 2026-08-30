@@ -5,6 +5,7 @@ import { ArrowDown, Trash } from "@phosphor-icons/react";
 import type { AppSettings, HexColorRule } from "./SettingsPanel";
 import { readToken } from "../theme";
 import useThemeSignal from "../hooks/useThemeSignal";
+import useViewerMetrics from "../hooks/useViewerMetrics";
 import { modifierLabel } from "../keybindings";
 
 interface HexEntryJson {
@@ -40,7 +41,12 @@ const MAX_HEX_ROWS = 50_000;
  * styles.css). Used to window the list so only on-screen rows are mounted in the
  * DOM regardless of how many thousands of rows exist.
  */
-const ROW_HEIGHT = 20;
+/**
+ * Fallback row height, used only before the first measurement. The live value
+ * comes from `useViewerMetrics`, because the row must track the font size or
+ * virtualisation mis-positions every row past the first screen (gh #237).
+ */
+const ROW_HEIGHT_FALLBACK = 20;
 
 /** Extra rows rendered above/below the viewport to avoid blank edges on scroll. */
 const OVERSCAN = 20;
@@ -111,6 +117,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
   const themeSignal = useThemeSignal();
   // Re-resolve the byte palette from CSS tokens whenever the theme changes.
   const palette = useMemo(() => bytePalette(), [themeSignal]);
+  const metrics = useViewerMetrics();
   const scrollRef = useRef<HTMLDivElement>(null);
   const fetchIndexRef = useRef(0);
 
@@ -191,19 +198,31 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
   // When the viewport height is unknown (0 — e.g. before layout, or under
   // jsdom in tests), fall back to rendering every row so behavior is unchanged.
   const total = entries.length;
+  // Live row height: it must track the viewer font size, or the virtual list
+  // mis-positions every row past the first screen (gh #237).
+  const rowHeight = metrics.hexRow || ROW_HEIGHT_FALLBACK;
   const virtualize = viewportH > 0;
   const startIdx = virtualize
-    ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
+    ? Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN)
     : 0;
   const endIdx = virtualize
-    ? Math.min(total, Math.ceil((scrollTop + viewportH) / ROW_HEIGHT) + OVERSCAN)
+    ? Math.min(total, Math.ceil((scrollTop + viewportH) / rowHeight) + OVERSCAN)
     : total;
   const visibleEntries = virtualize ? entries.slice(startIdx, endIdx) : entries;
-  const padTop = startIdx * ROW_HEIGHT;
-  const padBottom = (total - endIdx) * ROW_HEIGHT;
+  const padTop = startIdx * rowHeight;
+  const padBottom = (total - endIdx) * rowHeight;
 
   return (
-    <div className="hex-view" data-testid="hex-view">
+    <div
+      className="hex-view"
+      data-testid="hex-view"
+      style={
+        {
+          "--viewer-font-size": `${metrics.fontSize}px`,
+          "--hex-row-height": `${rowHeight}px`,
+        } as React.CSSProperties
+      }
+    >
       <div className="hex-view-toolbar">
         <span className="hex-view-title">
           <span className="hex-rx-dot" title="RX">● RX</span>

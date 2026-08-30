@@ -100,6 +100,7 @@ import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import useViewportNarrow from "./hooks/useViewportNarrow";
 import { platformDefaultKeybindings, resolveKeybindings } from "./keybindings";
 import { PANE_MIN_WIDTH, SCRIPT_PANEL_DEFAULT_HEIGHT } from "./layout";
+import { FONT_SIZE_EVENT } from "./hooks/useViewerMetrics";
 import ActivityPanel from "./components/ActivityPanel";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
@@ -292,7 +293,18 @@ function App() {
   const applyTerminalSettings = useCallback((s: AppSettings) => {
     const term = terminalRef.current;
     if (!term) return;
-    if (typeof s.font_size === "number") term.options.fontSize = s.font_size;
+    if (typeof s.font_size === "number") {
+      term.options.fontSize = s.font_size;
+      // Publish it so the hex and decoder panes can size themselves from the
+      // same number (gh #237). The stepper sits above all three viewers but
+      // used to move only this one. A CSS custom property plus an event is the
+      // pattern `readToken`/`useThemeSignal` already established here.
+      document.documentElement.style.setProperty(
+        "--terminal-font-size",
+        `${s.font_size}px`,
+      );
+      window.dispatchEvent(new Event(FONT_SIZE_EVENT));
+    }
     if (typeof s.font_family === "string" && s.font_family) {
       term.options.fontFamily =
         `'${s.font_family}', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace`;

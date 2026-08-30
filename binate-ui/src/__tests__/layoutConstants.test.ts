@@ -1,7 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { PANE_MIN_WIDTH, SCRIPT_PANEL_DEFAULT_HEIGHT } from "../layout";
+import {
+  PANE_MIN_WIDTH,
+  SCRIPT_PANEL_DEFAULT_HEIGHT,
+  viewerFontSize,
+  hexRowHeight,
+  decoderRowHeight,
+  decoderFieldRowHeight,
+} from "../layout";
 
 const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
 
@@ -57,5 +64,65 @@ describe("layout constants: script panel default height (gh #238)", () => {
     const m = css.match(/^\.script-panel-wrap\s*\{[^}]*?\n\s*height:\s*(\d+)px/m);
     expect(m, ".script-panel-wrap height not found in styles.css").not.toBeNull();
     expect(Number(m![1])).toBe(SCRIPT_PANEL_DEFAULT_HEIGHT);
+  });
+});
+
+/**
+ * Viewer sizing (gh #237). The stepper used to move only the terminal; the hex
+ * and decoder panes hard-coded their type. Now everything derives from the one
+ * `font_size`, and these pin the two things that could go wrong: the defaults
+ * changing, and the row heights drifting from the type they have to match.
+ */
+describe("layout constants: viewer sizing (gh #237)", () => {
+  it("reproduces today's appearance at the default font size", () => {
+    // 14px terminal is `AppSettings::default()`. Everything below is what the
+    // stylesheet hard-coded before this change, so the default UI is untouched.
+    const viewer = viewerFontSize(14);
+    expect(viewer).toBe(12);
+    expect(hexRowHeight(viewer)).toBe(20);
+    expect(decoderRowHeight(viewer)).toBe(24);
+    expect(decoderFieldRowHeight(viewer)).toBe(16);
+  });
+
+  it("scales the rows with the type, so virtualisation stays aligned", () => {
+    // A row that stays 20px while its type grows makes the virtual list
+    // mis-position every row past the first screen.
+    const small = viewerFontSize(10);
+    const large = viewerFontSize(24);
+    expect(large).toBeGreaterThan(small);
+    expect(hexRowHeight(large)).toBeGreaterThan(hexRowHeight(small));
+    expect(decoderRowHeight(large)).toBeGreaterThan(decoderRowHeight(small));
+    expect(decoderFieldRowHeight(large)).toBeGreaterThan(decoderFieldRowHeight(small));
+  });
+
+  it("never returns an unreadable or fractional size", () => {
+    for (const px of [1, 6, 7, 8, 14, 33, 72]) {
+      const viewer = viewerFontSize(px);
+      expect(viewer).toBeGreaterThanOrEqual(8);
+      expect(Number.isInteger(viewer)).toBe(true);
+      // Fractional row heights land rows on half-pixels and blur the text.
+      expect(Number.isInteger(hexRowHeight(viewer))).toBe(true);
+      expect(Number.isInteger(decoderRowHeight(viewer))).toBe(true);
+      expect(Number.isInteger(decoderFieldRowHeight(viewer))).toBe(true);
+    }
+  });
+
+  it.each([
+    [".hex-view", "--viewer-font-size"],
+    [".decoder-pane", "--viewer-font-size"],
+  ])("%s takes its font size from %s", (cls, token) => {
+    const block = css.match(new RegExp(`^\\${cls}\\s*\\{[^}]*\\}`, "m"));
+    expect(block, `${cls} rule not found`).not.toBeNull();
+    expect(block![0]).toContain(`var(${token}`);
+  });
+
+  it(".hex-row height comes from the same variable the virtual list uses", () => {
+    const block = css.match(/^\.hex-row\s*\{[^}]*\}/m);
+    expect(block, ".hex-row rule not found").not.toBeNull();
+    // Both height and line-height, or the text sits off-centre as it grows.
+    expect(block![0]).toMatch(/height:\s*var\(--hex-row-height/);
+    expect(block![0]).toMatch(/line-height:\s*var\(--hex-row-height/);
+    // The fallback must be today's value, so a missing variable renders as before.
+    expect(block![0]).toContain("var(--hex-row-height, 20px)");
   });
 });

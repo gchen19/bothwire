@@ -1321,7 +1321,9 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
-  font-size: 12px;
+  /* Driven by the toolbar's font-size stepper (gh #237); the fallback keeps
+     the default appearance unchanged. */
+  font-size: var(--viewer-font-size, 12px);
 }
 
 /* When hex view is next to decoder, add border between them */
@@ -1399,9 +1401,10 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 4px;
-  /* Fixed height — must match ROW_HEIGHT in HexView.tsx for list virtualization. */
-  height: 20px;
-  line-height: 20px;
+  /* Must match the row height HexView feeds the virtual list — both derive from
+     `hexRowHeight()` now, so they cannot drift (gh #237). */
+  height: var(--hex-row-height, 20px);
+  line-height: var(--hex-row-height, 20px);
   white-space: pre;
   padding: 0 6px;
   box-sizing: border-box;
@@ -1499,7 +1502,9 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
-  font-size: 12px;
+  /* Driven by the toolbar's font-size stepper (gh #237); the fallback keeps
+     the default appearance unchanged. */
+  font-size: var(--viewer-font-size, 12px);
 }
 
 .decoder-pane-toolbar {

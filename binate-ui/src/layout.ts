@@ -25,3 +25,46 @@ export const PANE_MIN_WIDTH = 160;
  * it did, at 13.5% of the screen (gh #238).
  */
 export const SCRIPT_PANEL_DEFAULT_HEIGHT = 260;
+
+// ── Viewer sizing (gh #237) ─────────────────────────────────────────────────
+//
+// The toolbar's font-size stepper sat above the terminal, the hex pane and the
+// decoder pane but resized only the terminal — the other two hard-coded their
+// type. Its placement promised global scope; its effect was one pane.
+//
+// Everything below is derived from the one `font_size` setting rather than
+// stored separately, and the ratios are chosen so the **defaults are unchanged**:
+// at the default 14px terminal the viewers still render at 12px with 20/24/16px
+// rows, exactly as before. This fixes the control's scope without redesigning
+// the panes' density.
+//
+// The row heights matter as much as the type: both panes virtualise with a
+// fixed row height, so a font that grows while the row does not makes the
+// virtual list mis-position every row after the first screen.
+
+/** Viewer type is two points smaller than the terminal's. 14 -> 12 today. */
+export const VIEWER_FONT_DELTA = -2;
+
+/** Hex/decoder content size for a given terminal font size. */
+export function viewerFontSize(terminalPx: number): number {
+  return Math.max(8, Math.round(terminalPx) + VIEWER_FONT_DELTA);
+}
+
+/**
+ * Row heights, as multiples of the viewer font size. The constants are today's
+ * pixel values over today's 12px viewer font, so `viewerFontSize(14)` reproduces
+ * them exactly.
+ */
+export const HEX_ROW_RATIO = 20 / 12;
+export const DECODER_ROW_RATIO = 24 / 12;
+export const DECODER_FIELD_ROW_RATIO = 16 / 12;
+
+export function hexRowHeight(viewerPx: number): number {
+  return Math.round(viewerPx * HEX_ROW_RATIO);
+}
+export function decoderRowHeight(viewerPx: number): number {
+  return Math.round(viewerPx * DECODER_ROW_RATIO);
+}
+export function decoderFieldRowHeight(viewerPx: number): number {
+  return Math.round(viewerPx * DECODER_FIELD_ROW_RATIO);
+}

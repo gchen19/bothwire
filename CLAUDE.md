@@ -106,6 +106,23 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
     to live in `localStorage` — per-webview, and out of reach of Reset. Its 260px default moved
     from CSS into `SCRIPT_PANEL_DEFAULT_HEIGHT`; left unset a controlled splitter means "no size"
     and halves the area, which it did, at 13.5% of the screen.
+- **One font size drives all three viewers (gh #237).** The toolbar stepper sat above the
+  terminal, hex and decoder panes but resized only the terminal — the other two hard-coded their
+  type, so the control's placement promised global scope and delivered one pane. `App` and the
+  stepper publish `--terminal-font-size` and a `binate-font-size` event; `useViewerMetrics` reads
+  both and hands the panes their type size *and* row heights. Same shape as
+  `readToken`/`useThemeSignal`, deliberately.
+  - **Row heights ride along, and must.** Both panes virtualise on a fixed row height (hex 20px,
+    decoder 24/16px). Grow the type without the row and the virtual list mis-positions every row
+    past the first screen — the `.hex-row` rule even carried a comment saying it must match
+    `ROW_HEIGHT` in `HexView.tsx`. Both now derive from `hexRowHeight()` / `decoderRowHeight()` and
+    reach CSS as custom properties, so the JS and the stylesheet cannot drift.
+  - **The ratios reproduce today's defaults exactly**: a 14px terminal still gives 12px viewers
+    with 20/24/16px rows. This fixes the control's scope without redesigning the panes' density,
+    and means no visual baseline moves.
+  - **Data scales; chrome does not.** `styles.css` has ~135 hard-coded font sizes; scaling
+    toolbars and labels too would be a redesign. The issue's own framing is "the hex dump is hard
+    to read", so the viewers' content is what follows the stepper.
 - **Settings persistence:** `update_settings` replaces the *whole* `AppSettings` struct, so every writer has to send the full object back. `src/settingsSync.ts` holds one process-wide cache of the last-known struct plus the two write paths — `persistSettings(patch)` (immediate, for discrete actions like font size) and `persistSettingsDebounced(patch)` (coalesced, for togglable UI state). Never call `invoke("update_settings")` with a struct assembled from a hook-local cache; that is how one hook's write clobbers another's field (gh #193). New persisted UI state: seed it in the owning hook's mount effect, re-apply it from `App.handleSettingsChanged` (so Reset to Defaults reaches it), and write it back from an effect on the state — not from each call site — so toolbar buttons and keybindings are covered by one path. `usePanelVisibility` is the worked example.
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols

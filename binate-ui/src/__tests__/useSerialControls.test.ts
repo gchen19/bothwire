@@ -225,3 +225,44 @@ describe("useSerialControls: log_start payload (gh #265)", () => {
     expect(result.current.logging).toBe(false);
   });
 });
+
+// ── Font size reaches the other viewers (gh #237) ────────────────────────────
+
+describe("useSerialControls: the font stepper publishes the size (gh #237)", () => {
+  const terminalRef = {
+    current: { options: { fontSize: 14 }, writeln: vi.fn() },
+  } as never;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockInvoke.mockResolvedValue(undefined as never);
+    document.documentElement.style.removeProperty("--terminal-font-size");
+  });
+
+  it("writes the CSS variable the hex and decoder panes read", () => {
+    const { result } = renderHook(() => useSerialControls(terminalRef));
+    act(() => result.current.handleFontSizeChange(2));
+
+    // The stepper is the fast path: waiting for the settings round trip would
+    // leave the panes a frame behind the terminal on every click.
+    expect(
+      document.documentElement.style.getPropertyValue("--terminal-font-size"),
+    ).toBe("16px");
+  });
+
+  it("still applies to the terminal itself, and clamps at the range ends", () => {
+    const { result } = renderHook(() => useSerialControls(terminalRef));
+    act(() => result.current.handleFontSizeChange(1));
+    expect(
+      (terminalRef as unknown as { current: { options: { fontSize: number } } })
+        .current.options.fontSize,
+    ).toBe(15);
+
+    // The stepper shares the Settings slider's 6..72 range, and the published
+    // variable must not run past it either.
+    act(() => result.current.handleFontSizeChange(1000));
+    expect(document.documentElement.style.getPropertyValue("--terminal-font-size")).toBe("72px");
+    act(() => result.current.handleFontSizeChange(-1000));
+    expect(document.documentElement.style.getPropertyValue("--terminal-font-size")).toBe("6px");
+  });
+});

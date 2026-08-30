@@ -4,6 +4,7 @@ import type { Terminal } from "@xterm/xterm";
 import type { AppSettings } from "../components/SettingsPanel";
 import { persistSettings, setCachedSettings } from "../settingsSync";
 import i18n from "../i18n";
+import { FONT_SIZE_EVENT } from "./useViewerMetrics";
 
 export interface SerialControlsState {
   dtr: boolean;
@@ -129,6 +130,11 @@ export default function useSerialControls(
       if (terminalRef.current) {
         terminalRef.current.options.fontSize = next;
       }
+      // The hex and decoder panes size themselves from this too (gh #237), and
+      // the stepper is the fast path — waiting for the settings round trip would
+      // leave the panes a frame behind the terminal on every click.
+      document.documentElement.style.setProperty("--terminal-font-size", `${next}px`);
+      window.dispatchEvent(new Event(FONT_SIZE_EVENT));
       persistSettings({ font_size: next });
       return next;
     });
