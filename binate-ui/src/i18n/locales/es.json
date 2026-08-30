@@ -34,7 +34,11 @@
   },
   "activity": {
     "title": "Actividad reciente",
-    "empty": "Nada registrado todavía."
+    "empty": "Nada registrado todavía.",
+    "allSessions": "Todas las sesiones",
+    "emptyAll": "Aún no hay actividad en ninguna sesión.",
+    "export": "Exportar registro de actividad",
+    "close": "Cerrar panel de actividad"
   },
   "externalSession": {
     "title": "Sesión externa",
@@ -130,6 +134,8 @@
     "toggleDecoder": "Mostrar/ocultar decodificador",
     "decoder": "Decodificador",
     "toggleScriptPanel": "Mostrar/ocultar panel de scripts",
+    "activity": "Actividad",
+    "toggleActivityPanel": "Alternar panel de actividad",
     "script": "Script",
     "pauseForwarding": "Pausar reenvío",
     "pause": "Pausar",

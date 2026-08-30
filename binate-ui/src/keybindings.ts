@@ -52,6 +52,7 @@ export const KEY_ACTIONS: KeyActionDef[] = [
   // View panels
   { id: "toggle_hex", label: "Toggle Hex View", category: "View", default: "Cmd+Shift+H" },
   { id: "toggle_decoder", label: "Toggle Decoder View", category: "View", default: "Cmd+Shift+D" },
+  { id: "toggle_activity", label: "Toggle Activity Panel", category: "View", default: "Cmd+Shift+A" },
   { id: "toggle_script", label: "Toggle Script Panel", category: "View", default: "Cmd+Shift+P" },
   // Cycles the sessions pane expanded → rail → hidden (gh #192).
   { id: "toggle_sidebar", label: "Cycle Sessions Pane", category: "View", default: "Cmd+Shift+S" },

@@ -65,6 +65,8 @@ export interface AppSettings {
   layout: string;
   show_hex_view: boolean;
   show_decoder: boolean;
+  /** Activity panel visibility (gh #230). */
+  show_activity: boolean;
   show_script: boolean;
   default_baud: number;
   default_data_bits: number;

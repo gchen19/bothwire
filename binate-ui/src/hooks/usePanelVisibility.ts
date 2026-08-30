@@ -18,6 +18,8 @@ export interface PanelVisibility {
   sidebarMode: SidebarMode;
   showHexView: boolean;
   showDecoder: boolean;
+  /** Activity panel — who touched this session, and when (gh #230). */
+  showActivity: boolean;
   showScript: boolean;
   showMacroList: boolean;
   showMacroEditor: boolean;
@@ -32,6 +34,7 @@ export interface PanelActions {
   cycleSidebarMode: () => void;
   setShowHexView: (v: boolean) => void;
   setShowDecoder: (v: boolean) => void;
+  setShowActivity: (v: boolean) => void;
   setShowScript: (v: boolean) => void;
   setShowMacroList: (v: boolean) => void;
   setShowMacroEditor: (v: boolean) => void;
@@ -39,6 +42,7 @@ export interface PanelActions {
   setShowModbus: (v: boolean) => void;
   toggleHexView: () => void;
   toggleDecoder: () => void;
+  toggleActivity: () => void;
   toggleScript: () => void;
   toggleMacroList: () => void;
   toggleModbus: () => void;
@@ -58,6 +62,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("expanded");
   const [showHexView, setShowHexView] = useState(false);
   const [showDecoder, setShowDecoder] = useState(false);
+  const [showActivity, setShowActivity] = useState(false);
   const [showScript, setShowScript] = useState(false);
   const [showMacroList, setShowMacroList] = useState(false);
   const [showMacroEditor, setShowMacroEditor] = useState(false);
@@ -80,6 +85,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     }
     if (typeof s.show_hex_view === "boolean") setShowHexView(s.show_hex_view);
     if (typeof s.show_decoder === "boolean") setShowDecoder(s.show_decoder);
+    if (typeof s.show_activity === "boolean") setShowActivity(s.show_activity);
     if (typeof s.show_script === "boolean") setShowScript(s.show_script);
   }, []);
 
@@ -113,6 +119,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       cached.sidebar_mode === sidebarMode &&
       cached.show_hex_view === showHexView &&
       cached.show_decoder === showDecoder &&
+      cached.show_activity === showActivity &&
       cached.show_script === showScript
     ) {
       return; // already on disk (seed / Settings save) — nothing to write
@@ -121,12 +128,14 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       sidebar_mode: sidebarMode,
       show_hex_view: showHexView,
       show_decoder: showDecoder,
+      show_activity: showActivity,
       show_script: showScript,
     });
-  }, [sidebarMode, showHexView, showDecoder, showScript]);
+  }, [sidebarMode, showHexView, showDecoder, showActivity, showScript]);
 
   const toggleHexView = useCallback(() => setShowHexView((v) => !v), []);
   const toggleDecoder = useCallback(() => setShowDecoder((v) => !v), []);
+  const toggleActivity = useCallback(() => setShowActivity((v) => !v), []);
   const toggleScript = useCallback(() => setShowScript((v) => !v), []);
   const toggleMacroList = useCallback(() => setShowMacroList((v) => !v), []);
   const toggleModbus = useCallback(() => setShowModbus((v) => !v), []);
@@ -136,6 +145,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     sidebarMode, setSidebarMode, cycleSidebarMode,
     showHexView, setShowHexView,
     showDecoder, setShowDecoder,
+    showActivity, setShowActivity,
     showScript, setShowScript,
     showMacroList, setShowMacroList,
     showMacroEditor, setShowMacroEditor,
@@ -143,6 +153,7 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     showModbus, setShowModbus,
     toggleHexView,
     toggleDecoder,
+    toggleActivity,
     toggleScript,
     toggleMacroList,
     toggleModbus,

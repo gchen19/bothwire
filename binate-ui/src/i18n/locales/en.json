@@ -34,7 +34,11 @@
   },
   "activity": {
     "title": "Recent activity",
-    "empty": "Nothing recorded yet."
+    "empty": "Nothing recorded yet.",
+    "allSessions": "All sessions",
+    "emptyAll": "No activity on any session yet.",
+    "export": "Export activity log",
+    "close": "Close activity panel"
   },
   "externalSession": {
     "title": "External session",
@@ -130,6 +134,8 @@
     "toggleDecoder": "Toggle Decoder",
     "decoder": "Decoder",
     "toggleScriptPanel": "Toggle Script Panel",
+    "activity": "Activity",
+    "toggleActivityPanel": "Toggle Activity Panel",
     "script": "Script",
     "pauseForwarding": "Pause forwarding",
     "pause": "Pause",

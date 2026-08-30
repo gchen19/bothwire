@@ -120,6 +120,9 @@ pub struct AppSettings {
     pub show_decoder: bool,
     #[serde(default)]
     pub show_script: bool,
+    /// Activity panel visibility (gh #230) — who touched this session, and when.
+    #[serde(default)]
+    pub show_activity: bool,
     #[serde(default = "default_baud")]
     pub default_baud: u32,
     #[serde(default = "default_data_bits")]
@@ -186,6 +189,7 @@ pub const DEFAULT_KEYBINDINGS: &[(&str, &str)] = &[
     // View panels
     ("toggle_hex", "Cmd+Shift+H"),
     ("toggle_decoder", "Cmd+Shift+D"),
+    ("toggle_activity", "Cmd+Shift+A"),
     ("toggle_script", "Cmd+Shift+P"),
     ("toggle_sidebar", "Cmd+Shift+S"),
     ("open_settings", "Cmd+,"),
@@ -292,6 +296,7 @@ impl Default for AppSettings {
             layout: default_layout(),
             show_hex_view: false,
             show_decoder: false,
+            show_activity: false,
             show_script: false,
             default_baud: default_baud(),
             default_data_bits: default_data_bits(),

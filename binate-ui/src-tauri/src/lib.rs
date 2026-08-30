@@ -1268,6 +1268,204 @@ fn external_session_activity(
     external_control::activity_log(&session_id, limit.unwrap_or(50))
 }
 
+/// Read an **app-owned** session's activity log and client roster (gh #230).
+///
+/// The counterpart to `external_session_activity`, which refuses these. The
+/// backend has recorded this since gh #221 and emitted `session-activity` on
+/// every change, but nothing rendered it for the app's own sessions — so the
+/// feature was visible only for sessions another *process* owned, which is
+/// backwards from where a user is most likely to be looking.
+///
+/// Reads the shared `ActivityLog` handle directly rather than going out over
+/// the session's own socket: this app owns the session, and a socket round trip
+/// would register it as a driving client (gh #182/#186) for a pure read.
+#[tauri::command]
+fn session_activity(
+    session_id: String,
+    limit: Option<usize>,
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
+    let sid = resolve_session_id(&state, Some(session_id))?;
+    let sessions = state.sessions.lock().unwrap();
+    let entry = sessions.get(&sid).ok_or("Session not found")?;
+    let deps = entry
+        .script_deps
+        .as_ref()
+        .ok_or("Session has no activity log")?;
+    let limit = limit.unwrap_or(200).min(crate::activity::ACTIVITY_CAPACITY);
+    Ok(serde_json::json!({
+        "ok": true,
+        "session_id": sid,
+        "entries": deps.activity.entries(limit),
+        "clients": deps.activity.clients(),
+    }))
+}
+
+/// Every app-owned session's activity, newest entry last, tagged by session
+/// (gh #230) — the "walk up to the machine and see what happened" view.
+///
+/// Assembled here rather than in the frontend because only the backend can see
+/// every session's ring at once; a frontend that accumulated `session-activity`
+/// events would start empty and miss everything from before the window opened.
+#[tauri::command]
+fn all_sessions_activity(
+    limit_per_session: Option<usize>,
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
+    let limit = limit_per_session
+        .unwrap_or(200)
+        .min(crate::activity::ACTIVITY_CAPACITY);
+    let sessions = state.sessions.lock().unwrap();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    for (sid, entry) in sessions.iter() {
+        let Some(deps) = entry.script_deps.as_ref() else {
+            continue;
+        };
+        let label = entry.name.clone();
+        for e in deps.activity.entries(limit) {
+            rows.push(serde_json::json!({
+                "session_id": sid,
+                "session_label": label,
+                "timestamp": e.timestamp,
+                "action": e.action,
+                "client": e.client,
+                "detail": e.detail,
+                "ok": e.ok,
+            }));
+        }
+    }
+    // One timeline, so the rows have to interleave by time rather than stay
+    // grouped by session — the point of the view is what happened *when*.
+    rows.sort_by_key(|r| r["timestamp"].as_u64().unwrap_or(0));
+    Ok(serde_json::json!({"ok": true, "entries": rows}))
+}
+
+/// Export an activity log as the plain-text + HTML pair the decoder, hex and
+/// traffic views already produce (gh #230).
+///
+/// Rows come from the frontend rather than being re-read here, so the file
+/// matches what the user is looking at — the panel may be showing one session
+/// or the global feed, and it is the *visible* list they mean to save. That
+/// also makes this the answer to persistence: the log is an in-memory 500-entry
+/// ring that dies with the session, so "save before it's gone" is the contract
+/// until someone decides where a durable log would live and who prunes it.
+#[tauri::command]
+fn save_activity_report(
+    path: String,
+    title: String,
+    entries: Vec<ActivityReportRow>,
+    include_html: bool,
+) -> Result<(), String> {
+    let mut plain = String::new();
+    plain.push_str(
+        "Binate Activity Log
+",
+    );
+    plain.push_str(
+        "===================
+",
+    );
+    plain.push_str(&format!(
+        "Scope:   {}
+",
+        title
+    ));
+    plain.push_str(&format!(
+        "Entries: {}
+
+",
+        entries.len()
+    ));
+    for e in &entries {
+        let when = format_activity_timestamp(e.timestamp);
+        let status = if e.ok { " " } else { "!" };
+        let session = e
+            .session_label
+            .as_deref()
+            .map(|l| format!("[{}] ", l))
+            .unwrap_or_default();
+        plain.push_str(&format!(
+            "{} {} {}{:<24} {:<16} {}
+",
+            when,
+            status,
+            session,
+            e.client,
+            e.action,
+            e.detail.as_deref().unwrap_or(""),
+        ));
+    }
+    std::fs::write(&path, &plain).map_err(|e| format!("Write {}: {}", path, e))?;
+
+    if include_html {
+        let html_path = std::path::PathBuf::from(&path).with_extension("html");
+        let mut html = String::new();
+        html.push_str("<!doctype html><meta charset=\"utf-8\"><title>Binate activity log</title>");
+        html.push_str("<style>body{background:#1a1a1a;color:#e0e0e0;font-family:ui-monospace,Menlo,monospace;padding:16px;}");
+        html.push_str("h1{color:#e0e0e0;border-bottom:1px solid #444;padding-bottom:4px;}");
+        html.push_str("table{border-collapse:collapse;width:100%;}");
+        html.push_str("td{padding:2px 8px;vertical-align:top;white-space:nowrap;}");
+        html.push_str("td.detail{white-space:normal;color:#9aa0a6;}");
+        html.push_str("tr.failed td{color:#ff6b6b;}");
+        html.push_str(".t{color:#7f848e;}.c{color:#61afef;}.a{color:#98c379;}.s{color:#d19a66;}");
+        // Print-friendly, matching the other exports (gh #4 roadmap item).
+        html.push_str("@media print{body{background:#fff;color:#000;}td.detail{color:#333;}");
+        html.push_str(".t,.c,.a,.s{color:#000;}tr.failed td{color:#a00;}}");
+        html.push_str("</style>");
+        html.push_str(&format!("<h1>Activity — {}</h1>", html_escape(&title)));
+        html.push_str("<table>");
+        for e in &entries {
+            let cls = if e.ok { "" } else { " class=\"failed\"" };
+            html.push_str(&format!("<tr{}>", cls));
+            html.push_str(&format!(
+                "<td class=\"t\">{}</td>",
+                html_escape(&format_activity_timestamp(e.timestamp))
+            ));
+            if let Some(label) = &e.session_label {
+                html.push_str(&format!("<td class=\"s\">{}</td>", html_escape(label)));
+            }
+            html.push_str(&format!("<td class=\"c\">{}</td>", html_escape(&e.client)));
+            html.push_str(&format!("<td class=\"a\">{}</td>", html_escape(&e.action)));
+            html.push_str(&format!(
+                "<td class=\"detail\">{}</td>",
+                html_escape(e.detail.as_deref().unwrap_or(""))
+            ));
+            html.push_str("</tr>");
+        }
+        html.push_str("</table>");
+        std::fs::write(&html_path, &html)
+            .map_err(|e| format!("Write {}: {}", html_path.display(), e))?;
+    }
+    Ok(())
+}
+
+/// `HH:MM:SS` from epoch milliseconds, in UTC.
+///
+/// Deliberately not local time: the frontend renders local for the reader, but
+/// an exported file gets shared, and a bare local timestamp with no offset is
+/// ambiguous the moment it leaves this machine.
+fn format_activity_timestamp(ms: u64) -> String {
+    let secs = ms / 1000;
+    let h = (secs / 3600) % 24;
+    let m = (secs / 60) % 60;
+    let s = secs % 60;
+    format!("{:02}:{:02}:{:02}Z", h, m, s)
+}
+
+/// One row of an exported activity log. `session_label` is present only for the
+/// global feed, where rows come from more than one session.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct ActivityReportRow {
+    timestamp: u64,
+    action: String,
+    client: String,
+    #[serde(default)]
+    detail: Option<String>,
+    ok: bool,
+    #[serde(default)]
+    session_label: Option<String>,
+}
+
 /// Ask an external session to end itself (gh #220).
 ///
 /// The graceful counterpart to killing a pid: the owner closes its port and
@@ -4111,6 +4309,9 @@ pub fn run() {
             external_session_send,
             external_session_break,
             external_session_activity,
+            session_activity,
+            all_sessions_activity,
+            save_activity_report,
             external_session_shutdown,
             set_auto_reconnect,
             get_auto_reconnect,
@@ -4883,6 +5084,109 @@ mod tests {
         let data = b"hello\nworld\n";
         let result = translate_line_ending(data, LineEnding::LfToCrLf);
         assert_eq!(result, b"hello\r\nworld\r\n");
+    }
+
+    // ── save_activity_report (gh #230) ──────────────────────────────────
+
+    fn activity_row(ts: u64, client: &str, action: &str, ok: bool) -> ActivityReportRow {
+        ActivityReportRow {
+            timestamp: ts,
+            action: action.into(),
+            client: client.into(),
+            detail: Some("14 B".into()),
+            ok,
+            session_label: None,
+        }
+    }
+
+    #[test]
+    fn test_save_activity_report_plain_lists_every_row() {
+        let dir = std::env::temp_dir().join(format!("act-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("activity.log");
+
+        save_activity_report(
+            path.to_string_lossy().to_string(),
+            "/dev/ttyUSB0".into(),
+            vec![
+                activity_row(1_700_000_000_000, "binate (pid 7)", "send", true),
+                activity_row(1_700_000_001_000, "binate-mcp (pid 9)", "send_break", false),
+            ],
+            false,
+        )
+        .unwrap();
+
+        let out = std::fs::read_to_string(&path).unwrap();
+        assert!(out.contains("Scope:   /dev/ttyUSB0"), "{out}");
+        assert!(out.contains("Entries: 2"), "{out}");
+        assert!(out.contains("binate (pid 7)"), "{out}");
+        assert!(out.contains("send_break"), "{out}");
+        // A failed row is marked, or the export loses what the panel shows.
+        assert!(
+            out.lines()
+                .any(|l| l.contains('!') && l.contains("send_break")),
+            "{out}"
+        );
+        // HTML not requested, so not written.
+        assert!(!path.with_extension("html").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_activity_report_html_escapes_and_marks_failures() {
+        let dir = std::env::temp_dir().join(format!("act-html-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("activity.log");
+
+        let mut row = activity_row(
+            1_700_000_000_000,
+            "<script>alert(1)</script>",
+            "send",
+            false,
+        );
+        row.session_label = Some("/dev/tty<&>".into());
+        save_activity_report(
+            path.to_string_lossy().to_string(),
+            "all sessions & more".into(),
+            vec![row],
+            true,
+        )
+        .unwrap();
+
+        let html = std::fs::read_to_string(path.with_extension("html")).unwrap();
+        assert!(
+            html.contains("&lt;script&gt;"),
+            "client not escaped: {html}"
+        );
+        assert!(
+            !html.contains("<script>alert"),
+            "raw script tag survived: {html}"
+        );
+        assert!(
+            html.contains("all sessions &amp; more"),
+            "title not escaped"
+        );
+        assert!(
+            html.contains("/dev/tty&lt;&amp;&gt;"),
+            "session label not escaped"
+        );
+        assert!(
+            html.contains("class=\"failed\""),
+            "failure not marked: {html}"
+        );
+        // Print stylesheet, like the other exports.
+        assert!(html.contains("@media print"), "{html}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// UTC, with the Z said out loud — an exported file gets shared, and a bare
+    /// local time with no offset is ambiguous off this machine.
+    #[test]
+    fn test_activity_timestamp_is_utc_and_says_so() {
+        assert_eq!(format_activity_timestamp(0), "00:00:00Z");
+        assert_eq!(format_activity_timestamp(1_787_056_496_000), "12:34:56Z");
     }
 
     // ── save_batch_report ───────────────────────────────────────────────

@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { setLanguage } from "./i18n";
 import {
+  ClockCounterClockwise,
   Lightning,
   Eraser,
   FileArrowUp,
@@ -99,6 +100,7 @@ import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import useViewportNarrow from "./hooks/useViewportNarrow";
 import { platformDefaultKeybindings, resolveKeybindings } from "./keybindings";
 import { PANE_MIN_WIDTH } from "./layout";
+import ActivityPanel from "./components/ActivityPanel";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
 
@@ -209,12 +211,13 @@ function App() {
     sidebarMode, setSidebarMode,
     showHexView, setShowHexView,
     showDecoder,
+    showActivity,
     showScript,
     showMacroList, setShowMacroList,
     showMacroEditor, setShowMacroEditor,
     showRouter, setShowRouter,
     showModbus, setShowModbus,
-    toggleHexView, toggleDecoder, toggleScript, toggleMacroList,
+    toggleHexView, toggleDecoder, toggleActivity, toggleScript, toggleMacroList,
     applyPanelSettings,
   } = panels;
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -1034,6 +1037,7 @@ function App() {
     },
     toggle_hex: toggleHexView,
     toggle_decoder: toggleDecoder,
+    toggle_activity: toggleActivity,
     toggle_script: toggleScript,
     toggle_sidebar: handleCycleSidebar,
     open_settings: () => setShowSettings(true),
@@ -1103,7 +1107,8 @@ function App() {
   // one, the toolbar button below does.
   const showTabStrip = layout === "tabs" && displaySessions.length > 1;
 
-  const hasRightPanels = isSerialSession && (showHexView || showDecoder);
+  const hasRightPanels =
+    isSerialSession && (showHexView || showDecoder || showActivity);
 
   return (
     <div className="app">
@@ -1392,6 +1397,16 @@ function App() {
               </button>
 
               <button
+                className={`toolbar-btn ${showActivity ? "active" : ""}`}
+                onClick={toggleActivity}
+                title={t("toolbar.toggleActivityPanel")}
+                data-testid="activity-toggle"
+              >
+                <ClockCounterClockwise size={14} />
+                <span>{t("toolbar.activity")}</span>
+              </button>
+
+              <button
                 className={`toolbar-btn ${showScript ? "active" : ""}`}
                 onClick={toggleScript}
                 title={t("toolbar.toggleScriptPanel")}
@@ -1599,7 +1614,12 @@ function App() {
                   onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--border)'; }}
                 />
                 <div className="right-panels">
-                  {showHexView && showDecoder ? (
+                  {/* The hex+decoder pair keeps its draggable splitter — that
+                      is the arrangement every visual baseline captures, and the
+                      one users have. A third pane (gh #230) makes the splitter
+                      combinatorics messy for little gain, so once Activity
+                      joins, the panes share the row evenly instead. */}
+                  {showHexView && showDecoder && !showActivity ? (
                     <ResizableSplitter direction="horizontal" minFirstPane={PANE_MIN_WIDTH} minSecondPane={PANE_MIN_WIDTH}>
                       <HexView visible={true} key={selectedSession ?? "none"} />
                       <DecoderPane key={selectedSession ?? "none"} />
@@ -1608,6 +1628,13 @@ function App() {
                     <>
                       {showHexView && <HexView visible={true} key={selectedSession ?? "none"} />}
                       {showDecoder && <DecoderPane key={selectedSession ?? "none"} />}
+                      {showActivity && (
+                        <ActivityPanel
+                          key={selectedSession ?? "none"}
+                          sessionId={selectedSession}
+                          onClose={toggleActivity}
+                        />
+                      )}
                     </>
                   )}
                 </div>

@@ -21,6 +21,7 @@ const baseSettings: AppSettings = {
   layout: "sidebar",
   show_hex_view: false,
   show_decoder: false,
+  show_activity: false,
   show_script: false,
   default_baud: 115200,
   default_data_bits: 8,
@@ -138,6 +139,30 @@ describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
       show_decoder: true,
       show_script: true,
     });
+  });
+
+  // gh #230 — the Activity panel joins the same persistence path. Asserted
+  // rather than assumed: the hook's contract is that a new panel needs three
+  // edits (seed, equality check, write-back patch), and missing any one is
+  // silent — a missed equality check makes the hook write on every mount, which
+  // is exactly how the two tests above started failing when the field landed.
+  it("seeds, persists and re-applies the Activity panel like the others", async () => {
+    mockSettings({ show_activity: true });
+    const { result } = renderHook(() => usePanelVisibility());
+
+    // Seeded from disk.
+    await waitFor(() => expect(result.current.showActivity).toBe(true));
+    // …and seeding alone must not write anything back.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(writeCount()).toBe(0);
+
+    // Toggling persists.
+    act(() => result.current.toggleActivity());
+    await waitFor(() => expect(lastWrite()?.show_activity).toBe(false));
+
+    // Reset to Defaults reaches it.
+    act(() => result.current.applyPanelSettings({ ...baseSettings, show_activity: true }));
+    await waitFor(() => expect(result.current.showActivity).toBe(true));
   });
 
   it("applyPanelSettings (Settings save / Reset to Defaults) re-applies without re-persisting", async () => {

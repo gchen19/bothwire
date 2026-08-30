@@ -987,6 +987,125 @@ html, body, #root {
 
 /* Recent activity on a session (gh #221). Deliberately dense and quiet: it is
    reference material you scan, not something to look at while it happens. */
+/* ── Activity panel (gh #230) ──
+   The panel reuses the row styles below, which gh #221 added for the
+   external-session feed; only the chrome around them is new. Toolbar children
+   follow the same shrink discipline as the hex/decoder panes (gh #235): every
+   flex child sets `min-width: 0`, and the label yields before the controls. */
+.activity-panel {
+  flex: 1;
+  min-width: var(--pane-min-width);
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+  font-size: 12px;
+}
+
+.activity-panel-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 8px;
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--surface-5);
+  min-height: 24px;
+}
+
+.activity-panel-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.activity-panel-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.activity-panel-icon {
+  color: var(--fg-faint);
+  flex: 0 0 auto;
+}
+
+.activity-panel-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 0 100 auto;
+}
+
+.activity-scope {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--fg-faint);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  flex: 0 10 auto;
+  cursor: pointer;
+}
+
+.activity-scope input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.activity-panel-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--control);
+  color: var(--fg-faint);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.activity-panel-btn:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+.activity-panel-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.activity-panel-error {
+  padding: 4px 8px;
+  font-size: 10px;
+  color: var(--syntax-error);
+  border-bottom: 1px solid var(--surface-5);
+}
+
+/* Only the global feed shows this column, so it must not reserve space in the
+   single-session view. */
+.activity-session {
+  color: var(--accent-blue);
+  flex: 0 0 auto;
+}
+
 .activity-feed {
   margin-bottom: 16px;
   border: 1px solid var(--border);
