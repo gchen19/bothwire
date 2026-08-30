@@ -1,3 +1,14 @@
+/* Layout constants — deliberately NOT in `:root`.
+   `themeTokens.test.ts` requires every `:root` token to be redefined by each
+   theme, which is right for colours and wrong for a pane width. */
+html {
+  /* Narrowest a hex/decoder pane may become. Mirrors `PANE_MIN_WIDTH` in
+     src/layout.ts, which `ResizableSplitter` uses for its drag limits — if the
+     splitter could drag a pane below this, the pane would overflow its wrapper
+     rather than stop (gh #235). layoutConstants.test.ts pins them together. */
+  --pane-min-width: 160px;
+}
+
 :root {
   /* `data-theme` is ours; `color-scheme` is the engine's. Without this the
      webview keeps rendering UA-owned surfaces — scrollbars, <select> popups,
@@ -1153,7 +1164,11 @@ html, body, #root {
 /* ── Hex View ── */
 .hex-view {
   flex: 1;
-  min-width: 100px;
+  /* Below this the toolbar has nothing left to give up and starts clipping its
+     own controls (gh #235). `overflow: hidden` is the backstop — a control
+     added later can shrink or truncate, but it can never paint outside. */
+  min-width: var(--pane-min-width);
+  overflow: hidden;
   height: 100%;
   background: var(--surface-1);
   display: flex;
@@ -1184,11 +1199,16 @@ html, body, #root {
   text-transform: uppercase;
   letter-spacing: 0.5px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  /* The RX/TX dots are the pane's only live indicator — keep them (gh #235). */
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .hex-view-actions {
   display: flex;
   gap: 4px;
+  /* Buttons never shrink; the hint between them absorbs the loss. */
+  flex: 0 0 auto;
 }
 
 .hex-view-btn {
@@ -1295,7 +1315,15 @@ html, body, #root {
 .hex-view-hint {
   color: var(--fg-disabled);
   font-size: 10px;
-  flex: 1;
+  /* `flex: 1` alone still floors at the text's intrinsic width, because a flex
+     item's default `min-width: auto` is its content — so the hint pushed the
+     toolbar wider than its pane instead of giving way (gh #235). It is a hint;
+     it truncates. */
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   text-align: center;
 }
 
@@ -1314,7 +1342,11 @@ html, body, #root {
 /* ── Decoder Pane ── */
 .decoder-pane {
   flex: 1;
-  min-width: 100px;
+  /* Below this the toolbar has nothing left to give up and starts clipping its
+     own controls (gh #235). `overflow: hidden` is the backstop — a control
+     added later can shrink or truncate, but it can never paint outside. */
+  min-width: var(--pane-min-width);
+  overflow: hidden;
   height: 100%;
   background: var(--surface-1);
   display: flex;
@@ -1334,16 +1366,24 @@ html, body, #root {
   gap: 6px;
 }
 
+/* The toolbar's two halves must be allowed to shrink at all — a flex item
+   defaults to `min-width: auto`, which is its content's intrinsic width, so
+   without this the toolbar simply overflows its pane (gh #235). */
 .decoder-pane-toolbar-left {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .decoder-pane-toolbar-right {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-end;
 }
 
 .decoder-pane-icon {
@@ -1357,6 +1397,18 @@ html, body, #root {
   text-transform: uppercase;
   letter-spacing: 0.5px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  /* Shrink order (gh #235): the title yields first, then the decoder select,
+     and the search box last — a label costs the user nothing, a control does.
+     `flex-shrink` ratios rather than media queries, so this holds at any pane
+     width the splitter can produce. */
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  /* Ellipsis, not a bare cut: at 1400px the label lands on "DEC", which reads
+     as a typo rather than as truncation. The pane's icon still identifies it,
+     and the hex hint truncates the same way. */
+  text-overflow: ellipsis;
+  flex: 0 100 auto;
 }
 
 .decoder-select {
@@ -1368,12 +1420,16 @@ html, body, #root {
   font-size: 10px;
   outline: none;
   max-width: 100px;
+  min-width: 0;
+  flex: 0 10 auto;
 }
 
 .decoder-search-wrapper {
   position: relative;
   display: flex;
   align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .decoder-search-icon {
@@ -1391,7 +1447,13 @@ html, body, #root {
   color: var(--fg);
   font-size: 10px;
   outline: none;
-  width: 100px;
+  /* Was a hard `width: 100px`, which is what actually pushed the control past
+     the window edge at 1400px (gh #235). It now flexes, and stops at 56px —
+     still wide enough to read a few characters of a search term. */
+  width: auto;
+  min-width: 0;
+  flex: 1 1 56px;
+  max-width: 100px;
 }
 
 .decoder-search:focus {

@@ -154,8 +154,15 @@ trap cleanup EXIT INT TERM
 # breaks the next spec's connect. A distinct port per spec keeps each isolated
 # (behaves like a solo run). Exporting BINATE_EXTRA_PORTS makes them appear in
 # the app's port list (see available_ports); specs pick one via BINATE_E2E_PORTS.
+#
+# Index registry — one per spec that opens a session, and they must not share:
+#   0  batch-debug        1  interactive-debug     2  scripting
+#   3  visual             4  pane-overflow (gh #235)
+# Adding a session-opening spec means adding an index here too; picking an index
+# that does not exist leaves the spec with an empty port and a connect that
+# never completes.
 VPORTS=""
-for i in 0 1 2 3; do
+for i in 0 1 2 3 4; do
   p="/tmp/binate-e2e-tty-$i"
   python3 e2e/virtual-serial.py "$p" &
   for _ in $(seq 1 50); do [[ -e "$p" ]] && break; sleep 0.1; done

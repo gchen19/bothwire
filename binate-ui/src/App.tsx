@@ -98,6 +98,7 @@ import useSerialControls from "./hooks/useSerialControls";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import useViewportNarrow from "./hooks/useViewportNarrow";
 import { platformDefaultKeybindings, resolveKeybindings } from "./keybindings";
+import { PANE_MIN_WIDTH } from "./layout";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
 
@@ -1599,7 +1600,7 @@ function App() {
                 />
                 <div className="right-panels">
                   {showHexView && showDecoder ? (
-                    <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
+                    <ResizableSplitter direction="horizontal" minFirstPane={PANE_MIN_WIDTH} minSecondPane={PANE_MIN_WIDTH}>
                       <HexView visible={true} key={selectedSession ?? "none"} />
                       <DecoderPane key={selectedSession ?? "none"} />
                     </ResizableSplitter>

@@ -60,6 +60,25 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
     existed (gh #265). Nothing caught it because the single call site had no test and the `catch`
     logged to the console only. When adding an `invoke`, match the Rust parameter names exactly and
     pin the payload in a test; surface failures to the user, not just `console.error`.
+- **Pane toolbars shrink in a deliberate order (gh #235).** `.hex-view` / `.decoder-pane` set
+  `min-width: var(--pane-min-width)` and `overflow: hidden`. A flex item defaults to
+  `min-width: auto` — its content's intrinsic width — so a toolbar with nothing shrinkable simply
+  overflows its pane; the decoder Search box (a hard `width: 100px`) hung 3px past the window edge
+  at 1400px and 97px at 1024px. Every toolbar child now sets `min-width: 0` and gives way in a
+  chosen order via `flex-shrink` ratios rather than media queries: label first (`100`), then the
+  decoder select (`10`), then the search box (`1`, floor 56px). The hex hint truncates with an
+  ellipsis for the same reason.
+  - **`--pane-min-width` lives in `html`, not `:root`.** `themeTokens.test.ts` requires every
+    `:root` token to be redefined by every theme, which is right for colours and wrong for a pane
+    width — it fails immediately if you put it there.
+  - **The minimum is enforced twice and must agree.** `ResizableSplitter`'s drag limits come from
+    `PANE_MIN_WIDTH` (`src/layout.ts`); the panes' floor comes from the CSS token. A splitter that
+    can drag a pane below its own CSS minimum makes the pane overflow its wrapper instead of
+    stopping. `layoutConstants.test.ts` parses `styles.css` and fails if they drift.
+  - `e2e/specs/pane-overflow.e2e.ts` measures geometry rather than diffing pixels — a screenshot
+    can show a clipped control but cannot *say* it, and a baseline at one width says nothing about
+    another. It owns pty index **4**; the index registry is in `scripts/e2e.sh`, and a spec that
+    picks an index the pool doesn't allocate gets an empty port and a connect that never completes.
 - **Settings persistence:** `update_settings` replaces the *whole* `AppSettings` struct, so every writer has to send the full object back. `src/settingsSync.ts` holds one process-wide cache of the last-known struct plus the two write paths — `persistSettings(patch)` (immediate, for discrete actions like font size) and `persistSettingsDebounced(patch)` (coalesced, for togglable UI state). Never call `invoke("update_settings")` with a struct assembled from a hook-local cache; that is how one hook's write clobbers another's field (gh #193). New persisted UI state: seed it in the owning hook's mount effect, re-apply it from `App.handleSettingsChanged` (so Reset to Defaults reaches it), and write it back from an effect on the state — not from each call site — so toolbar buttons and keybindings are covered by one path. `usePanelVisibility` is the worked example.
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols

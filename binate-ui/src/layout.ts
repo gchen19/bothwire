@@ -1,0 +1,18 @@
+// Layout constants shared between the CSS and the components that size panes.
+//
+// These exist because two mechanisms constrain the same edge and must agree:
+// `ResizableSplitter`'s drag limits (inline styles, TypeScript) and the panes'
+// own `min-width` (styles.css). If the splitter can drag a pane narrower than
+// the pane's CSS minimum, the pane overflows its wrapper instead of stopping —
+// which is one of the ways gh #235's clipping showed up.
+//
+// `src/__tests__/layoutConstants.test.ts` parses styles.css and fails if the
+// two drift apart.
+
+/**
+ * Narrowest a hex or decoder pane may become, in px.
+ *
+ * Sized to the decoder toolbar's floor: below this its controls have no shrink
+ * left and start clipping. Mirrored by `--pane-min-width` in `styles.css`.
+ */
+export const PANE_MIN_WIDTH = 160;
