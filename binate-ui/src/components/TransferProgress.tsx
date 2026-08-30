@@ -89,7 +89,8 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
   const isActive = progress.state.status === "InProgress";
   const isComplete = progress.state.status === "Complete";
   const isFailed = progress.state.status === "Failed";
-  const isCancelled = progress.state.status === "Cancelled";
+  // NOTE: a "Cancelled" transfer has no distinct UI state yet — this check
+  // was written and never wired up. Tracked in gh #279.
 
   const percent =
     progress.total_bytes && progress.total_bytes > 0

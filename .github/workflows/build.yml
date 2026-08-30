@@ -79,6 +79,12 @@ jobs:
         working-directory: binate-ui/src-tauri
         run: cargo test
 
+      - name: Lint (gating — ESLint errors + Stylelint)
+        # Errors gate; warnings (jsx-a11y debt, exhaustive-deps) are reported and
+        # do not fail the build. See eslint.config.mjs for why each rule sits
+        # where it does (gh #248).
+        run: npm run lint
+
       - name: TypeScript typecheck (gating — app sources + test files)
         # tsc otherwise runs only inside `npx tauri build`, whose step ends in
         # `|| true`, so a type error failed nothing. Test files were doubly

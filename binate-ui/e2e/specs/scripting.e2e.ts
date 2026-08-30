@@ -42,7 +42,7 @@ async function connectFirstSerial(): Promise<boolean> {
   await connectBtn.waitForExist({ timeout: 5_000 });
   try {
     await connectBtn.click();
-  } catch (e) {
+  } catch {
     return false;
   }
   await browser.pause(1500);

@@ -46,7 +46,7 @@ export default function MacroEditor({
   const { t } = useTranslation();
   const [macros, setMacros] = useState<Macro[]>([]);
   const [editingMacro, setEditingMacro] = useState<Macro | null>(null);
-  const [isNew, setIsNew] = useState(false);
+  const [, setIsNew] = useState(false);
 
   useEffect(() => {
     if (open) {

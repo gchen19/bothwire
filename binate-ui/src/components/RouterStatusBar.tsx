@@ -1,4 +1,3 @@
-import { Circle } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 
 interface ModemStatus {

@@ -42,7 +42,8 @@ function mcpCallTool(
       settled = true;
       clearTimeout(timer);
       try { child.kill(); } catch { /* already gone */ }
-      err ? reject(err) : resolvePromise(value);
+      if (err) reject(err);
+      else resolvePromise(value);
     }
 
     child.on("error", finish);

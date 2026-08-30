@@ -42,12 +42,6 @@ const TRAFFIC_ROW_HEIGHT = 20;
  *  scrollTop → row-index division does not model. */
 const OVERSCAN = 20;
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function formatTimestamp(ts: number): string {
   const date = new Date(ts * 1000);
   const h = date.getHours().toString().padStart(2, "0");
@@ -77,7 +71,9 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
   const { t } = useTranslation();
   const [traffic, setTraffic] = useState<TrafficEntry[]>([]);
   const [status, setStatus] = useState<RouterStatus | null>(null);
-  const [autoScroll, setAutoScroll] = useState(true);
+  // Auto-scroll is permanently on: nothing calls a setter, so the traffic log
+  // cannot be pinned while reading a busy bus. Tracked in gh #279.
+  const [autoScroll] = useState(true);
   const [search, setSearch] = useState("");
   const [directionFilter, setDirectionFilter] = useState<string>("all");
   const [dismissedAlerts, setDismissedAlerts] = useState<Set<string>>(new Set());

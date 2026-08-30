@@ -12,7 +12,7 @@ function makeEntries(
   paths: string[],
   override?: Partial<BatchScriptEntry>,
 ): BatchScriptEntry[] {
-  return paths.map((p, i) => ({
+  return paths.map((p) => ({
     relativePath: p,
     absolutePath: `/abs/${p}`,
     isSelected: true,
