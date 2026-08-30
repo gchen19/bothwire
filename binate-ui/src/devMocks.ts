@@ -1,0 +1,408 @@
+// Browser dev mode (gh #246).
+//
+// The frontend cannot run without the Rust backend: every `invoke()` throws the
+// moment `window.__TAURI_INTERNALS__` is absent, so `npm run dev` in a plain
+// browser never renders past mount. That made a full `tauri build --debug`
+// (a 240 MB binary) the price of looking at *any* visual change, which is why
+// the gh #232 audit was done against frozen screenshots instead of a live app.
+//
+// This module answers the boot-path commands with fixture data so the UI paints
+// in an ordinary browser with hot reload.
+//
+// Scope discipline — this is a *design and layout* loop, not a backend
+// simulator. Anything whose behaviour depends on real serial timing still
+// belongs in the `tauri-driver` e2e suite. The mock's job is to make the UI
+// paintable and its states reachable, nothing more. When a command it doesn't
+// know is invoked it warns and returns a shape-plausible empty value rather
+// than pretending to implement it.
+//
+// It must never ship: `main.tsx` imports it dynamically behind
+// `import.meta.env.DEV`, which Vite folds to `false` in a production build, so
+// the branch and this whole module are dropped from the bundle. There is a test
+// asserting exactly that — see `src/__tests__/devMocks.test.ts`.
+
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+import type { AppSettings } from "./components/SettingsPanel";
+
+/** A row as `list_sessions` returns it (mirrors `utils/sessions.ts`). */
+interface BackendSession {
+  id: string;
+  sessionType?: string;
+  name?: string;
+  port?: string;
+  baud?: number;
+  connected?: boolean;
+  clientCount?: number;
+}
+
+/** A row as `discover_external_sessions` returns it (mirrors gh #186). */
+interface ExternalSessionRow {
+  id: string;
+  socket: string;
+  port: string;
+  connected: boolean;
+  host: string;
+  pid?: number | null;
+  bytes_sent: number;
+  bytes_received: number;
+  clients: number;
+  unresponsive: boolean;
+  run_active: boolean;
+}
+
+interface ModbusClientListEntry {
+  id: string;
+  name?: string;
+  config?: {
+    transportType?: string;
+    serialPort?: string;
+    serialConfig?: { baud_rate?: number };
+    tcpHost?: string;
+    tcpPort?: number;
+  };
+  connected?: boolean;
+}
+
+interface ModbusServerListEntry {
+  id: string;
+  name?: string;
+  bindAddress?: string;
+  running?: boolean;
+}
+
+interface PortInfo {
+  path: string;
+  description?: string;
+}
+
+export type FixtureName = "empty" | "serial" | "external" | "modbus";
+
+/**
+ * Settings defaults, kept in step with `impl Default for AppSettings` in
+ * `src-tauri/src/settings.rs`. If a default changes there and not here the
+ * browser loop quietly stops matching the app — worth a glance when touching
+ * either side.
+ */
+const DEFAULT_SETTINGS: AppSettings = {
+  font_size: 14,
+  font_family: "JetBrains Mono",
+  line_ending: "cr_to_crlf",
+  local_echo: false,
+  echo_tx_gray: false,
+  scrollback: 10000,
+  theme: "dark",
+  auto_reconnect: false,
+  mode: "dark",
+  theme_light: "light",
+  theme_dark: "dark",
+  language: "en",
+  sidebar_mode: "expanded",
+  sidebar_width: 220,
+  layout: "sidebar",
+  show_hex_view: false,
+  show_decoder: false,
+  show_script: false,
+  // gh #230 / gh #238. `0` means "unset" for the two pane sizes — the same
+  // value `impl Default for AppSettings` uses, so a fixture session starts with
+  // the app's own defaults rather than a size this file invented.
+  show_activity: false,
+  terminal_pane_width: 0,
+  script_panel_height: 0,
+  default_baud: 115200,
+  default_data_bits: 8,
+  default_stop_bits: 1,
+  default_parity: "none",
+  default_flow_control: "none",
+  hex_color_rules: [],
+  keybindings: {},
+};
+
+/** Ports offered by `list_ports` in every fixture — two real-looking adapters. */
+const PORTS: PortInfo[] = [
+  { path: "/dev/ttyUSB0", description: "Quad RS232-HS" },
+  { path: "/dev/ttyUSB1", description: "FT232R USB UART" },
+  { path: "/dev/ttyACM0", description: "nRF52840 DK" },
+];
+
+interface Fixture {
+  label: string;
+  sessions: BackendSession[];
+  external: ExternalSessionRow[];
+  modbusClients: ModbusClientListEntry[];
+  modbusServers: ModbusServerListEntry[];
+  /** Settings overrides layered on DEFAULT_SETTINGS — e.g. panes open. */
+  settings?: Partial<AppSettings>;
+}
+
+/**
+ * The states worth designing against. Each is one `?fixture=` away, so the
+ * screens the gh #232 issues describe can be opened without hardware.
+ */
+const FIXTURES: Record<FixtureName, Fixture> = {
+  // The launcher void of gh #240.
+  empty: {
+    label: "No sessions — the empty home screen",
+    sessions: [],
+    external: [],
+    modbusClients: [],
+    modbusServers: [],
+  },
+
+  // One connected serial session with hex + decoder open: the dense screen
+  // where gh #235 (decoder toolbar clipping) and gh #239 (toolbar wrap) live.
+  serial: {
+    label: "One connected serial session, hex + decoder open",
+    sessions: [
+      {
+        id: "mock-serial-1",
+        sessionType: "serial",
+        port: "/dev/ttyUSB0",
+        baud: 115200,
+        connected: true,
+        clientCount: 0,
+      },
+    ],
+    external: [],
+    modbusClients: [],
+    modbusServers: [],
+    settings: { show_hex_view: true, show_decoder: true },
+  },
+
+  // A local session plus one owned by another process (gh #186): read-only row,
+  // badge, ExternalSessionPane instead of a terminal.
+  external: {
+    label: "One local session + one owned by another process",
+    sessions: [
+      {
+        id: "mock-serial-1",
+        sessionType: "serial",
+        port: "/dev/ttyUSB0",
+        baud: 115200,
+        connected: true,
+        clientCount: 1,
+      },
+    ],
+    external: [
+      {
+        id: "7f3a1c92-0e4d-4b8a-9f21-6d0c5e8a4b13",
+        socket: "/tmp/binate-7f3a1c92-0e4d-4b8a-9f21-6d0c5e8a4b13.sock",
+        port: "/dev/ttyUSB1",
+        connected: true,
+        host: "direct",
+        pid: 48213,
+        bytes_sent: 1024,
+        bytes_received: 8192,
+        clients: 0,
+        unresponsive: false,
+        run_active: false,
+      },
+    ],
+    modbusClients: [],
+    modbusServers: [],
+  },
+
+  // Modbus client + server as first-class sessions (gh #191).
+  modbus: {
+    label: "Modbus client + server sessions",
+    sessions: [],
+    external: [],
+    modbusClients: [
+      {
+        id: "mock-modbus-client-1",
+        name: "Bench DUT",
+        config: {
+          transportType: "SerialRtu",
+          serialPort: "/dev/ttyUSB0",
+          serialConfig: { baud_rate: 19200 },
+        },
+        connected: true,
+      },
+    ],
+    modbusServers: [
+      {
+        id: "mock-modbus-server-1",
+        name: "Simulator",
+        bindAddress: "127.0.0.1:5020",
+        running: true,
+      },
+    ],
+  },
+};
+
+/** Query param wins (shareable link), then last choice, then `serial`. */
+function initialFixture(): FixtureName {
+  const fromQuery = new URLSearchParams(window.location.search).get("fixture");
+  const stored = localStorage.getItem("binate-dev-fixture");
+  const candidate = fromQuery ?? stored ?? "serial";
+  return candidate in FIXTURES ? (candidate as FixtureName) : "serial";
+}
+
+/**
+ * Commands with no fixture behaviour still have to return something the caller
+ * can use. A list-shaped name gets `[]` because call sites `.map()` over the
+ * result; everything else gets `null`. Guessing wrong here surfaces as a
+ * TypeError in the console, which is the intended signal to add a real handler.
+ */
+function isListCommand(cmd: string): boolean {
+  return /(^list_|_list$|_log$|_dictionaries$|_profiles$|_rules$)/.test(cmd);
+}
+
+let activeFixture: FixtureName = "serial";
+let settings: AppSettings = DEFAULT_SETTINGS;
+/** Commands already warned about, so one unhandled call isn't logged forever. */
+const warned = new Set<string>();
+
+function currentFixture(): Fixture {
+  return FIXTURES[activeFixture];
+}
+
+/** Reset mutable mock state to the fixture's starting point. */
+function loadFixture(name: FixtureName) {
+  activeFixture = name;
+  settings = { ...DEFAULT_SETTINGS, ...(FIXTURES[name].settings ?? {}) };
+  localStorage.setItem("binate-dev-fixture", name);
+}
+
+type Handler = (args: Record<string, unknown>) => unknown;
+
+const HANDLERS: Record<string, Handler> = {
+  // ── Settings ──────────────────────────────────────────────────────────────
+  get_settings: () => settings,
+  update_settings: (args) => {
+    // `update_settings` replaces the whole struct (see CLAUDE.md / gh #193),
+    // so mirror that: take what was sent rather than merging, or the mock
+    // would hide exactly the clobbering bug that rule exists to prevent.
+    settings = (args.settings as AppSettings) ?? settings;
+    void emit("settings-changed", settings);
+    return null;
+  },
+  reset_settings: () => {
+    settings = { ...DEFAULT_SETTINGS };
+    void emit("settings-changed", settings);
+    return settings;
+  },
+
+  // ── Sessions ──────────────────────────────────────────────────────────────
+  list_sessions: () => currentFixture().sessions,
+  discover_external_sessions: () => currentFixture().external,
+  modbus_sessions_list: () => currentFixture().modbusClients,
+  modbus_server_status: () => currentFixture().modbusServers,
+  select_session: () => null,
+  close_session: (args) => {
+    const id = args.sessionId as string;
+    const f = currentFixture();
+    f.sessions = f.sessions.filter((s) => s.id !== id);
+    void emit("sessions-changed", f.sessions);
+    return null;
+  },
+
+  // ── Serial I/O ────────────────────────────────────────────────────────────
+  list_ports: () => PORTS,
+  get_auto_reconnect: () => settings.auto_reconnect ?? false,
+  set_auto_reconnect: () => null,
+  set_dtr: () => null,
+  set_rts: () => null,
+  send_break: () => null,
+  hex_clear: () => null,
+  resize_terminal: () => null,
+  modem_status: () => ({ cts: true, dsr: true, dcd: false, ri: false }),
+
+  // Echo what was typed back as RX. A real device may or may not echo, but a
+  // terminal that swallows every keystroke reads as broken and makes the
+  // browser loop useless for anything terminal-shaped.
+  send_data: (args) => {
+    const data = String(args.data ?? "");
+    const sessionId = (args.sessionId as string) ?? currentFixture().sessions[0]?.id;
+    if (sessionId) void emit("serial-rx", { sessionId, data });
+    return null;
+  },
+};
+
+/** Dev-only helper hung on `window` for driving the mock from the console. */
+export interface BinateMockApi {
+  /** Switch fixture and reload so every hook re-runs its mount effect. */
+  use(name: FixtureName): void;
+  /** List the available fixtures with their descriptions. */
+  list(): void;
+  /** Push synthetic RX into a session's terminal / hex / decoder panes. */
+  rx(data: string, sessionId?: string): void;
+  /** Start a repeating RX ticker; returns a stop function. */
+  chatter(lineEveryMs?: number): () => void;
+  /** Emit any backend event verbatim, for states no fixture covers. */
+  emit(event: string, payload: unknown): void;
+}
+
+function buildApi(): BinateMockApi {
+  return {
+    use(name) {
+      if (!(name in FIXTURES)) {
+        console.warn(`[binate-mock] unknown fixture "${name}"`);
+        return;
+      }
+      loadFixture(name);
+      window.location.reload();
+    },
+    list() {
+      for (const [name, f] of Object.entries(FIXTURES)) {
+        const mark = name === activeFixture ? "*" : " ";
+        console.log(`${mark} ${name.padEnd(9)} ${f.label}`);
+      }
+    },
+    rx(data, sessionId) {
+      const id = sessionId ?? currentFixture().sessions[0]?.id;
+      if (!id) {
+        console.warn("[binate-mock] no session in this fixture to receive RX");
+        return;
+      }
+      void emit("serial-rx", { sessionId: id, data });
+    },
+    chatter(lineEveryMs = 500) {
+      let n = 0;
+      const timer = window.setInterval(() => {
+        this.rx(`[${String(n).padStart(5, "0")}] mock telemetry frame\r\n`);
+        n += 1;
+      }, lineEveryMs);
+      return () => window.clearInterval(timer);
+    },
+    emit(event, payload) {
+      void emit(event, payload);
+    },
+  };
+}
+
+/**
+ * Install the mock transport. Call before React mounts — the first `invoke`
+ * happens in App's mount effect, and a late install would let it throw.
+ */
+export function installDevMocks(): void {
+  loadFixture(initialFixture());
+
+  // `shouldMockEvents` routes `plugin:event|listen` / `|emit` through the mock's
+  // own listener registry, which is what makes `emit()` above reach the app's
+  // `listen()` handlers. Without it every event-driven pane stays dead.
+  mockIPC((cmd, args) => {
+    const handler = HANDLERS[cmd];
+    if (handler) return handler((args ?? {}) as Record<string, unknown>);
+
+    if (!warned.has(cmd)) {
+      warned.add(cmd);
+      console.warn(
+        `[binate-mock] no handler for "${cmd}" — returning ` +
+          `${isListCommand(cmd) ? "[]" : "null"}. Add one in src/devMocks.ts ` +
+          `if this screen needs it.`,
+      );
+    }
+    return isListCommand(cmd) ? [] : null;
+  }, { shouldMockEvents: true });
+
+  (window as unknown as { binateMock: BinateMockApi }).binateMock = buildApi();
+
+  console.info(
+    `[binate-mock] browser dev mode — fixture "${activeFixture}". ` +
+      `Try binateMock.list() / binateMock.use("empty") / binateMock.chatter().`,
+  );
+}
+
+/** Exported for tests. */
+export const __testing = { FIXTURES, DEFAULT_SETTINGS, isListCommand, HANDLERS };
