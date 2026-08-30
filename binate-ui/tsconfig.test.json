@@ -1,0 +1,21 @@
+{
+  // Typechecking for the test suite (gh #249).
+  //
+  // The base config deliberately excludes `src/__tests__` and omits Node types,
+  // so app code that reaches for `process` or `node:fs` fails to compile — it
+  // runs in a webview and has no business touching them. Tests run in Node
+  // under vitest and legitimately do, so they get their own config rather than
+  // a blanket loosening of the app's.
+  //
+  // `exclude` is inherited through `extends`, so it has to be cleared here or
+  // this config would exclude the very files it exists to check.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // ES2022 for `Array.prototype.at`, which the tests use and which the app's
+    // ES2021 target does not provide.
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "include": ["src"],
+  "exclude": []
+}

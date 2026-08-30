@@ -30,6 +30,12 @@ const baseSettings: AppSettings = {
   show_hex_view: false,
   show_decoder: false,
   show_script: false,
+  // Added by gh #230 (activity panel) and gh #238 (persisted pane sizes). This
+  // fixture drifted from AppSettings the moment those landed, and nothing
+  // noticed — test files were excluded from tsc. Exactly the gh #249 case.
+  show_activity: false,
+  terminal_pane_width: 640,
+  script_panel_height: 260,
   default_baud: 115200,
   default_data_bits: 8,
   default_stop_bits: 1,

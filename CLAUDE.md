@@ -328,6 +328,13 @@ cp -R ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/Binate
 >   Linux, not through the macOS app host.
 > - The app-hosted `xcodebuild test -scheme Binate` (the full `BinateTests` incl. GUI
 >   tests) is **local-only** now — it launches the legacy app, so CI no longer runs it.
+> - **`npm run typecheck` gates the Tauri UI** (gh #249) — `tsc` over the app sources
+>   *and*, via `tsconfig.test.json`, over `src/__tests__`. Two configs because app code
+>   must not compile against Node types (it runs in a webview) while tests legitimately
+>   use `node:fs` and `process`. Before this, `tsc` ran only inside `npx tauri build`,
+>   whose CI step ends in `|| true`, so no type error failed anything — and the base
+>   `tsconfig.json` excluded the test directory outright, so test files were never
+>   checked at all. Run it before pushing; `npm run test` does not typecheck.
 >
 > **Where new tests go:** shared model/decoder tests → `BinateTests/` (covered by Linux
 > `swift test` + locally on macOS). CLI-specific tests → `BinateCLITests/` (covered by

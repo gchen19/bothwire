@@ -20,6 +20,10 @@ const row = (over: Partial<ExternalSessionRow> = {}): ExternalSessionRow => ({
   bytes_received: 34,
   clients: 0,
   unresponsive: false,
+  // Required by ExternalSessionRow and previously omitted here, so every row
+  // this suite built was missing the field gh #220's take-control gating
+  // reads. Nothing caught it because test files were not typechecked (gh #249).
+  run_active: false,
   ...over,
 });
 

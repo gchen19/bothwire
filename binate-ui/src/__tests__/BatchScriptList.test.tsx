@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
+import type { ComponentProps } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -22,22 +23,27 @@ function makeEntries(
 
 const DEFAULT_OPTS: BatchOptions = { stopOnFailure: true, delaySec: 0 };
 
+// Deriving the callback types from the component's own props means a changed
+// prop signature breaks this file, rather than an untyped `vi.fn()` silently
+// absorbing it (gh #249).
+type ListProps = ComponentProps<typeof BatchScriptList>;
+
 function renderList(overrides: {
   scripts?: BatchScriptEntry[];
   folderPath?: string | null;
   options?: BatchOptions;
   isBatchRunning?: boolean;
-  onFolderChange?: ReturnType<typeof vi.fn>;
-  onScriptsChange?: ReturnType<typeof vi.fn>;
-  onOptionsChange?: ReturnType<typeof vi.fn>;
-  onRunBatch?: ReturnType<typeof vi.fn>;
-  onScriptDoubleClick?: ReturnType<typeof vi.fn>;
+  onFolderChange?: Mock<ListProps["onFolderChange"]>;
+  onScriptsChange?: Mock<ListProps["onScriptsChange"]>;
+  onOptionsChange?: Mock<ListProps["onOptionsChange"]>;
+  onRunBatch?: Mock<ListProps["onRunBatch"]>;
+  onScriptDoubleClick?: Mock<ListProps["onScriptDoubleClick"]>;
 } = {}) {
-  const onFolderChange = overrides.onFolderChange ?? vi.fn();
-  const onScriptsChange = overrides.onScriptsChange ?? vi.fn();
-  const onOptionsChange = overrides.onOptionsChange ?? vi.fn();
-  const onRunBatch = overrides.onRunBatch ?? vi.fn();
-  const onScriptDoubleClick = overrides.onScriptDoubleClick ?? vi.fn();
+  const onFolderChange = overrides.onFolderChange ?? vi.fn<ListProps["onFolderChange"]>();
+  const onScriptsChange = overrides.onScriptsChange ?? vi.fn<ListProps["onScriptsChange"]>();
+  const onOptionsChange = overrides.onOptionsChange ?? vi.fn<ListProps["onOptionsChange"]>();
+  const onRunBatch = overrides.onRunBatch ?? vi.fn<ListProps["onRunBatch"]>();
+  const onScriptDoubleClick = overrides.onScriptDoubleClick ?? vi.fn<ListProps["onScriptDoubleClick"]>();
   return {
     ...render(
       <BatchScriptList

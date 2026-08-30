@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type EventCallback, type EventName } from "@tauri-apps/api/event";
 import {
   useExternalFollow,
   appendBounded,
@@ -38,12 +38,17 @@ describe("useExternalFollow (gh #226)", () => {
     // session"), so it must not carry over between them.
     vi.clearAllMocks();
     handlers.clear();
-    vi.mocked(listen).mockImplementation((name: string, handler: never) => {
+    // Typed against `listen`'s real signature rather than `never`, so a change
+    // to the Tauri event API surfaces here instead of being cast away (gh #249).
+    vi.mocked(listen).mockImplementation(((
+      name: EventName,
+      handler: EventCallback<unknown>,
+    ) => {
       const list = handlers.get(name) || [];
       list.push(handler as unknown as Handler);
       handlers.set(name, list);
-      return Promise.resolve(() => {}) as never;
-    });
+      return Promise.resolve(() => {});
+    }) as typeof listen);
     vi.mocked(invoke).mockImplementation((cmd: string) => {
       if (cmd === "external_follow_start") return Promise.resolve({ started: true });
       return Promise.resolve(undefined as never);
