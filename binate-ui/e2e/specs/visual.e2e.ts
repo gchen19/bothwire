@@ -241,7 +241,9 @@ suite("Binate UI visual regression", () => {
   // ---- Connected-session screens (gh #92) ----
   // These need a live serial session, so they use the e2e virtual serial port
   // pool (BINATE_E2E_PORTS, created by scripts/e2e.sh). Index 3 is reserved for
-  // this spec — 0/1/2 belong to batch-debug / interactive-debug / scripting.
+  // this spec — 0/1/2 belong to batch-debug / interactive-debug / scripting, and
+  // 4 to a11y.e2e.ts. Ports are exclusive, so two specs sharing one index makes
+  // the loser's connect fail outright (gh #245).
   //
   // A freshly connected session is deterministic: the virtual port drains and
   // never transmits, so TX/RX stay at 0 and the hex + decoder panes stay empty.
