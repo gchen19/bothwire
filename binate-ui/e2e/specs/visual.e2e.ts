@@ -26,6 +26,19 @@
 //      a clean compare run shows the fresh baselines reproduce at 0%.
 //   3. Review + commit the changed PNGs under e2e/visual/baseline/.
 //
+// Three screens are captured at several widths (gh #243) — see
+// RESPONSIVE_WIDTHS below. The visual service names each baseline by the
+// captured size, so those tags produce one PNG per width with no extra
+// bookkeeping. The Xvfb screen must therefore be at least as wide as the widest
+// entry; scripts/e2e.sh sets it via BINATE_XVFB_SCREEN.
+//
+// Baselines are only reproducible because the harness isolates the IPC socket
+// namespace (gh #262). Without it the app under test discovers gh #186 external
+// sessions belonging to any other Binate on the host and adds a row to the
+// sessions pane — measured at the time: one stray `binate direct` failed 9 of 9
+// screens. If a capture ever shows an unexpected sessions-pane row, check that
+// BINATE_SOCKET_DIR is still being exported by scripts/e2e.sh.
+//
 // The capture step rewrites baselines even when they already exist — see
 // e2e/visualBaseline.ts, which turns the env var into the argv flag the image
 // comparison core honours. Before gh #200 it only set `autoSaveBaseline`, which
@@ -51,6 +64,86 @@ const MAX_MISMATCH = 0.0;
 const PER_SCREEN: Record<string, number> = {};
 
 type Rect = { x: number; y: number; width: number; height: number };
+
+// ---- Responsive capture (gh #243) ------------------------------------------
+// Until this, every baseline was captured at exactly one width, so the suite
+// could not fail on a width bug — which is what gh #235 (decoder toolbar
+// overflows its pane and is clipped) and gh #239 (serial toolbar silently wraps
+// to a second row) both are. They were found by a human looking at a
+// screenshot; these widths are what makes them fail on their own.
+//
+// Chosen for what each one exercises, not for being round numbers:
+//   900 — SIDEBAR_AUTO_RAIL_BREAKPOINT (gh #202): an `expanded` sessions pane
+//         renders as the rail below this, so it is the narrowest *supported*
+//         layout rather than an arbitrary small size.
+//  1200 — between the breakpoints, where horizontal pressure on the toolbar
+//         first shows up.
+//  1400 — the historical capture width. Keeping it in the set means the
+//         existing baselines stay valid and keep gating.
+//  1920 — a full-width desktop, where the panes reach their intended
+//         proportions and nothing is under pressure.
+//
+// Deliberately applied to three screens only. Every screen at every width would
+// take 18 baselines to 72, and most of the extra carry no signal — the
+// connection dialog is a fixed-width centred modal, and the Modbus panel's
+// layout does not reflow. These three are where controls compete for
+// horizontal space.
+const RESPONSIVE_WIDTHS = [900, 1200, 1400, 1920] as const;
+
+/** Every capture is this tall; only width varies. */
+const CAPTURE_HEIGHT = 900;
+
+/** The width the suite sits at outside a responsive sweep. */
+const BASE_WIDTH = 1400;
+
+/**
+ * Resize the window and *prove it took effect*.
+ *
+ * This assertion is the point, not a formality. @wdio/visual-service names each
+ * baseline by the captured size (`home-1400x900.png`), so a `setWindowSize`
+ * that silently no-ops would make every width write to the same filename: each
+ * capture would overwrite the last and the compare run would report a clean
+ * pass over a single width. That is precisely the silent-success this issue
+ * exists to remove, so a resize that does not happen must be loud.
+ */
+async function setViewportWidth(width: number) {
+  await browser.setWindowSize(width, CAPTURE_HEIGHT);
+  // Let the resize land, then let the app's own matchMedia listeners and
+  // ResizeObservers re-render before anything is measured or captured.
+  await browser.pause(500);
+
+  const inner = await browser.execute(() => window.innerWidth);
+  assert.ok(
+    Math.abs(inner - width) <= RESIZE_TOLERANCE,
+    `window did not resize to ${width}px (innerWidth=${inner}). Baselines ` +
+      `would collide under one filename. Check that the Xvfb screen is at ` +
+      `least ${width}px wide (BINATE_XVFB_SCREEN in scripts/e2e.sh) and that ` +
+      `the driver implements setWindowSize.`,
+  );
+}
+
+// Window chrome is absent under bare Xvfb (no window manager), so innerWidth
+// should equal the requested width exactly. A couple of pixels of slack keeps
+// this from turning into a scrollbar-width puzzle without letting a genuine
+// no-op through — a failed resize is off by hundreds.
+const RESIZE_TOLERANCE = 4;
+
+/**
+ * Capture one screen across every responsive width, in both themes.
+ *
+ * Masks are recomputed after each resize rather than passed in: `maskOf` reads
+ * the live layout, and the regions being masked (the terminal canvas, the modem
+ * LEDs) move and change size as the window narrows. Reusing rects computed at
+ * one width would mask the wrong pixels at the next.
+ */
+async function checkResponsive(tag: string, ...maskSelectors: string[]) {
+  for (const width of RESPONSIVE_WIDTHS) {
+    await setViewportWidth(width);
+    const blockOut = maskSelectors.length ? await masksOf(...maskSelectors) : [];
+    await check(tag, blockOut.length ? { blockOut } : {});
+  }
+  await setViewportWidth(BASE_WIDTH);
+}
 
 async function checkOne(tag: string, opts: { blockOut?: Rect[] } = {}) {
   if (updatingBaselines) {
@@ -138,14 +231,15 @@ const suite = process.platform === "win32" ? describe.skip : describe;
 
 suite("Binate UI visual regression", () => {
   before(async () => {
-    // Pin the window so screenshots are size-stable across machines. The Linux
-    // backend (WebKitWebDriver) may not implement setWindowSize — ignore if so;
-    // CI runs under a fixed-resolution Xvfb anyway.
-    try {
-      await browser.setWindowSize(1400, 900);
-    } catch {
-      /* driver does not support it; rely on the harness display size */
-    }
+    // Pin the window so screenshots are size-stable across machines.
+    //
+    // This used to swallow a setWindowSize failure and fall back to whatever
+    // size the display happened to be. That hedge is no longer safe: the
+    // responsive screens (gh #243) rely on resize actually working, and a
+    // silent no-op would make several widths write to one baseline filename.
+    // setViewportWidth asserts, so a driver that cannot resize fails here with
+    // a clear reason instead of producing quietly wrong baselines.
+    await setViewportWidth(BASE_WIDTH);
     // Let first paint + i18n settle before the first capture.
     const newConn = await $('button[title="New Connection"]');
     await newConn.waitForExist({ timeout: 15_000 });
@@ -153,7 +247,7 @@ suite("Binate UI visual regression", () => {
   });
 
   it("matches the home screen", async () => {
-    await check("home");
+    await checkResponsive("home");
   });
 
   it("matches the connection dialog (serial tab)", async () => {
@@ -290,8 +384,7 @@ suite("Binate UI visual regression", () => {
     );
     await browser.pause(800);
 
-    const masks = await masksOf(".terminal-container", ".modem-signals");
-    await check("hex-decoder", { blockOut: masks });
+    await checkResponsive("hex-decoder", ".terminal-container", ".modem-signals");
   });
 
   it("matches the script panel", async () => {
@@ -303,8 +396,8 @@ suite("Binate UI visual regression", () => {
     );
     await browser.pause(500);
 
-    // Recompute masks — opening the bottom panel resizes the terminal above.
-    const masks = await masksOf(".terminal-container", ".modem-signals");
-    await check("script-panel", { blockOut: masks });
+    // Masks are recomputed per width inside checkResponsive — opening the
+    // bottom panel resizes the terminal above, and so does every resize.
+    await checkResponsive("script-panel", ".terminal-container", ".modem-signals");
   });
 });

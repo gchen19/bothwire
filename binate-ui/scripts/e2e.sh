@@ -188,7 +188,10 @@ fi
 if [[ "$HEADED" -eq 1 ]]; then
   "${RUNNER[@]}"
 else
-  xvfb-run -a --server-args="-screen 0 1400x900x24" "${RUNNER[@]}"
+  # The virtual screen caps how large a window setWindowSize can produce, so it
+  # must be at least as wide as the widest capture in visual.e2e.ts (gh #243).
+  # Overridable for a one-off, but the default has to cover the responsive set.
+  xvfb-run -a --server-args="-screen 0 ${BINATE_XVFB_SCREEN:-1920x1200x24}" "${RUNNER[@]}"
 fi
 
 if [[ "${UPDATE_VISUAL_BASELINE:-0}" == "1" ]]; then
