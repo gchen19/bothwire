@@ -67,6 +67,10 @@ export interface AppSettings {
   show_decoder: boolean;
   /** Activity panel visibility (gh #230). */
   show_activity: boolean;
+  /** Width (px) of the terminal pane; 0 = unset (gh #238). */
+  terminal_pane_width: number;
+  /** Height (px) of the script panel; 0 = unset (gh #238). */
+  script_panel_height: number;
   show_script: boolean;
   default_baud: number;
   default_data_bits: number;

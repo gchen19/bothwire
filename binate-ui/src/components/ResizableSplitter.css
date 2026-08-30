@@ -24,7 +24,10 @@
 /* ── Drag Handle ── */
 .resizable-splitter__handle {
   flex-shrink: 0;
-  background: #404040;
+  /* Tokens, not raw hex (CLAUDE.md): #404040 / #007acc were invisible in the
+     light theme and unreachable by the theme tests. These match what the
+     hand-rolled splitter this replaced already used (gh #238). */
+  background: var(--border);
   transition: background 0.15s;
   position: relative;
 }
@@ -41,5 +44,34 @@
 
 .resizable-splitter__handle:hover,
 .resizable-splitter__handle--dragging {
-  background: #007acc;
+  background: var(--accent-blue);
+}
+
+/* The handle takes focus now that it is keyboard-operable (gh #238), so it has
+   to show where focus is. `:focus-visible` rather than `:focus` keeps the ring
+   off a pointer drag. */
+.resizable-splitter__handle:focus-visible {
+  background: var(--accent-blue);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* A 4px bar is a small target. Widen the *hit* area without moving anything
+   around it, so the layout — and every visual baseline — is unchanged. */
+.resizable-splitter--horizontal > .resizable-splitter__handle::after {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+
+.resizable-splitter--vertical > .resizable-splitter__handle::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .resizable-splitter__handle {
+    transition: none;
+  }
 }

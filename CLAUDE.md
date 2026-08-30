@@ -79,6 +79,33 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
     can show a clipped control but cannot *say* it, and a baseline at one width says nothing about
     another. It owns pty index **4**; the index registry is in `scripts/e2e.sh`, and a spec that
     picks an index the pool doesn't allocate gets an empty port and a connect that never completes.
+- **One splitter, keyboard-operable, always mounted (gh #238).** `ResizableSplitter` is now the
+  only implementation — the two hand-rolled ones in `App.tsx` (inline styles, `document`
+  listeners, imperative `style.width`) are gone. It exposes `role="separator"` with
+  `aria-valuenow`, takes focus, and moves on arrow keys (Shift = coarse, Home/End = extremes);
+  before this **no pane boundary in the app could be touched without a mouse**. Pointer events
+  rather than mouse events, so touch and pen work — verified in real WebKitGTK by
+  `pane-overflow.e2e.ts`, which drags a divider.
+  - **The terminal div must never move in the React tree.** `term.open(termRef.current)` runs in
+    an effect with `[]` deps, so it fires once; if React recreates that node, xterm stays bound to
+    a detached element and the terminal goes **permanently blank with no error**. That is why
+    these splitters were hand-rolled. Both are therefore *always mounted* — `collapsed` hides the
+    divider and second pane instead of unmounting — and `.terminal-split-host` carries the
+    show/hide so the splitter never occupies the content column when there is no terminal.
+    `App.test.tsx` pins the node identity across a panel toggle; wrap the terminal in anything
+    conditional and it fails there rather than in someone's session.
+  - **`sizedPane`** picks which pane carries the explicit size. The script panel is `"second"`: a
+    user drags "how tall is the panel", and sizing the first pane instead would pin the terminal
+    and make the script panel absorb every window resize. Arrow keys always move the *divider* in
+    the arrow's direction regardless — an earlier draft flipped the step and inverted the controls.
+  - **`.resizable-splitter__pane` is a block box**, so a `flex: 1` child inside it collapses to
+    content height. `.terminal-split-host` scopes a `display: flex` fix to both nesting levels
+    rather than changing the shared pane and disturbing the other call sites.
+  - Sizes persist through `AppSettings` (`terminal_pane_width`, `script_panel_height`) on the
+    `usePanelVisibility` path, so Reset to Defaults reaches them. The script panel's height used
+    to live in `localStorage` — per-webview, and out of reach of Reset. Its 260px default moved
+    from CSS into `SCRIPT_PANEL_DEFAULT_HEIGHT`; left unset a controlled splitter means "no size"
+    and halves the area, which it did, at 13.5% of the screen.
 - **Settings persistence:** `update_settings` replaces the *whole* `AppSettings` struct, so every writer has to send the full object back. `src/settingsSync.ts` holds one process-wide cache of the last-known struct plus the two write paths — `persistSettings(patch)` (immediate, for discrete actions like font size) and `persistSettingsDebounced(patch)` (coalesced, for togglable UI state). Never call `invoke("update_settings")` with a struct assembled from a hook-local cache; that is how one hook's write clobbers another's field (gh #193). New persisted UI state: seed it in the owning hook's mount effect, re-apply it from `App.handleSettingsChanged` (so Reset to Defaults reaches it), and write it back from an effect on the state — not from each call site — so toolbar buttons and keybindings are covered by one path. `usePanelVisibility` is the worked example.
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols

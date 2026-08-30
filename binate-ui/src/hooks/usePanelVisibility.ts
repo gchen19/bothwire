@@ -20,6 +20,14 @@ export interface PanelVisibility {
   showDecoder: boolean;
   /** Activity panel — who touched this session, and when (gh #230). */
   showActivity: boolean;
+  /**
+   * Width (px) of the terminal pane beside the hex/decoder column, or `null`
+   * for the default half split (gh #238). Persisted, so opening the hex pane
+   * no longer re-halves the terminal on every restart.
+   */
+  terminalPaneWidth: number | null;
+  /** Height (px) of the script panel, or `null` for its default (gh #238). */
+  scriptPanelHeight: number | null;
   showScript: boolean;
   showMacroList: boolean;
   showMacroEditor: boolean;
@@ -35,6 +43,8 @@ export interface PanelActions {
   setShowHexView: (v: boolean) => void;
   setShowDecoder: (v: boolean) => void;
   setShowActivity: (v: boolean) => void;
+  setTerminalPaneWidth: (v: number | null) => void;
+  setScriptPanelHeight: (v: number | null) => void;
   setShowScript: (v: boolean) => void;
   setShowMacroList: (v: boolean) => void;
   setShowMacroEditor: (v: boolean) => void;
@@ -63,6 +73,10 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
   const [showHexView, setShowHexView] = useState(false);
   const [showDecoder, setShowDecoder] = useState(false);
   const [showActivity, setShowActivity] = useState(false);
+  // 0 on the Rust side means "unset"; `null` here, so the splitter can tell
+  // "no preference" from a real width and fall back to its half split.
+  const [terminalPaneWidth, setTerminalPaneWidth] = useState<number | null>(null);
+  const [scriptPanelHeight, setScriptPanelHeight] = useState<number | null>(null);
   const [showScript, setShowScript] = useState(false);
   const [showMacroList, setShowMacroList] = useState(false);
   const [showMacroEditor, setShowMacroEditor] = useState(false);
@@ -86,6 +100,12 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     if (typeof s.show_hex_view === "boolean") setShowHexView(s.show_hex_view);
     if (typeof s.show_decoder === "boolean") setShowDecoder(s.show_decoder);
     if (typeof s.show_activity === "boolean") setShowActivity(s.show_activity);
+    if (typeof s.terminal_pane_width === "number") {
+      setTerminalPaneWidth(s.terminal_pane_width > 0 ? s.terminal_pane_width : null);
+    }
+    if (typeof s.script_panel_height === "number") {
+      setScriptPanelHeight(s.script_panel_height > 0 ? s.script_panel_height : null);
+    }
     if (typeof s.show_script === "boolean") setShowScript(s.show_script);
   }, []);
 
@@ -120,6 +140,8 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       cached.show_hex_view === showHexView &&
       cached.show_decoder === showDecoder &&
       cached.show_activity === showActivity &&
+      cached.terminal_pane_width === (terminalPaneWidth ?? 0) &&
+      cached.script_panel_height === (scriptPanelHeight ?? 0) &&
       cached.show_script === showScript
     ) {
       return; // already on disk (seed / Settings save) — nothing to write
@@ -130,8 +152,18 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       show_decoder: showDecoder,
       show_activity: showActivity,
       show_script: showScript,
+      terminal_pane_width: terminalPaneWidth ?? 0,
+      script_panel_height: scriptPanelHeight ?? 0,
     });
-  }, [sidebarMode, showHexView, showDecoder, showActivity, showScript]);
+  }, [
+    sidebarMode,
+    showHexView,
+    showDecoder,
+    showActivity,
+    showScript,
+    terminalPaneWidth,
+    scriptPanelHeight,
+  ]);
 
   const toggleHexView = useCallback(() => setShowHexView((v) => !v), []);
   const toggleDecoder = useCallback(() => setShowDecoder((v) => !v), []);
@@ -146,6 +178,8 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     showHexView, setShowHexView,
     showDecoder, setShowDecoder,
     showActivity, setShowActivity,
+    terminalPaneWidth, setTerminalPaneWidth,
+    scriptPanelHeight, setScriptPanelHeight,
     showScript, setShowScript,
     showMacroList, setShowMacroList,
     showMacroEditor, setShowMacroEditor,

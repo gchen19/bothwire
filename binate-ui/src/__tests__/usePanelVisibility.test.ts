@@ -23,6 +23,8 @@ const baseSettings: AppSettings = {
   show_decoder: false,
   show_activity: false,
   show_script: false,
+  terminal_pane_width: 0,
+  script_panel_height: 0,
   default_baud: 115200,
   default_data_bits: 8,
   default_stop_bits: 1,

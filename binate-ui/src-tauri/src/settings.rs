@@ -123,6 +123,18 @@ pub struct AppSettings {
     /// Activity panel visibility (gh #230) — who touched this session, and when.
     #[serde(default)]
     pub show_activity: bool,
+    /// Width (px) of the **terminal** pane, left of the hex/decoder column
+    /// (gh #238) — the first pane, matching `ResizableSplitter`'s own model so
+    /// the stored number needs no reinterpretation. `0` means "unset, use the
+    /// default half split"; the splitter clamps below its pane minimum, so 0
+    /// can never actually render.
+    #[serde(default)]
+    pub terminal_pane_width: u32,
+    /// Height (px) of the script panel (gh #238). Was localStorage-only, which
+    /// is per-webview rather than per-user and out of reach of Reset to
+    /// Defaults. `0` means unset.
+    #[serde(default)]
+    pub script_panel_height: u32,
     #[serde(default = "default_baud")]
     pub default_baud: u32,
     #[serde(default = "default_data_bits")]
@@ -297,6 +309,8 @@ impl Default for AppSettings {
             show_hex_view: false,
             show_decoder: false,
             show_activity: false,
+            terminal_pane_width: 0,
+            script_panel_height: 0,
             show_script: false,
             default_baud: default_baud(),
             default_data_bits: default_data_bits(),

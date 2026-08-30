@@ -16,3 +16,12 @@
  * left and start clipping. Mirrored by `--pane-min-width` in `styles.css`.
  */
 export const PANE_MIN_WIDTH = 160;
+
+/**
+ * Default height (px) of the script panel, before the user drags it.
+ *
+ * Was `height: 260px` on `.script-panel-wrap`; now that the splitter owns the
+ * size, an unset value would mean "no size" and split the area in half — which
+ * it did, at 13.5% of the screen (gh #238).
+ */
+export const SCRIPT_PANEL_DEFAULT_HEIGHT = 260;

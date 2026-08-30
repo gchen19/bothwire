@@ -160,6 +160,50 @@ describe("App", () => {
 
   afterEach(() => __setPlatformForTests(null));
 
+  // gh #238 — the terminal's DOM node must survive a hex-pane toggle.
+  //
+  // `term.open(termRef.current)` runs in an effect with `[]` deps, so it fires
+  // exactly once. If React ever remounts that div — which it does the moment
+  // the element's position in the tree changes, e.g. by wrapping it in a
+  // conditionally-rendered splitter — xterm stays bound to a node that is no
+  // longer in the document and the terminal goes permanently blank, with no
+  // error. This pins the constraint so a layout refactor finds out here.
+  it("keeps the terminal's DOM node identity across a panel toggle", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+      return Promise.resolve([] as any);
+    });
+    const handlerFor = (event: string) =>
+      vi.mocked(listen).mock.calls.find((c) => c[0] === event)?.[1] as
+        | ((e: { payload: any }) => void)
+        | undefined;
+
+    render(<App />);
+    await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+    act(() =>
+      handlerFor("sessions-changed")!({
+        payload: [
+          {
+            id: "s1",
+            sessionType: "serial",
+            name: "/dev/ttyUSB0",
+            port: "/dev/ttyUSB0",
+            baud: 115200,
+            connected: true,
+          },
+        ],
+      })
+    );
+    await waitFor(() => expect(screen.getByTestId("hex-view-toggle")).toBeInTheDocument());
+
+    const before = screen.getByTestId("terminal-container");
+    fireEvent.click(screen.getByTestId("hex-view-toggle"));
+    await waitFor(() => expect(screen.getByTestId("hex-view")).toBeInTheDocument());
+    const after = screen.getByTestId("terminal-container");
+
+    expect(after, "the terminal div was recreated — xterm is now orphaned").toBe(before);
+  });
+
   // The other half of gh #233, end to end: on Linux and Windows the user
   // presses Ctrl, and the settings file still holds the macOS-shaped defaults
   // the Rust side has always written. The panel must open anyway.

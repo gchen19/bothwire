@@ -99,7 +99,7 @@ import useSerialControls from "./hooks/useSerialControls";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import useViewportNarrow from "./hooks/useViewportNarrow";
 import { platformDefaultKeybindings, resolveKeybindings } from "./keybindings";
-import { PANE_MIN_WIDTH } from "./layout";
+import { PANE_MIN_WIDTH, SCRIPT_PANEL_DEFAULT_HEIGHT } from "./layout";
 import ActivityPanel from "./components/ActivityPanel";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
@@ -213,6 +213,8 @@ function App() {
     showDecoder,
     showActivity,
     showScript,
+    terminalPaneWidth, setTerminalPaneWidth,
+    scriptPanelHeight, setScriptPanelHeight,
     showMacroList, setShowMacroList,
     showMacroEditor, setShowMacroEditor,
     showRouter, setShowRouter,
@@ -1579,40 +1581,62 @@ function App() {
             <ExternalSessionPane session={selectedSessionRow} />
           )}
           {/* Terminal sessions: show terminal + panels */}
-          <div className="terminal-and-panels" style={{ display: (!hasTerminal || showModbusPanel) ? 'none' : 'flex' }}>
-            <div
-              className={`terminal-container ${
-                selectedSession && drivenSessions[selectedSession] ? "driven" : ""
-              }`}
-              data-testid="terminal-container"
-              ref={termRef}
-              style={hasRightPanels ? { flex: '1 1 0%', minWidth: 200 } : { flex: 1 }}
-            />
-            {hasRightPanels && (
-              <div className="splitter-and-panels" style={{ display: 'flex', flexDirection: 'row', flex: '0 0 auto', width: '50%', minWidth: 200 }}>
-                <div className="panel-splitter" style={{ width: 4, cursor: 'col-resize', background: 'var(--border)', flexShrink: 0 }}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    const panels = e.currentTarget.parentElement!;
-                    const container = panels.parentElement!;
-                    const onMove = (ev: MouseEvent) => {
-                      const rect = container.getBoundingClientRect();
-                      const panelWidth = rect.right - ev.clientX;
-                      const clamped = Math.max(200, Math.min(panelWidth, rect.width - 200));
-                      panels.style.width = clamped + 'px';
-                    };
-                    const onUp = () => {
-                      document.removeEventListener('mousemove', onMove);
-                      document.removeEventListener('mouseup', onUp);
-                      e.currentTarget.style.background = 'var(--border)';
-                    };
-                    e.currentTarget.style.background = 'var(--accent-blue)';
-                    document.addEventListener('mousemove', onMove);
-                    document.addEventListener('mouseup', onUp);
-                  }}
-                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--accent-blue)'; }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--border)'; }}
-                />
+          {/* Vertical split: the terminal area above, the script panel below.
+              Always mounted for the same reason as the horizontal one — the
+              terminal div's position in the tree must never change (gh #238) —
+              so `collapsed` hides the divider and the lower pane instead of
+              unmounting the whole thing. Scoped to these two rather than to all
+              of `.content-area`, because the welcome, Router and Modbus screens
+              never show a script panel and have no business inside a splitter. */}
+          {/* The host div carries the visibility, not the splitter: the splitter
+              must stay mounted (see below) but must not occupy the content
+              column when there is no terminal, or the welcome screen re-centres
+              around it — which it did, shifting ~219px. */}
+          <div
+            className="terminal-split-host"
+            style={{ display: !hasTerminal || showModbusPanel ? "none" : "flex" }}
+          >
+          <ResizableSplitter
+            direction="vertical"
+            minFirstPane={120}
+            minSecondPane={100}
+            collapsed={!showScript}
+            // The script panel is the sized pane: a user drags "how tall is the
+            // script panel", and it must keep that height when the window
+            // resizes — which is how it behaved before (gh #238).
+            sizedPane="second"
+            firstPaneSize={scriptPanelHeight ?? SCRIPT_PANEL_DEFAULT_HEIGHT}
+            onResize={setScriptPanelHeight}
+            label={t("app.dragToResizeScriptPanel")}
+            handleTestId="script-panel-splitter"
+          >
+          <div className="terminal-and-panels">
+            {/* One splitter, always mounted (gh #238).
+
+                It stays mounted even with no panels open — `collapsed` hides the
+                divider and the second pane — because the terminal div must never
+                change position in the React tree: `term.open(termRef.current)`
+                runs in an effect with `[]` deps, so a remount would leave xterm
+                bound to a detached node and the terminal permanently blank, with
+                no error. `App.test.tsx` pins that. */}
+            <ResizableSplitter
+              direction="horizontal"
+              minFirstPane={200}
+              minSecondPane={PANE_MIN_WIDTH}
+              collapsed={!hasRightPanels}
+              firstPaneSize={terminalPaneWidth}
+              onResize={setTerminalPaneWidth}
+              label={t("app.terminalAndPanelsSplitter")}
+              handleTestId="content-splitter"
+            >
+              <div
+                className={`terminal-container ${
+                  selectedSession && drivenSessions[selectedSession] ? "driven" : ""
+                }`}
+                data-testid="terminal-container"
+                ref={termRef}
+                style={{ flex: 1, minWidth: 200 }}
+              />
                 <div className="right-panels">
                   {/* The hex+decoder pair keeps its draggable splitter — that
                       is the arrangement every visual baseline captures, and the
@@ -1638,72 +1662,16 @@ function App() {
                     </>
                   )}
                 </div>
-              </div>
-            )}
+            </ResizableSplitter>
           </div>
-          {showScript && (
-            <>
-              <div
-                className="script-panel-splitter"
-                data-testid="script-panel-splitter"
-                title={t("app.dragToResizeScriptPanel")}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  const handle = e.currentTarget as HTMLElement;
-                  const wrap = handle.nextElementSibling as HTMLElement | null;
-                  const contentArea = handle.parentElement as HTMLElement | null;
-                  if (!wrap || !contentArea) return;
-                  const startY = e.clientY;
-                  const startH = wrap.getBoundingClientRect().height;
-                  const onMove = (ev: MouseEvent) => {
-                    const dy = startY - ev.clientY;
-                    const contentH = contentArea.getBoundingClientRect().height;
-                    // Leave at least 120px for the session content above and
-                    // 100px for the script panel itself.
-                    const maxH = Math.max(120, contentH - 120);
-                    const clamped = Math.max(100, Math.min(startH + dy, maxH));
-                    wrap.style.height = clamped + "px";
-                    try {
-                      localStorage.setItem(
-                        "binate.scriptPanel.height.v1",
-                        String(clamped),
-                      );
-                    } catch {
-                      // localStorage may fail under sandboxing — fine to skip.
-                    }
-                  };
-                  const onUp = () => {
-                    document.removeEventListener("mousemove", onMove);
-                    document.removeEventListener("mouseup", onUp);
-                    handle.classList.remove("dragging");
-                  };
-                  handle.classList.add("dragging");
-                  document.addEventListener("mousemove", onMove);
-                  document.addEventListener("mouseup", onUp);
-                }}
-              />
-              <div
-                className="script-panel-wrap"
-                data-testid="script-panel-wrap"
-                style={(() => {
-                  try {
-                    const raw = localStorage.getItem(
-                      "binate.scriptPanel.height.v1",
-                    );
-                    const parsed = raw ? parseInt(raw, 10) : NaN;
-                    if (!Number.isNaN(parsed) && parsed > 0) {
-                      return { height: `${parsed}px` };
-                    }
-                  } catch {
-                    // ignore
-                  }
-                  return undefined;
-                })()}
-              >
-                <ScriptPanel />
-              </div>
-            </>
-          )}
+            <div
+              className="script-panel-wrap"
+              data-testid="script-panel-wrap"
+            >
+              <ScriptPanel />
+            </div>
+          </ResizableSplitter>
+          </div>
         </div>
 
         {/* The status bar reports the selected session's state — so it needs a

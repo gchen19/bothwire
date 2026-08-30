@@ -341,6 +341,34 @@ html, body, #root {
 }
 
 /* ── Terminal + Right Panels Row ── */
+/* Host for the always-mounted terminal/script splitter (gh #238). Carries the
+   show/hide so the splitter itself can stay mounted — the terminal div inside
+   it must never change position in the React tree, or xterm is orphaned. */
+.terminal-split-host {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+
+/* `.resizable-splitter__pane` is a plain block box, so a `flex: 1` child inside
+   it collapses to its content height rather than filling — which squashed the
+   terminal and both panes to ~110px. Applies at both levels — the vertical
+   split and the horizontal one nested inside it — and stays scoped to this
+   host, so the other splitter call sites are untouched. */
+.terminal-split-host .resizable-splitter__pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* The script panel's height now comes from the splitter's sized pane (gh #238),
+   so its own fixed height would fight it. */
+.terminal-split-host .script-panel-wrap {
+  height: 100%;
+  flex: 1;
+}
+
 .terminal-and-panels {
   flex: 1;
   display: flex;

@@ -550,7 +550,8 @@
   "app": {
     "connectionFailed": "Error de conexión: {{error}}",
     "sessionClosed": "Sesión cerrada.",
-    "dragToResizeScriptPanel": "Arrastra para redimensionar el panel de scripts"
+    "dragToResizeScriptPanel": "Arrastra para redimensionar el panel de scripts",
+    "terminalAndPanelsSplitter": "Redimensionar el terminal y los paneles laterales"
   },
   "serialControls": {
     "selectFileToSend": "Seleccionar archivo para enviar",

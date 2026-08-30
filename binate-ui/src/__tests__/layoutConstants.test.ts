@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { PANE_MIN_WIDTH } from "../layout";
+import { PANE_MIN_WIDTH, SCRIPT_PANEL_DEFAULT_HEIGHT } from "../layout";
 
 const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
 
@@ -42,5 +42,20 @@ describe("layout constants: pane minimum (gh #235)", () => {
     // Not a precise layout model — a floor, so shrinking the constant without
     // re-checking the toolbar fails here rather than in a screenshot.
     expect(PANE_MIN_WIDTH).toBeGreaterThanOrEqual(140);
+  });
+});
+
+/**
+ * The script panel's default height moved from CSS into the splitter (gh #238).
+ * Left unset, a controlled splitter means "no size" and halves the area — which
+ * is what happened, at 13.5% of the screen, before this constant existed.
+ */
+describe("layout constants: script panel default height (gh #238)", () => {
+  it("matches the height the stylesheet used to hard-code", () => {
+    // `[^}]*` greedily ran past `height: 260px` and matched `min-height: 100px`
+    // instead — anchor on the line start so it reads the property it means.
+    const m = css.match(/^\.script-panel-wrap\s*\{[^}]*?\n\s*height:\s*(\d+)px/m);
+    expect(m, ".script-panel-wrap height not found in styles.css").not.toBeNull();
+    expect(Number(m![1])).toBe(SCRIPT_PANEL_DEFAULT_HEIGHT);
   });
 });
