@@ -31,3 +31,9 @@ __pycache__/
 screenshots/*
 # Exception: the main layout reference is tracked so doc references resolve
 !screenshots/Binate_swift.png
+
+# Dependency trees, wherever an agent worktree drops a symlink to the primary
+# checkout's copy (gh #283). Only binate-ui/.gitignore covered this, and only
+# below binate-ui — a link at the repo root was untracked-but-not-ignored, which
+# is exactly how the last one got swept in by `git add -A`.
+node_modules
