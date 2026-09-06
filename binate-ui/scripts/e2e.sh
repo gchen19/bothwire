@@ -175,6 +175,15 @@ done
 export BINATE_EXTRA_PORTS="$VPORTS"
 export BINATE_E2E_PORTS="$VPORTS"
 
+# Report *only* the pool, suppressing the real hardware scan (gh #240). The home
+# screen now renders the port list, and this box enumerates forty-odd ports —
+# four FTDI channels from the Modbus HIL bench plus every /dev/ttyS* stub Linux
+# reports whether or not a UART exists behind it. A different machine reports a
+# different set, so without this no baseline containing that list could ever
+# reproduce. See `available_ports` in src-tauri/src/serial.rs; unset in
+# production.
+export BINATE_PORTS_ONLY=1
+
 # Visual-baseline regeneration (gh #200). The env var is translated into the
 # image-comparison core's `--update-visual-baseline` argv flag by
 # e2e/visualBaseline.ts, from wdio.conf.ts — so it works for a direct `wdio run`

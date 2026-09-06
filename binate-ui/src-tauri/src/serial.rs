@@ -364,7 +364,22 @@ impl Drop for SerialSession {
 
 /// List available serial ports on the system
 pub fn available_ports() -> Result<Vec<PortInfo>, String> {
-    let ports = serialport::available_ports().map_err(|e| format!("Port scan error: {}", e))?;
+    // Test hook: BINATE_PORTS_ONLY suppresses the real hardware scan, so the
+    // list is exactly BINATE_EXTRA_PORTS and nothing else. Unset in production.
+    //
+    // Without it a screen that *renders* the port list cannot have a visual
+    // baseline: this repo's own CI box reports forty-odd ports — four FTDI
+    // channels from the Modbus HIL bench plus every /dev/ttyS* stub Linux
+    // enumerates whether or not a UART exists behind it — and a different
+    // machine reports a different set. That is a property of the hardware, not
+    // of the UI (gh #240).
+    let scan_hardware = std::env::var("BINATE_PORTS_ONLY").is_err();
+
+    let ports = if scan_hardware {
+        serialport::available_ports().map_err(|e| format!("Port scan error: {}", e))?
+    } else {
+        Vec::new()
+    };
 
     let mut result: Vec<PortInfo> = ports
         .into_iter()
@@ -424,6 +439,30 @@ pub fn available_ports() -> Result<Vec<PortInfo>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `BINATE_PORTS_ONLY` + `BINATE_EXTRA_PORTS` must produce exactly the
+    /// extras, in order. This is what makes a screen that renders the port list
+    /// baseline-able at all (gh #240) — see the comment on the hook.
+    ///
+    /// Both variables are process-global, so this test sets and clears them in
+    /// one place rather than being split across cases that could interleave.
+    #[test]
+    fn ports_only_hook_returns_exactly_the_extras() {
+        // SAFETY: single test touching these vars; restored before returning.
+        unsafe {
+            std::env::set_var("BINATE_PORTS_ONLY", "1");
+            std::env::set_var("BINATE_EXTRA_PORTS", "/tmp/pty-a,/tmp/pty-b");
+        }
+        let ports = available_ports().unwrap();
+        unsafe {
+            std::env::remove_var("BINATE_PORTS_ONLY");
+            std::env::remove_var("BINATE_EXTRA_PORTS");
+        }
+
+        let paths: Vec<_> = ports.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, vec!["/tmp/pty-a", "/tmp/pty-b"]);
+        assert!(ports.iter().all(|p| p.port_type == "virtual"));
+    }
 
     #[test]
     fn test_port_enumeration() {

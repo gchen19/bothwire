@@ -43,6 +43,87 @@ impl HexColorRule {
     }
 }
 
+/// One entry in the home screen's recent-connections list (gh #240).
+///
+/// Enough to *reopen* the connection without the dialog, which is the whole
+/// point: reconnecting to the device you were just using cost seven interactions
+/// before this. Shaped to mirror the frontend's `ConnectionConfig` so a click on
+/// a recent hands the same object to the same connect path a dialog submit does
+/// — a second, parallel connect path is how the two drift.
+///
+/// Every per-kind field is optional because one list holds serial, SSH, shell
+/// and router entries; `kind` says which are meaningful.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RecentConnection {
+    /// "serial" | "ssh" | "shell" | "router".
+    pub kind: String,
+    /// What the user sees, e.g. "/dev/ttyUSB0" or "pi@raspberrypi".
+    pub label: String,
+    // -- serial
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baud_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_bits: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_bits: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_control: Option<String>,
+    // -- ssh
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    // -- router
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_b: Option<String>,
+    /// RFC 3339, UTC. Written by the frontend on a successful connect.
+    #[serde(default)]
+    pub last_used: String,
+}
+
+/// Longest the recents list may get. Ten is roughly a screen of them, and the
+/// list is a shortcut rather than a history — an unbounded one grows the
+/// settings file forever and buries the entry you actually wanted.
+pub const MAX_RECENT_CONNECTIONS: usize = 10;
+
+impl RecentConnection {
+    /// The identity two entries are "the same connection" by.
+    ///
+    /// Deliberately excludes baud and framing: reopening the same port at a
+    /// different speed should *update* the entry and move it to the front, not
+    /// leave two rows for one device. Excludes the label too, so renaming what
+    /// is shown never splits an entry in two.
+    pub fn identity(&self) -> String {
+        match self.kind.as_str() {
+            "serial" => format!("serial:{}", self.port.as_deref().unwrap_or("")),
+            "ssh" => format!(
+                "ssh:{}@{}:{}",
+                self.username.as_deref().unwrap_or(""),
+                self.host.as_deref().unwrap_or(""),
+                self.ssh_port.unwrap_or(22)
+            ),
+            "router" => format!(
+                "router:{}|{}",
+                self.port_a.as_deref().unwrap_or(""),
+                self.port_b.as_deref().unwrap_or("")
+            ),
+            // A local shell has no target, so every one of them is the same
+            // entry. Ten identical "Local Shell" rows would be noise.
+            other => other.to_string(),
+        }
+    }
+}
+
 /// Resolve the color for `byte` against an ordered set of rules.
 ///
 /// The narrowest matching rule wins, so an exact single-value rule takes
@@ -158,6 +239,12 @@ pub struct AppSettings {
     /// palette (printable=cyan, control=red, high=yellow).
     #[serde(default)]
     pub hex_color_rules: Vec<HexColorRule>,
+    /// Recently-opened connections, most recent first (gh #240). Bounded to
+    /// [`MAX_RECENT_CONNECTIONS`] and de-duplicated by
+    /// [`RecentConnection::identity`] on every save, so neither a frontend bug
+    /// nor a hand-edited file can grow it without limit.
+    #[serde(default)]
+    pub recent_connections: Vec<RecentConnection>,
     /// User-customizable keyboard shortcuts: action id -> canonical shortcut
     /// string (e.g. "Cmd+Shift+H"). An empty value means the action is unbound.
     /// Missing actions fall back to [`default_keybindings`] on the frontend.
@@ -321,6 +408,7 @@ impl Default for AppSettings {
             batch_stop_on_failure: true,
             batch_delay_sec: 0,
             hex_color_rules: Vec::new(),
+            recent_connections: Vec::new(),
             keybindings: default_keybindings(),
         }
     }
@@ -338,6 +426,20 @@ impl AppSettings {
         self.sidebar_width = self
             .sidebar_width
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    }
+
+    /// Drop duplicate recents and truncate to [`MAX_RECENT_CONNECTIONS`].
+    ///
+    /// The **first** occurrence of an identity wins, because the list is stored
+    /// most-recent-first: a frontend that unshifts a new entry without removing
+    /// the old one still ends up with the new settings at the front and the
+    /// stale row gone. Run on load and on every update, so the invariant holds
+    /// for a hand-edited file too.
+    pub fn normalize_recents(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.recent_connections
+            .retain(|r| seen.insert(r.identity()));
+        self.recent_connections.truncate(MAX_RECENT_CONNECTIONS);
     }
 
     /// Migrate a settings file written before `sidebar_mode` existed: the old
@@ -408,6 +510,7 @@ impl SettingsStore {
                         settings.migrate_legacy_sidebar(&raw);
                     }
                     settings.normalize_sidebar();
+                    settings.normalize_recents();
                     settings
                 }
                 Err(_) => AppSettings::default(),
@@ -441,6 +544,7 @@ impl SettingsStore {
     /// Replace settings and persist to disk.
     pub fn update(&mut self, mut settings: AppSettings) -> Result<(), String> {
         settings.normalize_sidebar();
+        settings.normalize_recents();
         self.settings = settings;
         mirror_legacy_theme(&mut self.settings);
         self.save()
@@ -477,6 +581,160 @@ mod tests {
 
     fn cleanup(path: &PathBuf) {
         let _ = fs::remove_file(path);
+    }
+
+    /// A serial recent for `port`, at `baud`.
+    fn serial_recent(port: &str, baud: u32) -> RecentConnection {
+        RecentConnection {
+            kind: "serial".into(),
+            label: port.into(),
+            port: Some(port.into()),
+            baud_rate: Some(baud),
+            data_bits: Some(8),
+            stop_bits: Some(1),
+            parity: Some("none".into()),
+            flow_control: Some("none".into()),
+            host: None,
+            ssh_port: None,
+            username: None,
+            identity_file: None,
+            port_a: None,
+            port_b: None,
+            last_used: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn recents_default_to_empty() {
+        assert!(AppSettings::default().recent_connections.is_empty());
+    }
+
+    #[test]
+    fn recent_identity_ignores_speed_and_label() {
+        // Reopening the same port faster should update one row, not make two.
+        let mut slow = serial_recent("/dev/ttyUSB0", 9600);
+        slow.label = "The GPS".into();
+        assert_eq!(
+            slow.identity(),
+            serial_recent("/dev/ttyUSB0", 115200).identity()
+        );
+        assert_ne!(
+            serial_recent("/dev/ttyUSB0", 9600).identity(),
+            serial_recent("/dev/ttyUSB1", 9600).identity()
+        );
+    }
+
+    #[test]
+    fn recent_identity_separates_the_kinds() {
+        let ssh = RecentConnection {
+            kind: "ssh".into(),
+            label: "pi@rpi".into(),
+            host: Some("rpi".into()),
+            ssh_port: Some(22),
+            username: Some("pi".into()),
+            ..serial_recent("", 0)
+        };
+        let mut other_user = ssh.clone();
+        other_user.username = Some("root".into());
+        assert_ne!(ssh.identity(), other_user.identity());
+
+        // A local shell has no target, so all of them are one entry — ten
+        // identical "Local Shell" rows would be noise, not history.
+        let shell_a = RecentConnection {
+            kind: "shell".into(),
+            ..serial_recent("", 0)
+        };
+        let shell_b = RecentConnection {
+            kind: "shell".into(),
+            label: "x".into(),
+            ..serial_recent("", 0)
+        };
+        assert_eq!(shell_a.identity(), shell_b.identity());
+    }
+
+    #[test]
+    fn normalize_recents_keeps_the_first_of_each_identity() {
+        // Stored most-recent-first, so the first occurrence is the newest: a
+        // frontend that unshifts without removing the old row still ends up
+        // with the *new* settings and no stale duplicate.
+        let mut s = AppSettings {
+            recent_connections: vec![
+                serial_recent("/dev/ttyUSB0", 115200),
+                serial_recent("/dev/ttyUSB1", 9600),
+                serial_recent("/dev/ttyUSB0", 9600),
+            ],
+            ..Default::default()
+        };
+        s.normalize_recents();
+        assert_eq!(s.recent_connections.len(), 2);
+        assert_eq!(s.recent_connections[0].baud_rate, Some(115200));
+        assert_eq!(
+            s.recent_connections[1].port.as_deref(),
+            Some("/dev/ttyUSB1")
+        );
+    }
+
+    #[test]
+    fn normalize_recents_bounds_the_list() {
+        let mut s = AppSettings {
+            recent_connections: (0..40)
+                .map(|i| serial_recent(&format!("/dev/ttyUSB{i}"), 115200))
+                .collect(),
+            ..Default::default()
+        };
+        s.normalize_recents();
+        assert_eq!(s.recent_connections.len(), MAX_RECENT_CONNECTIONS);
+        // Truncation keeps the front, which is the most recent end.
+        assert_eq!(
+            s.recent_connections[0].port.as_deref(),
+            Some("/dev/ttyUSB0")
+        );
+    }
+
+    #[test]
+    fn update_enforces_the_recents_invariants() {
+        // The bound has to hold against whatever the frontend sends, not only
+        // against what it is supposed to send.
+        let path = temp_path("recents-update");
+        let mut store = SettingsStore::load(path.clone());
+        let mut s = store.get();
+        s.recent_connections = (0..25)
+            .map(|i| serial_recent(&format!("/dev/ttyUSB{}", i % 3), 115200))
+            .collect();
+        store.update(s).unwrap();
+        assert_eq!(store.get().recent_connections.len(), 3);
+
+        // ...and again on load, so a hand-edited file is normalized too.
+        let reloaded = SettingsStore::load(path.clone());
+        assert_eq!(reloaded.get().recent_connections.len(), 3);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn recents_survive_a_save_load_round_trip() {
+        let path = temp_path("recents-roundtrip");
+        let mut store = SettingsStore::load(path.clone());
+        let mut s = store.get();
+        s.recent_connections = vec![serial_recent("/dev/ttyUSB0", 57600)];
+        store.update(s).unwrap();
+
+        let reloaded = SettingsStore::load(path.clone());
+        let r = &reloaded.get().recent_connections[0];
+        assert_eq!(r.port.as_deref(), Some("/dev/ttyUSB0"));
+        assert_eq!(r.baud_rate, Some(57600));
+        assert_eq!(r.last_used, "2026-01-01T00:00:00Z");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_settings_file_without_recents_still_loads() {
+        // Every older settings.json on disk lacks the key.
+        let path = temp_path("recents-absent");
+        fs::write(&path, r#"{"font_size": 16}"#).unwrap();
+        let store = SettingsStore::load(path.clone());
+        assert_eq!(store.get().font_size, 16);
+        assert!(store.get().recent_connections.is_empty());
+        cleanup(&path);
     }
 
     #[test]

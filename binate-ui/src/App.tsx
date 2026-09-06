@@ -108,6 +108,8 @@ import {
 import { FONT_SIZE_EVENT } from "./hooks/useViewerMetrics";
 import ActivityPanel from "./components/ActivityPanel";
 import ToolbarOverflow, { ToolbarOverflowRow } from "./components/ToolbarOverflow";
+import HomeLauncher from "./components/HomeLauncher";
+import { recentFromConfig, withRecent, type RecentConnection } from "./recents";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
 
@@ -251,6 +253,12 @@ function App() {
   const [themePrefs, setThemePrefs] = useState<ThemePreferences>({ mode: "dark" });
   const [keybindings, setKeybindings] = useState<Record<string, string>>(platformDefaultKeybindings);
 
+  // Home-screen launcher state (gh #240). `appSettings` is kept whole rather
+  // than destructured because the launcher connects a detected port at the
+  // user's serial defaults, and those are five separate fields.
+  const [recents, setRecents] = useState<RecentConnection[]>([]);
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+
   // Load persisted settings once on mount. Panel visibility — including the
   // sessions-pane mode — is seeded by usePanelVisibility, which owns both
   // halves of that round trip (gh #193). Only layout, theme and the pane width
@@ -265,6 +273,10 @@ function App() {
         });
         if (s && typeof s.sidebar_width === "number") {
           setSidebarWidth(clampSidebarWidth(s.sidebar_width));
+        }
+        if (s) {
+          setAppSettings(s);
+          setRecents(s.recent_connections ?? []);
         }
       })
       .catch(() => {});
@@ -332,6 +344,12 @@ function App() {
     }
     if (s && typeof s.sidebar_width === "number") {
       setSidebarWidth(clampSidebarWidth(s.sidebar_width));
+    }
+    // Recents ride the same path, so Reset to Defaults empties the home screen
+    // rather than leaving it showing history the settings file no longer has.
+    if (s) {
+      setAppSettings(s);
+      setRecents(s.recent_connections ?? []);
     }
     echoTxGrayRef.current = s.echo_tx_gray;
     // Drive the live terminal + keep the toolbar's source-of-truth state in sync
@@ -798,6 +816,25 @@ function App() {
     };
   }, [selectedSession]);
 
+  /**
+   * Record a successful connection at the front of the recents list (gh #240).
+   *
+   * Called only after the connect resolves — a recent is an offer to reopen
+   * something, and offering a device that refused to open is worse than an
+   * empty list. Writes through `persistSettings`, which sends the whole
+   * `AppSettings` struct, so this must never assemble one from a local cache
+   * (gh #193). The backend bounds and de-duplicates what it receives.
+   */
+  const rememberConnection = useCallback((config: ConnectionConfig) => {
+    const entry = recentFromConfig(config);
+    if (!entry) return;
+    setRecents((prev) => {
+      const next = withRecent(prev, entry);
+      persistSettings({ recent_connections: next });
+      return next;
+    });
+  }, []);
+
   const handleConnect = useCallback(
     async (config: ConnectionConfig) => {
       try {
@@ -844,6 +881,7 @@ function App() {
           setShowRouter(true);
           setShowModbus(false);
           setShowDialog(false);
+          rememberConnection(config);
           return;
         }
 
@@ -903,6 +941,7 @@ function App() {
         setRts(true);
         setShowModbus(false);
         setShowDialog(false);
+        rememberConnection(config);
 
         // Send initial resize for PTY sessions
         if (config.type !== "serial" && terminalRef.current) {
@@ -914,7 +953,7 @@ function App() {
         alert(t("app.connectionFailed", { error: String(e) }));
       }
     },
-    []
+    [rememberConnection]
   );
 
   const handleSelectSession = useCallback(
@@ -1633,16 +1672,12 @@ function App() {
 
         <div className="content-area">
           {sessions.length === 0 && !showModbusPanel && (
-            <div className="welcome-screen">
-              <div className="welcome-content">
-                <h1>Binate</h1>
-                <p>{t("welcome.subtitle")}</p>
-                <button className="welcome-connect-btn" onClick={() => setShowDialog(true)}>
-                  <PlugsConnected size={20} />
-                  {t("welcome.newConnection")}
-                </button>
-              </div>
-            </div>
+            <HomeLauncher
+              recents={recents}
+              settings={appSettings}
+              onConnect={handleConnect}
+              onNewConnection={() => setShowDialog(true)}
+            />
           )}
           {/* Router session: show RouterView as main content */}
           {isRouterSession && !showModbusPanel && <RouterView visible={true} showHex={routerShowHex} showDecoder={routerShowDecoder} />}

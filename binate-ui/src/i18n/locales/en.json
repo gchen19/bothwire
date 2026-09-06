@@ -104,6 +104,21 @@
     "subtitle": "Terminal",
     "newConnection": "New Connection"
   },
+  "home": {
+    "recent": "Recent",
+    "detectedPorts": "Detected ports",
+    "savedProfiles": "Saved profiles",
+    "localShell": "Local Shell",
+    "refresh": "Refresh ports and profiles",
+    "notAttached": "not attached",
+    "portNotAttached": "{{port}} is not attached right now",
+    "reconnectTo": "Reconnect to {{name}}",
+    "connectAtDefaults": "Connect at {{baud}} baud (your default)",
+    "connectProfile": "Connect using {{name}}",
+    "emptyGuidance": "Plug in a serial device to see it here, or start an SSH or local shell session.",
+    "morePorts_one": "{{count}} more port — open New Connection",
+    "morePorts_other": "{{count}} more ports — open New Connection"
+  },
   "toolbar": {
     "cycleSidebar": "Sessions pane: expanded / rail / hidden",
     "settings": "Settings",

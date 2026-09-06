@@ -1315,4 +1315,90 @@ describe("App", () => {
       });
     });
   });
+
+  // ── Home launcher (gh #240) ────────────────────────────────────────────────
+  //
+  // The launcher's own behaviour is covered in HomeLauncher.test.tsx. What only
+  // App can show is the round trip: a connection opened from the home screen
+  // reaches the same `connect` the dialog uses, and is written back so it is
+  // still there next launch.
+
+  describe("home launcher round trip (gh #240)", () => {
+    const homeMock = (recents: unknown[] = []) =>
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings")
+          return Promise.resolve({
+            ...PERSISTED_SETTINGS,
+            recent_connections: recents,
+          } as any);
+        if (cmd === "list_ports")
+          return Promise.resolve([
+            { path: "/dev/ttyUSB0", description: "Quad RS232-HS" },
+          ] as any);
+        if (cmd === "connect") return Promise.resolve("session-1" as any);
+        return Promise.resolve([] as any);
+      });
+
+    const settingsWrites = () =>
+      vi
+        .mocked(invoke)
+        .mock.calls.filter((c) => c[0] === "update_settings")
+        .map((c) => (c[1] as any).settings);
+
+    it("shows the launcher instead of a one-button void when there are no sessions", async () => {
+      homeMock();
+      render(<App />);
+      await waitFor(() => expect(screen.getByTestId("home-launcher")).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByTestId("home-ports")).toBeInTheDocument());
+    });
+
+    it("connects a detected port and remembers it for next launch", async () => {
+      homeMock();
+      render(<App />);
+      await waitFor(() => expect(screen.getByTestId("home-port-0")).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId("home-port-0"));
+
+      // The same command the dialog's Connect issues — a second connect path is
+      // how the two drift.
+      await waitFor(() =>
+        expect(vi.mocked(invoke).mock.calls.some((c) => c[0] === "connect")).toBe(true)
+      );
+
+      await waitFor(() => {
+        const last = settingsWrites().at(-1);
+        expect(last?.recent_connections?.[0]).toMatchObject({
+          kind: "serial",
+          port: "/dev/ttyUSB0",
+        });
+      });
+    });
+
+    it("offers a stored recent at the top, ready to reopen", async () => {
+      homeMock([
+        {
+          kind: "serial",
+          label: "/dev/ttyUSB0",
+          port: "/dev/ttyUSB0",
+          baud_rate: 9600,
+          data_bits: 8,
+          stop_bits: 1,
+          parity: "none",
+          flow_control: "none",
+          last_used: new Date().toISOString(),
+        },
+      ]);
+      render(<App />);
+      await waitFor(() => expect(screen.getByTestId("home-recent-0")).toBeInTheDocument());
+      expect(screen.getByTestId("home-recent-0").textContent).toContain("9600 8N1");
+    });
+
+    it("does not write anything just for rendering the launcher", async () => {
+      // Reading history is not a reason to rewrite the settings file.
+      homeMock();
+      render(<App />);
+      await waitFor(() => expect(screen.getByTestId("home-launcher")).toBeInTheDocument());
+      expect(settingsWrites()).toHaveLength(0);
+    });
+  });
 });

@@ -6,6 +6,7 @@ import { defaultThemeFor, resolveMode, themesFor } from "../theme";
 import { ArrowCounterClockwise, Plus, Trash, X, Warning } from "@phosphor-icons/react";
 import { SUPPORTED_LOCALES, setLanguage } from "../i18n";
 import { flushSettings, setCachedSettings } from "../settingsSync";
+import type { RecentConnection } from "../recents";
 import {
   KEY_ACTIONS,
   KEY_CATEGORIES,
@@ -78,6 +79,12 @@ export interface AppSettings {
   default_parity: string;
   default_flow_control: string;
   hex_color_rules: HexColorRule[];
+  /**
+   * Recently-opened connections, most recent first (gh #240). The backend
+   * bounds and de-duplicates this on every save, so a writer only has to get
+   * the ordering right.
+   */
+  recent_connections?: RecentConnection[];
   keybindings?: Record<string, string>;
 }
 

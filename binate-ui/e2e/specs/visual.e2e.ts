@@ -243,6 +243,16 @@ suite("Binate UI visual regression", () => {
     // Let first paint + i18n settle before the first capture.
     const newConn = await $('button[title="New Connection"]');
     await newConn.waitForExist({ timeout: 15_000 });
+    // The home launcher (gh #240) fills itself from two async commands. Wait for
+    // the list section rather than trusting a pause: capturing between the
+    // wordmark and the ports would bake a half-rendered screen into the
+    // baseline, and it would reproduce often enough to look fine.
+    //
+    // Its content is deterministic here only because `scripts/e2e.sh` exports
+    // BINATE_PORTS_ONLY=1 — see `available_ports` in src-tauri/src/serial.rs.
+    // Without it this box contributes forty-odd ports of real hardware.
+    const ports = await $('[data-testid="home-ports"]');
+    await ports.waitForExist({ timeout: 15_000 });
     await browser.pause(800);
   });
 

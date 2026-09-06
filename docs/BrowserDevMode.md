@@ -27,7 +27,8 @@ Pick a starting state with `?fixture=`:
 
 | Fixture    | State |
 |------------|-------|
-| `empty`    | No sessions — the empty home screen |
+| `empty`    | No sessions — the home launcher with recents, ports and profiles (gh #240) |
+| `fresh`    | First launch — no history, no ports, no profiles: the launcher's guidance state |
 | `serial`   | One connected serial session, hex + decoder panes open *(default)* |
 | `external` | A local session plus one owned by another process (gh #186) |
 | `modbus`   | Modbus client + server sessions (gh #191) |

@@ -104,6 +104,21 @@
     "subtitle": "Terminal",
     "newConnection": "Nueva conexión"
   },
+  "home": {
+    "recent": "Recientes",
+    "detectedPorts": "Puertos detectados",
+    "savedProfiles": "Perfiles guardados",
+    "localShell": "Shell local",
+    "refresh": "Actualizar puertos y perfiles",
+    "notAttached": "no conectado",
+    "portNotAttached": "{{port}} no está conectado en este momento",
+    "reconnectTo": "Reconectar a {{name}}",
+    "connectAtDefaults": "Conectar a {{baud}} baudios (tu valor predeterminado)",
+    "connectProfile": "Conectar usando {{name}}",
+    "emptyGuidance": "Conecta un dispositivo serie para verlo aquí, o inicia una sesión SSH o de shell local.",
+    "morePorts_one": "{{count}} puerto más — abre Nueva conexión",
+    "morePorts_other": "{{count}} puertos más — abre Nueva conexión"
+  },
   "toolbar": {
     "cycleSidebar": "Panel de sesiones: expandido / barra de iconos / oculto",
     "settings": "Ajustes",

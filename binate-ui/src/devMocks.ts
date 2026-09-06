@@ -84,7 +84,7 @@ interface PortInfo {
   description?: string;
 }
 
-export type FixtureName = "empty" | "serial" | "external" | "modbus";
+export type FixtureName = "empty" | "fresh" | "serial" | "external" | "modbus";
 
 export type ScenarioName = "nmea" | "at" | "modbus-rtu" | "chatty";
 
@@ -183,20 +183,111 @@ interface Fixture {
   modbusServers: ModbusServerListEntry[];
   /** Settings overrides layered on DEFAULT_SETTINGS — e.g. panes open. */
   settings?: Partial<AppSettings>;
+  /** Ports `list_ports` reports. Omitted means the usual three adapters. */
+  ports?: PortInfo[];
+  /** Profiles `profile_list` reports (gh #240). */
+  profiles?: ProfileRow[];
 }
+
+/** A row as `profile_list` returns it (mirrors `ProfileManager`). */
+interface ProfileRow {
+  id: string;
+  name: string;
+  port: string;
+  baud_rate: number;
+  data_bits: number;
+  stop_bits: number;
+  parity: string;
+  flow_control: string;
+  last_used: string | null;
+}
+
+/** Saved profiles offered wherever a fixture doesn't say otherwise. */
+const PROFILES: ProfileRow[] = [
+  {
+    id: "mock-profile-1",
+    name: "Bench GPS",
+    port: "/dev/ttyUSB1",
+    baud_rate: 9600,
+    data_bits: 8,
+    stop_bits: 1,
+    parity: "none",
+    flow_control: "none",
+    last_used: null,
+  },
+  {
+    id: "mock-profile-2",
+    name: "Modem debug",
+    port: "/dev/ttyACM0",
+    baud_rate: 115200,
+    data_bits: 8,
+    stop_bits: 1,
+    parity: "none",
+    flow_control: "none",
+    last_used: null,
+  },
+];
 
 /**
  * The states worth designing against. Each is one `?fixture=` away, so the
  * screens the gh #232 issues describe can be opened without hardware.
  */
 const FIXTURES: Record<FixtureName, Fixture> = {
-  // The launcher void of gh #240.
+  // The home launcher with something to offer (gh #240): history, attached
+  // ports and saved profiles, which is what it looks like after first use.
   empty: {
-    label: "No sessions — the empty home screen",
+    label: "No sessions — the home launcher, populated",
     sessions: [],
     external: [],
     modbusClients: [],
     modbusServers: [],
+    settings: {
+      recent_connections: [
+        {
+          kind: "serial",
+          label: "/dev/ttyUSB0",
+          port: "/dev/ttyUSB0",
+          baud_rate: 115200,
+          data_bits: 8,
+          stop_bits: 1,
+          parity: "none",
+          flow_control: "none",
+          last_used: new Date(Date.now() - 4 * 60_000).toISOString(),
+        },
+        {
+          kind: "ssh",
+          label: "pi@raspberrypi",
+          host: "raspberrypi",
+          ssh_port: 22,
+          username: "pi",
+          last_used: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+        },
+        {
+          kind: "serial",
+          label: "/dev/ttyS4",
+          port: "/dev/ttyS4",
+          baud_rate: 9600,
+          data_bits: 8,
+          stop_bits: 1,
+          parity: "even",
+          flow_control: "none",
+          last_used: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+        },
+      ],
+    },
+  },
+
+  // First launch: no history, nothing plugged in, nothing saved. Its own
+  // fixture because "three empty containers" and "guidance" are different
+  // screens, and only one of them is right (gh #240).
+  fresh: {
+    label: "First launch — no ports, no profiles, no history",
+    sessions: [],
+    external: [],
+    modbusClients: [],
+    modbusServers: [],
+    ports: [],
+    profiles: [],
   },
 
   // One connected serial session with hex + decoder open: the dense screen
@@ -348,7 +439,8 @@ const HANDLERS: Record<string, Handler> = {
   },
 
   // ── Serial I/O ────────────────────────────────────────────────────────────
-  list_ports: () => PORTS,
+  list_ports: () => currentFixture().ports ?? PORTS,
+  profile_list: () => currentFixture().profiles ?? PROFILES,
   get_auto_reconnect: () => settings.auto_reconnect ?? false,
   set_auto_reconnect: () => null,
   set_dtr: () => null,
