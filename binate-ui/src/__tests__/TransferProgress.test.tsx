@@ -154,4 +154,68 @@ describe("TransferProgress", () => {
       expect(screen.getByText("Timeout: waiting for NAK")).toBeDefined();
     });
   });
+
+  // ── Cancelled is its own outcome (gh #279) ────────────────────────────────
+  //
+  // `isCancelled` was computed beside isActive/isComplete/isFailed and never
+  // read, so cancelling left the dialog showing whatever the fall-through
+  // branch happened to be — a stalled bar with no explanation.
+
+  describe("cancelled transfers", () => {
+    const emit = (status: string, extra: Record<string, unknown> = {}) =>
+      transferProgressCallback?.({
+        payload: {
+          protocol: "xmodem",
+          direction: "send",
+          state: { status, ...extra },
+          bytes_transferred: 512,
+          total_bytes: 4096,
+          block_number: 4,
+          total_blocks: 32,
+          file_name: "test.bin",
+        },
+      });
+
+    it("says it was cancelled, and how far it got", async () => {
+      render(<TransferProgress />);
+      emit("Cancelled");
+      await vi.waitFor(() =>
+        expect(screen.getByTestId("transfer-cancelled-message")).toBeDefined()
+      );
+      // The byte count is the useful part: "did any of it land?"
+      expect(screen.getByTestId("transfer-cancelled-message").textContent).toContain("512");
+    });
+
+    it("does not present a cancellation as a failure", async () => {
+      render(<TransferProgress />);
+      emit("Cancelled");
+      await vi.waitFor(() =>
+        expect(screen.getByTestId("transfer-cancelled-icon")).toBeDefined()
+      );
+      // "You stopped this" and "this went wrong" are different things to be
+      // told, and the error styling says the second.
+      expect(screen.queryByTestId("transfer-error-message")).toBeNull();
+    });
+
+    it("still lets the dialog be dismissed", async () => {
+      // The close button keys off "finished", and a cancelled transfer is
+      // finished — otherwise the overlay is stuck on screen.
+      render(<TransferProgress />);
+      emit("Cancelled");
+      await vi.waitFor(() => expect(screen.getByTestId("transfer-progress")).toBeDefined());
+      fireEvent.click(screen.getByLabelText("Close"));
+      await vi.waitFor(() =>
+        expect(screen.queryByTestId("transfer-progress")).toBeNull()
+      );
+    });
+
+    it("keeps the failed path distinct", async () => {
+      render(<TransferProgress />);
+      emit("Failed", { message: "timeout waiting for ACK" });
+      await vi.waitFor(() =>
+        expect(screen.getByTestId("transfer-error-message")).toBeDefined()
+      );
+      expect(screen.queryByTestId("transfer-cancelled-message")).toBeNull();
+    });
+  });
 });

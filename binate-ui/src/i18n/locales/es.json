@@ -82,7 +82,7 @@
     "endConfirm": "Finalizar",
     "endWarning": "Esto pide al proceso propietario que cierre el puerto y salga.",
     "ended": "Se pidió a la sesión que finalice.",
-    "footnote": "Cerrar esta ventana deja la sesión en ejecución. Para enviar datos o cerrarla, usa el proceso que abrió el puerto \u2014 por ejemplo `binate send --session <id>`."
+    "footnote": "Cerrar esta ventana deja la sesión en ejecución. Para enviar datos o cerrarla, usa el proceso que abrió el puerto — por ejemplo `binate send --session <id>`."
   },
   "statusBar": {
     "connected": "Conectado",
@@ -526,7 +526,9 @@
     "colTime": "Hora",
     "colDir": "Dir",
     "colHex": "Hex",
-    "colAscii": "ASCII"
+    "colAscii": "ASCII",
+    "autoScrollOn": "Desplazamiento automático activado — pulsa para fijar el registro",
+    "autoScrollOff": "Desplazamiento automático desactivado — pulsa para seguir el tráfico"
   },
   "routerStatusBar": {
     "cts": "CTS",
@@ -545,7 +547,8 @@
     "send": "Enviar",
     "receive": "Recibir",
     "blockOf": "Bloque {{n}} / {{m}}",
-    "block": "Bloque {{n}}"
+    "block": "Bloque {{n}}",
+    "cancelled": "Cancelado tras {{bytes}}"
   },
   "app": {
     "connectionFailed": "Error de conexión: {{error}}",

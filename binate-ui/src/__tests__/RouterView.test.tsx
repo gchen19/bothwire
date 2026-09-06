@@ -296,4 +296,92 @@ describe("RouterView", () => {
       );
     });
   });
+
+  // ── Auto-scroll (gh #279) ─────────────────────────────────────────────────
+  //
+  // `autoScroll` had no setter, so the traffic log followed forever: on a busy
+  // bus the line you were reading scrolled off exactly when it mattered.
+
+  describe("auto-scroll", () => {
+    /** Render with traffic and let the first poll land. */
+    async function renderLog() {
+      mockTraffic(makeTraffic(50));
+      setViewportHeight(200);
+      await act(async () => {
+        render(<RouterView visible={true} showHex={false} showDecoder={false} />);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
+
+    afterEach(() => restoreViewportHeight());
+
+    it("follows new traffic by default, and says so", async () => {
+      await renderLog();
+      const toggle = screen.getByTestId("router-autoscroll-toggle");
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
+    });
+
+    it("can be turned off — the whole point of the control", async () => {
+      await renderLog();
+      const toggle = screen.getByTestId("router-autoscroll-toggle");
+      await act(async () => {
+        fireEvent.click(toggle);
+      });
+      expect(screen.getByTestId("router-autoscroll-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    });
+
+    it("pauses when the user scrolls up", async () => {
+      // Reaching for the scrollbar is the gesture that means "stop moving", so
+      // it is the one that stops it — by the time you have found the button on
+      // a busy bus, the line you wanted is gone.
+      await renderLog();
+      const log = document.querySelector(".router-log")!;
+      Object.defineProperty(log, "scrollHeight", { configurable: true, value: 1000 });
+      await act(async () => {
+        fireEvent.scroll(log, { target: { scrollTop: 100 } });
+      });
+      expect(screen.getByTestId("router-autoscroll-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    });
+
+    it("resumes when the user scrolls back to the bottom", async () => {
+      await renderLog();
+      const log = document.querySelector(".router-log")!;
+      Object.defineProperty(log, "scrollHeight", { configurable: true, value: 1000 });
+      await act(async () => {
+        fireEvent.scroll(log, { target: { scrollTop: 100 } });
+      });
+      await act(async () => {
+        fireEvent.scroll(log, { target: { scrollTop: 800 } });
+      });
+      // 1000 - 800 - 200 = 0, within the slack.
+      expect(screen.getByTestId("router-autoscroll-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    it("does not unpin itself when it scrolls to follow new traffic", async () => {
+      // The auto-scroll effect sets scrollTop, which fires the same scroll
+      // event a drag does. Without distinguishing the two, appending a row
+      // would immediately turn following off.
+      await renderLog();
+      const log = document.querySelector(".router-log")!;
+      Object.defineProperty(log, "scrollHeight", { configurable: true, value: 1000 });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(screen.getByTestId("router-autoscroll-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+  });
 });

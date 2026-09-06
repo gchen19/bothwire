@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
+  ArrowDown,
   ArrowsLeftRight,
   MagnifyingGlass,
 } from "@phosphor-icons/react";
@@ -42,6 +43,16 @@ const TRAFFIC_ROW_HEIGHT = 20;
  *  scrollTop → row-index division does not model. */
 const OVERSCAN = 20;
 
+/**
+ * How close to the bottom still counts as "following" when deciding whether a
+ * scroll should re-arm auto-scroll.
+ *
+ * Not zero: sub-pixel rounding and a row appended between the scroll event and
+ * the measurement both leave a couple of pixels, and an exact test would then
+ * refuse to resume no matter how far down the user dragged.
+ */
+const AUTOSCROLL_BOTTOM_SLACK = 4;
+
 function formatTimestamp(ts: number): string {
   const date = new Date(ts * 1000);
   const h = date.getHours().toString().padStart(2, "0");
@@ -71,9 +82,10 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
   const { t } = useTranslation();
   const [traffic, setTraffic] = useState<TrafficEntry[]>([]);
   const [status, setStatus] = useState<RouterStatus | null>(null);
-  // Auto-scroll is permanently on: nothing calls a setter, so the traffic log
-  // cannot be pinned while reading a busy bus. Tracked in gh #279.
-  const [autoScroll] = useState(true);
+  // Auto-scroll had no setter, so the traffic log could not be pinned while
+  // reading a busy bus — the line you were looking at scrolled off exactly when
+  // it mattered (gh #279).
+  const [autoScroll, setAutoScroll] = useState(true);
   const [search, setSearch] = useState("");
   const [directionFilter, setDirectionFilter] = useState<string>("all");
   const [dismissedAlerts, setDismissedAlerts] = useState<Set<string>>(new Set());
@@ -138,12 +150,40 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
     return () => ro.disconnect();
   }, [visible, showHex, showDecoder]);
 
-  // Auto-scroll
+  // Auto-scroll.
+  //
+  // `autoScrolledToRef` distinguishes *our* scrolling from the user's: setting
+  // scrollTop below fires the same scroll event a drag does, and without that
+  // the pane would unpin itself on every appended row.
+  //
+  // A remembered *position* rather than a one-shot "ignore the next event"
+  // flag, because the event is not guaranteed: a browser may coalesce two
+  // scrolls, or fire none at all when the value is unchanged, and a flag left
+  // set would then swallow the user's next real scroll. Matching the position
+  // is idempotent — and a user who lands on exactly that offset is at the
+  // bottom anyway, which is the state it would have inferred regardless.
+  const autoScrolledToRef = useRef<number | null>(null);
   useEffect(() => {
     if (autoScroll && logRef.current) {
       logRef.current.scrollTop = logRef.current.scrollHeight;
+      autoScrolledToRef.current = logRef.current.scrollTop;
     }
   }, [traffic, autoScroll]);
+
+  /**
+   * Scrolling up pauses the follow; scrolling back to the bottom resumes it.
+   *
+   * A toggle alone is not enough on a busy bus: by the time you have found the
+   * button, the line you were reading is gone. Reaching for the scrollbar is
+   * the gesture that means "stop moving", so it is the one that stops it.
+   */
+  const handleLogScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    setScrollTop(el.scrollTop);
+    if (el.scrollTop === autoScrolledToRef.current) return; // our own scroll
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= AUTOSCROLL_BOTTOM_SLACK;
+    setAutoScroll(atBottom);
+  }, []);
 
   // Filter traffic
   const filteredTraffic = traffic.filter((entry) => {
@@ -185,7 +225,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
       className="router-log"
       ref={logRef}
       data-testid="router-traffic-log"
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={handleLogScroll}
     >
       {filteredTraffic.length === 0 ? (
         <div className="router-log-empty">
@@ -271,6 +311,18 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
           value={directionFilter}
           onChange={setDirectionFilter}
         />
+        {/* Same control as the hex pane's, so the two logs are operated the
+            same way (gh #279). */}
+        <button
+          className={`hex-view-btn ${autoScroll ? "active" : ""}`}
+          onClick={() => setAutoScroll((v) => !v)}
+          aria-pressed={autoScroll}
+          title={autoScroll ? t("routerView.autoScrollOn") : t("routerView.autoScrollOff")}
+          aria-label={autoScroll ? t("routerView.autoScrollOn") : t("routerView.autoScrollOff")}
+          data-testid="router-autoscroll-toggle"
+        >
+          <ArrowDown size={12} />
+        </button>
       </div>
 
       {/* Traffic log + optional hex/decoder side panes */}

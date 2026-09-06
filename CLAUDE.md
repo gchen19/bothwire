@@ -123,6 +123,16 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
   - **Data scales; chrome does not.** `styles.css` has ~135 hard-coded font sizes; scaling
     toolbars and labels too would be a redesign. The issue's own framing is "the hex dump is hard
     to read", so the viewers' content is what follows the stepper.
+- **Auto-scroll in the traffic log (gh #279).** Both the hex pane and the router traffic log
+  follow new data, and both now have a toggle — but the router's also **pauses when you scroll
+  up** and resumes when you scroll back to the bottom. Reaching for the scrollbar is the gesture
+  that means "stop moving"; on a busy bus, by the time you have found the button the line you
+  wanted is gone. Note the effect that follows sets `scrollTop`, which fires the same event a drag
+  does, so the handler has to tell them apart: it remembers the *position* it scrolled to rather
+  than setting an "ignore the next event" flag, because that event is not guaranteed — a browser
+  may coalesce two scrolls or fire none — and a flag left set swallows the user's next real
+  scroll. The hex pane has the toggle but not the auto-pause; making the two match is unclaimed.
+
 - **Settings persistence:** `update_settings` replaces the *whole* `AppSettings` struct, so every writer has to send the full object back. `src/settingsSync.ts` holds one process-wide cache of the last-known struct plus the two write paths — `persistSettings(patch)` (immediate, for discrete actions like font size) and `persistSettingsDebounced(patch)` (coalesced, for togglable UI state). Never call `invoke("update_settings")` with a struct assembled from a hook-local cache; that is how one hook's write clobbers another's field (gh #193). New persisted UI state: seed it in the owning hook's mount effect, re-apply it from `App.handleSettingsChanged` (so Reset to Defaults reaches it), and write it back from an effect on the state — not from each call site — so toolbar buttons and keybindings are covered by one path. `usePanelVisibility` is the worked example.
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols

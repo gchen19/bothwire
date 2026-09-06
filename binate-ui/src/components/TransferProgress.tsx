@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
-import { ArrowUp, ArrowDown, X, Check, Warning } from "@phosphor-icons/react";
+import { ArrowUp, ArrowDown, X, Check, Warning, Prohibit } from "@phosphor-icons/react";
 
 interface TransferProgressData {
   protocol: string;
@@ -89,8 +89,12 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
   const isActive = progress.state.status === "InProgress";
   const isComplete = progress.state.status === "Complete";
   const isFailed = progress.state.status === "Failed";
-  // NOTE: a "Cancelled" transfer has no distinct UI state yet — this check
-  // was written and never wired up. Tracked in gh #279.
+  // Cancelled is its own outcome, not a variant of failed (gh #279). The check
+  // was written here and never wired up, so cancelling a transfer left the
+  // dialog showing whatever the not-active / not-complete / not-failed branch
+  // happened to be — a stalled progress bar with no explanation.
+  const isCancelled = progress.state.status === "Cancelled";
+  const isFinished = isComplete || isFailed || isCancelled;
 
   const percent =
     progress.total_bytes && progress.total_bytes > 0
@@ -112,10 +116,19 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
       <ArrowDown size={16} weight="bold" />
     );
 
+  // Cancelled reads as "you stopped this", not "this went wrong": a neutral
+  // prohibition mark in muted grey rather than the error warning triangle.
   const statusIcon = isComplete ? (
     <Check size={16} weight="bold" style={{ color: "var(--xfer-ok)" }} />
   ) : isFailed ? (
     <Warning size={16} weight="bold" style={{ color: "var(--xfer-err)" }} />
+  ) : isCancelled ? (
+    <Prohibit
+      size={16}
+      weight="bold"
+      style={{ color: "var(--fg-muted)" }}
+      data-testid="transfer-cancelled-icon"
+    />
   ) : null;
 
   return (
@@ -156,7 +169,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
           </span>
           {statusIcon}
         </div>
-        {!isActive && (
+        {isFinished && (
           <button
             onClick={handleClose}
             style={{
@@ -208,7 +221,9 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
               ? "var(--xfer-ok)"
               : isFailed
                 ? "var(--xfer-err)"
-                : "var(--xfer-info)",
+                : isCancelled
+                  ? "var(--fg-disabled)"
+                  : "var(--xfer-info)",
             height: "100%",
             width: `${percent}%`,
             transition: "width 0.2s ease",
@@ -237,7 +252,8 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         </span>
       </div>
 
-      {/* Status message for errors */}
+      {/* Why it ended. A cancelled transfer says so in its own words — the
+          backend has no message for it, because nothing went wrong. */}
       {isFailed && progress.state.message && (
         <div
           style={{
@@ -245,8 +261,23 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
             fontSize: "12px",
             marginTop: "8px",
           }}
+          data-testid="transfer-error-message"
         >
           {progress.state.message}
+        </div>
+      )}
+      {isCancelled && (
+        <div
+          style={{
+            color: "var(--fg-muted)",
+            fontSize: "12px",
+            marginTop: "8px",
+          }}
+          data-testid="transfer-cancelled-message"
+        >
+          {t("transferProgress.cancelled", {
+            bytes: formatBytes(progress.bytes_transferred),
+          })}
         </div>
       )}
 

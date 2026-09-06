@@ -82,7 +82,7 @@
     "endConfirm": "End it",
     "endWarning": "This asks the owning process to close the port and exit.",
     "ended": "The session was asked to end.",
-    "footnote": "Closing this window leaves the session running. To send data or close it, use the process that opened the port \u2014 for example `binate send --session <id>`."
+    "footnote": "Closing this window leaves the session running. To send data or close it, use the process that opened the port — for example `binate send --session <id>`."
   },
   "statusBar": {
     "connected": "Connected",
@@ -526,7 +526,9 @@
     "colTime": "Time",
     "colDir": "Dir",
     "colHex": "Hex",
-    "colAscii": "ASCII"
+    "colAscii": "ASCII",
+    "autoScrollOn": "Auto-scroll on — click to pin the log",
+    "autoScrollOff": "Auto-scroll off — click to follow new traffic"
   },
   "routerStatusBar": {
     "cts": "CTS",
@@ -545,7 +547,8 @@
     "send": "Send",
     "receive": "Receive",
     "blockOf": "Block {{n}} / {{m}}",
-    "block": "Block {{n}}"
+    "block": "Block {{n}}",
+    "cancelled": "Cancelled after {{bytes}}"
   },
   "app": {
     "connectionFailed": "Connection failed: {{error}}",
