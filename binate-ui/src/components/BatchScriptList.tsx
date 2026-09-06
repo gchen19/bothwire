@@ -182,15 +182,13 @@ export default function BatchScriptList({
 
   return (
     <div className="batch-script-list" data-testid="batch-list">
+      {/* One folder control, not two (gh #239). This toolbar's unlabelled folder
+          icon meant "pick a folder of scripts" while the script header's meant
+          "open one .py file" — different actions, identical icon, neither
+          labelled, so they read as the same button duplicated. Choosing the
+          folder now happens where the folder is: the empty state below asks for
+          one, and the folder line itself changes it. */}
       <div className="batch-toolbar" data-testid="batch-toolbar">
-        <button
-          className="toolbar-btn"
-          onClick={pickFolder}
-          title={t("batchScriptList.openFolder")}
-          data-testid="batch-folder-btn"
-        >
-          <FolderOpen size={14} />
-        </button>
         <button
           className="toolbar-btn"
           onClick={handleRun}
@@ -199,12 +197,14 @@ export default function BatchScriptList({
           data-testid="batch-run-btn"
         >
           <Play size={14} />
+          <span>{t("batchScriptList.run")}</span>
         </button>
         <div className="batch-options-wrapper">
           <button
             className="toolbar-btn"
             onClick={() => setShowOptions((v) => !v)}
             title={t("batchScriptList.batchOptions")}
+            aria-label={t("batchScriptList.batchOptions")}
             data-testid="batch-options-btn"
           >
             <Gear size={14} />
@@ -222,6 +222,7 @@ export default function BatchScriptList({
           onClick={rescan}
           disabled={!folderPath}
           title={t("batchScriptList.rescanFolder")}
+          aria-label={t("batchScriptList.rescanFolder")}
           data-testid="batch-rescan-btn"
         >
           <ArrowsClockwise size={14} />
@@ -229,19 +230,29 @@ export default function BatchScriptList({
       </div>
 
       {folderPath && (
-        <div className="batch-folder-label" title={folderPath}>
+        <button
+          className="batch-folder-label"
+          onClick={pickFolder}
+          title={t("batchScriptList.changeFolder", { path: folderPath })}
+          data-testid="batch-folder-change"
+        >
           <FolderOpen size={11} />
           <span>{abbreviate(folderPath)}</span>
-        </div>
+        </button>
       )}
 
       {error && <div className="batch-error">{error}</div>}
 
       <div className="batch-list-body">
         {folderPath === null ? (
-          <div className="batch-placeholder">
-            {t("batchScriptList.openFolderPrompt")}
-          </div>
+          <button
+            className="batch-placeholder batch-placeholder-btn"
+            onClick={pickFolder}
+            data-testid="batch-folder-btn"
+          >
+            <FolderOpen size={16} />
+            <span>{t("batchScriptList.openFolderPrompt")}</span>
+          </button>
         ) : scripts.length === 0 ? (
           <div className="batch-placeholder">{t("batchScriptList.noPyFilesFound")}</div>
         ) : (

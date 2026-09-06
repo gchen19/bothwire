@@ -29,6 +29,17 @@ function setInvokeMock(
   });
 }
 
+/**
+ * Open the script header's `⋯` menu (gh #239). Log housekeeping — save, copy,
+ * clear, log position, show/hide, auto-scroll — moved there when the header's
+ * eleven icon-only buttons were cut to five labelled actions plus a menu.
+ * Idempotent, so a test may call it without tracking whether it is already open.
+ */
+function openScriptOverflow() {
+  if (screen.queryByTestId("script-overflow-panel")) return;
+  fireEvent.click(screen.getByTestId("script-overflow"));
+}
+
 describe("ScriptPanel", () => {
   beforeEach(() => {
     eventCallbacks.clear();
@@ -321,6 +332,7 @@ describe("ScriptPanel", () => {
     });
     await screen.findByTestId("script-log-line-0");
 
+    openScriptOverflow();
     fireEvent.click(screen.getByTestId("script-clear-log-btn"));
 
     expect(screen.queryByTestId("script-log-line-0")).toBeNull();
@@ -336,6 +348,7 @@ describe("ScriptPanel", () => {
   it("autoscroll toggle is controlled by checkbox", () => {
     setInvokeMock(() => null);
     render(<ScriptPanel />);
+    openScriptOverflow();
     const cb = screen.getByTestId(
       "script-autoscroll-toggle",
     ) as HTMLInputElement;
@@ -357,6 +370,7 @@ describe("ScriptPanel", () => {
     const main = screen.getByTestId("script-main");
     expect(main.getAttribute("data-log-position")).toBe("bottom");
 
+    openScriptOverflow();
     fireEvent.click(screen.getByTestId("script-layout-toggle"));
     expect(
       screen.getByTestId("script-main").getAttribute("data-log-position"),
@@ -379,6 +393,7 @@ describe("ScriptPanel", () => {
     await screen.findByTestId("script-editor");
     expect(screen.getByTestId("script-log")).toBeInTheDocument();
 
+    openScriptOverflow();
     fireEvent.click(screen.getByTestId("script-log-toggle"));
     expect(screen.queryByTestId("script-log")).toBeNull();
     expect(
@@ -402,6 +417,7 @@ describe("ScriptPanel", () => {
     fireEvent.click(screen.getByTestId("script-open-placeholder-btn"));
     await screen.findByTestId("script-editor");
 
+    openScriptOverflow();
     fireEvent.click(screen.getByTestId("script-layout-toggle"));
     fireEvent.click(screen.getByTestId("script-log-toggle"));
     unmount();

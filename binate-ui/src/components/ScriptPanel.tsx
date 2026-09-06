@@ -35,6 +35,7 @@ import BatchScriptList, {
   scanFolder,
 } from "./BatchScriptList";
 import ResizableSplitter from "./ResizableSplitter";
+import ToolbarOverflow, { ToolbarOverflowRow } from "./ToolbarOverflow";
 
 type LogLevel =
   | "info"
@@ -641,6 +642,7 @@ export default function ScriptPanel() {
             className={`toolbar-btn ${showSidebar ? "active" : ""}`}
             onClick={() => setShowSidebar((v) => !v)}
             title={t("scriptPanel.toggleSidebar")}
+            aria-label={t("scriptPanel.toggleSidebar")}
             data-testid="script-sidebar-toggle"
           >
             <ListBullets size={14} />
@@ -659,121 +661,148 @@ export default function ScriptPanel() {
             </span>
           )}
         </div>
+        {/* Same three tiers as the serial toolbar (gh #239). The header carried
+            eleven icon-only buttons, several of which read as duplicates of the
+            batch list's — an unlabelled folder icon in both toolbars means two
+            different things and looks like one. Running the script is a labelled
+            action here; the log's own housekeeping is a menu. */}
         <div className="script-panel-toolbar-right">
-          <button
-            className="toolbar-btn"
-            onClick={handleOpen}
-            title={t("scriptPanel.openScript")}
-            data-testid="script-open-btn"
+          <div className="toolbar-group">
+            <button
+              className="toolbar-btn"
+              onClick={handleOpen}
+              title={t("scriptPanel.openScript")}
+              data-testid="script-open-btn"
+            >
+              <FolderOpen size={14} />
+              <span>{t("scriptPanel.open")}</span>
+            </button>
+            <button
+              className="toolbar-btn"
+              onClick={handleRun}
+              disabled={!canRun}
+              title={t("scriptPanel.runScript")}
+              data-testid="script-run-btn"
+            >
+              <Play size={14} />
+              <span>{t("scriptPanel.run")}</span>
+            </button>
+            <button
+              className="toolbar-btn"
+              onClick={paused ? handleResume : handlePause}
+              disabled={!active}
+              title={paused ? t("scriptPanel.resumeScript") : t("scriptPanel.pauseScript")}
+              aria-label={paused ? t("scriptPanel.resumeScript") : t("scriptPanel.pauseScript")}
+              data-testid={paused ? "script-resume-btn" : "script-pause-btn"}
+            >
+              {paused ? <Play size={14} /> : <Pause size={14} />}
+            </button>
+            <button
+              className="toolbar-btn"
+              onClick={handleStep}
+              disabled={!paused}
+              title={t("scriptPanel.stepScript")}
+              aria-label={t("scriptPanel.stepScript")}
+              data-testid="script-step-btn"
+            >
+              <SkipForward size={14} />
+            </button>
+            <button
+              className="toolbar-btn"
+              onClick={handleStop}
+              disabled={!canStop}
+              title={t("scriptPanel.stopScript")}
+              aria-label={t("scriptPanel.stopScript")}
+              data-testid="script-stop-btn"
+            >
+              <Stop size={14} />
+            </button>
+          </div>
+
+          <ToolbarOverflow
+            label={t("scriptPanel.logOptions")}
+            data-testid="script-overflow"
           >
-            <FolderOpen size={14} />
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={handleRun}
-            disabled={!canRun}
-            title={t("scriptPanel.runScript")}
-            data-testid="script-run-btn"
-          >
-            <Play size={14} />
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={paused ? handleResume : handlePause}
-            disabled={!active}
-            title={paused ? t("scriptPanel.resumeScript") : t("scriptPanel.pauseScript")}
-            data-testid={paused ? "script-resume-btn" : "script-pause-btn"}
-          >
-            {paused ? <Play size={14} /> : <Pause size={14} />}
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={handleStep}
-            disabled={!paused}
-            title={t("scriptPanel.stepScript")}
-            data-testid="script-step-btn"
-          >
-            <SkipForward size={14} />
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={handleStop}
-            disabled={!canStop}
-            title={t("scriptPanel.stopScript")}
-            data-testid="script-stop-btn"
-          >
-            <Stop size={14} />
-          </button>
-          <span className="script-panel-toolbar-sep" />
-          <button
-            className="toolbar-btn"
-            onClick={handleSave}
-            disabled={messages.length === 0}
-            title={t("scriptPanel.saveLog")}
-            data-testid="script-save-log-btn"
-          >
-            <FloppyDisk size={14} />
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={handleCopy}
-            disabled={messages.length === 0}
-            title={t("scriptPanel.copyLog")}
-            data-testid="script-copy-log-btn"
-          >
-            <Copy size={14} />
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={handleClear}
-            disabled={messages.length === 0}
-            title={t("scriptPanel.clearLog")}
-            data-testid="script-clear-log-btn"
-          >
-            <Trash size={14} />
-          </button>
-          <span className="script-panel-toolbar-sep" />
-          <button
-            className="toolbar-btn"
-            onClick={() =>
-              setLogPosition((p) => (p === "bottom" ? "right" : "bottom"))
-            }
-            disabled={logCollapsed}
-            title={
-              logPosition === "bottom"
-                ? t("scriptPanel.logAtBottom")
-                : t("scriptPanel.logOnRight")
-            }
-            data-testid="script-layout-toggle"
-            data-layout={logPosition}
-          >
-            {logPosition === "bottom" ? (
-              <Rows size={14} />
-            ) : (
-              <Columns size={14} />
-            )}
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={() => setLogCollapsed((v) => !v)}
-            title={logCollapsed ? t("scriptPanel.showLog") : t("scriptPanel.hideLog")}
-            data-testid="script-log-toggle"
-            data-collapsed={logCollapsed ? "true" : "false"}
-          >
-            {logCollapsed ? <EyeSlash size={14} /> : <Eye size={14} />}
-          </button>
-          <label
-            className="script-panel-autoscroll"
-            title={t("scriptPanel.autoScroll")}
-          >
-            <input
-              type="checkbox"
-              checked={autoScroll}
-              onChange={(e) => setAutoScroll(e.target.checked)}
-              data-testid="script-autoscroll-toggle"
-            />
-            <span>{t("scriptPanel.autoScrollLabel")}</span>
-          </label>
+            <button
+              className="toolbar-btn"
+              onClick={handleSave}
+              disabled={messages.length === 0}
+              title={t("scriptPanel.saveLog")}
+              data-testid="script-save-log-btn"
+            >
+              <FloppyDisk size={14} />
+              <span>{t("scriptPanel.saveLog")}</span>
+            </button>
+            <button
+              className="toolbar-btn"
+              onClick={handleCopy}
+              disabled={messages.length === 0}
+              title={t("scriptPanel.copyLog")}
+              data-testid="script-copy-log-btn"
+            >
+              <Copy size={14} />
+              <span>{t("scriptPanel.copyLog")}</span>
+            </button>
+            <button
+              className="toolbar-btn"
+              onClick={handleClear}
+              disabled={messages.length === 0}
+              title={t("scriptPanel.clearLog")}
+              data-testid="script-clear-log-btn"
+            >
+              <Trash size={14} />
+              <span>{t("scriptPanel.clearLog")}</span>
+            </button>
+            <button
+              className="toolbar-btn"
+              onClick={() =>
+                setLogPosition((p) => (p === "bottom" ? "right" : "bottom"))
+              }
+              disabled={logCollapsed}
+              title={
+                logPosition === "bottom"
+                  ? t("scriptPanel.logAtBottom")
+                  : t("scriptPanel.logOnRight")
+              }
+              data-testid="script-layout-toggle"
+              data-layout={logPosition}
+            >
+              {logPosition === "bottom" ? (
+                <Rows size={14} />
+              ) : (
+                <Columns size={14} />
+              )}
+              <span>
+                {logPosition === "bottom"
+                  ? t("scriptPanel.logAtBottom")
+                  : t("scriptPanel.logOnRight")}
+              </span>
+            </button>
+            <button
+              className="toolbar-toggle"
+              aria-pressed={!logCollapsed}
+              onClick={() => setLogCollapsed((v) => !v)}
+              title={logCollapsed ? t("scriptPanel.showLog") : t("scriptPanel.hideLog")}
+              data-testid="script-log-toggle"
+              data-collapsed={logCollapsed ? "true" : "false"}
+            >
+              {logCollapsed ? <EyeSlash size={14} /> : <Eye size={14} />}
+              <span>{logCollapsed ? t("scriptPanel.showLog") : t("scriptPanel.hideLog")}</span>
+            </button>
+            <ToolbarOverflowRow
+              label={t("scriptPanel.autoScrollLabel")}
+              htmlFor="script-autoscroll"
+            >
+              <input
+                id="script-autoscroll"
+                type="checkbox"
+                checked={autoScroll}
+                onChange={(e) => setAutoScroll(e.target.checked)}
+                title={t("scriptPanel.autoScroll")}
+                data-testid="script-autoscroll-toggle"
+              />
+            </ToolbarOverflowRow>
+          </ToolbarOverflow>
         </div>
       </div>
 

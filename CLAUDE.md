@@ -60,6 +60,42 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
     existed (gh #265). Nothing caught it because the single call site had no test and the `catch`
     logged to the console only. When adding an `invoke`, match the Rust parameter names exactly and
     pin the payload in a test; surface failures to the user, not just `console.error`.
+- **The session toolbar has three tiers and an overflow (gh #239).** It was 21 controls of
+  identical weight — same border, same fill, same 11px label — separated by eight hairlines, with
+  `flex-wrap: wrap` as its entire responsive behaviour; at 1400px the line-ending `<select>` landed
+  alone on a second row of chrome. Now: `.toolbar-group` is a segmented cluster (one border round
+  several controls, hairlines between) replacing a bordered pill each plus a separator;
+  `.toolbar-toggle` carries `aria-pressed` and a **filled** pressed state, because "on" and "off"
+  previously differed only by accent colour — unreadable to a screen reader and to anyone who
+  can't see the hue; and `ToolbarOverflow` (`⋯`) holds the settings-shaped controls that were
+  occupying primary real estate (font size, line ending, log format).
+  - **The ladder is keyed on the toolbar's own width, not the window's.** The toolbar's room is
+    the window minus the sessions pane, and that pane is user-resizable 160–400px, so a media
+    query is off by up to 240px depending on a setting someone dragged months ago.
+    `useElementWidth` observes the row; `TOOLBAR_LABELS_MIN_WIDTH` drops the toggles' text and
+    `TOOLBAR_ACTIONS_MIN_WIDTH` moves Send File / Transfer into the overflow. Both are in
+    `layout.ts`, both are **measured** (1059px with labels, 784px without) plus ~40px of headroom
+    for the Firefox-vs-WebKitGTK font-metric difference. Add a toolbar control and you eat that
+    headroom.
+  - `useElementWidth` returns a **callback ref**, deliberately. The toolbar is rendered only once
+    a session exists, which is later than mount, so an effect keyed on a `RefObject` runs once
+    while `ref.current` is still null and never again — the first draft reported `null` forever.
+    A zero width means "not laid out yet" and reads as `null`, so nothing sheds before first paint
+    (and jsdom, which measures everything as zero, sees the roomy layout by default).
+  - **Nothing is dropped, only moved** — that is what makes shedding acceptable instead of
+    wrapping. `ToolbarOverflow` is `role="dialog"`, *not* `role="menu"`: half its contents are
+    form controls, and announcing a `<select>` as a `menuitem` takes away the combobox semantics.
+    It moves focus in on open and returns it to the trigger on Escape.
+  - `.toolbar` is `nowrap` with `overflow: hidden`, so a row too wide clips instead of wrapping —
+    deliberate, since a clip is a bug worth seeing and `pane-overflow.e2e.ts` measures for it at
+    1920/1400/1200/1024/900, asserting one row and `scrollWidth <= clientWidth`.
+  - The same tiering applies to the **script panel** header, which carried eleven icon-only
+    buttons: five labelled actions (Open…, Run, Pause, Step, Stop) plus a `⋯` for the log's
+    housekeeping. And the batch list has **one** folder control now, not two — its unlabelled
+    folder icon meant "pick a folder of scripts" while the header's meant "open one .py file", so
+    the two read as the same button duplicated. Choosing the folder happens where the folder is:
+    the empty state is the picker, and the folder line changes it.
+
 - **Pane toolbars shrink in a deliberate order (gh #235).** `.hex-view` / `.decoder-pane` set
   `min-width: var(--pane-min-width)` and `overflow: hidden`. A flex item defaults to
   `min-width: auto` — its content's intrinsic width — so a toolbar with nothing shrinkable simply

@@ -71,6 +71,9 @@ html {
 
   /* Teal-green */
   --accent: #4ec9b0;
+  /* Text on a solid --accent fill — the toolbar's pressed toggles (gh #239).
+     Dark here, white in the light theme, because --accent flips lightness. */
+  --accent-fg: #132420;
   --ok: #3ecf5a;
   --ok-bright: #6edc73;
   --ok-text: #8aff8a;
@@ -219,6 +222,7 @@ html {
 
   /* Teal-green / accent — darkened for white-bg contrast */
   --accent: #0a7d6e;
+  --accent-fg: #fff;
   --ok: #1a7f37;
   --ok-bright: #2da44e;
   --ok-text: #116329;
@@ -702,12 +706,19 @@ html, body, #root {
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 4px 8px;
   background: var(--surface-4);
   border-bottom: 1px solid var(--border);
   font-size: 12px;
-  flex-wrap: wrap;
+  /* Never wrap (gh #239). A second row of chrome is the failure this issue is
+     about, so the toolbar sheds instead: `TOOLBAR_COMPACT_WIDTH` drops toggle
+     labels and `TOOLBAR_CONDENSED_WIDTH` moves secondary actions into the
+     overflow menu, both in `layout.ts`. `overflow: hidden` is the backstop for
+     a width narrower than the ladder anticipates — visible clipping is a bug
+     worth seeing, and `pane-overflow.e2e.ts` measures for it. */
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 .toolbar-minimal {
@@ -748,6 +759,140 @@ html, body, #root {
   height: 20px;
   background: var(--border-strong);
   margin: 0 4px;
+}
+
+/* ── Toolbar tiers (gh #239) ────────────────────────────────────────────────
+   21 controls of identical weight, eight hairline separators between them and
+   no primary action. Three tiers now carry the weight instead:
+
+     .toolbar-group   a segmented cluster — one border around several controls,
+                      hairlines between them, replacing a bordered pill each
+                      plus a separator between the clusters
+     .toolbar-toggle  state, not action: `aria-pressed`, and *filled* when on.
+                      Before this, on and off differed only by accent colour,
+                      which is both a contrast problem and unreadable to anyone
+                      who can't see the hue
+     .toolbar-overflow  the ⋯ end of the ladder — settings-shaped controls, and
+                      whatever the current width has shed
+   ------------------------------------------------------------------------- */
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  overflow: hidden;
+}
+/* Inside a group the members give up their own border and radius: the group
+   draws one, and hairlines divide it. */
+.toolbar-group > .toolbar-btn,
+.toolbar-group > .toolbar-toggle,
+.toolbar-group > .toolbar-select,
+.toolbar-group > .macro-toolbar-wrapper > .toolbar-btn {
+  border: none;
+  border-radius: 0;
+  box-shadow: inset 1px 0 0 var(--border-strong);
+}
+.toolbar-group > :first-child,
+.toolbar-group > :first-child > .toolbar-btn {
+  box-shadow: none;
+}
+/* The macro button is wrapped for its popover's positioning context, so it is
+   the wrapper that has to stretch or the button sits short of the group edge. */
+.toolbar-group > .macro-toolbar-wrapper {
+  display: flex;
+  align-self: stretch;
+}
+
+.toolbar-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-5);
+  color: var(--fg);
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.toolbar-toggle:hover:not(:disabled) {
+  background: var(--border);
+}
+.toolbar-toggle:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.toolbar-toggle[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.toolbar-toggle[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+
+/* ⋯ menu */
+.toolbar-overflow {
+  position: relative;
+  flex-shrink: 0;
+  /* Pinned to the end of the row so it doesn't move as tiers collapse into
+     it — a control that changes position while you are reaching for it is
+     worse than one that is simply further away. */
+  margin-left: auto;
+}
+.toolbar-overflow-btn {
+  padding: 2px 6px;
+}
+.toolbar-overflow-panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 4px;
+  min-width: 240px;
+  padding: 6px;
+  background: var(--surface-4);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px var(--shadow);
+  z-index: 50;
+}
+.toolbar-overflow-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 6px;
+}
+.toolbar-overflow-row + .toolbar-overflow-row {
+  border-top: 1px solid var(--border);
+}
+.toolbar-overflow-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.toolbar-overflow-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+/* A full-width action (Send File, Transfer, Macros) shed into the menu reads as
+   a row of its own rather than a control hanging off a label. */
+.toolbar-overflow-panel > .toolbar-btn,
+.toolbar-overflow-panel > .toolbar-toggle {
+  width: 100%;
+  justify-content: flex-start;
+  border: none;
+  background: transparent;
+  padding: 6px;
+  font-size: 12px;
+}
+.toolbar-overflow-panel > .toolbar-btn:hover:not(:disabled),
+.toolbar-overflow-panel > .toolbar-toggle:hover:not(:disabled) {
+  background: var(--surface-5);
 }
 
 /* ── Welcome Screen ── */
@@ -2062,18 +2207,31 @@ html, body, #root {
   border-radius: 3px;
 }
 
+/* The folder line is the control that changes the folder (gh #239) — the
+   toolbar's unlabelled folder icon was indistinguishable from the script
+   header's, which opens a single file. Styled as the label it already was, so
+   only the affordances (pointer, hover, focus ring) are new. */
 .batch-folder-label {
   display: flex;
   align-items: center;
   gap: 4px;
+  width: 100%;
   padding: 3px 8px;
   color: var(--fg-muted);
   font-size: 11px;
   font-family: ui-monospace, Menlo, Consolas, monospace;
+  background: none;
+  border: none;
   border-bottom: 1px solid var(--surface-4);
+  text-align: left;
+  cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.batch-folder-label:hover {
+  background: var(--surface-4);
+  color: var(--fg);
 }
 
 .batch-error {
@@ -2096,6 +2254,27 @@ html, body, #root {
   font-style: italic;
   text-align: center;
   padding: 24px 8px;
+}
+/* The empty state *is* the folder picker now, so it is a real button: no longer
+   italic-disabled-looking text, and it clears the contrast floor because it is
+   something you can click (gh #239, gh #273). */
+.batch-placeholder-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  color: var(--fg-muted);
+  font-style: normal;
+  cursor: pointer;
+}
+.batch-placeholder-btn:hover {
+  background: var(--surface-4);
+  color: var(--fg);
+  border-color: var(--accent);
 }
 
 .batch-rows {

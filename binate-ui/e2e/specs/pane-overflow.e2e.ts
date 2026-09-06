@@ -149,4 +149,76 @@ suite("pane toolbars stay inside their panes (gh #235)", () => {
       );
     }
   });
+
+  // ── The top toolbar (gh #239) ──────────────────────────────────────────────
+  //
+  // Same argument as the panes, one level up. `flex-wrap: wrap` was the whole
+  // of the toolbar's responsive behaviour, so at 1400px the line-ending select
+  // dropped onto a second row of chrome — which the committed baseline shows and
+  // cannot state. Now the row sheds by tier and never wraps, and the two claims
+  // that makes are measurable: one row, and nothing cut off the end.
+
+  /** Toolbar widths worth checking, from a big monitor down to a narrow window. */
+  const TOOLBAR_WIDTHS = [1920, 1400, 1200, 1024, 900];
+
+  /** Height of a single row of 11px toolbar controls plus the bar's padding. */
+  const ONE_ROW_MAX_HEIGHT = 40;
+
+  for (const width of TOOLBAR_WIDTHS) {
+    it(`keeps the session toolbar on one row with nothing clipped at ${width}px`, async () => {
+      await browser.setWindowRect(null, null, width, 900);
+      await browser.pause(400);
+
+      const metrics = await browser.execute(() => {
+        const el = document.querySelector(".toolbar") as HTMLElement | null;
+        if (!el) return null;
+        return {
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          height: el.getBoundingClientRect().height,
+        };
+      });
+      assert.ok(metrics, "expected a .toolbar to be on screen");
+
+      // A second row is the defect this issue is named for. With `nowrap` this
+      // can only fail if someone reinstates wrapping, which is the point.
+      assert.ok(
+        metrics.height <= ONE_ROW_MAX_HEIGHT,
+        `at ${width}px the toolbar is ${Math.round(metrics.height)}px tall — ` +
+          `more than one row (max ${ONE_ROW_MAX_HEIGHT}px)`,
+      );
+
+      // `overflow: hidden` means a toolbar too wide for the window clips
+      // silently rather than wrapping. That is the failure the density ladder
+      // exists to prevent, and the only way to see it is to measure.
+      const overflow = metrics.scrollWidth - metrics.clientWidth;
+      assert.ok(
+        overflow <= 1,
+        `at ${width}px the toolbar needs ${metrics.scrollWidth}px but has ` +
+          `${metrics.clientWidth}px — ${overflow}px of controls are clipped. ` +
+          `A tier needs to shed earlier (see TOOLBAR_* in src/layout.ts).`,
+      );
+    });
+  }
+
+  it("keeps the controls the ladder sheds reachable in the overflow", async () => {
+    // Below TOOLBAR_CONDENSED_WIDTH, Send File and Transfer leave the row. If
+    // they left the DOM instead, the toolbar would still measure clean at every
+    // width above and the app would simply have lost two features.
+    await browser.setWindowRect(null, null, 900, 900);
+    await browser.pause(400);
+
+    const inRow = await $('[data-testid="send-file-btn"]');
+    assert.ok(
+      !(await inRow.isExisting()),
+      "expected Send File to have left the toolbar row at 900px",
+    );
+
+    await tap('[data-testid="toolbar-overflow"]');
+    for (const id of ["send-file-btn", "transfer-btn", "line-ending-select", "log-format-select"]) {
+      const el = await $(`[data-testid="${id}"]`);
+      await el.waitForExist({ timeout: 5_000 });
+      assert.ok(await el.isExisting(), `expected [data-testid="${id}"] inside the overflow`);
+    }
+  });
 });

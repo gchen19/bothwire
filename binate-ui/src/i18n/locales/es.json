@@ -149,7 +149,11 @@
     "transfer": "Transferir",
     "fileTransfer": "Transferencia de archivos (XMODEM/YMODEM/ZMODEM)",
     "enableAutoReconnect": "Activar reconexión automática",
-    "disableAutoReconnect": "Desactivar reconexión automática"
+    "disableAutoReconnect": "Desactivar reconexión automática",
+    "moreControls": "Más controles",
+    "fontSize": "Tamaño de fuente",
+    "reconnect": "Reconectar",
+    "autoReconnect": "Reconexión automática"
   },
   "settings": {
     "title": "Ajustes",
@@ -406,7 +410,10 @@
     "errorStepFailed": "Error en paso a paso: {{error}}",
     "errorBatchRunFailed": "Error al ejecutar lote: {{error}}",
     "errorSaveFailed": "Error al guardar: {{error}}",
-    "errorSaveBatchReportFailed": "Error al guardar informe de lote: {{error}}"
+    "errorSaveBatchReportFailed": "Error al guardar informe de lote: {{error}}",
+    "open": "Abrir…",
+    "run": "Ejecutar",
+    "logOptions": "Opciones del registro"
   },
   "batchScriptList": {
     "openFolder": "Abrir una carpeta de scripts",
@@ -424,7 +431,9 @@
     "batchOptionsHeading": "Opciones de lote",
     "closeOptions": "Cerrar opciones",
     "stopOnFirstFailure": "Detener al primer error",
-    "interScriptDelay": "Retraso entre scripts (s):"
+    "interScriptDelay": "Retraso entre scripts (s):",
+    "run": "Ejecutar",
+    "changeFolder": "Cambiar carpeta — actualmente {{path}}"
   },
   "profileManager": {
     "title": "Perfiles de conexión",

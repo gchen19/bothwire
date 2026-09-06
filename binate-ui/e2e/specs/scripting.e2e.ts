@@ -75,11 +75,8 @@ describe("ScriptPanel smoke", () => {
       "script-open-btn",
       "script-run-btn",
       "script-stop-btn",
-      "script-save-log-btn",
-      "script-copy-log-btn",
-      "script-clear-log-btn",
       "script-state-indicator",
-      "script-autoscroll-toggle",
+      "script-overflow",
       "script-open-placeholder-btn",
     ]) {
       const el = await $(`[data-testid="${id}"]`);
@@ -87,6 +84,24 @@ describe("ScriptPanel smoke", () => {
         throw new Error(`expected [data-testid="${id}"] to be in DOM`);
       }
     }
+
+    // Log housekeeping moved into the header's `⋯` menu (gh #239) — the header
+    // carried eleven icon-only buttons, several reading as duplicates of the
+    // batch list's. Assert it is a move, not a removal.
+    await (await $('[data-testid="script-overflow"]')).click();
+    for (const id of [
+      "script-save-log-btn",
+      "script-copy-log-btn",
+      "script-clear-log-btn",
+      "script-autoscroll-toggle",
+    ]) {
+      const el = await $(`[data-testid="${id}"]`);
+      await el.waitForExist({ timeout: 5_000 });
+      if (!(await el.isExisting())) {
+        throw new Error(`expected [data-testid="${id}"] inside the script overflow menu`);
+      }
+    }
+    await browser.keys("Escape");
 
     const state = await (
       await $('[data-testid="script-state-indicator"]')

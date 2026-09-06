@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import App from "../App";
 import { __resetSettingsSync } from "../settingsSync";
 import { __setPlatformForTests } from "../platform";
+import { TOOLBAR_ACTIONS_MIN_WIDTH, TOOLBAR_LABELS_MIN_WIDTH } from "../layout";
 
 // Shared holder so tests can inspect the last-created mock terminal instance.
 const termHolder = vi.hoisted(() => ({ current: null as any }));
@@ -107,6 +108,61 @@ function stubMatchMedia(initialNarrow: boolean) {
     },
     restore() {
       window.matchMedia = original;
+    },
+  };
+}
+
+/**
+ * Drive the toolbar's measured width (gh #239).
+ *
+ * The density ladder is keyed on how wide the *toolbar* is, not the window —
+ * the sessions pane between them is resizable, so a window breakpoint is off by
+ * up to 240px depending on a setting. That means `matchMedia` can't reach it;
+ * the widths arrive through a ResizeObserver, and jsdom measures every element
+ * as zero.
+ *
+ * The stub only ever reports to observers watching `.toolbar`, so the splitter
+ * and anything else observing its own box keeps the inert observer from
+ * `setup.ts` and is unaffected.
+ */
+function stubToolbarWidth(initial: number) {
+  type Entry = { cb: ResizeObserverCallback; targets: Element[] };
+  const entries: Entry[] = [];
+  const original = global.ResizeObserver;
+  let width = initial;
+
+  const deliver = (entry: Entry) => {
+    const toolbars = entry.targets.filter((t) => (t as HTMLElement).classList?.contains("toolbar"));
+    if (toolbars.length === 0) return;
+    entry.cb(
+      toolbars.map((target) => ({ target, contentRect: { width } })) as unknown as ResizeObserverEntry[],
+      null as unknown as ResizeObserver,
+    );
+  };
+
+  global.ResizeObserver = class {
+    private entry: Entry;
+    constructor(cb: ResizeObserverCallback) {
+      this.entry = { cb, targets: [] };
+      entries.push(this.entry);
+    }
+    observe(target: Element) {
+      this.entry.targets.push(target);
+      deliver(this.entry);
+    }
+    unobserve() {}
+    disconnect() {
+      this.entry.targets = [];
+    }
+  } as unknown as typeof ResizeObserver;
+
+  return {
+    setWidth(next: number) {
+      width = next;
+      for (const entry of entries) deliver(entry);
+    },
+    restore() {
+      global.ResizeObserver = original;
     },
   };
 }
@@ -1025,14 +1081,17 @@ describe("App", () => {
   // next session type added can't quietly inherit the wrong set.
 
   describe("toolbar controls by session type (gh #236)", () => {
-    /** Works the same for a shell as for a UART. */
-    const TERMINAL_GENERIC = [
-      "toolbar-clear",
-      "log-toggle",
+    /** Works the same for a shell as for a UART, and sits in the toolbar row. */
+    const TERMINAL_GENERIC = ["toolbar-clear", "log-toggle", "macro-toggle"];
+    /**
+     * Terminal-generic too, but tier 3 — reachable only once the overflow is
+     * open (gh #239). Listed separately so "moved into the overflow" and
+     * "silently dropped" cannot look the same to this suite.
+     */
+    const TERMINAL_GENERIC_OVERFLOW = [
       "log-format-select",
       "font-size-decrease",
       "font-size-increase",
-      "macro-toggle",
     ];
     /** Needs a real serial port behind it. */
     const SERIAL_ONLY = [
@@ -1044,6 +1103,8 @@ describe("App", () => {
       "decoder-toggle",
       "script-toggle",
     ];
+    /** Serial-only, and in the overflow. */
+    const SERIAL_ONLY_OVERFLOW = ["line-ending-select"];
 
     const handlerFor = (event: string) =>
       vi.mocked(listen).mock.calls.find((c) => c[0] === event)?.[1] as
@@ -1077,10 +1138,21 @@ describe("App", () => {
     /** Which of `ids` the toolbar is currently rendering. */
     const present = (ids: string[]) => ids.filter((id) => screen.queryByTestId(id) !== null);
 
+    /** Open the `⋯` menu so its contents are in the tree. */
+    const openOverflow = async () => {
+      fireEvent.click(screen.getByTestId("toolbar-overflow"));
+      await waitFor(() =>
+        expect(screen.getByTestId("toolbar-overflow-panel")).toBeInTheDocument()
+      );
+    };
+
     it("a serial session gets every control", async () => {
       await renderWithSession("serial");
-      const all = [...TERMINAL_GENERIC, ...SERIAL_ONLY];
-      expect(present(all)).toEqual(all);
+      const row = [...TERMINAL_GENERIC, ...SERIAL_ONLY];
+      expect(present(row)).toEqual(row);
+      await openOverflow();
+      const menu = [...TERMINAL_GENERIC_OVERFLOW, ...SERIAL_ONLY_OVERFLOW];
+      expect(present(menu)).toEqual(menu);
     });
 
     it.each(["ssh", "shell"])(
@@ -1088,12 +1160,159 @@ describe("App", () => {
       async (type) => {
         await renderWithSession(type);
         expect(present(TERMINAL_GENERIC)).toEqual(TERMINAL_GENERIC);
+        await openOverflow();
+        expect(present(TERMINAL_GENERIC_OVERFLOW)).toEqual(TERMINAL_GENERIC_OVERFLOW);
       }
     );
 
     it.each(["ssh", "shell"])("a %s session gets no serial-only control", async (type) => {
       await renderWithSession(type);
       expect(present(SERIAL_ONLY)).toEqual([]);
+      await openOverflow();
+      expect(present(SERIAL_ONLY_OVERFLOW)).toEqual([]);
+    });
+  });
+
+  // ── Toolbar tiers (gh #239) ────────────────────────────────────────────────
+  //
+  // 21 controls of identical weight wrapped to a second row at 1400px. Three
+  // things had to become true and none of them are visible in a screenshot: a
+  // toggle has to *say* it is pressed, the row has to shed rather than wrap, and
+  // what it sheds has to still be reachable. Each is asserted below.
+
+  describe("toolbar tiers (gh #239)", () => {
+    const handlerFor = (event: string) =>
+      vi.mocked(listen).mock.calls.find((c) => c[0] === event)?.[1] as
+        | ((e: { payload: any }) => void)
+        | undefined;
+
+    async function renderSerial() {
+      vi.mocked(invoke).mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+        return Promise.resolve([] as any);
+      });
+      render(<App />);
+      await waitFor(() => expect(handlerFor("sessions-changed")).toBeDefined());
+      act(() =>
+        handlerFor("sessions-changed")!({
+          payload: [
+            {
+              id: "s1",
+              sessionType: "serial",
+              name: "/dev/ttyUSB0",
+              port: "/dev/ttyUSB0",
+              baud: 115200,
+              connected: true,
+            },
+          ],
+        })
+      );
+      await waitFor(() => expect(screen.getByTestId("modbus-toggle")).toBeInTheDocument());
+    }
+
+    it("states what a toggle's state is, not just its colour", async () => {
+      await renderSerial();
+      // Before this, "on" and "off" differed only by an accent border — nothing
+      // a screen reader could read and nothing a colour-blind user could see.
+      const hex = screen.getByTestId("hex-view-toggle");
+      expect(hex).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(hex);
+      await waitFor(() =>
+        expect(screen.getByTestId("hex-view-toggle")).toHaveAttribute("aria-pressed", "true")
+      );
+    });
+
+    it("gives every toggle an accessible name, label shown or not", async () => {
+      await renderSerial();
+      for (const id of [
+        "hex-view-toggle",
+        "decoder-toggle",
+        "activity-toggle",
+        "script-toggle",
+        "echo-toggle",
+        "auto-reconnect-toggle",
+      ]) {
+        expect(screen.getByTestId(id).getAttribute("aria-label")).toBeTruthy();
+      }
+    });
+
+    it("sorts controls into groups rather than 21 equal pills", async () => {
+      await renderSerial();
+      // The tiers exist as containers, which is what lets the row shed by tier
+      // instead of wrapping. A flat toolbar has nothing to shed.
+      expect(screen.getByTestId("toolbar-actions")).toBeInTheDocument();
+      expect(screen.getByTestId("toolbar-device-toggles")).toBeInTheDocument();
+      expect(screen.getByTestId("toolbar-view-toggles")).toBeInTheDocument();
+    });
+
+    describe("density ladder", () => {
+      let toolbar: ReturnType<typeof stubToolbarWidth>;
+      afterEach(() => toolbar?.restore());
+
+      const ROOMY = TOOLBAR_LABELS_MIN_WIDTH + 100;
+
+      /** Is the control in the toolbar row (as opposed to the overflow panel)? */
+      const inRow = (id: string) =>
+        screen.queryByTestId(id)?.closest(".toolbar-overflow-panel") == null &&
+        screen.queryByTestId(id) !== null;
+
+      it("keeps labels and both file actions in the row when there is room", async () => {
+        toolbar = stubToolbarWidth(ROOMY);
+        await renderSerial();
+        expect(screen.getByTestId("hex-view-toggle")).toHaveTextContent("Hex");
+        expect(inRow("send-file-btn")).toBe(true);
+        expect(inRow("transfer-btn")).toBe(true);
+      });
+
+      it("drops toggle labels below TOOLBAR_LABELS_MIN_WIDTH, keeping the icon", async () => {
+        toolbar = stubToolbarWidth(ROOMY);
+        await renderSerial();
+        act(() => toolbar.setWidth(TOOLBAR_LABELS_MIN_WIDTH - 1));
+        await waitFor(() =>
+          expect(screen.getByTestId("hex-view-toggle")).not.toHaveTextContent("Hex")
+        );
+        // The name survives the label — a visual economy, not a capability the
+        // assistive tree loses.
+        expect(screen.getByTestId("hex-view-toggle").getAttribute("aria-label")).toBeTruthy();
+        // The next rung down has not been taken yet.
+        expect(inRow("send-file-btn")).toBe(true);
+      });
+
+      it("moves the file actions into the overflow below TOOLBAR_ACTIONS_MIN_WIDTH", async () => {
+        toolbar = stubToolbarWidth(ROOMY);
+        await renderSerial();
+        act(() => toolbar.setWidth(TOOLBAR_ACTIONS_MIN_WIDTH - 1));
+
+        await waitFor(() => expect(screen.queryByTestId("send-file-btn")).toBeNull());
+        expect(screen.queryByTestId("transfer-btn")).toBeNull();
+
+        // Moved, not dropped: the whole justification for shedding.
+        fireEvent.click(screen.getByTestId("toolbar-overflow"));
+        await waitFor(() =>
+          expect(screen.getByTestId("toolbar-overflow-panel")).toBeInTheDocument()
+        );
+        expect(inRow("send-file-btn")).toBe(false);
+        expect(screen.getByTestId("send-file-btn")).toBeInTheDocument();
+        expect(screen.getByTestId("transfer-btn")).toBeInTheDocument();
+      });
+
+      it("restores them when the toolbar gets its room back", async () => {
+        toolbar = stubToolbarWidth(TOOLBAR_ACTIONS_MIN_WIDTH - 1);
+        await renderSerial();
+        expect(screen.queryByTestId("send-file-btn")).toBeNull();
+        act(() => toolbar.setWidth(ROOMY));
+        await waitFor(() => expect(inRow("send-file-btn")).toBe(true));
+      });
+
+      it("sheds nothing while the width is still unknown", async () => {
+        // jsdom measures zero, and so does a real window before first paint. A
+        // hook that read that as "extremely narrow" would flash a condensed
+        // toolbar on every launch.
+        toolbar = stubToolbarWidth(0);
+        await renderSerial();
+        expect(screen.getByTestId("hex-view-toggle")).toHaveTextContent("Hex");
+        expect(inRow("send-file-btn")).toBe(true);
+      });
     });
   });
 });

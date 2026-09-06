@@ -149,7 +149,11 @@
     "transfer": "Transfer",
     "fileTransfer": "File transfer (XMODEM/YMODEM/ZMODEM)",
     "enableAutoReconnect": "Enable auto-reconnect",
-    "disableAutoReconnect": "Disable auto-reconnect"
+    "disableAutoReconnect": "Disable auto-reconnect",
+    "moreControls": "More controls",
+    "fontSize": "Font size",
+    "reconnect": "Reconnect",
+    "autoReconnect": "Auto-reconnect"
   },
   "settings": {
     "title": "Settings",
@@ -406,7 +410,10 @@
     "errorStepFailed": "Step failed: {{error}}",
     "errorBatchRunFailed": "Batch run failed: {{error}}",
     "errorSaveFailed": "Save failed: {{error}}",
-    "errorSaveBatchReportFailed": "Save batch report failed: {{error}}"
+    "errorSaveBatchReportFailed": "Save batch report failed: {{error}}",
+    "open": "Open…",
+    "run": "Run",
+    "logOptions": "Log options"
   },
   "batchScriptList": {
     "openFolder": "Open a folder of scripts",
@@ -424,7 +431,9 @@
     "batchOptionsHeading": "Batch Options",
     "closeOptions": "Close options",
     "stopOnFirstFailure": "Stop on first failure",
-    "interScriptDelay": "Inter-script delay (s):"
+    "interScriptDelay": "Inter-script delay (s):",
+    "run": "Run",
+    "changeFolder": "Change folder — currently {{path}}"
   },
   "profileManager": {
     "title": "Connection Profiles",

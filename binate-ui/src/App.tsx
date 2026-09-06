@@ -97,10 +97,17 @@ import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import useViewportNarrow from "./hooks/useViewportNarrow";
+import useElementWidth from "./hooks/useElementWidth";
 import { platformDefaultKeybindings, resolveKeybindings } from "./keybindings";
-import { PANE_MIN_WIDTH, SCRIPT_PANEL_DEFAULT_HEIGHT } from "./layout";
+import {
+  PANE_MIN_WIDTH,
+  SCRIPT_PANEL_DEFAULT_HEIGHT,
+  TOOLBAR_ACTIONS_MIN_WIDTH,
+  TOOLBAR_LABELS_MIN_WIDTH,
+} from "./layout";
 import { FONT_SIZE_EVENT } from "./hooks/useViewerMetrics";
 import ActivityPanel from "./components/ActivityPanel";
+import ToolbarOverflow, { ToolbarOverflowRow } from "./components/ToolbarOverflow";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
 
@@ -1112,6 +1119,16 @@ function App() {
   // it is already the most compact state, so overriding it would be fighting an
   // explicit choice.
   const viewportNarrow = useViewportNarrow(SIDEBAR_AUTO_RAIL_BREAKPOINT);
+
+  // Toolbar density (gh #239). Two steps, in the order controls are worth
+  // shedding: labels off the toggles first — an icon plus a pressed state still
+  // reads — then Send File / Transfer into the overflow, where they keep a full
+  // label. Nothing is ever dropped, only moved, which is why the toolbar can
+  // stop wrapping at all. Measured on the toolbar rather than the window,
+  // because the sessions pane between them is resizable (see layout.ts).
+  const { ref: toolbarRef, width: toolbarWidth } = useElementWidth();
+  const toolbarCompact = toolbarWidth !== null && toolbarWidth < TOOLBAR_LABELS_MIN_WIDTH;
+  const toolbarCondensed = toolbarWidth !== null && toolbarWidth < TOOLBAR_ACTIONS_MIN_WIDTH;
   const effectiveSidebarMode =
     viewportNarrow && sidebarMode === "expanded" ? "rail" : sidebarMode;
 
@@ -1163,301 +1180,178 @@ function App() {
         {(sessions.length > 0 ||
           showModbusPanel ||
           (layout === "sidebar" && sidebarMode === "hidden")) && (
-        <div className="toolbar">
-          {/* Sessions pane cycle (expanded → rail → hidden) — sidebar layout only */}
-          {layout === "sidebar" && (
-            <button
-              className={`toolbar-btn ${
-                effectiveSidebarMode !== "hidden" ? "active" : ""
-              }`}
-              onClick={handleCycleSidebar}
-              title={t("toolbar.cycleSidebar")}
-              data-testid="sidebar-toggle"
-            >
-              <List size={14} />
-            </button>
-          )}
+        <div className="toolbar" ref={toolbarRef}>
+          {/* Tier 1 — navigation. Icon-only by design: these are the app's own
+              chrome, not the session's, and they never carry a label at any
+              width. */}
+          <div className="toolbar-group">
+            {/* Sessions pane cycle (expanded → rail → hidden) — sidebar layout only.
+                Tri-state, so it is a button with a state class rather than a
+                toggle: `aria-pressed` can only say two things. */}
+            {layout === "sidebar" && (
+              <button
+                className={`toolbar-btn ${
+                  effectiveSidebarMode !== "hidden" ? "active" : ""
+                }`}
+                onClick={handleCycleSidebar}
+                title={t("toolbar.cycleSidebar")}
+                aria-label={t("toolbar.cycleSidebar")}
+                data-testid="sidebar-toggle"
+              >
+                <List size={14} />
+              </button>
+            )}
 
-          {/* Tabs layout has no sidebar, so without this the tab strip's own
-              "+" would be the only visible way to open a connection — and that
-              strip is now hidden at one session (gh #203). */}
-          {layout === "tabs" && (
+            {/* Tabs layout has no sidebar, so without this the tab strip's own
+                "+" would be the only visible way to open a connection — and that
+                strip is now hidden at one session (gh #203). */}
+            {layout === "tabs" && (
+              <button
+                className="toolbar-btn"
+                onClick={() => setShowDialog(true)}
+                title={t("sidebar.newConnection")}
+                aria-label={t("sidebar.newConnection")}
+                data-testid="toolbar-new-connection"
+              >
+                <Plus size={14} weight="bold" />
+              </button>
+            )}
+
+            {/* Settings — always available */}
             <button
               className="toolbar-btn"
-              onClick={() => setShowDialog(true)}
-              title={t("sidebar.newConnection")}
-              data-testid="toolbar-new-connection"
+              onClick={() => setShowSettings(true)}
+              title={t("toolbar.settings")}
+              aria-label={t("toolbar.settings")}
+              data-testid="settings-open"
             >
-              <Plus size={14} weight="bold" />
+              <Gear size={14} />
             </button>
-          )}
 
-          {/* Settings — always available */}
-          <button
-            className="toolbar-btn"
-            onClick={() => setShowSettings(true)}
-            title={t("toolbar.settings")}
-            data-testid="settings-open"
-          >
-            <Gear size={14} />
-          </button>
+            {/* Modbus — new connection / jump to the open one */}
+            <button
+              className={`toolbar-btn ${showModbusPanel ? "active" : ""}`}
+              onClick={handleModbusButton}
+              title={t("toolbar.toggleModbus")}
+              aria-label={t("toolbar.toggleModbus")}
+              data-testid="modbus-toggle"
+            >
+              <Broadcast size={14} />
+            </button>
+          </div>
 
-          {/* Modbus — new connection / jump to the open one */}
-          <button
-            className={`toolbar-btn ${showModbusPanel ? "active" : ""}`}
-            onClick={handleModbusButton}
-            title={t("toolbar.toggleModbus")}
-            data-testid="modbus-toggle"
-          >
-            <Broadcast size={14} />
-          </button>
-
-          {/* Serial-only: modem signals, break, echo, send file */}
-          {isSerialSession && (
-            <>
-              <div className="toolbar-separator" />
-              <button
-                className={`toolbar-btn ${dtr ? "active" : ""}`}
-                onClick={handleToggleDtr}
-                disabled={!connected}
-                title={t("toolbar.toggleDtr")}
-              >
-                DTR
-              </button>
-              <button
-                className={`toolbar-btn ${rts ? "active" : ""}`}
-                onClick={handleToggleRts}
-                disabled={!connected}
-                title={t("toolbar.toggleRts")}
-              >
-                RTS
-              </button>
-
-              <button
-                className={`toolbar-btn ${autoReconnect ? "active" : ""}`}
-                onClick={handleToggleAutoReconnect}
-                title={
-                  autoReconnect
-                    ? t("toolbar.disableAutoReconnect")
-                    : t("toolbar.enableAutoReconnect")
-                }
-                data-testid="auto-reconnect-toggle"
-                data-enabled={autoReconnect ? "true" : "false"}
-              >
-                <ArrowsClockwise size={14} weight={autoReconnect ? "bold" : "regular"} />
-              </button>
-
-              <div className="toolbar-separator" />
-
-              <button
-                className="toolbar-btn"
-                onClick={handleBreak}
-                disabled={!connected}
-                title={t("toolbar.sendBreak")}
-              >
-                <Lightning size={14} />
-                <span>{t("toolbar.break")}</span>
-              </button>
-            </>
-          )}
-
-          {/* Terminal sessions (Serial + SSH/Shell): clear, log, font size */}
-          {hasTerminal && (
-            <>
-              <div className="toolbar-separator" />
-
-              <button
-                className="toolbar-btn"
-                onClick={handleClear}
-                title={t("toolbar.clearTerminal")}
-                data-testid="toolbar-clear"
-              >
-                <Eraser size={14} />
-                <span>{t("toolbar.clear")}</span>
-              </button>
-            </>
-          )}
-
-          {/* Serial-only: echo, send file */}
-          {isSerialSession && (
-            <>
-              <div className="toolbar-separator" />
-
-              <button
-                className={`toolbar-btn ${localEcho ? "active" : ""}`}
-                onClick={handleToggleEcho}
-                title={t("toolbar.toggleLocalEcho")}
-                data-testid="echo-toggle"
-              >
-                {localEcho ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
-                <span>{t("toolbar.echo")}</span>
-              </button>
-
-              <button
-                className="toolbar-btn"
-                onClick={handleSendFile}
-                disabled={!connected || sendingFile}
-                title={t("toolbar.sendFile")}
-                data-testid="send-file-btn"
-              >
-                <FileArrowUp size={14} />
-                <span>{sendingFile ? t("toolbar.sending") : t("toolbar.sendFile")}</span>
-              </button>
-
-              <button
-                className="toolbar-btn"
-                onClick={() => setShowTransferDialog(true)}
-                disabled={!connected}
-                title={t("toolbar.fileTransfer")}
-                data-testid="transfer-btn"
-              >
-                <ArrowsDownUp size={14} />
-                <span>{t("toolbar.transfer")}</span>
-              </button>
-
-              {sendFileProgress && (
-                <span className="toolbar-progress" data-testid="send-file-progress">
-                  {t("toolbar.linesProgress", { sent: sendFileProgress.sent, total: sendFileProgress.total })}
-                </span>
-              )}
-            </>
-          )}
-
-          {/* Any session with a terminal, plus Router: logging.
-              Terminal-generic, not serial-only: `make_reader_callback` feeds
-              `entry.logger` for a PTY session exactly as for a serial one
-              (lib.rs), so an SSH or Shell session was being denied a control the
-              backend had always supported (gh #236). */}
+          {/* Tier 2 — primary actions. Labelled at every width: these are the
+              things done mid-session, and an unlabelled icon for "send a break"
+              is a guess. Send File and Transfer shed into the overflow below
+              TOOLBAR_CONDENSED_WIDTH (see layout.ts). */}
           {(hasTerminal || isRouterSession) && (
-            <>
-              <div className="toolbar-separator" />
+            <div className="toolbar-group" data-testid="toolbar-actions">
+              {isSerialSession && (
+                <button
+                  className="toolbar-btn"
+                  onClick={handleBreak}
+                  disabled={!connected}
+                  title={t("toolbar.sendBreak")}
+                >
+                  <Lightning size={14} />
+                  <span>{t("toolbar.break")}</span>
+                </button>
+              )}
 
-              <button
-                className={`toolbar-btn ${logging ? "active" : ""}`}
-                onClick={handleLogToggle}
-                disabled={!connected}
-                title={logging ? t("toolbar.stopLogging") : t("toolbar.startLogging")}
-                data-testid="log-toggle"
-              >
-                <FileText size={14} />
-                <span>{logging ? t("toolbar.stopLog") : t("toolbar.log")}</span>
-              </button>
+              {hasTerminal && (
+                <button
+                  className="toolbar-btn"
+                  onClick={handleClear}
+                  title={t("toolbar.clearTerminal")}
+                  data-testid="toolbar-clear"
+                >
+                  <Eraser size={14} />
+                  <span>{t("toolbar.clear")}</span>
+                </button>
+              )}
 
-              <select
-                className="toolbar-select"
-                value={logTimestamped ? "timestamped" : "raw"}
-                onChange={(e) => setLogTimestamped(e.target.value === "timestamped")}
-                disabled={logging}
-                title={t("toolbar.logFormat")}
-                data-testid="log-format-select"
-              >
-                <option value="raw">{t("toolbar.raw")}</option>
-                <option value="timestamped">{t("toolbar.timestamped")}</option>
-              </select>
-            </>
+              {isSerialSession && !toolbarCondensed && (
+                <>
+                  <button
+                    className="toolbar-btn"
+                    onClick={handleSendFile}
+                    disabled={!connected || sendingFile}
+                    title={t("toolbar.sendFile")}
+                    data-testid="send-file-btn"
+                  >
+                    <FileArrowUp size={14} />
+                    <span>{sendingFile ? t("toolbar.sending") : t("toolbar.sendFile")}</span>
+                  </button>
+
+                  <button
+                    className="toolbar-btn"
+                    onClick={() => setShowTransferDialog(true)}
+                    disabled={!connected}
+                    title={t("toolbar.fileTransfer")}
+                    data-testid="transfer-btn"
+                  >
+                    <ArrowsDownUp size={14} />
+                    <span>{t("toolbar.transfer")}</span>
+                  </button>
+                </>
+              )}
+
+              {/* Logging is terminal-generic, not serial-only:
+                  `make_reader_callback` feeds `entry.logger` for a PTY session
+                  exactly as for a serial one (lib.rs), so gating it on serial
+                  denied SSH/Shell a control the backend always supported
+                  (gh #236). */}
+              {(hasTerminal || isRouterSession) && (
+                <button
+                  className={`toolbar-btn ${logging ? "active" : ""}`}
+                  onClick={handleLogToggle}
+                  disabled={!connected}
+                  title={logging ? t("toolbar.stopLogging") : t("toolbar.startLogging")}
+                  data-testid="log-toggle"
+                >
+                  <FileText size={14} />
+                  <span>{logging ? t("toolbar.stopLog") : t("toolbar.log")}</span>
+                </button>
+              )}
+
+              {/* Macros is an action, not a setting — it belongs with the things
+                  done mid-session rather than in the overflow (gh #239). */}
+              {(isSerialSession || isProcessSession) && (
+                <div className="macro-toolbar-wrapper">
+                  <button
+                    ref={macroButtonRef}
+                    className={`toolbar-btn ${showMacroList ? "active" : ""}`}
+                    onClick={toggleMacroList}
+                    disabled={!connected}
+                    title={t("toolbar.macros")}
+                    data-testid="macro-toggle"
+                  >
+                    <Command size={14} />
+                    {!toolbarCompact && <span>{t("toolbar.macros")}</span>}
+                  </button>
+                  <MacroList
+                    open={showMacroList}
+                    onClose={() => setShowMacroList(false)}
+                    onEditMacros={() => setShowMacroEditor(true)}
+                    anchorRef={macroButtonRef}
+                    refreshSignal={macrosRefresh}
+                  />
+                </div>
+              )}
+            </div>
           )}
 
-          {/* Terminal sessions: font size */}
-          {hasTerminal && (
-            <>
-              <div className="toolbar-separator" />
-
-              <button
-                className="toolbar-btn"
-                onClick={() => handleFontSizeChange(-1)}
-                title={t("toolbar.decreaseFontSize")}
-                data-testid="font-size-decrease"
-              >
-                <MagnifyingGlassMinus size={14} />
-              </button>
-              <span className="toolbar-font-size" data-testid="font-size-label">
-                {fontSize}px
-              </span>
-              <button
-                className="toolbar-btn"
-                onClick={() => handleFontSizeChange(1)}
-                title={t("toolbar.increaseFontSize")}
-                data-testid="font-size-increase"
-              >
-                <MagnifyingGlassPlus size={14} />
-              </button>
-            </>
+          {sendFileProgress && (
+            <span className="toolbar-progress" data-testid="send-file-progress">
+              {t("toolbar.linesProgress", { sent: sendFileProgress.sent, total: sendFileProgress.total })}
+            </span>
           )}
 
-          {/* Serial-only: hex, decoder, script panels */}
-          {isSerialSession && (
-            <>
-              <div className="toolbar-separator" />
-
-              <button
-                className={`toolbar-btn ${showHexView ? "active" : ""}`}
-                onClick={toggleHexView}
-                title={t("toolbar.toggleHexView")}
-                data-testid="hex-view-toggle"
-              >
-                <HashStraight size={14} />
-                <span>{t("toolbar.hex")}</span>
-              </button>
-
-              <button
-                className={`toolbar-btn ${showDecoder ? "active" : ""}`}
-                onClick={toggleDecoder}
-                title={t("toolbar.toggleDecoderPane")}
-                data-testid="decoder-toggle"
-              >
-                <Waveform size={14} />
-                <span>{t("toolbar.decoder")}</span>
-              </button>
-
-              <button
-                className={`toolbar-btn ${showActivity ? "active" : ""}`}
-                onClick={toggleActivity}
-                title={t("toolbar.toggleActivityPanel")}
-                data-testid="activity-toggle"
-              >
-                <ClockCounterClockwise size={14} />
-                <span>{t("toolbar.activity")}</span>
-              </button>
-
-              <button
-                className={`toolbar-btn ${showScript ? "active" : ""}`}
-                onClick={toggleScript}
-                title={t("toolbar.toggleScriptPanel")}
-                data-testid="script-toggle"
-              >
-                <FileCode size={14} />
-                <span>{t("toolbar.script")}</span>
-              </button>
-            </>
-          )}
-
-          {/* Router: hex, decoder, route controls, clear */}
+          {/* Router actions — same tier, its own group. Emergency stop keeps its
+              distinct treatment; it is the one control here you must not hit by
+              accident. */}
           {isRouterSession && (
-            <>
-              <div className="toolbar-separator" />
-
-              <button
-                className={`toolbar-btn ${routerShowHex ? "active" : ""}`}
-                onClick={() => setRouterShowHex(!routerShowHex)}
-                title={t("toolbar.toggleHexView")}
-                data-testid="router-hex-toggle"
-              >
-                <HashStraight size={14} />
-                <span>{t("toolbar.hex")}</span>
-              </button>
-
-              <button
-                className={`toolbar-btn ${routerShowDecoder ? "active" : ""}`}
-                onClick={() => setRouterShowDecoder(!routerShowDecoder)}
-                title={t("toolbar.toggleDecoder")}
-                data-testid="router-decoder-toggle"
-              >
-                <Waveform size={14} />
-                <span>{t("toolbar.decoder")}</span>
-              </button>
-
-              <div className="toolbar-separator" />
-
+            <div className="toolbar-group" data-testid="toolbar-router-actions">
               <button
                 className="toolbar-btn"
                 onClick={() => invoke("router_pause").catch(() => {})}
@@ -1486,16 +1380,6 @@ function App() {
               </button>
 
               <button
-                className="toolbar-btn router-emergency-btn"
-                onClick={() => invoke("router_emergency_stop").catch(() => {})}
-                title={t("toolbar.emergencyStop")}
-              >
-                <Warning size={14} weight="fill" />
-              </button>
-
-              <div className="toolbar-separator" />
-
-              <button
                 className="toolbar-btn"
                 onClick={() => invoke("router_clear").catch(() => {})}
                 title={t("toolbar.clearTrafficLog")}
@@ -1503,54 +1387,246 @@ function App() {
                 <Eraser size={14} />
                 <span>{t("toolbar.clear")}</span>
               </button>
-            </>
-          )}
 
-          {/* Serial + SSH/Shell: macros */}
-          {(isSerialSession || isProcessSession) && (
-            <>
-              <div className="toolbar-separator" />
-
-              <div className="macro-toolbar-wrapper">
-                <button
-                  ref={macroButtonRef}
-                  className={`toolbar-btn ${showMacroList ? "active" : ""}`}
-                  onClick={toggleMacroList}
-                  disabled={!connected}
-                  title={t("toolbar.macros")}
-                  data-testid="macro-toggle"
-                >
-                  <Command size={14} />
-                  <span>{t("toolbar.macros")}</span>
-                </button>
-                <MacroList
-                  open={showMacroList}
-                  onClose={() => setShowMacroList(false)}
-                  onEditMacros={() => setShowMacroEditor(true)}
-                  anchorRef={macroButtonRef}
-                  refreshSignal={macrosRefresh}
-                />
-              </div>
-            </>
-          )}
-
-          {/* Serial-only: line ending */}
-          {isSerialSession && (
-            <>
-              <div className="toolbar-separator" />
-
-              <select
-                className="toolbar-select"
-                value={lineEnding}
-                onChange={(e) => handleLineEndingChange(e.target.value)}
-                title={t("lineEnding.mode")}
+              <button
+                className="toolbar-btn router-emergency-btn"
+                onClick={() => invoke("router_emergency_stop").catch(() => {})}
+                title={t("toolbar.emergencyStop")}
+                aria-label={t("toolbar.emergencyStop")}
               >
-                <option value="raw">{t("lineEnding.raw")}</option>
-                <option value="cr_to_crlf">{t("lineEnding.crToCrlf")}</option>
-                <option value="cr_to_lf">{t("lineEnding.crToLf")}</option>
-                <option value="lf_to_crlf">{t("lineEnding.lfToCrlf")}</option>
-              </select>
-            </>
+                <Warning size={14} weight="fill" />
+              </button>
+            </div>
+          )}
+
+          {/* Tier 3a — device state. `aria-pressed` and a filled pressed style,
+              so "on" is legible without relying on hue (gh #239). */}
+          {isSerialSession && (
+            <div className="toolbar-group" data-testid="toolbar-device-toggles">
+              <button
+                className="toolbar-toggle"
+                aria-pressed={dtr}
+                onClick={handleToggleDtr}
+                disabled={!connected}
+                title={t("toolbar.toggleDtr")}
+              >
+                DTR
+              </button>
+              <button
+                className="toolbar-toggle"
+                aria-pressed={rts}
+                onClick={handleToggleRts}
+                disabled={!connected}
+                title={t("toolbar.toggleRts")}
+              >
+                RTS
+              </button>
+
+              <button
+                className="toolbar-toggle"
+                aria-pressed={localEcho}
+                onClick={handleToggleEcho}
+                title={t("toolbar.toggleLocalEcho")}
+                aria-label={t("toolbar.toggleLocalEcho")}
+                data-testid="echo-toggle"
+              >
+                {localEcho ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
+                {!toolbarCompact && <span>{t("toolbar.echo")}</span>}
+              </button>
+
+              <button
+                className="toolbar-toggle"
+                aria-pressed={autoReconnect}
+                onClick={handleToggleAutoReconnect}
+                title={
+                  autoReconnect
+                    ? t("toolbar.disableAutoReconnect")
+                    : t("toolbar.enableAutoReconnect")
+                }
+                aria-label={t("toolbar.autoReconnect")}
+                data-testid="auto-reconnect-toggle"
+                data-enabled={autoReconnect ? "true" : "false"}
+              >
+                <ArrowsClockwise size={14} weight={autoReconnect ? "bold" : "regular"} />
+                {!toolbarCompact && <span>{t("toolbar.reconnect")}</span>}
+              </button>
+            </div>
+          )}
+
+          {/* Tier 3b — which panes are showing. Also state, so also toggles. */}
+          {isSerialSession && (
+            <div className="toolbar-group" data-testid="toolbar-view-toggles">
+              <button
+                className="toolbar-toggle"
+                aria-pressed={showHexView}
+                onClick={toggleHexView}
+                title={t("toolbar.toggleHexView")}
+                aria-label={t("toolbar.toggleHexView")}
+                data-testid="hex-view-toggle"
+              >
+                <HashStraight size={14} />
+                {!toolbarCompact && <span>{t("toolbar.hex")}</span>}
+              </button>
+
+              <button
+                className="toolbar-toggle"
+                aria-pressed={showDecoder}
+                onClick={toggleDecoder}
+                title={t("toolbar.toggleDecoderPane")}
+                aria-label={t("toolbar.toggleDecoderPane")}
+                data-testid="decoder-toggle"
+              >
+                <Waveform size={14} />
+                {!toolbarCompact && <span>{t("toolbar.decoder")}</span>}
+              </button>
+
+              <button
+                className="toolbar-toggle"
+                aria-pressed={showActivity}
+                onClick={toggleActivity}
+                title={t("toolbar.toggleActivityPanel")}
+                aria-label={t("toolbar.toggleActivityPanel")}
+                data-testid="activity-toggle"
+              >
+                <ClockCounterClockwise size={14} />
+                {!toolbarCompact && <span>{t("toolbar.activity")}</span>}
+              </button>
+
+              <button
+                className="toolbar-toggle"
+                aria-pressed={showScript}
+                onClick={toggleScript}
+                title={t("toolbar.toggleScriptPanel")}
+                aria-label={t("toolbar.toggleScriptPanel")}
+                data-testid="script-toggle"
+              >
+                <FileCode size={14} />
+                {!toolbarCompact && <span>{t("toolbar.script")}</span>}
+              </button>
+            </div>
+          )}
+
+          {isRouterSession && (
+            <div className="toolbar-group" data-testid="toolbar-view-toggles">
+              <button
+                className="toolbar-toggle"
+                aria-pressed={routerShowHex}
+                onClick={() => setRouterShowHex(!routerShowHex)}
+                title={t("toolbar.toggleHexView")}
+                aria-label={t("toolbar.toggleHexView")}
+                data-testid="router-hex-toggle"
+              >
+                <HashStraight size={14} />
+                {!toolbarCompact && <span>{t("toolbar.hex")}</span>}
+              </button>
+
+              <button
+                className="toolbar-toggle"
+                aria-pressed={routerShowDecoder}
+                onClick={() => setRouterShowDecoder(!routerShowDecoder)}
+                title={t("toolbar.toggleDecoder")}
+                aria-label={t("toolbar.toggleDecoder")}
+                data-testid="router-decoder-toggle"
+              >
+                <Waveform size={14} />
+                {!toolbarCompact && <span>{t("toolbar.decoder")}</span>}
+              </button>
+            </div>
+          )}
+
+          {/* Tier 4 — the overflow. Settings-shaped controls that were occupying
+              primary real estate (font size, line ending, log format), plus
+              whatever the current width has shed. Everything in here keeps a
+              real label and stays keyboard-reachable (gh #239). */}
+          {(hasTerminal || isRouterSession) && (
+            <ToolbarOverflow>
+              {hasTerminal && (
+                <ToolbarOverflowRow label={t("toolbar.fontSize")}>
+                  <button
+                    className="toolbar-btn"
+                    onClick={() => handleFontSizeChange(-1)}
+                    title={t("toolbar.decreaseFontSize")}
+                    aria-label={t("toolbar.decreaseFontSize")}
+                    data-testid="font-size-decrease"
+                  >
+                    <MagnifyingGlassMinus size={14} />
+                  </button>
+                  <span className="toolbar-font-size" data-testid="font-size-label">
+                    {fontSize}px
+                  </span>
+                  <button
+                    className="toolbar-btn"
+                    onClick={() => handleFontSizeChange(1)}
+                    title={t("toolbar.increaseFontSize")}
+                    aria-label={t("toolbar.increaseFontSize")}
+                    data-testid="font-size-increase"
+                  >
+                    <MagnifyingGlassPlus size={14} />
+                  </button>
+                </ToolbarOverflowRow>
+              )}
+
+              {isSerialSession && (
+                <ToolbarOverflowRow label={t("lineEnding.mode")} htmlFor="toolbar-line-ending">
+                  <select
+                    id="toolbar-line-ending"
+                    className="toolbar-select"
+                    value={lineEnding}
+                    onChange={(e) => handleLineEndingChange(e.target.value)}
+                    title={t("lineEnding.mode")}
+                    data-testid="line-ending-select"
+                  >
+                    <option value="raw">{t("lineEnding.raw")}</option>
+                    <option value="cr_to_crlf">{t("lineEnding.crToCrlf")}</option>
+                    <option value="cr_to_lf">{t("lineEnding.crToLf")}</option>
+                    <option value="lf_to_crlf">{t("lineEnding.lfToCrlf")}</option>
+                  </select>
+                </ToolbarOverflowRow>
+              )}
+
+              {(hasTerminal || isRouterSession) && (
+                <ToolbarOverflowRow label={t("toolbar.logFormat")} htmlFor="toolbar-log-format">
+                  <select
+                    id="toolbar-log-format"
+                    className="toolbar-select"
+                    value={logTimestamped ? "timestamped" : "raw"}
+                    onChange={(e) => setLogTimestamped(e.target.value === "timestamped")}
+                    disabled={logging}
+                    title={t("toolbar.logFormat")}
+                    data-testid="log-format-select"
+                  >
+                    <option value="raw">{t("toolbar.raw")}</option>
+                    <option value="timestamped">{t("toolbar.timestamped")}</option>
+                  </select>
+                </ToolbarOverflowRow>
+              )}
+
+              {/* Shed from tier 2 at this width — moved, not removed. */}
+              {isSerialSession && toolbarCondensed && (
+                <>
+                  <button
+                    className="toolbar-btn"
+                    onClick={handleSendFile}
+                    disabled={!connected || sendingFile}
+                    title={t("toolbar.sendFile")}
+                    data-testid="send-file-btn"
+                  >
+                    <FileArrowUp size={14} />
+                    <span>{sendingFile ? t("toolbar.sending") : t("toolbar.sendFile")}</span>
+                  </button>
+                  <button
+                    className="toolbar-btn"
+                    onClick={() => setShowTransferDialog(true)}
+                    disabled={!connected}
+                    title={t("toolbar.fileTransfer")}
+                    data-testid="transfer-btn"
+                  >
+                    <ArrowsDownUp size={14} />
+                    <span>{t("toolbar.transfer")}</span>
+                  </button>
+                </>
+              )}
+            </ToolbarOverflow>
           )}
         </div>
         )}

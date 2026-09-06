@@ -68,3 +68,44 @@ export function decoderRowHeight(viewerPx: number): number {
 export function decoderFieldRowHeight(viewerPx: number): number {
   return Math.round(viewerPx * DECODER_FIELD_ROW_RATIO);
 }
+
+// ── Toolbar density ladder (gh #239) ────────────────────────────────────────
+//
+// The serial toolbar's only responsive behaviour was `flex-wrap: wrap`, so at
+// 1400px the line-ending `<select>` dropped onto a second row of chrome. It now
+// sheds in a chosen order instead, in two steps, and never wraps.
+//
+// The order is by how much a control costs against how often it is used
+// mid-session: labels come off the *toggles* first (an icon plus a pressed state
+// still reads), then the two file-transfer actions move into the overflow menu,
+// where they keep a full label and stay keyboard-reachable. Nothing is ever
+// dropped — which is what makes shedding an acceptable answer at all.
+//
+// These are thresholds on the **toolbar's own width**, not the window's, and are
+// consumed through `useElementWidth` rather than a media query. Two reasons:
+//
+//   - The toolbar's room is the window minus the sessions pane, and that pane is
+//     user-resizable from 160 to 400px. A window-width breakpoint is therefore
+//     off by up to 240px depending on a setting someone dragged months ago.
+//   - What changes is *which elements exist* — a label removed, a control
+//     rendered inside the overflow panel instead of the row. CSS can only hide,
+//     which would leave the hidden copy in the tab order and the accessibility
+//     tree.
+//
+// The numbers are measured, not guessed: a connected serial session with every
+// control present needs 1059px with labels and 784px without. Each threshold
+// then adds ~40px, because the measurement was taken in Firefox and the app
+// renders in WebKitGTK — a few percent of font-metric difference is enough to
+// clip a row sized to the exact requirement. The cost of the margin is that
+// labels come off marginally earlier than strictly necessary; the cost of no
+// margin is a control cut in half.
+//
+// Adding a toolbar control will eat that headroom, and `pane-overflow.e2e.ts`
+// is what says so: it measures the real row in WebKitGTK at five widths and
+// fails with the overflow in pixels.
+
+/** Narrowest toolbar that still fits the toggles' text labels. */
+export const TOOLBAR_LABELS_MIN_WIDTH = 1100;
+
+/** Narrowest toolbar that still fits Send File and Transfer in the row. */
+export const TOOLBAR_ACTIONS_MIN_WIDTH = 820;
