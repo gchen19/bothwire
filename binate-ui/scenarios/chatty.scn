@@ -1,0 +1,84 @@
+# A device logging steadily. No protocol, just text: the scenario to
+# reach for when the point is a full pane rather than a decoder.
+@rate 115200
+@repeat
+>[00000] sensor=0x0000 temp=20.0C ok
+@delay 100
+>[00001] sensor=0x0025 temp=21.1C ok
+@delay 100
+>[00002] sensor=0x004A temp=22.2C ok
+@delay 100
+>[00003] sensor=0x006F temp=23.3C ok
+@delay 100
+>[00004] sensor=0x0094 temp=24.4C ok
+@delay 100
+>[00005] sensor=0x00B9 temp=25.5C ok
+@delay 100
+>[00006] sensor=0x00DE temp=26.6C ok
+@delay 100
+>[00007] sensor=0x0103 temp=27.7C ok
+@delay 100
+>[00008] sensor=0x0128 temp=28.8C ok
+@delay 100
+>[00009] sensor=0x014D temp=29.9C ok
+@delay 100
+>[00010] sensor=0x0172 temp=30.0C ok
+@delay 100
+>[00011] sensor=0x0197 temp=31.1C ok
+@delay 100
+>[00012] sensor=0x01BC temp=32.2C ok
+@delay 100
+>[00013] sensor=0x01E1 temp=33.3C ok
+@delay 100
+>[00014] sensor=0x0206 temp=34.4C ok
+@delay 100
+>[00015] sensor=0x022B temp=20.5C ok
+@delay 100
+>[00016] sensor=0x0250 temp=21.6C ok
+@delay 100
+>[00017] sensor=0x0275 temp=22.7C ok
+@delay 100
+>[00018] sensor=0x029A temp=23.8C ok
+@delay 100
+>[00019] sensor=0x02BF temp=24.9C ok
+@delay 100
+>[00020] sensor=0x02E4 temp=25.0C ok
+@delay 100
+>[00021] sensor=0x0309 temp=26.1C ok
+@delay 100
+>[00022] sensor=0x032E temp=27.2C ok
+@delay 100
+>[00023] sensor=0x0353 temp=28.3C ok
+@delay 100
+>[00024] sensor=0x0378 temp=29.4C ok
+@delay 100
+>[00025] sensor=0x039D temp=30.5C ok
+@delay 100
+>[00026] sensor=0x03C2 temp=31.6C ok
+@delay 100
+>[00027] sensor=0x03E7 temp=32.7C ok
+@delay 100
+>[00028] sensor=0x040C temp=33.8C ok
+@delay 100
+>[00029] sensor=0x0431 temp=34.9C ok
+@delay 100
+>[00030] sensor=0x0456 temp=20.0C ok
+@delay 100
+>[00031] sensor=0x047B temp=21.1C ok
+@delay 100
+>[00032] sensor=0x04A0 temp=22.2C ok
+@delay 100
+>[00033] sensor=0x04C5 temp=23.3C ok
+@delay 100
+>[00034] sensor=0x04EA temp=24.4C ok
+@delay 100
+>[00035] sensor=0x050F temp=25.5C ok
+@delay 100
+>[00036] sensor=0x0534 temp=26.6C ok
+@delay 100
+>[00037] sensor=0x0559 temp=27.7C ok
+@delay 100
+>[00038] sensor=0x057E temp=28.8C ok
+@delay 100
+>[00039] sensor=0x05A3 temp=29.9C ok
+@delay 100

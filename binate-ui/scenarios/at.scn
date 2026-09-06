@@ -1,0 +1,29 @@
+# AT command set — responses and URCs as a modem would interleave them.
+# The app is the DTE; these are the bytes coming back from the modem.
+@rate 115200
+@repeat
+>AT
+@delay 60
+>OK
+@delay 400
+>AT+CSQ
+@delay 80
+>+CSQ: 24,99
+>OK
+@delay 600
+# An unsolicited result code arriving between exchanges — the case that
+# makes URC classification worth having.
+>+CREG: 1,"1A2B","00C3F4D5"
+@delay 500
+>AT+CGDCONT?
+@delay 90
+>+CGDCONT: 1,"IP","internet","0.0.0.0",0,0
+>OK
+@delay 700
+# And an error response, so the ERROR treatment is visible too.
+>AT+BOGUS
+@delay 70
+>ERROR
+@delay 1200
+>RING
+@delay 2000

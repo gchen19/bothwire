@@ -22,6 +22,14 @@
 // asserting exactly that — see `src/__tests__/devMocks.test.ts`.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
+// The same scenario files the pty replayer plays (gh #281). Imported as text so
+// the browser loop and `e2e/virtual-serial.py` are driven by one source — a
+// generator implemented twice would drift, and then "what NMEA looks like"
+// would depend on which runtime you asked.
+import nmeaScenario from "../scenarios/nmea.scn?raw";
+import atScenario from "../scenarios/at.scn?raw";
+import modbusScenario from "../scenarios/modbus-rtu.scn?raw";
+import chattyScenario from "../scenarios/chatty.scn?raw";
 import { emit } from "@tauri-apps/api/event";
 import type { AppSettings } from "./components/SettingsPanel";
 
@@ -77,6 +85,48 @@ interface PortInfo {
 }
 
 export type FixtureName = "empty" | "serial" | "external" | "modbus";
+
+export type ScenarioName = "nmea" | "at" | "modbus-rtu" | "chatty";
+
+const SCENARIOS: Record<ScenarioName, string> = {
+  nmea: nmeaScenario,
+  at: atScenario,
+  "modbus-rtu": modbusScenario,
+  chatty: chattyScenario,
+};
+
+/** One emission or pause from a scenario file. */
+type Step = { kind: "bytes"; data: string } | { kind: "delay"; ms: number };
+
+/**
+ * Parse a `.scn` file. Mirrors `parse_scenario` in e2e/virtual-serial.py —
+ * the format is five directives precisely so two small parsers can't disagree.
+ *
+ * Bytes reach the terminal as a string because that is what the `serial-rx`
+ * event carries; `@hex` bytes are mapped through Latin-1 so each byte survives
+ * as one code unit rather than being mangled by UTF-8 decoding.
+ */
+export function parseScenario(text: string): { steps: Step[]; repeatAt: number | null } {
+  const steps: Step[] = [];
+  let repeatAt: number | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (!line || line.trimStart().startsWith("#")) continue;
+    if (line.startsWith("@rate ")) continue; // pacing is the pty replayer's job
+    else if (line.startsWith("@delay ")) steps.push({ kind: "delay", ms: Number(line.slice(7).trim()) });
+    else if (line.startsWith("@hex ")) {
+      const data = line
+        .slice(5)
+        .trim()
+        .split(/\s+/)
+        .map((h) => String.fromCharCode(parseInt(h, 16)))
+        .join("");
+      steps.push({ kind: "bytes", data });
+    } else if (line === "@repeat") repeatAt = steps.length;
+    else if (line.startsWith(">")) steps.push({ kind: "bytes", data: line.slice(1) + "\r\n" });
+  }
+  return { steps, repeatAt };
+}
 
 /**
  * Settings defaults, kept in step with `impl Default for AppSettings` in
@@ -329,6 +379,14 @@ export interface BinateMockApi {
   rx(data: string, sessionId?: string): void;
   /** Start a repeating RX ticker; returns a stop function. */
   chatter(lineEveryMs?: number): () => void;
+  /**
+   * Play a device scenario into the session — the reason the panes can be
+   * designed against real data instead of an empty screen (gh #281).
+   * Returns a stop function.
+   */
+  play(name: ScenarioName, sessionId?: string): () => void;
+  /** List the available scenarios. */
+  scenarios(): void;
   /** Emit any backend event verbatim, for states no fixture covers. */
   emit(event: string, payload: unknown): void;
 }
@@ -364,6 +422,50 @@ function buildApi(): BinateMockApi {
         n += 1;
       }, lineEveryMs);
       return () => window.clearInterval(timer);
+    },
+    play(name, sessionId) {
+      const text = SCENARIOS[name];
+      if (!text) {
+        console.warn(`[binate-mock] unknown scenario "${name}"`);
+        return () => {};
+      }
+      const id = sessionId ?? currentFixture().sessions[0]?.id;
+      if (!id) {
+        console.warn("[binate-mock] no session in this fixture to play into");
+        return () => {};
+      }
+      const { steps, repeatAt } = parseScenario(text);
+      let i = 0;
+      let stopped = false;
+      let timer: number | undefined;
+      const tick = () => {
+        if (stopped) return;
+        if (i >= steps.length) {
+          if (repeatAt === null) return;
+          i = repeatAt;
+        }
+        const step = steps[i++];
+        if (step.kind === "delay") {
+          timer = window.setTimeout(tick, step.ms);
+          return;
+        }
+        void emit("serial-rx", { sessionId: id, data: step.data });
+        // No @rate pacing here: a browser has no baud rate, and the scenario's
+        // @delay steps already carry the shape of the traffic.
+        timer = window.setTimeout(tick, 0);
+      };
+      tick();
+      console.info(`[binate-mock] playing "${name}" (${steps.length} steps) into ${id}`);
+      return () => {
+        stopped = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+      };
+    },
+    scenarios() {
+      for (const name of Object.keys(SCENARIOS)) {
+        const { steps } = parseScenario(SCENARIOS[name as ScenarioName]);
+        console.log(`  ${name.padEnd(12)} ${steps.length} steps`);
+      }
     },
     emit(event, payload) {
       void emit(event, payload);
@@ -405,4 +507,4 @@ export function installDevMocks(): void {
 }
 
 /** Exported for tests. */
-export const __testing = { FIXTURES, DEFAULT_SETTINGS, isListCommand, HANDLERS };
+export const __testing = { FIXTURES, DEFAULT_SETTINGS, isListCommand, HANDLERS, SCENARIOS };

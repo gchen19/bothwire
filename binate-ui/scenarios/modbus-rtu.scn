@@ -1,0 +1,24 @@
+# Modbus RTU — a master polling slave 1, with correct CRC16 on every
+# frame. Binary, so every frame is an @hex line.
+@rate 19200
+@repeat
+# FC03 read holding registers 0..1  ->  two register values
+@hex 01 03 00 00 00 02 C4 0B
+@delay 40
+@hex 01 03 04 00 6B 00 03 CB EE
+@delay 500
+# FC01 read coils 0..9  ->  bitfield
+@hex 01 01 00 00 00 0A BC 0D
+@delay 40
+@hex 01 01 02 CD 01 2C AC
+@delay 500
+# FC06 write single register 1 = 0x0003
+@hex 01 06 00 01 00 03 98 0B
+@delay 40
+@hex 01 06 00 01 00 03 98 0B
+@delay 500
+# An exception response (FC03 | 0x80, code 02 = illegal data address)
+@hex 01 03 00 FF 00 01 B4 3A
+@delay 40
+@hex 01 83 02 C0 F1
+@delay 900

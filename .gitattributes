@@ -1,0 +1,5 @@
+# Recorded device traffic (gh #281). A `.scn` file is a transcript of what a
+# device put on the wire, so its bytes must be identical on every checkout —
+# a CRLF conversion would make the TypeScript and Python replayers read a file
+# that differs from the one that was recorded and asserted against.
+*.scn text eol=lf
