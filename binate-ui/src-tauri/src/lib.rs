@@ -4516,9 +4516,17 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+    use tempfile::TempDir;
 
-    fn make_test_state() -> AppState {
-        AppState {
+    /// Returns the state together with the temp dir backing its on-disk stores.
+    /// Bind the guard for the whole test: `ModbusProfileStore::save` writes into
+    /// this dir, and dropping the guard removes it even if an assert unwinds.
+    fn make_test_state() -> (AppState, TempDir) {
+        let tmp = tempfile::Builder::new()
+            .prefix("binate-test-state-")
+            .tempdir()
+            .unwrap();
+        let state = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             active_session_id: Arc::new(Mutex::new(None)),
             line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
@@ -4538,12 +4546,12 @@ mod tests {
             modbus_clients: Arc::new(Mutex::new(HashMap::new())),
             modbus_servers: Arc::new(Mutex::new(HashMap::new())),
             modbus_profile_store: Arc::new(Mutex::new(ModbusProfileStore::load(
-                std::env::temp_dir()
-                    .join(format!("binate-test-modbus-{}.json", uuid::Uuid::new_v4())),
+                tmp.path().join("modbus-profiles.json"),
             ))),
             active_scripts: Arc::new(Mutex::new(HashMap::new())),
             external_follows: Arc::new(external_follow::FollowRegistry::new()),
-        }
+        };
+        (state, tmp)
     }
 
     #[test]
@@ -4846,13 +4854,13 @@ mod tests {
 
     #[test]
     fn test_local_echo_default_off() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         assert!(!state.local_echo.load(Ordering::Relaxed));
     }
 
     #[test]
     fn test_local_echo_toggle() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         state.local_echo.store(true, Ordering::Relaxed);
         assert!(state.local_echo.load(Ordering::Relaxed));
         state.local_echo.store(false, Ordering::Relaxed);
@@ -4861,13 +4869,13 @@ mod tests {
 
     #[test]
     fn test_font_size_default() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         assert_eq!(state.font_size.load(Ordering::Relaxed), 14);
     }
 
     #[test]
     fn test_font_size_range() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         state.font_size.store(6, Ordering::Relaxed);
         assert_eq!(state.font_size.load(Ordering::Relaxed), 6);
         state.font_size.store(72, Ordering::Relaxed);
@@ -4876,13 +4884,13 @@ mod tests {
 
     #[test]
     fn test_scrollback_default() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 10000);
     }
 
     #[test]
     fn test_scrollback_range() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         state.scrollback.store(500, Ordering::Relaxed);
         assert_eq!(state.scrollback.load(Ordering::Relaxed), 500);
         state.scrollback.store(100000, Ordering::Relaxed);
@@ -4933,21 +4941,21 @@ mod tests {
 
     #[test]
     fn test_sessions_map_initially_empty() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         let sessions = state.sessions.lock().unwrap();
         assert!(sessions.is_empty());
     }
 
     #[test]
     fn test_no_active_session_initially() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         let active = state.active_session_id.lock().unwrap();
         assert!(active.is_none());
     }
 
     #[test]
     fn test_resolve_session_id_none_without_active() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         let result = resolve_session_id(&state, None);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("No active session"));
@@ -4955,7 +4963,7 @@ mod tests {
 
     #[test]
     fn test_resolve_session_id_with_active() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         {
             let mut active = state.active_session_id.lock().unwrap();
             *active = Some("test-123".to_string());
@@ -4966,19 +4974,19 @@ mod tests {
 
     #[test]
     fn test_modbus_clients_map_initially_empty() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         assert!(state.modbus_clients.lock().unwrap().is_empty());
     }
 
     #[test]
     fn test_modbus_profile_store_initially_empty() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         assert!(state.modbus_profile_store.lock().unwrap().list().is_empty());
     }
 
     #[test]
     fn test_modbus_profile_save_and_list() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         let profile = ModbusDeviceProfile {
             id: "test-1".into(),
             name: "Test PLC".into(),
@@ -5041,14 +5049,14 @@ mod tests {
 
     #[test]
     fn test_resolve_session_id_explicit() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         let result = resolve_session_id(&state, Some("explicit-id".to_string()));
         assert_eq!(result.unwrap(), "explicit-id");
     }
 
     #[test]
     fn test_list_sessions_empty() {
-        let state = make_test_state();
+        let (state, _tmp) = make_test_state();
         let sessions = state.sessions.lock().unwrap();
         let list: Vec<SessionInfoResponse> = sessions
             .values()
@@ -5383,7 +5391,7 @@ mod tests {
 
         #[test]
         fn test_with_modbus_client_map_success() {
-            let state = make_test_state();
+            let (state, _tmp) = make_test_state();
             inject_session(
                 &state.modbus_clients,
                 "s1",
@@ -5406,7 +5414,7 @@ mod tests {
 
         #[test]
         fn test_with_modbus_client_map_not_found() {
-            let state = make_test_state();
+            let (state, _tmp) = make_test_state();
             let err =
                 with_modbus_client_map::<()>(&state.modbus_clients, "nonexistent", |_| Ok(()))
                     .unwrap_err();
@@ -5420,7 +5428,7 @@ mod tests {
 
         #[test]
         fn test_with_modbus_client_map_surfaces_exception() {
-            let state = make_test_state();
+            let (state, _tmp) = make_test_state();
             inject_session(
                 &state.modbus_clients,
                 "s1",
@@ -5445,7 +5453,7 @@ mod tests {
 
         #[test]
         fn test_with_modbus_client_map_write_round_trip() {
-            let state = make_test_state();
+            let (state, _tmp) = make_test_state();
             inject_session(
                 &state.modbus_clients,
                 "s1",
@@ -5465,7 +5473,7 @@ mod tests {
 
         #[test]
         fn test_sessions_list_reflects_map() {
-            let state = make_test_state();
+            let (state, _tmp) = make_test_state();
             assert_eq!(state.modbus_clients.lock().unwrap().len(), 0);
             inject_session(&state.modbus_clients, "a", vec![]);
             inject_session(&state.modbus_clients, "b", vec![]);
@@ -5478,7 +5486,7 @@ mod tests {
 
         #[test]
         fn test_disconnect_removes_from_map_and_stops_polling() {
-            let state = make_test_state();
+            let (state, _tmp) = make_test_state();
             inject_session(&state.modbus_clients, "s1", vec![]);
             let client_arc = state
                 .modbus_clients

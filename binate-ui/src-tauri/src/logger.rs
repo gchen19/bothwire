@@ -160,22 +160,23 @@ impl SessionLogger {
 mod tests {
     use super::*;
     use std::fs;
+    use tempfile::TempDir;
 
-    fn tmp_path(name: &str) -> String {
-        let dir = std::env::temp_dir().join(format!("binate-logger-test-{}", uuid()));
-        fs::create_dir_all(&dir).unwrap();
-        dir.join(name).to_string_lossy().to_string()
-    }
-
-    fn uuid() -> String {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        format!("{}-{}", d.as_secs(), d.subsec_nanos())
+    /// Returns the temp dir guard alongside the log path inside it. Bind the
+    /// guard for the whole test: dropping it removes the directory, including
+    /// when a failing assert unwinds past any explicit cleanup.
+    fn tmp_path(name: &str) -> (TempDir, String) {
+        let dir = tempfile::Builder::new()
+            .prefix("binate-logger-test-")
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join(name).to_string_lossy().to_string();
+        (dir, path)
     }
 
     #[test]
     fn test_raw_logging() {
-        let path = tmp_path("raw.log");
+        let (_tmp, path) = tmp_path("raw.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Raw).unwrap();
         logger.log(b"Hello, World!");
@@ -187,7 +188,7 @@ mod tests {
 
     #[test]
     fn test_raw_logging_multiple_writes() {
-        let path = tmp_path("raw_multi.log");
+        let (_tmp, path) = tmp_path("raw_multi.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Raw).unwrap();
         logger.log(b"Hello");
@@ -200,7 +201,7 @@ mod tests {
 
     #[test]
     fn test_timestamped_logging() {
-        let path = tmp_path("ts.log");
+        let (_tmp, path) = tmp_path("ts.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
         logger.log(b"test line\n");
@@ -227,7 +228,7 @@ mod tests {
 
     #[test]
     fn test_timestamped_buffering() {
-        let path = tmp_path("ts_buf.log");
+        let (_tmp, path) = tmp_path("ts_buf.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
         logger.log(b"partial");
@@ -249,7 +250,7 @@ mod tests {
 
     #[test]
     fn test_safety_flush() {
-        let path = tmp_path("safety.log");
+        let (_tmp, path) = tmp_path("safety.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
 
@@ -269,7 +270,7 @@ mod tests {
 
     #[test]
     fn test_data_under_safety_limit_stays_buffered() {
-        let path = tmp_path("under.log");
+        let (_tmp, path) = tmp_path("under.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
 
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn test_start_stop_lifecycle() {
-        let path = tmp_path("lifecycle.log");
+        let (_tmp, path) = tmp_path("lifecycle.log");
         let mut logger = SessionLogger::new();
 
         assert!(!logger.is_active());
@@ -309,7 +310,7 @@ mod tests {
 
     #[test]
     fn test_header_footer() {
-        let path = tmp_path("hf.log");
+        let (_tmp, path) = tmp_path("hf.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
         logger.stop();
@@ -335,7 +336,7 @@ mod tests {
 
     #[test]
     fn test_double_stop() {
-        let path = tmp_path("double.log");
+        let (_tmp, path) = tmp_path("double.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
         logger.log(b"data\n");
@@ -346,7 +347,7 @@ mod tests {
 
     #[test]
     fn test_timestamped_multiple_newlines() {
-        let path = tmp_path("multi_nl.log");
+        let (_tmp, path) = tmp_path("multi_nl.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
         logger.log(b"line1\nline2\nline3\n");
@@ -363,7 +364,7 @@ mod tests {
 
     #[test]
     fn test_stop_flushes_buffer() {
-        let path = tmp_path("flush_stop.log");
+        let (_tmp, path) = tmp_path("flush_stop.log");
         let mut logger = SessionLogger::new();
         logger.start(&path, LogFormat::Timestamped).unwrap();
         logger.log(b"unflushed data");
