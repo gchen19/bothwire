@@ -205,6 +205,38 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
     to. It unmounts the moment a session opens, so it never polls behind a live terminal.
   - Browser dev mode has both states: `?fixture=empty` is the populated launcher, `?fixture=fresh`
     is first launch, where the answer is guidance rather than three empty containers.
+- **One form field, three panels (gh #241, gh #272).** The connection dialog, the Modbus panel
+  and Settings each invented their own field markup, label casing and column widths. `FormField`
+  (`src/components/FormField.tsx`) is the row they share, and `.form-grid` the grid — the Modbus
+  panel's 190/260/90/90/90/90/90px columns were what happens without one.
+  - **`htmlFor` is a required prop, not an optional one.** Twenty-four controls had no
+    programmatic name at all: a screen reader announced them as bare "combo box", with the visible
+    text sitting in a sibling element associated with nothing. Making the association impossible
+    to omit is what stops that returning — and it is also what makes a label click focus its
+    control, which none of these forms did. Prefer a real `<label>` over `aria-label` wherever
+    text is already on screen; duplicating the string into an attribute is how the two drift, and
+    only one of them is what sighted users read. `FormFieldGroup` is the `<fieldset>`/`<legend>`
+    case, for a name that belongs to a *set* of controls (the router tab's flow-control pair).
+  - **Labels are sentence case**, and the uppercase `text-transform` is gone. An uppercased label
+    reads as a section *header*, which is what made the dialog look like six headings stacked on
+    six dropdowns.
+  - **A field's own button rides the label line**, never the control line (`FormField`'s `action`
+    prop). Beside the control it steals width from that one input: Port stopped 33px short of the
+    five fields under it, so the form had two right edges.
+  - **The serial tab's framing lives behind an `<details>` disclosure** that opens itself whenever
+    the value is not 8-N-1 — a non-standard config must never be hidden from the person who set
+    it, and a profile carrying one re-opens it. The auto-open is deliberately one-way: returning a
+    field to its default doesn't collapse the section out from under someone mid-edit. Note
+    `display: flex` on a `<summary>` drops the UA triangle in WebKit and Blink, so the caret is
+    drawn in CSS.
+  - **Settings has one checkbox treatment** (`.settings-checkbox`, label-left/control-right), and
+    Auto-reconnect moved out of Appearance into the connection defaults — it is a connection
+    default (gh #183) and it used to sit between Theme mode and the two theme pickers, splitting
+    the one group in that dialog that most needs to read as a group.
+  - **The a11y gate is the regression test.** `select-name` and `label` are *deliberately absent*
+    from `DEFERRED` in `e2e/specs/a11y.e2e.ts`; re-adding an entry to turn a red build green would
+    undo the issue. `label-title-only` remains, pointing at gh #239, which relabels the two
+    toolbar selects as part of moving them into the overflow.
 - **Settings persistence:** `update_settings` replaces the *whole* `AppSettings` struct, so every writer has to send the full object back. `src/settingsSync.ts` holds one process-wide cache of the last-known struct plus the two write paths — `persistSettings(patch)` (immediate, for discrete actions like font size) and `persistSettingsDebounced(patch)` (coalesced, for togglable UI state). Never call `invoke("update_settings")` with a struct assembled from a hook-local cache; that is how one hook's write clobbers another's field (gh #193). New persisted UI state: seed it in the owning hook's mount effect, re-apply it from `App.handleSettingsChanged` (so Reset to Defaults reaches it), and write it back from an effect on the state — not from each call site — so toolbar buttons and keybindings are covered by one path. `usePanelVisibility` is the worked example.
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols

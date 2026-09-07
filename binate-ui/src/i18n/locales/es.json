@@ -243,7 +243,7 @@
     "tabModbus": "Modbus",
     "labelProfile": "Perfil",
     "labelPort": "Puerto",
-    "labelBaudRate": "Velocidad (baud)",
+    "labelBaudRate": "Velocidad en baudios",
     "labelDataBits": "Bits de datos",
     "labelStopBits": "Bits de parada",
     "labelParity": "Paridad",
@@ -278,7 +278,8 @@
     "saveAsProfileTitle": "Guardar la configuración actual como perfil",
     "connectButton": "Conectar",
     "openModbusPanel": "Abrir panel Modbus",
-    "alertPortsDifferent": "El Puerto A y el Puerto B deben ser diferentes"
+    "alertPortsDifferent": "El Puerto A y el Puerto B deben ser diferentes",
+    "advancedDefaults": "8-N-1, sin control de flujo"
   },
   "modbusClient": {
     "modeClient": "Cliente",
@@ -526,7 +527,8 @@
     "autoScrollOff": "Desplazamiento automático: desactivado",
     "clearMessages": "Limpiar mensajes",
     "noMessages": "Sin mensajes decodificados",
-    "noMatches": "Sin coincidencias"
+    "noMatches": "Sin coincidencias",
+    "toggleDecoders": "Activar o desactivar decodificadores"
   },
   "hexView": {
     "searchHint": "{{mod}}+F para buscar",

@@ -395,4 +395,94 @@ describe("SettingsPanel", () => {
       expect(mode.value).toBe("dark");
     });
   });
+
+  // ── Form consistency (gh #241) and control names (gh #272) ────────────────
+
+  describe("form consistency (gh #241, gh #272)", () => {
+    /** The section heading a control sits under. */
+    const sectionOf = (el: HTMLElement) =>
+      el.closest(".settings-section")?.querySelector(".settings-section-title")
+        ?.textContent ?? "";
+
+    it("names every select and input, so a screen reader can say what it changes", async () => {
+      render(
+        <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+      );
+      await screen.findByTestId("settings-language");
+
+      // Asserted through the association rather than through the English text:
+      // an earlier test in this file switches the UI language, and a name that
+      // is only correct in one locale is not the invariant gh #272 is about.
+      for (const id of [
+        "settings-language",
+        "settings-font-family",
+        "settings-font-size",
+        "settings-theme-mode",
+        "settings-theme-dark",
+        "settings-theme-light",
+        "settings-layout",
+        "settings-line-ending",
+        "settings-scrollback",
+        "settings-auto-reconnect",
+        "settings-local-echo",
+        "settings-echo-tx-gray",
+        "settings-baud",
+        "settings-data-bits",
+        "settings-stop-bits",
+        "settings-parity",
+        "settings-flow-control",
+      ]) {
+        const control = screen.getByTestId(id);
+        expect(control.id, `${id} has no id to be labelled by`).toBe(id);
+        const label = document.querySelector<HTMLLabelElement>(`label[for="${id}"]`);
+        expect(label, `${id} has no <label for>`).not.toBeNull();
+        expect(label!.textContent?.trim().length, `${id}'s label is empty`).toBeGreaterThan(0);
+        // Clicking the visible label focuses the control — free with a real
+        // association, and impossible with a sibling <span>.
+        expect(label!.control ?? label!.htmlFor).toBeTruthy();
+      }
+    });
+
+    it("keeps the theme triplet contiguous, with auto-reconnect out of it", async () => {
+      render(
+        <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+      );
+      await screen.findByTestId("settings-theme-mode");
+
+      // Auto-reconnect is a connection default (gh #183) and used to sit
+      // between Theme mode and the two theme pickers, splitting the one group
+      // in this dialog that most needs to read as a group.
+      const autoReconnect = screen.getByTestId("settings-auto-reconnect");
+      expect(sectionOf(autoReconnect)).not.toMatch(/Appearance/i);
+
+      const appearance = screen
+        .getByTestId("settings-theme-mode")
+        .closest(".settings-section")!;
+      const rows = [...appearance.querySelectorAll(".settings-row")];
+      const at = (id: string) =>
+        rows.findIndex((r) => r.querySelector(`[data-testid="${id}"]`));
+      expect(at("settings-theme-dark")).toBe(at("settings-theme-mode") + 1);
+      expect(at("settings-theme-light")).toBe(at("settings-theme-mode") + 2);
+    });
+
+    it("gives every checkbox one treatment", async () => {
+      render(
+        <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+      );
+      await screen.findByTestId("settings-local-echo");
+      // Local Echo and Echo TX as gray were unstyled native boxes hugging their
+      // text while Auto-reconnect used the right-aligned control — two styles
+      // in one dialog.
+      for (const id of [
+        "settings-local-echo",
+        "settings-echo-tx-gray",
+        "settings-auto-reconnect",
+      ]) {
+        const box = screen.getByTestId(id);
+        expect(box.className).toContain("settings-checkbox");
+        // Label beside the control, not wrapped around it.
+        expect(box.closest("label")).toBeNull();
+      }
+    });
+  });
 });

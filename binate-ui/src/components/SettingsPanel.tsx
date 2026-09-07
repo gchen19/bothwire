@@ -305,7 +305,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             <h3 className="settings-section-title">{t("settings.appearance")}</h3>
 
             <div className="settings-row">
-              <label>{t("settings.language")}</label>
+              <label htmlFor="settings-language">{t("settings.language")}</label>
               <select
                 className="form-select"
                 value={settings.language}
@@ -313,6 +313,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                   setLanguage(e.target.value);
                   save({ ...settings, language: e.target.value });
                 }}
+                id="settings-language"
                 data-testid="settings-language"
               >
                 {SUPPORTED_LOCALES.map((l) => (
@@ -322,11 +323,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.fontFamily")}</label>
+              <label htmlFor="settings-font-family">{t("settings.fontFamily")}</label>
               <select
                 className="form-select"
                 value={settings.font_family}
                 onChange={(e) => save({ ...settings, font_family: e.target.value })}
+                id="settings-font-family"
                 data-testid="settings-font-family"
               >
                 {FONT_FAMILIES.map((f) => (
@@ -336,7 +338,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.fontSize")}</label>
+              <label htmlFor="settings-font-size">{t("settings.fontSize")}</label>
               <div className="settings-range-row">
                 <input
                   type="range"
@@ -344,6 +346,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                   max={72}
                   value={settings.font_size}
                   onChange={(e) => save({ ...settings, font_size: parseInt(e.target.value) })}
+                  id="settings-font-size"
                   data-testid="settings-font-size"
                 />
                 <span className="settings-range-value" data-testid="settings-font-size-value">
@@ -358,13 +361,14 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                 make "system" mean "my dark theme at night, my light theme by
                 day" rather than a hardcoded pair. */}
             <div className="settings-row">
-              <label>{t("settings.themeMode")}</label>
+              <label htmlFor="settings-theme-mode">{t("settings.themeMode")}</label>
               <select
                 className="form-select"
                 value={resolveMode(settings)}
                 onChange={(e) =>
                   save({ ...settings, mode: e.target.value, theme: e.target.value })
                 }
+                id="settings-theme-mode"
                 data-testid="settings-theme-mode"
               >
                 <option value="dark">{t("settings.themeDark")}</option>
@@ -374,21 +378,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.autoReconnect")}</label>
-              <input
-                type="checkbox"
-                checked={settings.auto_reconnect ?? false}
-                onChange={(e) => save({ ...settings, auto_reconnect: e.target.checked })}
-                data-testid="settings-auto-reconnect"
-              />
-            </div>
-
-            <div className="settings-row">
-              <label>{t("settings.themeDarkTheme")}</label>
+              <label htmlFor="settings-theme-dark">{t("settings.themeDarkTheme")}</label>
               <select
                 className="form-select"
                 value={settings.theme_dark ?? defaultThemeFor("dark").name}
                 onChange={(e) => save({ ...settings, theme_dark: e.target.value })}
+                id="settings-theme-dark"
                 data-testid="settings-theme-dark"
               >
                 {themesFor("dark").map((theme) => (
@@ -400,11 +395,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.themeLightTheme")}</label>
+              <label htmlFor="settings-theme-light">{t("settings.themeLightTheme")}</label>
               <select
                 className="form-select"
                 value={settings.theme_light ?? defaultThemeFor("light").name}
                 onChange={(e) => save({ ...settings, theme_light: e.target.value })}
+                id="settings-theme-light"
                 data-testid="settings-theme-light"
               >
                 {themesFor("light").map((theme) => (
@@ -416,11 +412,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.sessionLayout")}</label>
+              <label htmlFor="settings-layout">{t("settings.sessionLayout")}</label>
               <select
                 className="form-select"
                 value={settings.layout}
                 onChange={(e) => save({ ...settings, layout: e.target.value })}
+                id="settings-layout"
                 data-testid="settings-layout"
               >
                 <option value="sidebar">{t("settings.layoutSidebar")}</option>
@@ -434,11 +431,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             <h3 className="settings-section-title">{t("settings.terminal")}</h3>
 
             <div className="settings-row">
-              <label>{t("settings.lineEnding")}</label>
+              <label htmlFor="settings-line-ending">{t("settings.lineEnding")}</label>
               <select
                 className="form-select"
                 value={settings.line_ending}
                 onChange={(e) => save({ ...settings, line_ending: e.target.value })}
+                id="settings-line-ending"
                 data-testid="settings-line-ending"
               >
                 <option value="raw">{t("lineEnding.raw")}</option>
@@ -449,31 +447,31 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label className="settings-toggle-label">
-                <input
-                  type="checkbox"
-                  checked={settings.local_echo}
-                  onChange={(e) => save({ ...settings, local_echo: e.target.checked })}
-                  data-testid="settings-local-echo"
-                />
-                {t("settings.localEcho")}
-              </label>
+              <label htmlFor="settings-local-echo">{t("settings.localEcho")}</label>
+              <input
+                type="checkbox"
+                className="settings-checkbox"
+                checked={settings.local_echo}
+                onChange={(e) => save({ ...settings, local_echo: e.target.checked })}
+                id="settings-local-echo"
+                data-testid="settings-local-echo"
+              />
             </div>
 
             <div className="settings-row">
-              <label className="settings-toggle-label">
-                <input
-                  type="checkbox"
-                  checked={settings.echo_tx_gray}
-                  onChange={(e) => save({ ...settings, echo_tx_gray: e.target.checked })}
-                  data-testid="settings-echo-tx-gray"
-                />
-                {t("settings.echoTxGray")}
-              </label>
+              <label htmlFor="settings-echo-tx-gray">{t("settings.echoTxGray")}</label>
+              <input
+                type="checkbox"
+                className="settings-checkbox"
+                checked={settings.echo_tx_gray}
+                onChange={(e) => save({ ...settings, echo_tx_gray: e.target.checked })}
+                id="settings-echo-tx-gray"
+                data-testid="settings-echo-tx-gray"
+              />
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.scrollbackLines")}</label>
+              <label htmlFor="settings-scrollback">{t("settings.scrollbackLines")}</label>
               <input
                 type="number"
                 className="form-input"
@@ -486,6 +484,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                     save({ ...settings, scrollback: v });
                   }
                 }}
+                id="settings-scrollback"
                 data-testid="settings-scrollback"
               />
             </div>
@@ -495,12 +494,29 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
           <div className="settings-section">
             <h3 className="settings-section-title">{t("settings.defaultSerialConfig")}</h3>
 
+            {/* Auto-reconnect is a *connection* default (gh #183), and it used
+                to sit in Appearance wedged between Theme mode and the two theme
+                pickers — splitting the one group in this dialog that most needs
+                to read as a group (gh #241). */}
             <div className="settings-row">
-              <label>{t("settings.baudRate")}</label>
+              <label htmlFor="settings-auto-reconnect">{t("settings.autoReconnect")}</label>
+              <input
+                type="checkbox"
+                className="settings-checkbox"
+                checked={settings.auto_reconnect ?? false}
+                onChange={(e) => save({ ...settings, auto_reconnect: e.target.checked })}
+                id="settings-auto-reconnect"
+                data-testid="settings-auto-reconnect"
+              />
+            </div>
+
+            <div className="settings-row">
+              <label htmlFor="settings-baud">{t("settings.baudRate")}</label>
               <select
                 className="form-select"
                 value={settings.default_baud}
                 onChange={(e) => save({ ...settings, default_baud: parseInt(e.target.value) })}
+                id="settings-baud"
                 data-testid="settings-baud"
               >
                 {BAUD_RATES.map((b) => (
@@ -510,11 +526,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.dataBits")}</label>
+              <label htmlFor="settings-data-bits">{t("settings.dataBits")}</label>
               <select
                 className="form-select"
                 value={settings.default_data_bits}
                 onChange={(e) => save({ ...settings, default_data_bits: parseInt(e.target.value) })}
+                id="settings-data-bits"
                 data-testid="settings-data-bits"
               >
                 {[5, 6, 7, 8].map((v) => (
@@ -524,11 +541,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.stopBits")}</label>
+              <label htmlFor="settings-stop-bits">{t("settings.stopBits")}</label>
               <select
                 className="form-select"
                 value={settings.default_stop_bits}
                 onChange={(e) => save({ ...settings, default_stop_bits: parseInt(e.target.value) })}
+                id="settings-stop-bits"
                 data-testid="settings-stop-bits"
               >
                 <option value={1}>1</option>
@@ -537,11 +555,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.parity")}</label>
+              <label htmlFor="settings-parity">{t("settings.parity")}</label>
               <select
                 className="form-select"
                 value={settings.default_parity}
                 onChange={(e) => save({ ...settings, default_parity: e.target.value })}
+                id="settings-parity"
                 data-testid="settings-parity"
               >
                 <option value="none">{t("settings.parityNone")}</option>
@@ -551,11 +570,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             </div>
 
             <div className="settings-row">
-              <label>{t("settings.flowControl")}</label>
+              <label htmlFor="settings-flow-control">{t("settings.flowControl")}</label>
               <select
                 className="form-select"
                 value={settings.default_flow_control}
                 onChange={(e) => save({ ...settings, default_flow_control: e.target.value })}
+                id="settings-flow-control"
                 data-testid="settings-flow-control"
               >
                 <option value="none">{t("settings.flowNone")}</option>

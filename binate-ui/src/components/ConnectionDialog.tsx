@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import type { ConnectionProfile } from "./ProfileManager";
 import type { AppSettings } from "./SettingsPanel";
+import FormField, { FormFieldGroup } from "./FormField";
 
 interface PortInfo {
   path: string;
@@ -59,6 +60,16 @@ export interface ConnectionConfig {
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
+/** The 8-N-1, no-flow-control framing essentially every device uses. */
+export function serialFramingIsDefault(
+  dataBits: number,
+  stopBits: number,
+  parity: string,
+  flowControl: string,
+): boolean {
+  return dataBits === 8 && stopBits === 1 && parity === "none" && flowControl === "none";
+}
+
 function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: ConnectionDialogProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<ConnectionType>("serial");
@@ -75,6 +86,12 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
   const [selectedProfile, setSelectedProfile] = useState("");
   const [saveProfileName, setSaveProfileName] = useState("");
   const [showSaveProfile, setShowSaveProfile] = useState(false);
+  // The Advanced disclosure opens itself whenever the framing is *not* 8-N-1
+  // (gh #241) — collapsing a non-standard config out of sight would hide it
+  // from the one person who needs to see it. Loading a profile that carries one
+  // re-opens it for the same reason, which is why this is an effect on the
+  // values rather than a one-shot initial state.
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // SSH state
   const [sshHost, setSshHost] = useState("");
@@ -186,6 +203,17 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
       setShowSaveProfile(false);
     }
   }, [open, refreshPorts, loadProfiles, seedSerialDefaults]);
+
+  // Reveal a non-default framing whenever one appears — on open (the user's
+  // saved serial defaults may not be 8-N-1) and when a profile carrying one is
+  // loaded. Deliberately one-way: it opens the disclosure but never closes it,
+  // so returning a field to its default doesn't collapse the section out from
+  // under someone mid-edit.
+  useEffect(() => {
+    if (!serialFramingIsDefault(dataBits, stopBits, parity, flowControl)) {
+      setAdvancedOpen(true);
+    }
+  }, [dataBits, stopBits, parity, flowControl]);
 
   const handleConnect = () => {
     if (activeTab === "serial") {
@@ -335,58 +363,71 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
           {activeTab === "serial" && (
             <>
               {profiles.length > 0 && (
-                <div className="form-row" data-testid="profile-selector">
-                  <label>{t("connectionDialog.labelProfile")}</label>
-                  <select
-                    value={selectedProfile}
-                    onChange={(e) => handleProfileSelect(e.target.value)}
-                    className="form-select"
-                    data-testid="profile-select"
+                <div data-testid="profile-selector">
+                  <FormField
+                    label={t("connectionDialog.labelProfile")}
+                    htmlFor="conn-profile"
                   >
-                    <option value="">{t("connectionDialog.selectProfile")}</option>
-                    {profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.port} @ {p.baud_rate})
-                      </option>
-                    ))}
-                  </select>
+                    <select
+                      id="conn-profile"
+                      value={selectedProfile}
+                      onChange={(e) => handleProfileSelect(e.target.value)}
+                      className="form-select"
+                      data-testid="profile-select"
+                    >
+                      <option value="">{t("connectionDialog.selectProfile")}</option>
+                      {profiles.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.port} @ {p.baud_rate})
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
                 </div>
               )}
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelPort")}</label>
-                <div className="port-row">
-                  <select
-                    value={selectedPort}
-                    onChange={(e) => setSelectedPort(e.target.value)}
-                    className="form-select port-select"
-                    data-testid="serial-port-select"
-                  >
-                    <option value="">{t("connectionDialog.selectPort")}</option>
-                    {ports.map((p) => (
-                      <option key={p.path} value={p.path}>
-                        {p.description
-                          ? `${p.path} — ${p.description}`
-                          : p.path}
-                      </option>
-                    ))}
-                  </select>
+              {/* The refresh button rides the *label* line (gh #241). Beside
+                  the control it stole width from this one input, so Port ended
+                  33px short of every field under it and the form had two right
+                  edges. */}
+              <FormField
+                label={t("connectionDialog.labelPort")}
+                htmlFor="conn-port"
+                action={
                   <button
-                    className="icon-button"
+                    className="icon-button form-field-action"
                     onClick={refreshPorts}
                     title={t("connectionDialog.refreshPorts")}
+                    aria-label={t("connectionDialog.refreshPorts")}
+                    data-testid="refresh-ports"
                   >
-                    <ArrowsClockwise size={16} />
+                    <ArrowsClockwise size={14} />
                   </button>
-                </div>
-              </div>
-
-              <div className="form-row">
-                <label>{t("connectionDialog.labelBaudRate")}</label>
+                }
+              >
                 <select
+                  id="conn-port"
+                  value={selectedPort}
+                  onChange={(e) => setSelectedPort(e.target.value)}
+                  className="form-select port-select"
+                  data-testid="serial-port-select"
+                >
+                  <option value="">{t("connectionDialog.selectPort")}</option>
+                  {ports.map((p) => (
+                    <option key={p.path} value={p.path}>
+                      {p.description ? `${p.path} — ${p.description}` : p.path}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+
+              <FormField label={t("connectionDialog.labelBaudRate")} htmlFor="conn-baud">
+                <select
+                  id="conn-baud"
                   value={baudRate}
                   onChange={(e) => setBaudRate(Number(e.target.value))}
                   className="form-select"
+                  data-testid="serial-baud-select"
                 >
                   {BAUD_RATES.map((rate) => (
                     <option key={rate} value={rate}>
@@ -394,72 +435,105 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                     </option>
                   ))}
                 </select>
-              </div>
+              </FormField>
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelDataBits")}</label>
-                <select
-                  value={dataBits}
-                  onChange={(e) => setDataBits(Number(e.target.value))}
-                  className="form-select"
-                >
-                  {[5, 6, 7, 8].map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Data bits / stop bits / parity / flow control are 8-N-1-none
+                  for essentially every device, and four always-visible rows of
+                  that pushed Port and Baud — the two anyone actually changes —
+                  into a wall of six identical dropdowns (gh #241).
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelStopBits")}</label>
-                <select
-                  value={stopBits}
-                  onChange={(e) => setStopBits(Number(e.target.value))}
-                  className="form-select"
-                >
-                  {[1, 2].map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  It opens itself when any value is non-default, so a
+                  non-standard config is never hidden from the person who set
+                  it, and a profile that carries one shows its own settings. */}
+              <details
+                className="form-disclosure"
+                open={advancedOpen}
+                onToggle={(e) => setAdvancedOpen((e.target as HTMLDetailsElement).open)}
+                data-testid="serial-advanced"
+              >
+                <summary className="form-disclosure-summary">
+                  {t("connectionDialog.advanced")}
+                  {!advancedOpen && serialFramingIsDefault(dataBits, stopBits, parity, flowControl) && (
+                    <span className="form-disclosure-hint">
+                      {t("connectionDialog.advancedDefaults")}
+                    </span>
+                  )}
+                </summary>
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelParity")}</label>
-                <select
-                  value={parity}
-                  onChange={(e) => setParity(e.target.value)}
-                  className="form-select"
-                >
-                  <option value="none">{t("connectionDialog.parityNone")}</option>
-                  <option value="odd">{t("connectionDialog.parityOdd")}</option>
-                  <option value="even">{t("connectionDialog.parityEven")}</option>
-                </select>
-              </div>
+                <div className="form-disclosure-body">
+                  <FormField label={t("connectionDialog.labelDataBits")} htmlFor="conn-data-bits">
+                    <select
+                      id="conn-data-bits"
+                      value={dataBits}
+                      onChange={(e) => setDataBits(Number(e.target.value))}
+                      className="form-select"
+                      data-testid="serial-data-bits-select"
+                    >
+                      {[5, 6, 7, 8].map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelFlowControl")}</label>
-                <select
-                  value={flowControl}
-                  onChange={(e) => setFlowControl(e.target.value)}
-                  className="form-select"
-                >
-                  <option value="none">{t("connectionDialog.flowNone")}</option>
-                  <option value="rtscts">{t("connectionDialog.flowRtsCts")}</option>
-                  <option value="xonxoff">{t("connectionDialog.flowXonXoff")}</option>
-                </select>
-              </div>
+                  <FormField label={t("connectionDialog.labelStopBits")} htmlFor="conn-stop-bits">
+                    <select
+                      id="conn-stop-bits"
+                      value={stopBits}
+                      onChange={(e) => setStopBits(Number(e.target.value))}
+                      className="form-select"
+                      data-testid="serial-stop-bits-select"
+                    >
+                      {[1, 2].map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+
+                  <FormField label={t("connectionDialog.labelParity")} htmlFor="conn-parity">
+                    <select
+                      id="conn-parity"
+                      value={parity}
+                      onChange={(e) => setParity(e.target.value)}
+                      className="form-select"
+                      data-testid="serial-parity-select"
+                    >
+                      <option value="none">{t("connectionDialog.parityNone")}</option>
+                      <option value="odd">{t("connectionDialog.parityOdd")}</option>
+                      <option value="even">{t("connectionDialog.parityEven")}</option>
+                    </select>
+                  </FormField>
+
+                  <FormField
+                    label={t("connectionDialog.labelFlowControl")}
+                    htmlFor="conn-flow-control"
+                  >
+                    <select
+                      id="conn-flow-control"
+                      value={flowControl}
+                      onChange={(e) => setFlowControl(e.target.value)}
+                      className="form-select"
+                      data-testid="serial-flow-select"
+                    >
+                      <option value="none">{t("connectionDialog.flowNone")}</option>
+                      <option value="rtscts">{t("connectionDialog.flowRtsCts")}</option>
+                      <option value="xonxoff">{t("connectionDialog.flowXonXoff")}</option>
+                    </select>
+                  </FormField>
+                </div>
+              </details>
             </>
           )}
 
           {/* SSH tab content */}
           {activeTab === "ssh" && (
             <>
-              <div className="form-row">
-                <label>{t("connectionDialog.labelHost")}</label>
+              <FormField label={t("connectionDialog.labelHost")} htmlFor="ssh-host">
                 <input
+                  id="ssh-host"
                   type="text"
                   className="form-input"
                   value={sshHost}
@@ -468,11 +542,11 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                   data-testid="ssh-host"
                   autoFocus
                 />
-              </div>
+              </FormField>
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelPort")}</label>
+              <FormField label={t("connectionDialog.labelPort")} htmlFor="ssh-port">
                 <input
+                  id="ssh-port"
                   type="number"
                   className="form-input"
                   value={sshPort}
@@ -481,11 +555,11 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                   max={65535}
                   data-testid="ssh-port"
                 />
-              </div>
+              </FormField>
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelUsername")}</label>
+              <FormField label={t("connectionDialog.labelUsername")} htmlFor="ssh-username">
                 <input
+                  id="ssh-username"
                   type="text"
                   className="form-input"
                   value={sshUsername}
@@ -493,11 +567,14 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                   placeholder={t("connectionDialog.placeholderUsername")}
                   data-testid="ssh-username"
                 />
-              </div>
+              </FormField>
 
-              <div className="form-row">
-                <label>{t("connectionDialog.labelIdentityFile")}</label>
+              <FormField
+                label={t("connectionDialog.labelIdentityFile")}
+                htmlFor="ssh-identity-file"
+              >
                 <input
+                  id="ssh-identity-file"
                   type="text"
                   className="form-input"
                   value={sshIdentityFile}
@@ -505,7 +582,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                   placeholder={t("connectionDialog.placeholderIdentityFile")}
                   data-testid="ssh-identity-file"
                 />
-              </div>
+              </FormField>
             </>
           )}
 
@@ -533,47 +610,41 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                     {routerAdvancedA ? "▽" : "▷"} {t("connectionDialog.advanced")}
                   </button>
                 </div>
-                <div className="form-row">
-                  <label>{t("connectionDialog.labelPort")}</label>
+                <FormField label={t("connectionDialog.labelPort")} htmlFor="router-port-a">
                   <div className="port-row">
-                    <select value={routerPortA} onChange={(e) => setRouterPortA(e.target.value)} className="form-select port-select" data-testid="router-port-a">
+                    <select id="router-port-a" value={routerPortA} onChange={(e) => setRouterPortA(e.target.value)} className="form-select port-select" data-testid="router-port-a">
                       <option value="">{t("connectionDialog.select")}</option>
                       {ports.map((p) => (
                         <option key={p.path} value={p.path}>{p.description ? `${p.path} — ${p.description}` : p.path}</option>
                       ))}
                     </select>
                   </div>
-                </div>
-                <div className="form-row">
-                  <label>{t("connectionDialog.labelBaudRate")}</label>
-                  <select value={routerBaudA} onChange={(e) => setRouterBaudA(Number(e.target.value))} className="form-select">
+                </FormField>
+                <FormField label={t("connectionDialog.labelBaudRate")} htmlFor="router-baud-a">
+                  <select id="router-baud-a" value={routerBaudA} onChange={(e) => setRouterBaudA(Number(e.target.value))} className="form-select">
                     {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
-                </div>
+                </FormField>
                 {routerAdvancedA && (
                   <div className="collapsible-body" data-testid="router-advanced-a-body">
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelDataBits")}</label>
-                      <select value={routerDataBitsA} onChange={(e) => setRouterDataBitsA(Number(e.target.value))} className="form-select">
+                    <FormField label={t("connectionDialog.labelDataBits")} htmlFor="router-data-bits-a">
+                      <select id="router-data-bits-a" value={routerDataBitsA} onChange={(e) => setRouterDataBitsA(Number(e.target.value))} className="form-select">
                         {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
-                    </div>
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelStopBits")}</label>
-                      <select value={routerStopBitsA} onChange={(e) => setRouterStopBitsA(Number(e.target.value))} className="form-select">
+                    </FormField>
+                    <FormField label={t("connectionDialog.labelStopBits")} htmlFor="router-stop-bits-a">
+                      <select id="router-stop-bits-a" value={routerStopBitsA} onChange={(e) => setRouterStopBitsA(Number(e.target.value))} className="form-select">
                         {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
-                    </div>
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelParity")}</label>
-                      <select value={routerParityA} onChange={(e) => setRouterParityA(e.target.value)} className="form-select">
+                    </FormField>
+                    <FormField label={t("connectionDialog.labelParity")} htmlFor="router-parity-a">
+                      <select id="router-parity-a" value={routerParityA} onChange={(e) => setRouterParityA(e.target.value)} className="form-select">
                         <option value="none">{t("connectionDialog.parityNone")}</option>
                         <option value="odd">{t("connectionDialog.parityOdd")}</option>
                         <option value="even">{t("connectionDialog.parityEven")}</option>
                       </select>
-                    </div>
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelFlowControl")}</label>
+                    </FormField>
+                    <FormFieldGroup label={t("connectionDialog.labelFlowControl")}>
                       <div className="flow-control-checkboxes">
                         <label className="checkbox-label">
                           <input type="checkbox" checked={routerFlowControlA === "rtscts"} onChange={(e) => setRouterFlowControlA(e.target.checked ? "rtscts" : "none")} />
@@ -584,7 +655,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                           {t("connectionDialog.flowXonXoffSoftware")}
                         </label>
                       </div>
-                    </div>
+                    </FormFieldGroup>
                   </div>
                 )}
               </div>
@@ -601,47 +672,41 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                     {routerAdvancedB ? "▽" : "▷"} {t("connectionDialog.advanced")}
                   </button>
                 </div>
-                <div className="form-row">
-                  <label>{t("connectionDialog.labelPort")}</label>
+                <FormField label={t("connectionDialog.labelPort")} htmlFor="router-port-b">
                   <div className="port-row">
-                    <select value={routerPortB} onChange={(e) => setRouterPortB(e.target.value)} className="form-select port-select" data-testid="router-port-b">
+                    <select id="router-port-b" value={routerPortB} onChange={(e) => setRouterPortB(e.target.value)} className="form-select port-select" data-testid="router-port-b">
                       <option value="">{t("connectionDialog.select")}</option>
                       {ports.map((p) => (
                         <option key={p.path} value={p.path}>{p.description ? `${p.path} — ${p.description}` : p.path}</option>
                       ))}
                     </select>
                   </div>
-                </div>
-                <div className="form-row">
-                  <label>{t("connectionDialog.labelBaudRate")}</label>
-                  <select value={routerBaudB} onChange={(e) => setRouterBaudB(Number(e.target.value))} className="form-select">
+                </FormField>
+                <FormField label={t("connectionDialog.labelBaudRate")} htmlFor="router-baud-b">
+                  <select id="router-baud-b" value={routerBaudB} onChange={(e) => setRouterBaudB(Number(e.target.value))} className="form-select">
                     {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
-                </div>
+                </FormField>
                 {routerAdvancedB && (
                   <div className="collapsible-body" data-testid="router-advanced-b-body">
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelDataBits")}</label>
-                      <select value={routerDataBitsB} onChange={(e) => setRouterDataBitsB(Number(e.target.value))} className="form-select">
+                    <FormField label={t("connectionDialog.labelDataBits")} htmlFor="router-data-bits-b">
+                      <select id="router-data-bits-b" value={routerDataBitsB} onChange={(e) => setRouterDataBitsB(Number(e.target.value))} className="form-select">
                         {[5,6,7,8].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
-                    </div>
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelStopBits")}</label>
-                      <select value={routerStopBitsB} onChange={(e) => setRouterStopBitsB(Number(e.target.value))} className="form-select">
+                    </FormField>
+                    <FormField label={t("connectionDialog.labelStopBits")} htmlFor="router-stop-bits-b">
+                      <select id="router-stop-bits-b" value={routerStopBitsB} onChange={(e) => setRouterStopBitsB(Number(e.target.value))} className="form-select">
                         {[1,2].map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
-                    </div>
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelParity")}</label>
-                      <select value={routerParityB} onChange={(e) => setRouterParityB(e.target.value)} className="form-select">
+                    </FormField>
+                    <FormField label={t("connectionDialog.labelParity")} htmlFor="router-parity-b">
+                      <select id="router-parity-b" value={routerParityB} onChange={(e) => setRouterParityB(e.target.value)} className="form-select">
                         <option value="none">{t("connectionDialog.parityNone")}</option>
                         <option value="odd">{t("connectionDialog.parityOdd")}</option>
                         <option value="even">{t("connectionDialog.parityEven")}</option>
                       </select>
-                    </div>
-                    <div className="form-row">
-                      <label>{t("connectionDialog.labelFlowControl")}</label>
+                    </FormField>
+                    <FormFieldGroup label={t("connectionDialog.labelFlowControl")}>
                       <div className="flow-control-checkboxes">
                         <label className="checkbox-label">
                           <input type="checkbox" checked={routerFlowControlB === "rtscts"} onChange={(e) => setRouterFlowControlB(e.target.checked ? "rtscts" : "none")} />
@@ -652,7 +717,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                           {t("connectionDialog.flowXonXoffSoftware")}
                         </label>
                       </div>
-                    </div>
+                    </FormFieldGroup>
                   </div>
                 )}
               </div>

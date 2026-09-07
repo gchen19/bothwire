@@ -1201,7 +1201,7 @@ export default function ModbusClientPanel({
         <>
         <div className="modbus-section">
           <div className="modbus-section-title">{t("modbusClient.newConnection")}</div>
-          <div className="modbus-form">
+          <div className="modbus-form form-grid">
             <label>
               {t("modbusClient.transport")}
               <select
@@ -1395,7 +1395,7 @@ export default function ModbusClientPanel({
           </div>
 
           {showSaveForm && (
-            <div className="modbus-form" data-testid="modbus-save-profile-form">
+            <div className="modbus-form form-grid" data-testid="modbus-save-profile-form">
               <label>
                 {t("modbusClient.profileName")}
                 <input
@@ -1499,8 +1499,11 @@ export default function ModbusClientPanel({
         <>
           <div className="modbus-section">
             <div className="modbus-section-title">{t("modbusClient.request")}</div>
-            <div className="modbus-form">
-              <label>
+            <div className="modbus-form form-grid">
+              {/* The function name is the longest value in this row by far
+                  ("FC03 — Read Holding Registers"); on an even grid it is the
+                  one field that truncates, so it takes two columns. */}
+              <label className="form-field-span-2">
                 {t("modbusClient.function")}
                 <select
                   value={fc}
@@ -1873,7 +1876,7 @@ export default function ModbusClientPanel({
       {mode === "server" && !server && (
         <div className="modbus-section">
           <div className="modbus-section-title">{t("modbusClient.startSimulator")}</div>
-          <div className="modbus-form">
+          <div className="modbus-form form-grid">
             <label>
               {t("modbusClient.bindHost")}
               <input
@@ -1942,7 +1945,7 @@ export default function ModbusClientPanel({
           {/* Data-table editor */}
           <div className="modbus-section">
             <div className="modbus-section-title">{t("modbusClient.dataTable")}</div>
-            <div className="modbus-form">
+            <div className="modbus-form form-grid">
               <label>
                 {t("modbusClient.store")}
                 <select

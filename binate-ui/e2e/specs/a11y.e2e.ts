@@ -29,12 +29,14 @@ const GATED_IMPACTS = new Set(["serious", "critical"]);
  * quiet a finding nobody intends to address. An empty entry is the goal state.
  */
 const DEFERRED: Record<string, string> = {
-  // 24 form controls with no programmatic name — 19 selects, 3 inputs, and 2
-  // labelled only by `title`. Worst on the connection dialog, the form you must
-  // complete before the app is usable at all.
-  "select-name": "gh #272",
-  label: "gh #272",
-  "label-title-only": "gh #272",
+  // `select-name` and `label` are FIXED (gh #241/#272) and deliberately absent:
+  // the 19 unnamed selects and 3 unnamed inputs now have real `<label for>`
+  // associations, and this gate is what holds them in place. Re-adding an entry
+  // here to make a red build green would undo the issue.
+  // `label-title-only` is gone too: gh #239 moved the log-format and
+  // line-ending selects into the toolbar's overflow menu, where they get a real
+  // `<label for>` like everything else. That landed first, so this branch no
+  // longer needs to defer it.
   // 11 elements under the 4.5:1 floor, mostly one over-faint foreground reused
   // for hints and empty states. themeTokens.test.ts enforces contrast for the 16
   // ANSI colours only, so the chrome was never measured.

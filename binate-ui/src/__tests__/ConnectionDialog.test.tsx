@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import ConnectionDialog from "../components/ConnectionDialog";
 
@@ -13,6 +13,14 @@ describe("ConnectionDialog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  /** Answer `get_settings` with the given serial defaults. */
+  const settingsMock = (settings: Record<string, unknown>) =>
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.resolve(settings);
+      if (cmd === "list_ports") return Promise.resolve([{ path: "/dev/ttyUSB0" }]);
+      return Promise.resolve([]);
+    });
 
   it("renders when open", () => {
     render(<ConnectionDialog {...defaultProps} />);
@@ -45,25 +53,67 @@ describe("ConnectionDialog", () => {
 
   it("shows baud rate options", () => {
     render(<ConnectionDialog {...defaultProps} />);
-    expect(screen.getByText("Baud Rate")).toBeInTheDocument();
+    expect(screen.getByText("Baud rate")).toBeInTheDocument();
     expect(screen.getByText("9600")).toBeInTheDocument();
     expect(screen.getByText("115200")).toBeInTheDocument();
     expect(screen.getByText("921600")).toBeInTheDocument();
   });
 
-  it("shows data bits dropdown", () => {
+  // ── Fields, labels and the Advanced disclosure (gh #241, gh #272) ─────────
+  //
+  // Six always-visible dropdowns made Port and Baud — the two anyone actually
+  // changes — the same visual weight as four that read 8-N-1-none for
+  // essentially every device. And none of the six had a programmatic name.
+
+  it("labels every serial control, and each label focuses its own field", () => {
     render(<ConnectionDialog {...defaultProps} />);
-    expect(screen.getByText("Data Bits")).toBeInTheDocument();
+    // `getByLabelText` resolves through the accessibility tree, so it passes
+    // only if the association is real — which is the whole of gh #272.
+    for (const name of [
+      "Port",
+      "Baud rate",
+      "Data bits",
+      "Stop bits",
+      "Parity",
+      "Flow control",
+    ]) {
+      expect(screen.getByLabelText(name)).toBeInTheDocument();
+    }
   });
 
-  it("shows parity dropdown", () => {
+  it("uses sentence case, not the uppercase eyebrows that read as headings", () => {
     render(<ConnectionDialog {...defaultProps} />);
-    expect(screen.getByText("Parity")).toBeInTheDocument();
+    expect(screen.getByText("Baud rate")).toBeInTheDocument();
+    expect(screen.queryByText("Baud Rate")).toBeNull();
+    expect(screen.getByText("Data bits")).toBeInTheDocument();
+    expect(screen.getByText("Flow control")).toBeInTheDocument();
   });
 
-  it("shows flow control dropdown", () => {
+  it("keeps framing behind Advanced, collapsed at 8-N-1", () => {
     render(<ConnectionDialog {...defaultProps} />);
-    expect(screen.getByText("Flow Control")).toBeInTheDocument();
+    const advanced = screen.getByTestId("serial-advanced") as HTMLDetailsElement;
+    expect(advanced.open).toBe(false);
+    // Collapsed, not removed — the controls are still there to be opened.
+    expect(within(advanced).getByLabelText("Parity")).toBeInTheDocument();
+  });
+
+  it("opens Advanced by itself when the framing is not the default", async () => {
+    // A non-standard config must never be hidden from the person who set it.
+    settingsMock({ default_parity: "even" });
+    render(<ConnectionDialog {...defaultProps} />);
+    await waitFor(() =>
+      expect((screen.getByTestId("serial-advanced") as HTMLDetailsElement).open).toBe(true)
+    );
+  });
+
+  it("keeps the port refresh button off the control line", () => {
+    // Beside the control it stole width from that one input, so Port ended
+    // 33px short of every field under it and the form had two right edges.
+    render(<ConnectionDialog {...defaultProps} />);
+    const refresh = screen.getByTestId("refresh-ports");
+    expect(refresh.closest(".form-field-header")).not.toBeNull();
+    // Same parent as the label, not a sibling of the select.
+    expect(refresh.previousElementSibling?.tagName).toBe("LABEL");
   });
 
   it("has Connect and Cancel buttons", () => {
@@ -316,5 +366,41 @@ describe("ConnectionDialog", () => {
         flowControl: "none",
       })
     );
+  });
+
+  it("reveals Advanced when a loaded profile carries a non-default framing", async () => {
+    // The acceptance criterion is that a non-standard config is never hidden
+    // from the person who set it — including when it arrives via a profile
+    // rather than from the global defaults.
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "list_ports") return Promise.resolve([{ path: "/dev/ttyUSB0" }]);
+      if (cmd === "profile_list")
+        return Promise.resolve([
+          {
+            id: "p1",
+            name: "Odd meter",
+            port: "/dev/ttyUSB0",
+            baud_rate: 9600,
+            data_bits: 7,
+            stop_bits: 2,
+            parity: "odd",
+            flow_control: "none",
+            last_used: null,
+          },
+        ]);
+      return Promise.resolve([]);
+    });
+
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ConnectionDialog {...defaultProps} />);
+    await waitFor(() => expect(screen.getByTestId("profile-select")).toBeInTheDocument());
+
+    const advanced = screen.getByTestId("serial-advanced") as HTMLDetailsElement;
+    expect(advanced.open).toBe(false);
+
+    await user.selectOptions(screen.getByTestId("profile-select"), "p1");
+    await waitFor(() => expect(advanced.open).toBe(true));
   });
 });

@@ -2873,18 +2873,125 @@ html, body, #root {
   min-height: 0;
 }
 
-.form-row {
+/* ── Shared form field (gh #241, gh #272) ───────────────────────────────────
+   One field row for the connection dialog, the Modbus panel and Settings, which
+   had each invented their own markup, casing and widths. `.form-row` remains
+   for the two smaller dialogs (macro editor, transfer) and now shares the same
+   label treatment — in particular the uppercase `text-transform` is gone. An
+   uppercased label reads as a section *header*, which is what made the
+   connection dialog look like six headings stacked on six dropdowns.
+   ------------------------------------------------------------------------- */
+.form-row,
+.form-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
-.form-row label {
+.form-row label,
+.form-field-label {
   font-size: 11px;
   font-weight: 500;
   color: var(--fg-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+}
+
+.form-field-hint {
+  font-size: 11px;
+  color: var(--fg-faint);
+}
+
+/* A fieldset carries UA borders and padding no other field has. */
+.form-fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+/* Fields on a shared grid, so a panel's column widths come from the grid rather
+   than from a hand-picked pixel width per control. */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+
+/* For the one field in a row whose values are much longer than the rest. */
+.form-field-span-2 {
+  grid-column: span 2;
+}
+
+/* A field's own button rides the label line, not the control line, so every
+   input in the form shares one right edge. Beside the control it stole width
+   from that one input: Port stopped 33px short of the five fields under it. */
+.form-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+}
+
+.form-field-action {
+  padding: 0 2px;
+  line-height: 0;
+}
+
+/* Advanced disclosure. `<details>` rather than a hand-rolled toggle: it is
+   keyboard-operable and announced as expandable for free. */
+.form-disclosure {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+/* `display: flex` on a <summary> drops the UA disclosure triangle in WebKit and
+   Blink, so the row reads as static text. Draw our own. */
+.form-disclosure-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.form-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.form-disclosure-summary::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid currentcolor;
+  transition: transform 0.15s;
+}
+
+.form-disclosure[open] > .form-disclosure-summary::before {
+  transform: rotate(90deg);
+}
+
+.form-disclosure-summary:hover {
+  color: var(--fg);
+}
+
+.form-disclosure-hint {
+  color: var(--fg-faint);
+  font-size: 11px;
+}
+
+.form-disclosure-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
 }
 
 .port-row {
@@ -4049,6 +4156,23 @@ select.form-select {
   padding: 6px 0;
 }
 
+.settings-row label {
+  cursor: pointer;
+}
+
+/* One checkbox treatment for the whole dialog (gh #241). Local Echo and Echo TX
+   as gray rendered as unstyled native boxes hugging their text while
+   Auto-reconnect used the right-aligned control — two styles in one panel. They
+   are all the right-aligned one now, which also means every row here reads
+   label-left / control-right. */
+.settings-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .settings-row > label {
   color: var(--fg);
   font-size: 13px;
@@ -4312,19 +4436,31 @@ select.form-select {
   margin-bottom: 8px;
 }
 
+/* Layout comes from `.form-grid` (gh #241) — the panel's field widths used to
+   be whatever `flex-wrap` plus a 90px floor produced, which is how it ended up
+   at 190/260/90/90/90/90/90px: seven columns on no grid at all, disagreeing
+   with the connection dialog next to it. What is left here is the panel's own
+   control styling, which is denser than the dialog's on purpose. */
 .modbus-form {
-  display: flex;
-  flex-wrap: wrap;
   gap: 8px 12px;
-  align-items: flex-end;
 }
 
+/* Modbus wraps its control inside the label, which is a valid association and
+   is why these controls never tripped the gh #272 audit. */
 .modbus-form label {
   display: flex;
   flex-direction: column;
   gap: 3px;
   font-size: 11px;
   color: var(--fg-muted);
+  min-width: 0;
+  cursor: pointer;
+}
+
+/* The connect button is not a field; it sits on the baseline beside them. */
+.modbus-form > .modbus-connect-btn {
+  align-self: end;
+  justify-content: center;
 }
 
 .modbus-form input,

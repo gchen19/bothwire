@@ -243,14 +243,14 @@
     "tabModbus": "Modbus",
     "labelProfile": "Profile",
     "labelPort": "Port",
-    "labelBaudRate": "Baud Rate",
-    "labelDataBits": "Data Bits",
-    "labelStopBits": "Stop Bits",
+    "labelBaudRate": "Baud rate",
+    "labelDataBits": "Data bits",
+    "labelStopBits": "Stop bits",
     "labelParity": "Parity",
-    "labelFlowControl": "Flow Control",
+    "labelFlowControl": "Flow control",
     "labelHost": "Host",
     "labelUsername": "Username",
-    "labelIdentityFile": "Identity File",
+    "labelIdentityFile": "Identity file",
     "selectProfile": "Select a profile...",
     "selectPort": "Select port...",
     "select": "Select...",
@@ -278,7 +278,8 @@
     "saveAsProfileTitle": "Save current settings as a profile",
     "connectButton": "Connect",
     "openModbusPanel": "Open Modbus Panel",
-    "alertPortsDifferent": "Port A and Port B must be different"
+    "alertPortsDifferent": "Port A and Port B must be different",
+    "advancedDefaults": "8-N-1, no flow control"
   },
   "modbusClient": {
     "modeClient": "Client",
@@ -526,7 +527,8 @@
     "autoScrollOff": "Auto-scroll OFF",
     "clearMessages": "Clear messages",
     "noMessages": "No decoded messages",
-    "noMatches": "No matches"
+    "noMatches": "No matches",
+    "toggleDecoders": "Enable or disable decoders"
   },
   "hexView": {
     "searchHint": "{{mod}}+F to search",

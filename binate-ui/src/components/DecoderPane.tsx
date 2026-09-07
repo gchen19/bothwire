@@ -296,6 +296,11 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           {decoders.length > 0 && (
             <select
               className="decoder-select"
+              /* No visible label here — the pane's title is the heading, not a
+                 field label, and a compact toolbar has no room for one. This is
+                 the case `aria-label` is for; the placeholder option ("Toggle…")
+                 is not announced as a name (gh #272). */
+              aria-label={t("decoderPane.toggleDecoders")}
               data-testid="decoder-selector"
               onChange={(e) => {
                 const decoder = decoders.find((d) => d.id === e.target.value);
