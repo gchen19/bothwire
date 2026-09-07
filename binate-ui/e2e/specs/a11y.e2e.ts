@@ -29,18 +29,18 @@ const GATED_IMPACTS = new Set(["serious", "critical"]);
  * quiet a finding nobody intends to address. An empty entry is the goal state.
  */
 const DEFERRED: Record<string, string> = {
-  // `select-name` and `label` are FIXED (gh #241/#272) and deliberately absent:
-  // the 19 unnamed selects and 3 unnamed inputs now have real `<label for>`
-  // associations, and this gate is what holds them in place. Re-adding an entry
-  // here to make a red build green would undo the issue.
-  // `label-title-only` is gone too: gh #239 moved the log-format and
-  // line-ending selects into the toolbar's overflow menu, where they get a real
-  // `<label for>` like everything else. That landed first, so this branch no
-  // longer needs to defer it.
-  // 11 elements under the 4.5:1 floor, mostly one over-faint foreground reused
-  // for hints and empty states. themeTokens.test.ts enforces contrast for the 16
-  // ANSI colours only, so the chrome was never measured.
-  "color-contrast": "gh #273",
+  // Empty — the goal state the note above describes, and the first time this
+  // map has been empty since the gate was added in gh #245.
+  //
+  // `select-name` and `label`: every form control has a real `<label for>`
+  //   (gh #241/#272).
+  // `label-title-only`: the log-format and line-ending selects moved into the
+  //   toolbar's overflow, where they get one too (gh #239).
+  // `color-contrast`: the floor is cleared, and `themeTokens.test.ts` now
+  //   measures the chrome pairs so a regression fails there first (gh #273).
+  //
+  // Adding an entry back is a decision, not a fix — it means a violation ships.
+  // Do it only with an issue number someone intends to close.
 };
 
 interface Violation {

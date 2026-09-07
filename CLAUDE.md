@@ -237,6 +237,26 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
     from `DEFERRED` in `e2e/specs/a11y.e2e.ts`; re-adding an entry to turn a red build green would
     undo the issue. `label-title-only` remains, pointing at gh #239, which relabels the two
     toolbar selects as part of moving them into the overflow.
+- **Chrome contrast is gated too (gh #273).** `themeTokens.test.ts` used to measure only the 16
+  ANSI terminal colours, so the app's own text was never checked and eleven elements sat under the
+  4.5:1 floor. It now also measures every text foreground against every surface, the status bar's
+  foreground against its blue, and that the foreground ramp stays monotonic — a "fix" that lifted
+  `--fg-faint` past `--fg-muted` would otherwise swap two de-emphasis levels silently.
+  - **`--fg-disabled` is for inactive controls only.** WCAG 1.4.3 exempts those, and nothing else;
+    it was carrying every hint and empty state in the app, which is what put the eleven under the
+    floor. Seventeen of its eighteen uses moved to `--fg-faint` (lifted to `#9b9b9b` / `#646464`,
+    the smallest change that clears every surface). A test asserts no non-`:disabled` rule uses it,
+    because a token below the floor is only defensible while nothing readable depends on it.
+  - **No `opacity` on the status bar.** That is the failure a token audit cannot see — the
+    composited colour exists only at paint time. White on `--accent-blue` clears 4.5:1 by 0.01, so
+    every alpha below 1 fails: 0.85 measured 3.69:1, 0.5 measured 2.22:1. Both distinctions it was
+    carrying already had a non-colour cue (the ●/○/◐ connection glyph, italics for a stale port),
+    and the modem LEDs now use filled-vs-hollow with a white ring — their dots were 2.2–2.4:1,
+    under the 3:1 floor for a non-text indicator, so neither half of that control was legible.
+  - **`--status-fg` exists because the bar is blue in both themes.** It used to inherit
+    `--fg-bright`, which is `#000` in the light theme: black on blue, 3.33:1.
+  - `relativeLuminance` now expands 3-digit hex. It sliced in pairs, so `#fff` gave a NaN that
+    silently passed every comparison — invisible while only the long-form ANSI palette used it.
 - **Settings persistence:** `update_settings` replaces the *whole* `AppSettings` struct, so every writer has to send the full object back. `src/settingsSync.ts` holds one process-wide cache of the last-known struct plus the two write paths — `persistSettings(patch)` (immediate, for discrete actions like font size) and `persistSettingsDebounced(patch)` (coalesced, for togglable UI state). Never call `invoke("update_settings")` with a struct assembled from a hook-local cache; that is how one hook's write clobbers another's field (gh #193). New persisted UI state: seed it in the owning hook's mount effect, re-apply it from `App.handleSettingsChanged` (so Reset to Defaults reaches it), and write it back from an effect on the state — not from each call site — so toolbar buttons and keybindings are covered by one path. `usePanelVisibility` is the worked example.
 - **Form elements:** must set an explicit background (`var(--control)`) — browser defaults render white, which is wrong in dark mode.
 - **Icons:** Use Phosphor Icons (`@phosphor-icons/react`), never SF Symbols

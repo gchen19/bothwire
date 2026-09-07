@@ -21,6 +21,10 @@ html {
   --state-running-glow: #3ea0ff80;
   --selection-bg: #094771;
   --accent-blue: #007acc;
+  /* The status bar is --accent-blue in *both* themes, so its foreground is not
+     theme-dependent — it is white either way. It used to inherit --fg-bright,
+     which is #000 in the light theme: black on blue, 3.33:1 (gh #273). */
+  --status-fg: #fff;
   --accent-blue-bright: #0098ff;
   --state-running: #3ea0ff;
   --accent-cyan: #4fc3f7;
@@ -62,11 +66,17 @@ html {
   --border-strong: #555;
   --border: #404040;
 
-  /* Text — semantic gray scale (bright → disabled) */
+  /* Text — semantic gray scale (bright → disabled).
+     --fg-faint is the *faintest readable* step: it clears the 4.5:1 WCAG AA
+     floor on every surface, and `themeTokens.test.ts` holds it there (gh #273).
+     --fg-disabled is below that floor on purpose and is for genuinely inactive
+     controls only — WCAG 1.4.3 exempts those, and nothing else. It used to
+     carry every hint and empty state in the app, which is what put eleven
+     elements under the floor. */
   --fg-bright: #fff;
   --fg: #f0f0f0;
   --fg-muted: #bcbcbc;
-  --fg-faint: #888;
+  --fg-faint: #9b9b9b;
   --fg-disabled: #666;
 
   /* Teal-green */
@@ -180,6 +190,7 @@ html {
   --state-running-glow: #0a7ea480;
   --selection-bg: #cfe3fb;
   --accent-blue: #005fb8;
+  --status-fg: #fff;
   --accent-blue-bright: #0078d4;
   --state-running: #0a7ea4;
   --accent-cyan: #0a7ea4;
@@ -217,7 +228,7 @@ html {
   --fg-bright: #000000;
   --fg: #1e1e1e;
   --fg-muted: #555555;
-  --fg-faint: #767676;
+  --fg-faint: #646464;
   --fg-disabled: #a0a0a0;
 
   /* Teal-green / accent — darkened for white-bg contrast */
@@ -504,7 +515,7 @@ html, body, #root {
 .sidebar-empty {
   padding: 16px 12px;
   font-size: 12px;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   text-align: center;
 }
 
@@ -572,7 +583,7 @@ html, body, #root {
   flex-shrink: 0;
   background: none;
   border: none;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   cursor: pointer;
   padding: 2px;
   border-radius: 3px;
@@ -663,7 +674,7 @@ html, body, #root {
   flex-shrink: 0;
   background: none;
   border: none;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   cursor: pointer;
   padding: 2px;
   border-radius: 3px;
@@ -1720,7 +1731,7 @@ html, body, #root {
 }
 
 .hex-view-empty {
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   padding: 12px 0;
   text-align: center;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -1793,7 +1804,7 @@ html, body, #root {
 }
 
 .hex-view-hint {
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   font-size: 10px;
   /* `flex: 1` alone still floors at the text's intrinsic width, because a flex
      item's default `min-width: auto` is its content — so the hint pushed the
@@ -1949,7 +1960,7 @@ html, body, #root {
 }
 
 .decoder-pane-empty {
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   padding: 12px 0;
   text-align: center;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -2231,7 +2242,7 @@ html, body, #root {
 }
 
 .script-panel-placeholder-text {
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   font-size: 13px;
 }
 
@@ -2434,7 +2445,7 @@ html, body, #root {
 }
 
 .batch-placeholder {
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   font-size: 11px;
   font-style: italic;
   text-align: center;
@@ -2514,7 +2525,7 @@ html, body, #root {
 .batch-row-remove {
   background: transparent;
   border: 0;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   cursor: pointer;
   padding: 2px;
   display: none;
@@ -2631,7 +2642,7 @@ html, body, #root {
 }
 
 .script-panel-log-empty {
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   font-style: italic;
   padding: 4px 0;
 }
@@ -2667,7 +2678,7 @@ html, body, #root {
   padding: 3px 10px;
   background: var(--accent-blue);
   font-size: 11px;
-  color: var(--fg-bright);
+  color: var(--status-fg);
   min-height: 22px;
 }
 
@@ -2704,18 +2715,15 @@ html, body, #root {
   content: "\25D0"; /* ◐ half-filled */
 }
 
-.status-indicator:not(.connected) {
-  opacity: 0.7;
-}
-
-.status-port {
-  opacity: 0.85;
-}
-
-/* Port of a dropped session: still shown so the user can tell *which* device
-   went away, but visibly stale. */
+/* No `opacity` de-emphasis here (gh #273). White on --accent-blue is 4.51:1 —
+   it clears the floor with nothing to spare, so *any* alpha below 1 drops the
+   text under it: 0.85 measured 3.69:1 and 0.55 measured 2.38:1. Opacity is also
+   the failure mode a token audit cannot see, because the composited colour
+   exists only at paint time.
+   Nothing is lost: both distinctions were already carried by something other
+   than colour — the connection state by its ●/○/◐ glyph (gh #179) and a stale
+   port by its italics, which is why those cues were added in the first place. */
 .status-port.stale {
-  opacity: 0.55;
   font-style: italic;
 }
 
@@ -2742,13 +2750,22 @@ html, body, #root {
   gap: 8px;
 }
 
+/* Asserted vs not is carried by the dot being *filled*, not by the label being
+   faint (gh #273). `opacity: 0.5` composited the label to 2.22:1 on the bar, and
+   the dot's own colours were no better — --fg-muted at 2.38:1 and --accent at
+   2.21:1, both under the 3:1 floor for a non-text indicator. So neither half of
+   the control was actually legible against the blue.
+
+   The white ring is what gives the dot its boundary contrast (4.51:1 dark,
+   6.31:1 light) while the accent fill keeps the colour; filled-vs-hollow then
+   carries the state without relying on hue, which is the same choice the
+   connection indicator's ●/○/◐ glyphs already make (gh #179). */
 .modem-led {
   font-size: 10px;
   font-weight: 600;
   display: flex;
   align-items: center;
   gap: 3px;
-  opacity: 0.5;
 }
 
 .modem-led::before {
@@ -2757,11 +2774,8 @@ html, body, #root {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--fg-muted);
-}
-
-.modem-led.active {
-  opacity: 1;
+  border: 1px solid var(--status-fg);
+  background: transparent;
 }
 
 .modem-led.active::before {
@@ -3115,7 +3129,7 @@ select.form-select {
 .macro-list-empty {
   padding: 16px 10px;
   font-size: 12px;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   text-align: center;
 }
 
@@ -3225,7 +3239,7 @@ select.form-select {
 .macro-editor-empty {
   padding: 16px 10px;
   font-size: 12px;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   text-align: center;
 }
 
@@ -3297,7 +3311,7 @@ select.form-select {
   align-items: center;
   justify-content: center;
   height: 100%;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   font-size: 13px;
 }
 
@@ -3454,7 +3468,7 @@ select.form-select {
 .profile-list-empty {
   padding: 24px 16px;
   font-size: 12px;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   text-align: center;
 }
 
@@ -3500,7 +3514,7 @@ select.form-select {
 
 .profile-item-last-used {
   font-size: 10px;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
 }
 
 .profile-item-actions {
@@ -3759,7 +3773,7 @@ select.form-select {
 .router-log-empty {
   padding: 20px;
   text-align: center;
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   font-size: 12px;
 }
 
@@ -4647,7 +4661,7 @@ select.form-select {
 }
 
 .modbus-empty {
-  color: var(--fg-disabled);
+  color: var(--fg-faint);
   font-style: italic;
   padding: 20px;
   text-align: center;

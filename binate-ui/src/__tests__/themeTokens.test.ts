@@ -64,7 +64,12 @@ const ANSI_TOKENS = [
 ];
 
 function relativeLuminance(hex: string): number {
-  const h = hex.replace("#", "");
+  // Shorthand has to be expanded, not sliced: `#fff` sliced in pairs yields
+  // "ff", "f", "" and a NaN luminance that silently poisons every comparison.
+  // The ANSI palette is written long-form throughout, so nothing hit this until
+  // the chrome tokens — half of which are `#fff`, `#888`, `#333` — arrived.
+  const raw = hex.trim().replace("#", "");
+  const h = raw.length === 3 ? [...raw].map((c) => c + c).join("") : raw;
   const channels = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
   const linear = channels.map((c) =>
     c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
@@ -201,5 +206,116 @@ describe("theme tokens", () => {
         ).toBeGreaterThanOrEqual(3);
       }
     }
+  });
+
+  // ── Chrome contrast (gh #273) ─────────────────────────────────────────────
+  //
+  // The ANSI checks above cover the *terminal*; nothing covered the app's own
+  // text, so `--fg-faint` on `--surface-3` was never measured and eleven
+  // elements sat under the WCAG AA floor. axe found them in e2e, which is a
+  // slow and late place to learn it — a contrast rule belongs where the tokens
+  // are.
+
+  /** Every surface an app foreground is painted on. */
+  const SURFACES = ["--bg", "--surface-1", "--surface-3", "--surface-4", "--surface-5"];
+
+  /**
+   * Foregrounds that carry real text, and must be readable on any of them.
+   *
+   * `--fg-disabled` is deliberately absent: WCAG 1.4.3 exempts inactive
+   * controls, and it is now reserved for exactly those. It used to carry every
+   * hint and empty state in the app, which is what put the eleven elements
+   * under the floor — the fix was moving them to `--fg-faint`, so the rule that
+   * keeps them there is this one plus the fact that nothing else may use it.
+   */
+  const TEXT_FOREGROUNDS = ["--fg-bright", "--fg", "--fg-muted", "--fg-faint"];
+
+  it("keeps every text foreground above 4.5:1 on every surface, in both themes", () => {
+    for (const [name, selector] of [
+      ["dark", DARK],
+      ["light", LIGHT],
+    ] as const) {
+      const t = tokens(selector);
+      for (const fg of TEXT_FOREGROUNDS) {
+        for (const bg of SURFACES) {
+          const ratio = contrast(t[fg], t[bg]);
+          expect(
+            ratio,
+            `${name}: ${fg} (${t[fg]}) is ${ratio.toFixed(2)}:1 on ${bg} (${t[bg]})`
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it("keeps the foreground ramp monotonic, so the hierarchy is real", () => {
+    // bright > fg > muted > faint in contrast against the canvas. Without this
+    // a "fix" could raise --fg-faint past --fg-muted and the two de-emphasis
+    // levels would swap without anything noticing.
+    for (const [name, selector] of [
+      ["dark", DARK],
+      ["light", LIGHT],
+    ] as const) {
+      const t = tokens(selector);
+      const bg = t["--bg"];
+      const ramp = TEXT_FOREGROUNDS.map((f) => contrast(t[f], bg));
+      for (let i = 1; i < ramp.length; i++) {
+        expect(
+          ramp[i],
+          `${name}: ${TEXT_FOREGROUNDS[i]} is not fainter than ${TEXT_FOREGROUNDS[i - 1]}`
+        ).toBeLessThan(ramp[i - 1]);
+      }
+    }
+  });
+
+  it("keeps the status bar legible on its own blue", () => {
+    // The bar is --accent-blue in both themes, so this pair is not covered by
+    // the surface matrix above — and it was the last four of the eleven. White
+    // clears the floor by 0.01, which is exactly why it needs a test: nudging
+    // --accent-blue a shade darker is an invisible way to break it.
+    for (const [name, selector] of [
+      ["dark", DARK],
+      ["light", LIGHT],
+    ] as const) {
+      const t = tokens(selector);
+      const ratio = contrast(t["--status-fg"], t["--accent-blue"]);
+      expect(
+        ratio,
+        `${name}: --status-fg (${t["--status-fg"]}) is ${ratio.toFixed(2)}:1 on --accent-blue (${t["--accent-blue"]})`
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("does not de-emphasise anything on the status bar with opacity", () => {
+    // Opacity is the failure a token audit cannot see: the composited colour
+    // exists only at paint time, so no amount of measuring the tokens finds it.
+    // On a bar that clears 4.5:1 by 0.01, every alpha below 1 fails — 0.85
+    // measured 3.69:1 and 0.5 measured 2.22:1 (gh #273).
+    const start = CSS.indexOf("/* ── Status Bar ── */");
+    expect(start, "status bar section marker not found").toBeGreaterThan(-1);
+    // To the next top-level section comment, so `.modem-led` is in scope too —
+    // it was the last three of the eleven, one section below the first four.
+    const nextSection = CSS.indexOf("/* ── ", start + 10);
+    const bar = CSS.slice(start, nextSection === -1 ? undefined : nextSection);
+    const offenders = [...bar.matchAll(/^(\.[a-z-][^{]*)\{[^}]*opacity:/gm)].map((m) =>
+      m[1].trim()
+    );
+    expect(offenders, `status-bar rules using opacity: ${offenders.join(", ")}`).toEqual([]);
+  });
+
+  it("reserves --fg-disabled for inactive controls only", () => {
+    // The token is below the floor on purpose. That is only defensible while
+    // nothing but a `:disabled` rule uses it — otherwise it is just an
+    // unreadable colour with a reassuring name, which is what it had become.
+    const uses = [...CSS.matchAll(/^(?<indent>\s*)[a-z-]+:[^;]*var\(--fg-disabled\)[^;]*;/gm)];
+    for (const use of uses) {
+      const before = CSS.slice(0, use.index);
+      const selector = before.slice(before.lastIndexOf("\n", before.lastIndexOf("{") - 1)).trim();
+      expect(
+        selector,
+        `--fg-disabled used by a rule that is not :disabled — "${selector.split("{")[0].trim()}"`
+      ).toContain(":disabled");
+    }
+    expect(uses.length, "no --fg-disabled uses found; did the token get renamed?").toBeGreaterThan(0);
   });
 });
