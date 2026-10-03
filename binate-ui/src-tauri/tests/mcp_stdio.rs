@@ -218,6 +218,70 @@ fn an_unknown_profile_falls_back_to_core_rather_than_failing_to_start() {
     assert_eq!(list_tools_for(Some("")).len(), CORE_TOOL_COUNT);
 }
 
+/// Asking for `full` in any plausible spelling has to actually give `full`.
+/// Getting `core` back instead is silent: the tools are simply absent, and the
+/// only clue is a stderr line the MCP client may never surface (gh #291).
+#[test]
+fn a_full_profile_is_recognised_whatever_its_case_or_padding() {
+    for raw in ["full", "FULL", "Full", " full "] {
+        assert_eq!(
+            list_tools_for(Some(raw)).len(),
+            CORE_TOOL_COUNT + EXTENDED_TOOL_NAMES.len(),
+            "{raw:?} should select the full surface"
+        );
+    }
+}
+
+/// Drive a handshake and return the server's advertised instructions.
+fn instructions_for(profile: Option<&str>) -> String {
+    let mut mcp = McpChild::spawn_with_profile(profile);
+    mcp.send(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "binate-tests", "version": "0"},
+        }
+    }));
+    let init = mcp.response(1);
+    assert!(
+        init.get("error").is_none(),
+        "initialize failed: {}",
+        init["error"]
+    );
+    init["result"]["instructions"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Trimming the surface must not read as a missing capability: an agent on the
+/// default profile has to be able to find out that the bridge exists.
+#[test]
+fn core_instructions_disclose_the_hidden_tools_and_the_way_back() {
+    let core = instructions_for(None);
+    assert!(
+        core.contains("BINATE_MCP_TOOLS=full"),
+        "core must name the escape hatch: {core}"
+    );
+    assert!(
+        core.contains("router_"),
+        "core must name the router set: {core}"
+    );
+    assert!(
+        core.contains("follow_hex"),
+        "core must name the follow set: {core}"
+    );
+
+    let full = instructions_for(Some("full"));
+    assert!(
+        !full.contains("BINATE_MCP_TOOLS"),
+        "full advertises no trim: {full}"
+    );
+}
+
 #[test]
 fn mcp_server_completes_initialize_and_lists_every_tool() {
     let mut mcp = McpChild::spawn();

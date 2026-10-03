@@ -1961,9 +1961,21 @@ const EXTENDED_TOOLS: &[&str] = &[
 /// refusing to start, because a typo in an MCP config should not leave the
 /// agent with no serial tools at all.
 fn tool_profile() -> ToolProfile {
-    match std::env::var("BINATE_MCP_TOOLS").ok().as_deref() {
-        Some("full") => ToolProfile::Full,
-        None | Some("") | Some("core") => ToolProfile::Core,
+    parse_tool_profile(std::env::var("BINATE_MCP_TOOLS").ok().as_deref())
+}
+
+/// Resolve a `BINATE_MCP_TOOLS` value.
+///
+/// Case and surrounding whitespace are shell and JSON-config accidents, not
+/// intent — `FULL` and `" full "` mean `full`. Matching them exactly would
+/// hand back the *reduced* surface to someone who explicitly asked for the
+/// full one, and the only clue is a stderr line an MCP client may never show
+/// (gh #291).
+fn parse_tool_profile(raw: Option<&str>) -> ToolProfile {
+    match raw.map(str::trim) {
+        Some(s) if s.eq_ignore_ascii_case("full") => ToolProfile::Full,
+        None | Some("") => ToolProfile::Core,
+        Some(s) if s.eq_ignore_ascii_case("core") => ToolProfile::Core,
         Some(other) => {
             eprintln!(
                 "binate-mcp: unknown BINATE_MCP_TOOLS={:?} (expected \"core\" or \"full\"); using \"core\"",
@@ -1977,6 +1989,9 @@ fn tool_profile() -> ToolProfile {
 #[derive(Clone)]
 struct BinateTools {
     tool_router: ToolRouter<Self>,
+    /// Which slice of the surface this process advertises, so `get_info` can
+    /// tell the agent what is hidden and how to get it back (gh #291).
+    profile: ToolProfile,
     /// Shared registry of headless `binate direct` children (see `direct_connect`).
     direct_registry: Arc<DirectRegistry>,
 }
@@ -1995,6 +2010,7 @@ impl BinateTools {
         }
         Self {
             tool_router: router,
+            profile,
             // Adopt any headless sessions a previous MCP process persisted,
             // so they stay stoppable across restarts (gh #165).
             direct_registry: Arc::new(DirectRegistry::load(default_registry_path())),
@@ -2536,14 +2552,27 @@ impl BinateTools {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for BinateTools {
     fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(
-                "Drive serial devices as tool calls — no GUI required. Quick start: `ports_list` \
-                 to find the device, then `serial_probe` for one-call open/send/read (it starts a \
-                 headless session automatically; pass `keep_open: true` to keep using the session \
-                 with the other tools). The Binate GUI app, when running, is reachable through the \
-                 same tools; `health` and `sessions_discover` diagnose and clean up app/session state.",
+        let mut instructions = String::from(
+            "Drive serial devices as tool calls — no GUI required. Quick start: `ports_list` \
+             to find the device, then `serial_probe` for one-call open/send/read (it starts a \
+             headless session automatically; pass `keep_open: true` to keep using the session \
+             with the other tools). The Binate GUI app, when running, is reachable through the \
+             same tools; `health` and `sessions_discover` diagnose and clean up app/session state.",
+        );
+        // An unadvertised tool must not read as a missing capability. Without
+        // this, an agent asked to bridge two ports sees no `router_*` tool and
+        // concludes Binate cannot do it — then falls back to the shell, which
+        // is exactly what the profile split was meant to prevent (gh #291).
+        if self.profile == ToolProfile::Core {
+            instructions.push_str(
+                " This server advertises the `core` tool profile. The serial-to-serial router \
+                 (`router_*`) and the live streaming collectors (`follow_hex`, `follow_decoder`, \
+                 `follow_traffic`) exist but are not listed here — restart the server with \
+                 `BINATE_MCP_TOOLS=full` to use them.",
             );
+        }
+        let mut info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(instructions);
         info.server_info = Implementation::new("binate-mcp", env!("CARGO_PKG_VERSION"));
         info
     }
@@ -3879,11 +3908,64 @@ mod tests {
     #[test]
     fn test_unknown_tool_profile_falls_back_to_core() {
         let _guard = TOOL_PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for bogus in ["FULL", "everything", "1", ""] {
+        // "FULL" used to live in this list; it now resolves to Full — see
+        // test_tool_profile_ignores_case_and_whitespace (gh #291).
+        for bogus in ["everything", "1", ""] {
             std::env::set_var("BINATE_MCP_TOOLS", bogus);
             assert_eq!(tool_profile(), ToolProfile::Core, "{bogus:?}");
         }
         std::env::remove_var("BINATE_MCP_TOOLS");
+    }
+
+    #[test]
+    fn test_tool_profile_ignores_case_and_whitespace() {
+        // Asking for `full` and silently getting `core` is the worst outcome
+        // here: the tools are simply absent and the only clue is a stderr line.
+        for raw in ["full", "FULL", "Full", " full ", "\tfull\n"] {
+            assert_eq!(parse_tool_profile(Some(raw)), ToolProfile::Full, "{raw:?}");
+        }
+        for raw in ["core", "CORE", " Core "] {
+            assert_eq!(parse_tool_profile(Some(raw)), ToolProfile::Core, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_parse_tool_profile_defaults_and_rejects() {
+        assert_eq!(parse_tool_profile(None), ToolProfile::Core);
+        assert_eq!(parse_tool_profile(Some("")), ToolProfile::Core);
+        assert_eq!(parse_tool_profile(Some("   ")), ToolProfile::Core);
+        // A genuine typo still falls back rather than refusing to start.
+        assert_eq!(parse_tool_profile(Some("fuller")), ToolProfile::Core);
+        assert_eq!(parse_tool_profile(Some("everything")), ToolProfile::Core);
+    }
+
+    #[test]
+    fn test_core_instructions_name_the_hidden_tools() {
+        let core = BinateTools::with_profile(ToolProfile::Core);
+        let text = core.get_info().instructions.unwrap_or_default();
+        assert!(
+            text.contains("BINATE_MCP_TOOLS=full"),
+            "no escape hatch: {text}"
+        );
+        assert!(text.contains("router_"), "router set unmentioned: {text}");
+        assert!(
+            text.contains("follow_hex"),
+            "follow set unmentioned: {text}"
+        );
+    }
+
+    #[test]
+    fn test_full_instructions_stay_unchanged() {
+        let full = BinateTools::with_profile(ToolProfile::Full);
+        let text = full.get_info().instructions.unwrap_or_default();
+        assert!(
+            !text.contains("BINATE_MCP_TOOLS"),
+            "full should not advertise the trim"
+        );
+        assert!(
+            text.contains("serial_probe"),
+            "quick start must survive: {text}"
+        );
     }
 
     #[test]
