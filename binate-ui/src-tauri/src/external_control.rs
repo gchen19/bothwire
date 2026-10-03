@@ -62,31 +62,57 @@ pub fn send_command(
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut response = String::new();
-        let parsed = match stream.into_split() {
-            Ok((reader, _writer)) => BufReader::new(reader)
-                .read_line(&mut response)
-                .ok()
-                .filter(|n| *n > 0)
-                .and_then(|_| serde_json::from_str::<serde_json::Value>(response.trim()).ok()),
-            Err(_) => None,
+        let reply = match stream.into_split() {
+            Ok((reader, _writer)) => match BufReader::new(reader).read_line(&mut response) {
+                // A read deadline means the session never spoke — not that it
+                // said something we couldn't understand (gh #293).
+                Err(e) if error_kind_is_timeout(e.kind()) => Reply::Silent,
+                Err(_) | Ok(0) => Reply::Unreadable,
+                Ok(_) => serde_json::from_str::<serde_json::Value>(response.trim())
+                    .map(Reply::Parsed)
+                    .unwrap_or(Reply::Unreadable),
+            },
+            Err(_) => Reply::Unreadable,
         };
-        let _ = tx.send(parsed);
+        let _ = tx.send(reply);
     });
 
+    // The socket read deadline and this channel deadline are the same duration,
+    // so against a silent session they expire together and either may win. Both
+    // outcomes have to land on the same diagnosis or the error text becomes a
+    // coin flip (gh #293).
     match rx.recv_timeout(timeout) {
-        Ok(Some(value)) => Ok(ControlResult {
+        Ok(Reply::Parsed(value)) => Ok(ControlResult {
             ok: value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
             error: value
                 .get("error")
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
         }),
-        Ok(None) => Err(format!("Session {} sent an unreadable reply", session_id)),
-        Err(_) => Err(format!(
+        Ok(Reply::Unreadable) => Err(format!("Session {} sent an unreadable reply", session_id)),
+        Ok(Reply::Silent) | Err(_) => Err(format!(
             "Session {} did not answer within {:?} — it may be busy, paused, or wedged",
             session_id, timeout
         )),
     }
+}
+
+/// What the reader thread managed to get out of the session.
+enum Reply {
+    /// A well-formed JSON reply.
+    Parsed(serde_json::Value),
+    /// Bytes arrived (or the peer hung up) but there is no JSON reply to read.
+    Unreadable,
+    /// The read deadline passed with nothing said.
+    Silent,
+}
+
+/// A read deadline surfaces as `WouldBlock` on Unix and `TimedOut` on Windows.
+fn error_kind_is_timeout(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
 }
 
 /// Write text to the session's port.
@@ -283,7 +309,71 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("did not answer"), "{err}");
+        // The socket read deadline and the channel deadline are the same
+        // duration and race; whichever wins, silence must never be reported as
+        // a garbled reply (gh #293).
+        assert!(!err.contains("unreadable"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(2));
+
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    /// The other side of #293: a reply that really is garbled must still say so,
+    /// or the timeout fix would have bought correctness for silence by making
+    /// every failure look like a timeout.
+    #[test]
+    fn test_garbled_reply_is_reported_as_unreadable() {
+        let id = fixture_id("garbled");
+        let (socket, _seen) = spawn_session(&id, "this is not json");
+
+        let err = send_command(
+            &id,
+            serde_json::json!({"cmd": "send", "data": "x"}),
+            Duration::from_millis(500),
+        )
+        .unwrap_err();
+        assert!(err.contains("unreadable reply"), "{err}");
+
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    /// A session that accepts and then hangs up said nothing readable, but it
+    /// did not stall either — it must not be reported as a timeout.
+    #[test]
+    fn test_session_that_hangs_up_without_replying_is_unreadable() {
+        let id = fixture_id("hangup");
+        let socket = ipc::session_socket_path(&id);
+        let listener = ipc::LocalListener::bind(&socket).expect("bind");
+        std::thread::spawn(move || {
+            while let Ok(stream) = listener.accept() {
+                // Consume the command before hanging up. Dropping the stream
+                // outright races the client's write — sometimes the bytes land
+                // in the socket buffer and we reach the read path, sometimes
+                // the write breaks first — and this test is about the read.
+                if let Ok((reader, writer)) = stream.into_split() {
+                    let mut line = String::new();
+                    let _ = BufReader::new(reader).read_line(&mut line);
+                    drop(writer);
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        let started = std::time::Instant::now();
+        let err = send_command(
+            &id,
+            serde_json::json!({"cmd": "send", "data": "x"}),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.contains("unreadable reply"), "{err}");
+        // EOF is immediate; if this waited out the deadline the read path is
+        // treating a closed connection as silence.
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
 
         let _ = std::fs::remove_file(&socket);
     }
