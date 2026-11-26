@@ -9,7 +9,7 @@
 use app_lib::ipc::{self, LocalStream};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{Implementation, ServerCapabilities, ServerInfo},
+    model::{Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
     transport::stdio,
     ServerHandler, ServiceExt,
@@ -2551,7 +2551,7 @@ impl BinateTools {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for BinateTools {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         let mut instructions = String::from(
             "Drive serial devices as tool calls — no GUI required. Quick start: `ports_list` \
              to find the device, then `serial_probe` for one-call open/send/read (it starts a \
@@ -2571,7 +2571,7 @@ impl ServerHandler for BinateTools {
                  `BINATE_MCP_TOOLS=full` to use them.",
             );
         }
-        let mut info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(instructions);
         info.server_info = Implementation::new("binate-mcp", env!("CARGO_PKG_VERSION"));
         info
