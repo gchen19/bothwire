@@ -2,9 +2,24 @@ name: Release
 
 # Tag-triggered CD: build the release artifacts on the self-hosted runners and
 # publish them to a GitHub Release with a SHA256SUMS checksum file.
-#   - Linux   (runner 'binate'):     Tauri .deb + Tauri binary + Swift CLI
-#   - macOS   (runner 'binate-mac'): Swift CLI (Apple Silicon)
-#   - Windows (runner 'binate-win'): Tauri NSIS + MSI installers + portable .exe + Rust CLI
+#   - Linux   (runner 'binate'):     Tauri .deb + Tauri binary + binate CLI + binate-mcp
+#   - macOS   (runner 'binate-mac'): binate CLI + binate-mcp
+#   - Windows (runner 'binate-win'): Tauri NSIS + MSI installers + portable .exe + binate CLI + binate-mcp
+#
+# Standalone binaries (gh #142) are named `<name>-<os>-<arch>[.exe]` on every
+# platform, where <name> is `binate` (the Rust CLI), `binate-mcp` (the MCP
+# server) or `binate-ui` (the app), and <arch> is the arch of the Rust host
+# triple that built them — derived, not hardcoded. The legacy Swift CLI is no
+# longer published: it used to occupy the `binate-<os>-<arch>` name, and
+# `binate-mcp` shells out to the *Rust* `binate`, so shipping the Swift one
+# under that name next to it would hand users a pair that does not work
+# together. It is still built and tested by build.yml.
+#
+# Seams left for other issues, on purpose:
+#   - gh #138 (macOS .dmg): add `npx tauri build` to release-macos.
+#   - gh #139 / #140 (signing): sign the binaries before the staging step, so
+#     what is uploaded and hashed is the signed file. Nothing here is signed.
+#   - gh #143 (arch matrix): a job that passes `--target` sets RELEASE_ARCH.
 # Push a tag like `v0.1.0`, or run manually via "Run workflow" with a tag.
 on:
   push:
@@ -71,8 +86,11 @@ jobs:
           # deb is the reliable universal Linux bundle; AppImage is flaky here.
           npx tauri build --bundles deb
 
-      - name: Build Swift CLI (release)
-        run: swift build -c release
+      - name: Build binate CLI + binate-mcp (release)
+        working-directory: binate-ui/src-tauri
+        # Explicit rather than relying on `tauri build` having produced them as
+        # a side effect: a release without these two is the bug gh #142 is about.
+        run: cargo build --release --bin binate --bin binate-mcp
 
       - name: Upload Linux artifacts
         env:
@@ -81,40 +99,43 @@ jobs:
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           mkdir -p dist
           find binate-ui/src-tauri/target/release/bundle -type f -name '*.deb' -exec cp {} dist/ \; || true
-          cp binate-ui/src-tauri/target/release/binate-ui dist/binate-ui-linux-x86_64 || true
-          cp "$(swift build -c release --show-bin-path)/binate-cli" dist/binate-linux-x86_64
+          # → dist/{binate-ui,binate,binate-mcp}-linux-<arch>; fails if any is
+          # missing, and smoke-runs the CLI and the MCP server.
+          scripts/stage-release-binaries.sh binate-ui/src-tauri/target/release dist binate-ui binate binate-mcp
           ls -la dist
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
   release-macos:
-    name: Release (macOS CLI)
+    name: Release (macOS CLI + MCP)
     needs: create-release
     runs-on: [self-hosted, binate-mac]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select Xcode 16
-        if: runner.environment == 'github-hosted' # self-hosted 'binate-mac' uses its default xcode-select
-        run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install xcodegen
-        if: runner.environment == 'github-hosted' # self-hosted 'binate-mac' has xcodegen pre-installed
-        run: brew install xcodegen
+      - name: Build binate CLI + binate-mcp (release)
+        working-directory: binate-ui/src-tauri
+        # Plain cargo, no frontend build: without Tauri's `custom-protocol`
+        # feature the web assets are not embedded, so neither Node nor
+        # `binate-ui/dist` is needed for these two binaries. When gh #138 adds
+        # `npx tauri build` here for the .dmg, keep this step after it.
+        run: cargo build --release --bin binate --bin binate-mcp
 
-      - name: Generate Xcode project
-        run: xcodegen generate
+      # gh #139: Developer ID-sign target/release/{binate,binate-mcp} here,
+      # before staging. Until then these are unsigned and Gatekeeper will
+      # quarantine a browser download (see docs/Install.md for the workaround).
 
-      - name: Build BinateCLI (Release)
-        run: xcodebuild -project Binate.xcodeproj -scheme BinateCLI -configuration Release -destination 'platform=macOS' -derivedDataPath DerivedData build
-
-      - name: Upload macOS CLI
+      - name: Upload macOS CLI + MCP
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          mkdir -p dist
-          cp DerivedData/Build/Products/Release/binate dist/binate-macos-arm64
+          # → dist/{binate,binate-mcp}-macos-<arch>, arch from the Rust host triple.
+          scripts/stage-release-binaries.sh binate-ui/src-tauri/target/release dist
+          ls -la dist
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
   release-windows:
@@ -156,25 +177,40 @@ jobs:
           npm install
           npx tauri build
 
-      - name: Build binate CLI (release)
+      - name: Build binate CLI + binate-mcp (release)
         working-directory: binate-ui/src-tauri
-        # `tauri build` only builds the default-run binary (binate-ui). The
-        # `binate` CLI is a separate [[bin]] target — build it explicitly.
-        run: cargo build --release --bin binate
+        # Explicit rather than relying on `tauri build` having produced them as
+        # a side effect: a release without these two is the bug gh #142 is about.
+        run: cargo build --release --bin binate --bin binate-mcp
+
+      # gh #140: Authenticode-sign target/release/{binate,binate-mcp}.exe here,
+      # before staging. Until then these are unsigned and SmartScreen will warn.
 
       - name: Upload Windows artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         working-directory: binate-ui
         run: |
+          $ErrorActionPreference = 'Stop' # a missing binary must fail the job, not skip an asset
           $TAG = "${{ github.event.inputs.tag || github.ref_name }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           # Installers (keep Tauri's default version-suffixed names)
           Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe -ErrorAction SilentlyContinue | Copy-Item -Destination dist
           Get-ChildItem src-tauri/target/release/bundle/msi/*.msi -ErrorAction SilentlyContinue | Copy-Item -Destination dist
-          # Portable app + CLI binaries, renamed to match the Linux/macOS naming scheme
-          Copy-Item src-tauri/target/release/binate-ui.exe -Destination dist/binate-ui-windows-x86_64.exe
-          Copy-Item src-tauri/target/release/binate.exe    -Destination dist/binate-windows-x86_64.exe
+          # Portable app + CLI + MCP server as <name>-windows-<arch>.exe — the same
+          # scheme scripts/stage-release-binaries.sh applies on Linux/macOS. The
+          # arch is that of the Rust host triple (`host: x86_64-pc-windows-msvc`),
+          # i.e. what the cargo build above produced, not an assumption about
+          # the runner.
+          $hostLine = (& rustc -vV) | Where-Object { $_ -like 'host: *' }
+          $arch = ($hostLine -replace '^host: ', '').Split('-')[0]
+          if (-not $arch) { throw "could not derive the architecture from 'rustc -vV'" }
+          foreach ($name in 'binate-ui', 'binate', 'binate-mcp') {
+            Copy-Item "src-tauri/target/release/$name.exe" -Destination "dist/$name-windows-$arch.exe"
+          }
+          # Smoke: the staged CLI has to at least start.
+          & "dist/binate-windows-$arch.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "staged binate CLI exited $LASTEXITCODE" }
           Get-ChildItem dist
           # gh expects file paths as positional args — splat the array.
           $files = (Get-ChildItem dist).FullName
@@ -194,6 +230,21 @@ jobs:
           # Download every published asset, drop any prior checksum file, then hash.
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber
           rm -f SHA256SUMS
+          # gh #142's acceptance is "every release has a downloadable binate-mcp
+          # for macOS, Linux and Windows". Assert it here, where all three
+          # platforms' uploads are finally in one place, rather than publish a
+          # checksum file that quietly covers a release with a hole in it.
+          missing=0
+          for pattern in \
+            'binate-linux-*'   'binate-mcp-linux-*' \
+            'binate-macos-*'   'binate-mcp-macos-*' \
+            'binate-windows-*.exe' 'binate-mcp-windows-*.exe'; do
+            if ! compgen -G "$pattern" >/dev/null; then
+              echo "::error::release $TAG has no asset matching $pattern"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

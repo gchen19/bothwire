@@ -296,9 +296,11 @@ Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds artifacts
 
 | Platform | Artifacts |
 |----------|-----------|
-| Linux | `Binate_<version>_amd64.deb` (Tauri `.deb` bundle) · `binate-ui-linux-x86_64` (Tauri app binary) · `binate-linux-x86_64` (Swift CLI binary) |
-| macOS | `binate-macos-arm64` (Swift CLI, Apple Silicon) |
-| Windows | `Binate_<version>_x64-setup.exe` (NSIS installer) · `Binate_<version>_x64_en-US.msi` (MSI installer) · `binate-ui-windows-x86_64.exe` (portable Tauri app) · `binate-windows-x86_64.exe` (Rust `binate` CLI) |
+| Linux | `Binate_<version>_amd64.deb` (Tauri `.deb` bundle) · `binate-ui-linux-x86_64` (Tauri app binary) · `binate-linux-x86_64` (`binate` CLI) · `binate-mcp-linux-x86_64` (MCP server) |
+| macOS | `binate-macos-aarch64` (`binate` CLI) · `binate-mcp-macos-aarch64` (MCP server) — no app bundle yet (gh #138) |
+| Windows | `Binate_<version>_x64-setup.exe` (NSIS installer) · `Binate_<version>_x64_en-US.msi` (MSI installer) · `binate-ui-windows-x86_64.exe` (portable Tauri app) · `binate-windows-x86_64.exe` (`binate` CLI) · `binate-mcp-windows-x86_64.exe` (MCP server) |
+
+Standalone binaries are named `<name>-<os>-<arch>[.exe]` (gh #142). The arch is taken from the Rust host triple of the runner that built them, so the names above are what today's runners produce rather than constants in the workflow. `binate` here is the **Rust** CLI — the one `binate-mcp` shells out to; the legacy Swift CLI is no longer a release asset. Nothing is code-signed yet (gh #139, gh #140). How to install a downloaded binary and point an MCP client at it: [docs/Install.md](docs/Install.md#prebuilt-downloads).
 
 ```bash
 git tag v0.1.0

@@ -12,6 +12,66 @@ The CLI and MCP server speak the same Unix-domain socket protocol as the app (`/
 
 > Reference: [TauriMigration.md](TauriMigration.md) for architecture, [MCP-Server.md](MCP-Server.md) for the full MCP tool list, [WindowsBuildSetup.md](WindowsBuildSetup.md) for the Windows native-build guide (toolchain, IPC abstraction, gotchas, CI).
 
+## Prebuilt downloads
+
+Each [GitHub Release](https://github.com/gchen19/Binate/releases) carries installers and standalone binaries, so building from source (the rest of this guide) is optional.
+
+| Platform | Installer | Standalone binaries |
+|---|---|---|
+| Linux x86_64 | `Binate_<version>_amd64.deb` | `binate-linux-x86_64` · `binate-mcp-linux-x86_64` · `binate-ui-linux-x86_64` |
+| macOS (Apple Silicon) | — not published yet (gh #138) | `binate-macos-aarch64` · `binate-mcp-macos-aarch64` |
+| Windows x64 | `Binate_<version>_x64-setup.exe` · `Binate_<version>_x64_en-US.msi` | `binate-windows-x86_64.exe` · `binate-mcp-windows-x86_64.exe` · `binate-ui-windows-x86_64.exe` |
+
+Names follow `<name>-<os>-<arch>[.exe]`; `binate` is the Rust CLI. One build per platform today — Intel Macs and arm64 Linux are not covered (gh #143).
+
+**Which one do you want?**
+
+- **The installer, if you want the app.** It already contains the CLI and the MCP server — all three are binaries of one Cargo package and the Tauri bundler packages every one of them. Verified for the `.deb`, which installs `/usr/bin/binate-ui`, `/usr/bin/binate` and `/usr/bin/binate-mcp`, so both are on `PATH` straight after `dpkg -i`. The Windows installers come from the same bundler; expect `binate.exe` and `binate-mcp.exe` beside `binate-ui.exe` in the install directory, which is **not** on `PATH` — point your MCP config at the full path, or use the standalone downloads.
+- **The standalone binaries, for a headless or CLI-only machine** — a CI box, a Raspberry-Pi-style gateway, a server with a device on a USB port and no desktop. On Linux they need only `libudev` and glibc; none of the GTK/WebKit stack the app links.
+
+### Install the standalone CLI + MCP server
+
+Install them **under their plain names, in the same directory**. `binate-mcp` starts headless sessions by running `binate`, which it looks for next to itself and then on `PATH` — it will not find a file called `binate-linux-x86_64`.
+
+```bash
+# Linux — on macOS substitute `macos` for `linux`. `aarch64` on Apple Silicon.
+TAG=v0.1.0
+ARCH=x86_64
+BASE=https://github.com/gchen19/Binate/releases/download/$TAG
+curl -fLO $BASE/binate-linux-$ARCH -O $BASE/binate-mcp-linux-$ARCH -O $BASE/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS      # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+sudo install -m 0755 binate-linux-$ARCH     /usr/local/bin/binate
+sudo install -m 0755 binate-mcp-linux-$ARCH /usr/local/bin/binate-mcp
+binate --version
+```
+
+```powershell
+# Windows
+$tag  = 'v0.1.0'
+$base = "https://github.com/gchen19/Binate/releases/download/$tag"
+$dir  = "$env:LOCALAPPDATA\Programs\Binate"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Invoke-WebRequest "$base/binate-windows-x86_64.exe"     -OutFile "$dir\binate.exe"
+Invoke-WebRequest "$base/binate-mcp-windows-x86_64.exe" -OutFile "$dir\binate-mcp.exe"
+& "$dir\binate.exe" --version
+# Compare against the matching lines of SHA256SUMS:
+Get-FileHash "$dir\binate.exe", "$dir\binate-mcp.exe" -Algorithm SHA256
+```
+
+Then point your MCP client at the installed path — [section 4](#4-wire-up-the-mcp-server) on macOS/Linux, and on Windows:
+
+```json
+{
+  "mcpServers": {
+    "binate": {
+      "command": "C:\\Users\\<you>\\AppData\\Local\\Programs\\Binate\\binate-mcp.exe"
+    }
+  }
+}
+```
+
+> **The downloads are not code-signed yet** (gh #139 macOS, gh #140 Windows). On macOS a binary fetched with a browser is quarantined and Gatekeeper refuses to run it — which an MCP client reports only as a server that failed to connect. Fetching with `curl` as above does not set the quarantine flag; if you used a browser, clear it with `xattr -d com.apple.quarantine /usr/local/bin/binate /usr/local/bin/binate-mcp`. On Windows, SmartScreen may warn the first time a downloaded `.exe` is run interactively.
+
 ## 1. Prerequisites
 
 Install once per machine.
@@ -138,7 +198,7 @@ Add this to `~/.claude.json` (or a project-scoped `.mcp.json`):
 }
 ```
 
-Restart Claude Code. The `mcp__binate__*` tools should appear in `/mcp` (31 in the current v2 build — see [MCP-Server.md](MCP-Server.md) for the full list).
+Restart Claude Code. The `mcp__binate__*` tools should appear in `/mcp` — see [MCP-Server.md](MCP-Server.md) for the full list and the `core`/`full` tool profiles.
 
 ### Claude Desktop
 

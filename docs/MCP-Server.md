@@ -4,6 +4,29 @@ The `binate-mcp` binary is a [Model Context Protocol](https://modelcontextprotoc
 
 The MCP server is a thin translation layer over the existing Unix-domain socket protocol at `/tmp/binate-app.sock` (app-level) and `/tmp/binate-{session-id}.sock` (per-session). **The Binate app — or a `binate direct` headless session — must be running** for tools to work.
 
+## Install from a release (no build)
+
+Every [release](https://github.com/gchen19/Binate/releases) publishes
+`binate-mcp-<os>-<arch>[.exe]` and the `binate` CLI it shells out to
+(`binate-<os>-<arch>[.exe]`) for Linux, macOS and Windows (gh #142). The app
+installers already contain both, so the standalone downloads are for headless
+or CLI-only machines. Install the pair under their plain names, side by side:
+
+```bash
+TAG=v0.1.0; OS=linux; ARCH=x86_64        # macOS: OS=macos ARCH=aarch64
+BASE=https://github.com/gchen19/Binate/releases/download/$TAG
+curl -fLO $BASE/binate-$OS-$ARCH -O $BASE/binate-mcp-$OS-$ARCH
+sudo install -m 0755 binate-$OS-$ARCH     /usr/local/bin/binate
+sudo install -m 0755 binate-mcp-$OS-$ARCH /usr/local/bin/binate-mcp
+claude mcp add binate -s user -- /usr/local/bin/binate-mcp
+```
+
+The rename matters: `direct_connect` / `serial_probe` find the CLI as a file
+named `binate` (`binate.exe`) beside `binate-mcp`, then on `PATH` — not under
+its release-asset name. Checksum verification, the Windows steps, and the
+unsigned-download caveat (macOS quarantine) are in
+[Install.md](Install.md#prebuilt-downloads).
+
 ## Build & install
 
 The one-step installer builds the release binary, copies it to a **stable**
@@ -129,7 +152,7 @@ entry rather than as a headless session.
 | `direct_disconnect` | Kill a session started by `direct_connect` — **including one started by a previous MCP process** (gh #165). Args: `session_id`. Returns `{ok, session_id, pid, stopped, adopted}`. |
 
 `direct_connect` locates the `binate` binary via `BINATE_BIN` (env override) →
-sibling of the `binate-mcp` executable (both land in the same `target/` dir) →
+sibling of the `binate-mcp` executable (same `target/` dir, same install dir) →
 bare `binate` on `PATH`.
 
 Children are tracked in a registry keyed by session id **and persisted to

@@ -214,7 +214,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] E2E (Windows) job drives the real `.exe` via tauri-driver + msedgedriver + WebView2
 - [x] Linux Swift job runs `swift build` + `swift test` (743 tests)
 - [x] macOS jobs run xcodebuild for native app + CLI
-- [x] **Release CD** (`release.yml`) publishes artifacts for all three platforms: Linux `.deb` + binaries, macOS Swift CLI, Windows NSIS + MSI installers + portable `.exe` + Rust `binate.exe` CLI, plus a unified `SHA256SUMS`
+- [x] **Release CD** (`release.yml`) publishes artifacts for all three platforms: Linux `.deb` + binaries, Windows NSIS + MSI installers + portable `.exe`, and the Rust `binate` CLI + `binate-mcp` on Linux, macOS and Windows as `<name>-<os>-<arch>[.exe]` (gh #142; the Swift CLI is no longer a release asset), plus a unified `SHA256SUMS`
 - [ ] Platform-specific code signing (macOS notarization, Windows Authenticode)
 
 ### Phase 4: Feature Parity & Polish (IN PROGRESS)

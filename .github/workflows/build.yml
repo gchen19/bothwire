@@ -78,6 +78,14 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./scripts/test-install.sh
 
+      - name: Release staging tests (gating)
+        # release.yml runs only on a `v*` tag, so without this the asset naming
+        # (`<name>-<os>-<arch>`) and the "a missing binate-mcp fails the job"
+        # rule would first be exercised by a real release (gh #142). Stub
+        # binaries, well under a second.
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/test-stage-release.sh
+
       - name: Rust tests
         working-directory: binate-ui/src-tauri
         run: cargo test

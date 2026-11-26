@@ -404,7 +404,7 @@ sudo cp .build/release/binate /usr/local/bin/
 
 ### Windows (shipping)
 
-Built and published by the `release-windows` job in `.github/workflows/release.yml` on every `v*` tag push. Tauri produces NSIS + MSI from `bundle.targets = "all"`; the `binate.exe` CLI is built separately via `cargo build --release --bin binate`.
+Built and published by the `release-windows` job in `.github/workflows/release.yml` on every `v*` tag push. Tauri produces NSIS + MSI from `bundle.targets = "all"`; the `binate.exe` CLI and `binate-mcp.exe` are built explicitly via `cargo build --release --bin binate --bin binate-mcp`.
 
 | Format | Tool | Distribution | Status |
 |--------|------|-------------|--------|
@@ -412,6 +412,7 @@ Built and published by the `release-windows` job in `.github/workflows/release.y
 | MSI installer (`.msi`) | Tauri bundle (WiX) | Enterprise/MDM-friendly | **Shipping** as `Binate_<version>_x64_en-US.msi` |
 | Portable `.exe` (app) | `tauri build` | Manual / extract | **Shipping** as `binate-ui-windows-x86_64.exe` |
 | Portable `.exe` (CLI) | `cargo build --release` | Manual / extract | **Shipping** as `binate-windows-x86_64.exe` |
+| Portable `.exe` (MCP server) | `cargo build --release` | Manual / extract | **Shipping** as `binate-mcp-windows-x86_64.exe` (gh #142) |
 | winget | manifest | `winget install binate` | Future |
 | Scoop | JSON manifest | `scoop install binate` | Future |
 | Authenticode signing | Code-signing cert | Avoid SmartScreen warning | Future |
@@ -430,7 +431,7 @@ Built and published by the `release-windows` job in `.github/workflows/release.y
 6. ~~**FTDI FT232R hardware verified**~~ — loopback, port discovery via sysfs, modem signals (Linux)
 7. ~~**Windows support**~~ — Tauri app builds, tests, and ships on Windows. Cross-platform IPC abstraction (`src/ipc.rs`) routes through `interprocess` named pipes on Windows, std Unix sockets on Unix. See [`WindowsBuildSetup.md`](WindowsBuildSetup.md).
 8. ~~**CI pipeline**~~ — 7 GitHub Actions jobs: Tauri (Linux), Tauri (Windows), E2E (Linux), E2E (Windows), Linux Swift CLI, macOS CLI Build, macOS CLI Tests
-9. ~~**Release CD**~~ — Tag-triggered publishing for all three platforms (Linux `.deb` + binaries, macOS Swift CLI, Windows NSIS + MSI + portable .exe + Rust CLI) with unified `SHA256SUMS`
+9. ~~**Release CD**~~ — Tag-triggered publishing for all three platforms (Linux `.deb` + binaries, macOS CLI + MCP server, Windows NSIS + MSI + portable .exe; the Rust `binate` CLI and `binate-mcp` on all three as `<name>-<os>-<arch>[.exe]`, gh #142) with unified `SHA256SUMS`
 
 ### Next Steps
 

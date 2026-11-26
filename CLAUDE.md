@@ -804,6 +804,17 @@ Persistent defaults are stored in `~/.config/binate/cli.json` via `CLIConfig`. T
   Note the fresh-inode property (gh #173) is checked with a **hard-link witness**, not by
   comparing inode numbers: ext4 hands the just-freed inode straight back, so a correct
   unlink-then-copy is indistinguishable from a broken in-place overwrite by number alone.
+- `scripts/stage-release-binaries.sh` — **names the standalone release assets** (gh #142):
+  `<name>-<os>-<arch>` for `binate`, `binate-mcp` (and `binate-ui` on Linux), used by the Linux
+  and macOS jobs of `release.yml`; Windows does the same inline in PowerShell. The arch comes from
+  the Rust host triple (`rustc -vV`), not a literal, so a job that passes `--target` must set
+  `RELEASE_ARCH` (the gh #143 seam). A missing binary is fatal — a release without `binate-mcp`
+  was the bug — and the `checksums` job re-asserts all six CLI/MCP assets exist before hashing.
+  `release.yml` only runs on a tag, so `scripts/test-stage-release.sh` (stub binaries, gating in
+  the Linux Tauri job) is what exercises the naming on every PR. The **Swift CLI is no longer a
+  release asset**: it used to occupy the `binate-<os>-<arch>` name, and `binate-mcp` shells out to
+  the Rust `binate`. Users must install the downloads under their plain names side by side —
+  `resolve_binate_binary` looks for a sibling called `binate`, not `binate-linux-x86_64`.
 - `HomebrewFormula/binate-cli.rb` — Homebrew formula for source-based install
 
 ## Dependencies
