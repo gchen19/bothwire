@@ -4,9 +4,8 @@
 # Installs the **Rust** CLI (binate-ui/src-tauri/src/bin/binate.rs) — the
 # actively-developed binary that carries the Tauri product's feature set
 # (modbus, self-registering `direct` sessions per gh #172, etc.) and the one
-# `binate-mcp` shells out to. The legacy Swift `BinateCLI` is a separate target
-# built via `xcodebuild -scheme BinateCLI`; it is no longer what `binate` on
-# PATH resolves to, so this installer no longer builds it.
+# `binate-mcp` shells out to. The old Swift `BinateCLI` is frozen under
+# legacy/swift/ (gh #307) and is not built or installed.
 #
 # Usage:
 #   ./scripts/install-cli.sh [--prefix /usr/local]

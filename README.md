@@ -2,7 +2,7 @@
 
 A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices over serial. Cross-platform: **macOS, Linux, and Windows**.
 
-The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](binate-ui/) (Rust backend + React/TypeScript frontend). A legacy SwiftUI macOS app and the `binate` CLI also live in this repo — the SwiftUI app is in maintenance only ([details](CLAUDE.md)).
+The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](binate-ui/) (Rust backend + React/TypeScript frontend). The `binate` CLI and `binate-mcp` server are Rust binaries built from the same crate. The original SwiftUI macOS app (MacTerm) and its Swift CLI are retired and frozen under [`legacy/swift/`](legacy/swift/) — nothing there is built, tested or released any more.
 
 ![macOS](https://img.shields.io/badge/macOS-supported-blue)
 ![Linux](https://img.shields.io/badge/Linux-supported-orange)
@@ -16,7 +16,7 @@ The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](b
 - **SSH connections** — connect to remote hosts via the system `ssh` binary, with key management UI
 - **Local shell sessions** — launch your default shell
 - **Multi-session management** — open multiple connections simultaneously, switch via sidebar
-- **VT100/ANSI terminal emulation** — full escape sequence support via SwiftTerm
+- **VT100/ANSI terminal emulation** — full escape sequence support via xterm.js
 - **DTR/RTS signal control** and modem status line reading (CTS, DSR, DCD)
 
 ### Data Views
@@ -49,45 +49,28 @@ The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](b
 
 ## Requirements
 
-- **macOS 14.0** (Sonoma) or later
-- **Xcode 16** or later (for building from source)
-- **[xcodegen](https://github.com/yonaskolb/XcodeGen)** — generates the Xcode project from `project.yml`
+- **macOS**, **Linux** (x86_64; Debian/Ubuntu tested) or **Windows 10/11** (x64)
+- To build from source: **Rust** (stable), **Node.js 22**, and the platform's WebView build deps — see [docs/Install.md](docs/Install.md#1-prerequisites)
 
 ## Quick Start
 
-### 1. Install prerequisites
+Prebuilt installers and standalone binaries come from the GitHub Releases page — see [docs/Install.md](docs/Install.md#prebuilt-downloads). To build from source:
 
 ```bash
-brew install xcodegen
+cd binate-ui
+npm install
+npx tauri build                                    # the app, bundled for this OS
+cd src-tauri && cargo build --release --bin binate --bin binate-mcp   # CLI + MCP server
 ```
 
-### 2. Clone and build
+Then install the CLI (binary, completions, man page) and the MCP server:
 
 ```bash
-git clone https://github.com/yourusername/Binate.git
-cd Binate
-xcodegen generate
-xcodebuild -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS' build
+./scripts/install-cli.sh                 # or: ./scripts/install-cli.sh --prefix ~/.local
+./scripts/install-mcp.sh
 ```
 
-### 3. Install to /Applications
-
-```bash
-cp -R ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/Debug/Binate.app /Applications/
-```
-
-### 4. Install the CLI tool
-
-```bash
-./scripts/install-cli.sh
-```
-
-This builds the `binate` binary (Release), installs it to `/usr/local/bin/`, and sets up shell completions and man page.
-
-For user-local install without sudo:
-```bash
-PREFIX=~/.local ./scripts/install-cli.sh
-```
+Full guide, per-platform outputs and uninstall: [docs/Install.md](docs/Install.md).
 
 ## CLI Tool (`binate`)
 
@@ -203,39 +186,14 @@ See [docs/PythonScriptingBridge.md](docs/PythonScriptingBridge.md) for the full 
 
 ```
 Binate/
-├── project.yml                      # xcodegen project spec
-├── CLAUDE.md                        # Development guide and roadmap
-├── Binate/
-│   ├── BinateApp.swift             # App entry point
-│   ├── Models/                      # Core data models and engines
-│   │   ├── SerialConnection.swift   # Direct POSIX termios serial I/O
-│   │   ├── ScriptServer.swift       # Per-session Unix socket server
-│   │   ├── DecoderEngine.swift      # Protocol decoder routing
-│   │   ├── RouterEngine.swift       # Serial-to-serial bridge
-│   │   └── ...
-│   └── Views/                       # SwiftUI views
-│       ├── ContentView.swift        # Main window (sidebar + detail)
-│       ├── SessionContainerView.swift # Serial session container
-│       └── ...
-├── BinateCLI/                      # CLI tool source
-│   ├── BinateCLI.swift             # ArgumentParser root command
-│   ├── HeadlessSession.swift        # Standalone serial session
-│   └── Commands/                    # CLI subcommands
-├── BinateTests/                    # Unit tests (GUI target)
-├── BinateCLITests/                 # Unit tests (CLI target)
+├── binate-ui/                       # The product: Tauri 2 app (React/TS frontend)
+│   ├── src/                         #   frontend
+│   └── src-tauri/                   #   Rust backend + the `binate` CLI and `binate-mcp` bins
 ├── python/                          # Python scripting client package
-├── scripts/                         # Install/uninstall scripts
-└── docs/                            # Design documents
+├── scripts/                         # Install / release helper scripts
+├── docs/                            # Guides and design documents
+└── legacy/swift/                    # Retired SwiftUI app + Swift CLI (frozen, not built)
 ```
-
-## Dependencies
-
-| Dependency | Purpose | Source |
-|------------|---------|--------|
-| [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) | Terminal emulation & rendering | Swift Package Manager |
-| [ArgumentParser](https://github.com/apple/swift-argument-parser) | CLI argument parsing | Swift Package Manager (CLI target only) |
-
-Serial I/O uses POSIX `termios` APIs directly. SSH uses the system `/usr/bin/ssh` binary.
 
 ## Troubleshooting
 
@@ -244,12 +202,8 @@ Serial I/O uses POSIX `termios` APIs directly. SSH uses the system `/usr/bin/ssh
 - Check that the driver is installed (some USB-serial chips like CH340 need a driver on macOS)
 - Try unplugging and replugging the device
 
-**App won't open after copying to /Applications**
-- Right-click the app and select **Open** (bypasses Gatekeeper on first launch)
-
-**Build fails with "No such module 'SwiftTerm'"**
-- Make sure you ran `xcodegen generate` first
-- Try: `xcodebuild -resolvePackageDependencies -project Binate.xcodeproj`
+**macOS says the app "can't be opened" / is from an unidentified developer**
+- Release builds are not notarized yet (gh #139). Open **System Settings → Privacy & Security** and click **Open Anyway** after the first blocked launch. All the first-launch steps, Windows SmartScreen included: [docs/InstallingARelease.md](docs/InstallingARelease.md)
 
 **Serial port "Resource busy"**
 - Another process has the port open. Check with: `lsof /dev/cu.yourdevice`
@@ -261,15 +215,9 @@ Serial I/O uses POSIX `termios` APIs directly. SSH uses the system `/usr/bin/ssh
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. After adding/removing source files, regenerate the project: `xcodegen generate`
-4. Build and test:
-   ```bash
-   xcodebuild test -project Binate.xcodeproj -scheme Binate -destination 'platform=macOS'
-   xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
-   ```
-5. Submit a pull request
+1. Open (or find) an issue, then branch as `<type>/<issue>-<slug>`
+2. Build and test from `binate-ui/`: `npm run lint`, `npm run typecheck`, `npm test`, and `cargo test` in `src-tauri/`
+3. Submit a pull request
 
 ## Continuous Integration & Deployment
 
@@ -284,32 +232,31 @@ Runs on every push and pull request to `main`. A `concurrency` group cancels a s
 | **Tauri (Rust + TypeScript)** | `[self-hosted, binate]` | `cargo clippy -D warnings`, `cargo fmt --check`, dependency audit (gates on prod npm deps + cargo vulnerabilities), `cargo test`, `vitest`, `tauri build` |
 | **Tauri (Windows)** | `[self-hosted, windows, binate-win]` | `npm install`, `cargo clippy -D warnings`, `cargo test`, `tauri build --debug --no-bundle`. Its specific value is compiling + testing the Windows-only named-pipe IPC backend (`src/ipc.rs`), which no other job builds. vitest is intentionally skipped (the slow runner can't boot a worker inside vitest's hardcoded 60s budget; the TS tests are platform-agnostic and covered by the Linux job). See [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md) |
 | **E2E (Windows)** | `[self-hosted, windows, binate-win]` | Drives the real app via `tauri-driver` + `msedgedriver` + WebView2; runs the `smoke.e2e.ts` spec (the other specs need the pty-backed virtual-serial harness, which is POSIX-only). Catches Windows-specific runtime regressions — WebView2 init, named-pipe IPC at runtime, the React app actually mounting — that compile + unit tests can't |
-| **Linux Swift CLI** | `[self-hosted, binate]` | `swift build` + `swift test` |
 | **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`binate-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
-| **macOS CLI Build / Tests** | `[self-hosted, binate-mac]` | `xcodegen generate`, then `xcodebuild build` + `xcodebuild test` for the **`BinateCLI`** target only. Runs on the self-hosted Apple Silicon runner on every push/PR. The SwiftUI `Binate` app is excluded — it's being sunset for the Tauri UI, and its app-hosted `BinateTests` would launch a window on the runner |
+| **macOS Rust CLI + MCP** | `[self-hosted, binate-mac]` | `cargo build` + `cargo test` for the `binate` and `binate-mcp` bins, including the MCP stdio handshake test. The only macOS coverage on push/PR; it replaced the Swift jobs when the Swift code was frozen under `legacy/swift/` (gh #307) |
 
 Clippy, rustfmt, the dependency audit, unit tests, and the E2E suite are all gating. (The audit gates on *production* npm deps and cargo *vulnerabilities*; dev-only test-runner advisories and Tauri's upstream "unmaintained" GTK3 warnings are reported but not gated, as they're not actionable.)
 
 ### CD — `release.yml`
 
-Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds artifacts across all three self-hosted runners (Linux, macOS, Windows) and publishes a GitHub Release with an attached `SHA256SUMS`:
+Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds artifacts across all three self-hosted runners (Linux, macOS, Windows) into a **draft** GitHub Release with an attached `SHA256SUMS`, which a person publishes after QA. The full process (version bump, changelog, QA, publishing, signing secrets) is in [docs/RELEASING.md](docs/RELEASING.md).
 
 | Platform | Artifacts |
 |----------|-----------|
-| Linux | `Binate_<version>_amd64.deb` (Tauri `.deb` bundle) · `binate-ui-linux-x86_64` (Tauri app binary) · `binate-linux-x86_64` (`binate` CLI) · `binate-mcp-linux-x86_64` (MCP server) |
-| macOS | `binate-macos-aarch64` (`binate` CLI) · `binate-mcp-macos-aarch64` (MCP server) — no app bundle yet (gh #138) |
+| Linux | `Binate_<version>_amd64.deb` · `Binate-<version>-1.x86_64.rpm` (Tauri bundles) · `binate-ui-linux-x86_64` (Tauri app binary) · `binate-linux-x86_64` (`binate` CLI) · `binate-mcp-linux-x86_64` (MCP server) |
+| macOS | `Binate_<version>_aarch64.dmg` · `Binate-macos-aarch64.app.tar.gz` (app) · `binate-macos-aarch64` (`binate` CLI) · `binate-mcp-macos-aarch64` (MCP server) |
 | Windows | `Binate_<version>_x64-setup.exe` (NSIS installer) · `Binate_<version>_x64_en-US.msi` (MSI installer) · `binate-ui-windows-x86_64.exe` (portable Tauri app) · `binate-windows-x86_64.exe` (`binate` CLI) · `binate-mcp-windows-x86_64.exe` (MCP server) |
 
-Standalone binaries are named `<name>-<os>-<arch>[.exe]` (gh #142). The arch is taken from the Rust host triple of the runner that built them, so the names above are what today's runners produce rather than constants in the workflow. `binate` here is the **Rust** CLI — the one `binate-mcp` shells out to; the legacy Swift CLI is no longer a release asset. Nothing is code-signed yet (gh #139, gh #140). How to install a downloaded binary and point an MCP client at it: [docs/Install.md](docs/Install.md#prebuilt-downloads).
+Standalone binaries are named `<name>-<os>-<arch>[.exe]` (gh #142). The arch is taken from the Rust host triple of the runner that built them, so the names above are what today's runners produce rather than constants in the workflow. `binate` here is the **Rust** CLI — the one `binate-mcp` shells out to; the legacy Swift CLI is no longer a release asset. Signing switches on when its secrets are set (gh #139, gh #140); until then builds are unsigned. How to install a downloaded binary and point an MCP client at it: [docs/Install.md](docs/Install.md#prebuilt-downloads).
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0   # → builds artifacts and publishes the release
+cd binate-ui && npm run release:bump -- 0.1.0   # version + CHANGELOG; commit via a PR
+git tag v0.1.0 && git push origin v0.1.0         # → builds a draft release
 ```
 
 ### Setting up a self-hosted runner
 
-Runners are registered per-repo, one directory each. There are three: a **Linux** runner labelled `binate` (Tauri / Linux Swift / E2E), a **macOS** runner labelled `binate-mac` (the Swift app + CLI build/test), and a **Windows** runner labelled `binate-win` (the Tauri Windows build/test).
+Runners are registered per-repo, one directory each. There are three: a **Linux** runner labelled `binate` (Tauri / E2E), a **macOS** runner labelled `binate-mac` (the Rust CLI + MCP build/test, and macOS release builds), and a **Windows** runner labelled `binate-win` (the Tauri Windows build/test).
 
 **Linux runner** (`binate`):
 
@@ -410,15 +357,13 @@ ever lands on the OS it's built for.
 
 - **Rust** (stable) + `cargo install cargo-audit`
 - **Node 22** (the workflow also pins it via `setup-node`)
-- **Swift 6.0.3**
 - **GTK/WebKit dev libraries:** `libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libpango1.0-dev libudev-dev`
 - **E2E tools:** `cargo install tauri-driver`, `sudo apt install webkit2gtk-driver xvfb`
 
-**macOS runner prerequisites** — pre-installed on the Mac (the Xcode-select + `brew install xcodegen` steps are skipped on self-hosted, where the runner uses its default `xcode-select` toolchain):
+**macOS runner prerequisites** — pre-installed on the Mac:
 
-- **Xcode 16+** (with command-line tools)
-- **xcodegen** (`brew install xcodegen`)
-- **Metal Toolchain** — on Xcode 26+ the Metal compiler is no longer bundled and must be installed once with `xcodebuild -downloadComponent MetalToolchain`. SwiftTerm compiles a `.metal` shader, so the build fails without it (`cannot execute tool 'metal' due to missing Metal Toolchain`).
+- **Xcode command-line tools** (`xcode-select --install`) — the linker and SDK Rust and Tauri build against
+- **Rust** (stable) and **Node 22**
 
 > **Note:** a GitHub account-level billing block (failed payment or spending limit) pauses **all** Actions dispatch — even to free self-hosted runners.
 

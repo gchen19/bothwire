@@ -16,6 +16,7 @@
     "e2e:win": "wdio run e2e/wdio.conf.ts --spec e2e/specs/smoke.e2e.ts",
     "e2e:win:full": "powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1",
     "check-version": "node scripts/check-version.mjs",
+    "release:bump": "node scripts/bump-version.mjs",
     "tauri": "tauri"
   },
   "keywords": [],

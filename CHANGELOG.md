@@ -1,0 +1,36 @@
+# Changelog
+
+What changed in each Binate release, for the people who install it. The
+Release workflow copies a version's section into its GitHub Release, above
+GitHub's generated list of merged pull requests, and refuses to build a tag
+whose version has no section here.
+
+Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions
+follow [Semantic Versioning](https://semver.org/); before 1.0, a minor bump
+(0.x.0) may break things and a patch bump may not.
+
+Add entries under **Unreleased** as you merge. `npm run release:bump --
+<version>` in `binate-ui/` turns that heading into the new version.
+
+## [Unreleased]
+
+First public release. Binate is a serial terminal for embedded work, with a
+desktop app, a command-line tool and an MCP server that share one engine.
+
+### Added
+- Desktop app for macOS, Windows and Linux: serial, SSH and local shell
+  sessions, hex view, protocol decoders (AT, NMEA, Modbus RTU/ASCII, binary
+  frames, JSON and dictionary plugins), session logging, XMODEM/YMODEM/ZMODEM
+  transfer, macros, a Python scripting bridge, a serial-to-serial router and a
+  Modbus client and simulator.
+- `binate`, a command-line tool that drives the app's sessions or opens a port
+  on its own (`binate direct`).
+- `binate-mcp`, an MCP server so AI agents can work with serial devices.
+- Installers: `.dmg` (macOS), NSIS and MSI (Windows), `.deb` and `.rpm`
+  (Linux), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
+- Install steps in every release's notes: checksum checks, and the first-launch
+  steps for the unsigned macOS and Windows builds (Open Anyway, SmartScreen).
+
+### Removed
+- The original SwiftUI macOS app and Swift CLI are retired to `legacy/swift/`
+  and are not part of any release.

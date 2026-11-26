@@ -1,5 +1,7 @@
 # Cross-Platform DevOps Strategy
 
+> **Superseded (gh #307):** the Swift app and Swift CLI were retired to `legacy/swift/` and their CI jobs removed. Where this page describes Swift builds, Swift CI jobs or `xcodebuild`, it is history. Current CI is described in the [README](../README.md#continuous-integration--deployment).
+>
 > **Last updated:** 2026-04-11
 >
 > **Related docs:** [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md) | [CrossPlatformPAL.md](CrossPlatformPAL.md) | [CrossPlatformImplementation.md](CrossPlatformImplementation.md) | [TauriMigration.md](TauriMigration.md)

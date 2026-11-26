@@ -1,0 +1,14 @@
+# How GitHub groups merged PRs in a release's generated notes. The Release
+# workflow puts the CHANGELOG.md section first and this list under it.
+changelog:
+  exclude:
+    labels: [duplicate, invalid, wontfix]
+  categories:
+    - title: Features
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ["*"]

@@ -18,8 +18,8 @@ Each [GitHub Release](https://github.com/gchen19/Binate/releases) carries instal
 
 | Platform | Installer | Standalone binaries |
 |---|---|---|
-| Linux x86_64 | `Binate_<version>_amd64.deb` | `binate-linux-x86_64` · `binate-mcp-linux-x86_64` · `binate-ui-linux-x86_64` |
-| macOS (Apple Silicon) | — not published yet (gh #138) | `binate-macos-aarch64` · `binate-mcp-macos-aarch64` |
+| Linux x86_64 | `Binate_<version>_amd64.deb` · `Binate-<version>-1.x86_64.rpm` | `binate-linux-x86_64` · `binate-mcp-linux-x86_64` · `binate-ui-linux-x86_64` |
+| macOS (Apple Silicon) | `Binate_<version>_aarch64.dmg` | `binate-macos-aarch64` · `binate-mcp-macos-aarch64` |
 | Windows x64 | `Binate_<version>_x64-setup.exe` · `Binate_<version>_x64_en-US.msi` | `binate-windows-x86_64.exe` · `binate-mcp-windows-x86_64.exe` · `binate-ui-windows-x86_64.exe` |
 
 Names follow `<name>-<os>-<arch>[.exe]`; `binate` is the Rust CLI. One build per platform today — Intel Macs and arm64 Linux are not covered (gh #143).
@@ -70,7 +70,7 @@ Then point your MCP client at the installed path — [section 4](#4-wire-up-the-
 }
 ```
 
-> **The downloads are not code-signed yet** (gh #139 macOS, gh #140 Windows). On macOS a binary fetched with a browser is quarantined and Gatekeeper refuses to run it — which an MCP client reports only as a server that failed to connect. Fetching with `curl` as above does not set the quarantine flag; if you used a browser, clear it with `xattr -d com.apple.quarantine /usr/local/bin/binate /usr/local/bin/binate-mcp`. On Windows, SmartScreen may warn the first time a downloaded `.exe` is run interactively.
+> **The downloads are not code-signed yet** (gh #139 macOS, gh #140 Windows); the first-launch steps for each platform are in [InstallingARelease.md](InstallingARelease.md). On macOS a binary fetched with a browser is quarantined and Gatekeeper refuses to run it — which an MCP client reports only as a server that failed to connect. Fetching with `curl` as above does not set the quarantine flag; if you used a browser, clear it with `xattr -d com.apple.quarantine /usr/local/bin/binate /usr/local/bin/binate-mcp`. On Windows, SmartScreen may warn the first time a downloaded `.exe` is run interactively.
 
 ## 1. Prerequisites
 

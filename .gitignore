@@ -15,7 +15,7 @@ xcuserdata/
 .swiftpm/
 
 # Xcode generated
-Binate/Info.plist
+legacy/swift/Binate/Info.plist
 *.xcodeproj/project.pbxproj
 
 # Claude

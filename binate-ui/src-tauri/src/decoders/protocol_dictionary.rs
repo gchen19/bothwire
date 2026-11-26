@@ -1,5 +1,5 @@
 //! Protocol-agnostic decoder driven by a JSON schema. Schema fields mirror
-//! the Swift reference `Binate/Models/ProtocolDictionaryDecoder.swift` 1:1
+//! the Swift reference `legacy/swift/Binate/Models/ProtocolDictionaryDecoder.swift` 1:1
 //! on the wire (camelCase) via `#[serde(rename_all = "camelCase")]`.
 //!
 //! Layers:

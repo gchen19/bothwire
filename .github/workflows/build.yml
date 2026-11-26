@@ -86,6 +86,13 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./scripts/test-stage-release.sh
 
+      - name: Release install notes are intact (gating)
+        # Every release's notes are assembled from marked sections of
+        # docs/InstallingARelease.md; a doc edit that drops a marker fails here
+        # rather than on a tag.
+        working-directory: ${{ github.workspace }}
+        run: scripts/release/install-notes.sh --check
+
       - name: Rust tests
         working-directory: binate-ui/src-tauri
         run: cargo test
@@ -107,39 +114,6 @@ jobs:
 
       - name: Tauri build
         run: npx tauri build --debug 2>&1 | tail -5 || true  # AppImage may fail, binary is enough
-
-  # ── Swift CLI (Linux) ──
-  linux-swift:
-    name: Linux Swift CLI
-    runs-on: [self-hosted, binate]
-    timeout-minutes: 30  # backstop against a hung test wedging the self-hosted runner
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install Swift
-        if: runner.environment == 'github-hosted'  # self-hosted 'binate' runner has Swift 6.0.3 pre-installed
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: '6.0.3'
-
-      - name: Build CLI
-        run: swift build
-
-      - name: Run tests
-        run: |
-          swift test 2>&1 | tee /tmp/test-output.txt
-          PASSED=$(grep -c "Test Case.*passed" /tmp/test-output.txt || echo 0)
-          FAILED=$(grep -c "Test Case.*failed" /tmp/test-output.txt || echo 0)
-          echo "Tests: $PASSED passed, $FAILED failed"
-          if [ "$FAILED" -gt 0 ]; then
-            echo "::error::$FAILED test(s) failed"
-            exit 1
-          fi
-          if [ "$PASSED" -eq 0 ]; then
-            echo "::error::No tests ran"
-            exit 1
-          fi
-          echo "All $PASSED tests passed"
 
   # ── E2E (WebdriverIO drives the real app via tauri-driver + Xvfb) ──
   e2e:
@@ -167,56 +141,32 @@ jobs:
       - name: E2E (headless, all specs)
         run: npm run e2e
 
-  # ── Swift CLI (macOS) ──
-  # Runs on the self-hosted 'binate-mac' runner (Apple Silicon). CLI-only: the
-  # SwiftUI Binate app is being sunset in favour of the cross-platform Tauri UI,
-  # so macOS CI builds/tests only the BinateCLI target. Its BinateCLITests are
-  # headless (TEST_HOST="") so nothing launches an app window on the runner —
-  # unlike the app-hosted BinateTests, which would open Binate.app.
-  # The GitHub-hosted setup steps (Xcode pin, brew xcodegen) are skipped on the
-  # self-hosted box, which has Xcode + xcodegen and uses its default xcode-select.
-  macos-build:
-    name: macOS CLI Build
+  # ── Rust CLI + MCP (macOS) ──
+  # The only macOS coverage in CI. It used to build and test the Swift
+  # BinateCLI; that code is frozen under legacy/swift/ now (gh #307), so the
+  # self-hosted 'binate-mac' runner compiles what actually ships instead: the
+  # Rust `binate` CLI and `binate-mcp`. That is also the cheapest way to find out
+  # the release job's macOS path still builds before a tag does (gh #298).
+  # The MCP stdio test drives the real binary, so a macOS-only socket or
+  # process-spawn regression shows up here rather than on a user's Mac.
+  macos-rust:
+    name: macOS Rust CLI + MCP
     runs-on: [self-hosted, binate-mac]
     timeout-minutes: 40  # backstop: never let a hung build wedge the single macOS runner
+    defaults:
+      run:
+        working-directory: binate-ui/src-tauri
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select Xcode 16
-        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' uses its default xcode-select
-        run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install xcodegen
-        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' has xcodegen pre-installed
-        run: brew install xcodegen
+      - name: Build binate + binate-mcp
+        run: cargo build --bin binate --bin binate-mcp
 
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Build BinateCLI
-        run: xcodebuild -project Binate.xcodeproj -scheme BinateCLI -destination 'platform=macOS' build
-
-  macos-test:
-    name: macOS CLI Tests
-    runs-on: [self-hosted, binate-mac]
-    needs: macos-build
-    timeout-minutes: 40  # backstop against a hung test wedging the macOS runner
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Select Xcode 16
-        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' uses its default xcode-select
-        run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
-
-      - name: Install xcodegen
-        if: runner.environment == 'github-hosted'  # self-hosted 'binate-mac' has xcodegen pre-installed
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Test BinateCLI
-        run: xcodebuild test -project Binate.xcodeproj -scheme BinateCLITests -destination 'platform=macOS'
+      - name: Test binate + binate-mcp (unit + MCP stdio handshake)
+        run: cargo test --bin binate --bin binate-mcp --test mcp_stdio
 
   # ── Tauri on Windows (Rust + TypeScript) ──
   # Runs on the `binate-win-build` runner (windows-runner, a Windows 11

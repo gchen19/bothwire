@@ -1,5 +1,7 @@
 # Tauri Migration — Rust + TypeScript Cross-Platform Rewrite
 
+> **Superseded (gh #307):** the Swift app and Swift CLI were retired to `legacy/swift/` and their CI jobs removed. Where this page describes Swift builds, Swift CI jobs or `xcodebuild`, it is history. Current CI is described in the [README](../README.md#continuous-integration--deployment).
+>
 > **Last updated:** 2026-06-27
 >
 > **Status:** Migration is **feature-complete** for the core product. All major features

@@ -1,6 +1,6 @@
 //! Modbus client — FC01-FC07, FC0F, FC10 over any `ModbusTransport`.
 //!
-//! Ported from `Binate/Models/ModbusClient.swift`. The Swift client uses
+//! Ported from `legacy/swift/Binate/Models/ModbusClient.swift`. The Swift client uses
 //! async/await; the Rust version is synchronous and call sites in the
 //! Tauri command layer are expected to run `request()` methods on a worker
 //! thread (`spawn_blocking`) so the UI stays responsive.

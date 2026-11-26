@@ -185,7 +185,7 @@ fn app_socket_available() -> bool {
 //
 // Persistent Unix-domain socket client that stays connected and multiplexes
 // pushed events (`{"event": ...}`) with normal command responses
-// (`{"ok": ...}`). Mirrors BinateCLI/StreamingSocketClient.swift — a
+// (`{"ok": ...}`). Mirrors legacy/swift/BinateCLI/StreamingSocketClient.swift — a
 // background thread reads from the socket, accumulates bytes into a line
 // buffer, and dispatches each complete JSON line to either the event or
 // response callback.

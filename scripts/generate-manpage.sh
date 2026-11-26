@@ -4,7 +4,8 @@
 # Usage:
 #   ./scripts/generate-manpage.sh [path-to-binate-binary]
 #
-# If no binary path is given, looks in the default DerivedData location.
+# If no binary path is given, uses the Rust CLI's release build
+# (binate-ui/src-tauri/target/release/binate).
 # Outputs roff man page to stdout.
 
 set -euo pipefail
@@ -12,12 +13,10 @@ set -euo pipefail
 BINARY="${1:-}"
 
 if [ -z "$BINARY" ]; then
-    # Find the most recently built binary
-    BINARY=$(find ~/Library/Developer/Xcode/DerivedData/Binate-*/Build/Products/*/binate \
-        -type f 2>/dev/null | head -1)
-    if [ -z "$BINARY" ]; then
+    BINARY="$(cd "$(dirname "$0")/.." && pwd)/binate-ui/src-tauri/target/release/binate"
+    if [ ! -e "$BINARY" ]; then
         echo "Error: binate binary not found. Build it first:" >&2
-        echo "  xcodebuild -scheme BinateCLI -destination 'platform=macOS' build" >&2
+        echo "  (cd binate-ui/src-tauri && cargo build --release --bin binate)" >&2
         exit 1
     fi
 fi
