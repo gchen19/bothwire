@@ -215,19 +215,81 @@ foreach ($entry in ($pairsSpec.Split(";") | Where-Object { $_ -and $_.Trim() }))
 
 $script:drainers = @()
 
+# -- Process ownership (gh #348) ---------------------------------------------
+# Cleanup must only touch what this checkout started. Killing by name took down
+# every tauri-driver, msedgedriver and binate-ui on the box, so any other E2E
+# run there (a second runner, a local run, another project's CI) lost its
+# driver mid-spec. Windows can't cheaply read another process's environment, so
+# a process is ours when it carries something unique to the run:
+#   tauri-driver   started by wdio.conf.ts with --port <BINATE_WDIO_PORT>
+#   msedgedriver   started by tauri-driver with --port=<BINATE_WDIO_NATIVE_PORT>
+#                  (tauri-driver 2.x and 3.x both use that form)
+#   binate-ui.exe  the exact exe under this checkout's CARGO_TARGET_DIR
+# The ports change every run, so the last run's are kept in a small state file
+# next to the build output; that lets the pre-flight still clean up after an
+# aborted run, which is what it exists for.
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location) "src-tauri\target" }
+$appExe = [System.IO.Path]::GetFullPath((Join-Path $targetDir "debug\binate-ui.exe"))
+$runStateFile = Join-Path $targetDir "e2e-last-run.json"
+
+function Get-OwnedProcessIds {
+    param([string]$WdioPort, [string]$NativePort)
+    $ids = @()
+    $filter = "Name='tauri-driver.exe' OR Name='msedgedriver.exe' OR Name='binate-ui.exe'"
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue)) {
+        $cl = [string]$p.CommandLine
+        switch ($p.Name.ToLowerInvariant()) {
+            "tauri-driver.exe" {
+                if ($WdioPort -and $cl -match "--port[= ]$WdioPort(\s|`"|$)") { $ids += $p.ProcessId }
+            }
+            "msedgedriver.exe" {
+                if ($NativePort -and $cl -match "--port=$NativePort(\s|`"|$)") { $ids += $p.ProcessId }
+            }
+            "binate-ui.exe" {
+                if ($p.ExecutablePath -and
+                    ([System.IO.Path]::GetFullPath($p.ExecutablePath) -ieq $appExe)) { $ids += $p.ProcessId }
+            }
+        }
+    }
+    return $ids
+}
+
+function Stop-OwnedProcesses {
+    param([string]$WdioPort, [string]$NativePort)
+    foreach ($id in (Get-OwnedProcessIds -WdioPort $WdioPort -NativePort $NativePort)) {
+        Write-Host "e2e: cleanup: stopping this run's process $id"
+        Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Stop-Strays {
-    # Kill any drainers we spawned, plus leftover tauri-driver / msedgedriver /
-    # app processes from an aborted run (the POSIX prekill equivalent). Matches
-    # by process name; in CI these are dedicated to the job.
+    # Kill the drainers we spawned, then this run's tauri-driver / msedgedriver /
+    # app (the POSIX prekill equivalent). Never anything another run started.
     foreach ($d in $script:drainers) {
         try { Stop-Process -Id $d.Id -Force -ErrorAction SilentlyContinue } catch { }
     }
-    Get-Process -Name "tauri-driver", "msedgedriver", "binate-ui" -ErrorAction SilentlyContinue |
-        Stop-Process -Force -ErrorAction SilentlyContinue
+    Stop-OwnedProcesses -WdioPort $env:BINATE_WDIO_PORT -NativePort $env:BINATE_WDIO_NATIVE_PORT
 }
 
-# Pre-flight cleanup, then ensure cleanup on any exit path.
+# Pre-flight cleanup: whatever an aborted earlier run of this checkout left
+# behind (its ports come from the state file), then record this run's ports.
+if (Test-Path $runStateFile) {
+    try {
+        $last = Get-Content $runStateFile -Raw | ConvertFrom-Json
+        Stop-OwnedProcesses -WdioPort ([string]$last.wdioPort) -NativePort ([string]$last.nativePort)
+    } catch {
+        Write-Host "e2e: ignoring unreadable $runStateFile ($_)"
+    }
+}
 Stop-Strays
+try {
+    New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+    @{ wdioPort = $env:BINATE_WDIO_PORT; nativePort = $env:BINATE_WDIO_NATIVE_PORT } |
+        ConvertTo-Json | Set-Content -Path $runStateFile -Encoding ASCII
+} catch {
+    # Only costs the next run's stray cleanup; never a reason to fail this one.
+    Write-Host "e2e: could not write $runStateFile ($_)"
+}
 Reset-AppState
 Start-Sleep -Seconds 1
 
@@ -278,4 +340,5 @@ try {
     }
 } finally {
     Stop-Strays
+    Remove-Item $runStateFile -Force -ErrorAction SilentlyContinue
 }

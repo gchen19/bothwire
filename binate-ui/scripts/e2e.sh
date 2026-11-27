@@ -124,14 +124,49 @@ fi
 RUNNER=(npx wdio run e2e/wdio.conf.ts "${WDIO_ARGS[@]}")
 
 # Pre-flight: a leftover tauri-driver or WebKitWebDriver from an aborted run
-# will cause "can not listen to address" or a hung session POST. Clean up any
-# strays from previous runs before starting a new one. Only matches our own
-# processes (same euid).
+# will cause "can not listen to address" or a hung session POST, and a leftover
+# app or pty server holds a port the next run needs. Clean up strays before
+# starting, and again on exit.
+#
+# Only ever touch processes this checkout started (gh #348). Matching by name
+# alone killed every tauri-driver and app on the machine, so a second runner, a
+# developer's local run or another project's E2E on the same box lost its driver
+# mid-spec. `-u` doesn't help: the runner and the developer are one account.
+#
+# Everything this run starts inherits BINATE_E2E_OWNER (node -> tauri-driver ->
+# WebKitWebDriver -> app, the same chain that carries BINATE_SOCKET_DIR to the
+# app), so a process is ours when its environment carries this checkout's
+# marker. That also covers orphans from an aborted earlier run of this checkout,
+# which is the case the pre-flight exists for. Two runs in one checkout are not
+# supported anyway: they would share target/.
+BINATE_E2E_OWNER="$PWD"
+export BINATE_E2E_OWNER
+
+# PIDs whose command line matches $1 and whose environment carries our marker.
+own_pids() {
+  local pid
+  for pid in $(pgrep -u "$(id -u)" -f "$1" 2>/dev/null); do
+    [[ "$pid" == "$$" ]] && continue
+    if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null \
+        | grep -qxF "BINATE_E2E_OWNER=$BINATE_E2E_OWNER"; then
+      echo "$pid"
+    fi
+  done
+}
 prekill() {
-  pkill -u "$USER" -f 'tauri-driver$' 2>/dev/null || true
-  pkill -u "$USER" -f 'WebKitWebDriver' 2>/dev/null || true
-  pkill -u "$USER" -f 'src-tauri/target/debug/binate-ui$' 2>/dev/null || true
-  pkill -u "$USER" -f 'e2e/virtual-serial.py' 2>/dev/null || true
+  local pattern pids
+  # The old 'tauri-driver$' never matched: wdio starts it with --port args, so
+  # its command line doesn't end in the name. The marker makes a looser pattern
+  # safe.
+  for pattern in '(^|/)tauri-driver( |$)' 'WebKitWebDriver' \
+      '(^|/)binate-ui( |$)' 'e2e/virtual-serial.py'; do
+    pids="$(own_pids "$pattern")"
+    if [[ -n "$pids" ]]; then
+      echo "[e2e] cleanup: stopping this checkout's ${pattern}: $(echo $pids)"
+      # shellcheck disable=SC2086 # one PID per word
+      kill $pids 2>/dev/null || true
+    fi
+  done
   sleep 1
 }
 cleanup() {
