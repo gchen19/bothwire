@@ -112,8 +112,10 @@ jobs:
       - name: TypeScript tests
         run: npm run test
 
-      - name: Tauri build
-        run: npx tauri build --debug 2>&1 | tail -5 || true  # AppImage may fail, binary is enough
+      # --no-bundle: skip deb/rpm/AppImage. This step was taking 25-28 min and
+      # nothing here reads them; release.yml builds the real packages (gh #352).
+      - name: Tauri build (debug, no bundle)
+        run: npx tauri build --debug --no-bundle 2>&1 | tail -5 || true
 
   # ── E2E (WebdriverIO drives the real app via tauri-driver + Xvfb) ──
   e2e:
