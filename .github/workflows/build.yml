@@ -362,6 +362,9 @@ jobs:
     env:
       CARGO_HOME: C:\Users\user\.cargo
       RUSTUP_HOME: C:\Users\user\.rustup
+      # Same pin as the `windows` job: windows-runner-3 also hosts an other-project runner
+      # and has a machine-level CARGO_TARGET_DIR pointing at that project's tree.
+      CARGO_TARGET_DIR: C:\cargo-target\binate
     defaults:
       run:
         shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
