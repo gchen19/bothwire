@@ -16,6 +16,7 @@ use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
 use crate::hex_store::{HexEntry, HexStore};
 use crate::logger::{LogFormat, SessionLogger};
 use crate::serial::{SerialConfig, SerialSession};
+use crate::session::SessionWriter;
 
 use crate::ipc::{self, LocalListener, LocalStream, LocalWriter};
 use std::collections::HashMap;
@@ -106,6 +107,23 @@ fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
     0
 }
 
+/// Decode one read's bytes for display, carrying a character split across
+/// reads to the next call instead of decoding each half as U+FFFD.
+///
+/// `partial` is the caller's per-stream carry: the incomplete tail held back
+/// from the last read is decoded together with `data`, and this read's own
+/// incomplete tail (see [`incomplete_utf8_tail`]) is kept in its place.
+/// Bytes that can't be UTF-8 still become U+FFFD.
+pub(crate) fn decode_utf8_carrying(partial: &mut Vec<u8>, data: &[u8]) -> String {
+    let mut bytes = std::mem::take(partial);
+    bytes.extend_from_slice(data);
+    let keep = incomplete_utf8_tail(&bytes);
+    let (done, rest) = bytes.split_at(bytes.len() - keep);
+    let text = String::from_utf8_lossy(done).into_owned();
+    *partial = rest.to_vec();
+    text
+}
+
 impl Default for ReceiveBuffer {
     fn default() -> Self {
         Self::new()
@@ -126,13 +144,8 @@ impl ReceiveBuffer {
     /// that a character split across two reads is decoded whole.
     pub fn feed(&self, data: &[u8]) {
         let mut partial = self.partial.lock().unwrap();
-        let mut bytes = std::mem::take(&mut *partial);
-        bytes.extend_from_slice(data);
-        let keep = incomplete_utf8_tail(&bytes);
-        let (done, rest) = bytes.split_at(bytes.len() - keep);
-        let text = String::from_utf8_lossy(done);
+        let text = decode_utf8_carrying(&mut partial, data);
         self.buffer.lock().unwrap().push_str(&text);
-        *partial = rest.to_vec();
     }
 
     /// Get buffer contents, optionally clearing.
@@ -1102,23 +1115,56 @@ fn handle_send(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
         Some(d) => d,
         None => return error_response("Missing or invalid 'data' field"),
     };
+    write_and_record(data.as_bytes(), deps)
+}
 
-    let guard = deps.session.lock().unwrap();
-    let session = match guard.as_ref() {
-        Some(s) => s,
+/// Write `bytes` to the session's port and record in the hex store exactly
+/// the bytes that went out.
+///
+/// The session lock is held only long enough to take a writer: a write can
+/// wait seconds for flow control (gh #330), and everything else that needs the
+/// session (status polls, modem lines, the GUI) must not wait with it. On a
+/// failure part-way, the bytes the driver did take are still recorded, since
+/// they did go out, and the error says how many.
+fn write_and_record(bytes: &[u8], deps: &ScriptDeps) -> String {
+    let writer = match deps.session.lock().unwrap().as_ref() {
+        Some(s) => SessionWriter::Serial(s.writer()),
         None => return error_response("No serial connection"),
     };
-
-    let bytes = data.as_bytes();
-    match session.write(bytes) {
-        Ok(_) => {
-            if let Ok(mut hs) = deps.hex_store.lock() {
-                hs.append_tx(bytes);
-            }
-            ok_response()
-        }
+    match writer.write_and_record_tx(&deps.hex_store, bytes) {
+        Ok(()) => ok_response(),
         Err(e) => error_response(&e),
     }
+}
+
+/// Parse `send_hex`'s whitespace-separated bytes: each token is one or two
+/// hex digits, optionally `0x`-prefixed (as the GUI's hex send and macros
+/// accept). The first token that isn't is an error naming it and its
+/// position, so a typo can't go out as a different, shorter frame (gh #333).
+fn parse_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
+    hex.split_whitespace()
+        .enumerate()
+        .map(|(i, token)| {
+            let digits = token
+                .strip_prefix("0x")
+                .or_else(|| token.strip_prefix("0X"))
+                .unwrap_or(token);
+            let is_byte =
+                (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_hexdigit());
+            if is_byte {
+                Ok(u8::from_str_radix(digits, 16).expect("checked hex digits"))
+            } else {
+                let shown: String = token.chars().take(32).collect();
+                let more = if shown.len() < token.len() { "…" } else { "" };
+                Err(format!(
+                    "Invalid hex token {:?} at position {}: each token must be one byte \
+                     as one or two hex digits (e.g. 41 or 0x41); nothing was sent",
+                    format!("{shown}{more}"),
+                    i + 1
+                ))
+            }
+        })
+        .collect()
 }
 
 fn handle_send_hex(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
@@ -1127,30 +1173,16 @@ fn handle_send_hex(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
         None => return error_response("Missing 'data' field"),
     };
 
-    let bytes: Vec<u8> = hex_str
-        .split_whitespace()
-        .filter_map(|h| u8::from_str_radix(h, 16).ok())
-        .collect();
+    let bytes = match parse_hex_bytes(hex_str) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e),
+    };
 
     if bytes.is_empty() {
         return error_response("Invalid hex data");
     }
 
-    let guard = deps.session.lock().unwrap();
-    let session = match guard.as_ref() {
-        Some(s) => s,
-        None => return error_response("No serial connection"),
-    };
-
-    match session.write(&bytes) {
-        Ok(_) => {
-            if let Ok(mut hs) = deps.hex_store.lock() {
-                hs.append_tx(&bytes);
-            }
-            ok_response()
-        }
-        Err(e) => error_response(&e),
-    }
+    write_and_record(&bytes, deps)
 }
 
 fn handle_send_break(deps: &ScriptDeps) -> String {
@@ -2597,6 +2629,51 @@ mod tests {
         let resp = dispatch_command(r#"{"cmd": "send_hex", "data": "FF 01"}"#, &deps);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
+    }
+
+    /// A token that isn't one hex byte rejects the whole send, naming the
+    /// token and where it is, instead of being skipped (gh #333).
+    #[test]
+    fn test_parse_hex_bytes_rejects_any_bad_token() {
+        assert_eq!(parse_hex_bytes("41 42"), Ok(vec![0x41, 0x42]));
+        assert_eq!(
+            parse_hex_bytes(" 0x41\t0Xff 7 "),
+            Ok(vec![0x41, 0xFF, 0x07])
+        );
+        assert_eq!(parse_hex_bytes(""), Ok(vec![]));
+
+        let err = parse_hex_bytes("41 ZZ 42").unwrap_err();
+        assert!(
+            err.contains("\"ZZ\"") && err.contains("position 2"),
+            "{err}"
+        );
+        for (input, token, pos) in [
+            ("41 1FF", "1FF", 2),    // too wide for a byte
+            ("414243", "414243", 1), // unseparated
+            ("+4", "+4", 1),         // from_str_radix would take the sign
+            ("0x", "0x", 1),
+            ("41 4G", "4G", 2),
+            ("41 é", "é", 2),
+        ] {
+            let err = parse_hex_bytes(input).unwrap_err();
+            assert!(
+                err.contains(&format!("{token:?}")) && err.contains(&format!("position {pos}")),
+                "{input:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_send_hex_bad_token_is_an_error_not_a_skip() {
+        let deps = make_deps();
+        let resp = dispatch_command(r#"{"cmd": "send_hex", "data": "41 ZZ 42"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["ok"], false);
+        let err = v["error"].as_str().unwrap();
+        assert!(
+            err.contains("\"ZZ\"") && err.contains("position 2"),
+            "{err}"
+        );
     }
 
     #[test]

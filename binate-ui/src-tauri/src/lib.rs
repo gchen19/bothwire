@@ -626,6 +626,10 @@ fn make_reader_callback(
     pusher: rx_coalescer::RxPusher,
 ) -> impl Fn(&[u8]) + Send + 'static {
     let session_id_for_reader = session_id.to_string();
+    // A UTF-8 character can end one read and finish in the next; the terminal
+    // must see it whole, not as two U+FFFD (gh #332). Same carry as
+    // `ReceiveBuffer::feed`, kept per reader, i.e. per session.
+    let utf8_tail: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     move |data: &[u8]| {
         // While a file transfer owns this session, the protocol engine needs the
         // raw byte stream exclusively: divert RX into the transfer buffer and
@@ -659,6 +663,9 @@ fn make_reader_callback(
             }
         }
         if diverted {
+            // The transfer owns these bytes; a half character held from
+            // before it started belongs to no text that follows.
+            utf8_tail.lock().unwrap().clear();
             return;
         }
         if let Some(observers) = observers {
@@ -668,9 +675,11 @@ fn make_reader_callback(
 
         let mode = *line_ending.lock().unwrap();
         let output = translate_line_ending(data, mode);
-        let text = String::from_utf8_lossy(&output);
+        let text = script_server::decode_utf8_carrying(&mut utf8_tail.lock().unwrap(), &output);
         // Append to the coalescer instead of emitting per chunk.
-        pusher.push(&text);
+        if !text.is_empty() {
+            pusher.push(&text);
+        }
     }
 }
 
@@ -1034,6 +1043,33 @@ fn disconnect(
     Ok(())
 }
 
+/// Take the session's writer and hex store under the sessions-map lock, then
+/// write after releasing it.
+///
+/// A serial write can wait up to its write timeout (5 s) for flow control
+/// (gh #330), and every session's RX callback takes the sessions-map lock for
+/// each chunk it receives; writing under the lock would stall RX on all of
+/// them for that long. With `record_tx`, the hex store gets exactly the bytes
+/// that went out, the partial ones included when the write fails part-way.
+fn send_to_session(
+    sessions: &Mutex<HashMap<String, SessionEntry>>,
+    sid: &str,
+    bytes: &[u8],
+    not_found: &str,
+    record_tx: bool,
+) -> Result<(), String> {
+    let (writer, hex_store) = {
+        let sessions = sessions.lock().unwrap();
+        let entry = sessions.get(sid).ok_or(not_found)?;
+        (entry.writer()?, entry.hex_store.clone())
+    };
+    if record_tx {
+        writer.write_and_record_tx(&hex_store, bytes)
+    } else {
+        writer.write_all(bytes).map_err(String::from)
+    }
+}
+
 #[tauri::command]
 fn send_data(
     data: String,
@@ -1041,12 +1077,13 @@ fn send_data(
     state: State<AppState>,
 ) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
-    let mut sessions = state.sessions.lock().unwrap();
-    let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    let bytes = data.as_bytes();
-    entry.write(bytes)?;
-    entry.hex_store.lock().unwrap().append_tx(bytes);
-    Ok(())
+    send_to_session(
+        &state.sessions,
+        &sid,
+        data.as_bytes(),
+        "Session not found",
+        true,
+    )
 }
 
 #[tauri::command]
@@ -1060,11 +1097,7 @@ fn send_hex(hex: String, session_id: Option<String>, state: State<AppState>) -> 
 
     let bytes = bytes.map_err(|e| format!("Invalid hex: {}", e))?;
 
-    let mut sessions = state.sessions.lock().unwrap();
-    let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-    entry.write(&bytes)?;
-    entry.hex_store.lock().unwrap().append_tx(&bytes);
-    Ok(())
+    send_to_session(&state.sessions, &sid, &bytes, "Session not found", true)
 }
 
 #[tauri::command]
@@ -1754,11 +1787,13 @@ fn send_file(
 
     for (i, line) in lines.iter().enumerate() {
         let data = format!("{}\n", line);
-        {
-            let mut sessions = state.sessions.lock().unwrap();
-            let entry = sessions.get_mut(&sid).ok_or("Session not found")?;
-            entry.write(data.as_bytes())?;
-        }
+        send_to_session(
+            &state.sessions,
+            &sid,
+            data.as_bytes(),
+            "Session not found",
+            false,
+        )?;
         bytes_sent += data.len() as u64;
 
         let _ = app.emit(
@@ -2059,10 +2094,7 @@ fn run_macro_by_id(
                 if let Some(ref text) = action.text {
                     let bytes = macros::process_escapes(text);
                     if !bytes.is_empty() {
-                        let mut sessions = sessions_arc.lock().unwrap();
-                        let entry = sessions.get_mut(&sid).ok_or("Not connected")?;
-                        entry.write(&bytes)?;
-                        entry.hex_store.lock().unwrap().append_tx(&bytes);
+                        send_to_session(&sessions_arc, &sid, &bytes, "Not connected", true)?;
                     }
                 }
             }
@@ -2079,10 +2111,7 @@ fn run_macro_by_id(
                         .collect();
                     let bytes = bytes.map_err(|e| format!("Invalid hex: {}", e))?;
                     if !bytes.is_empty() {
-                        let mut sessions = sessions_arc.lock().unwrap();
-                        let entry = sessions.get_mut(&sid).ok_or("Not connected")?;
-                        entry.write(&bytes)?;
-                        entry.hex_store.lock().unwrap().append_tx(&bytes);
+                        send_to_session(&sessions_arc, &sid, &bytes, "Not connected", true)?;
                     }
                 }
             }
@@ -4761,6 +4790,41 @@ mod tests {
             harness.coalescer.stop();
         }
 
+        /// A multi-byte character split across two reads reaches the terminal
+        /// whole, not as two U+FFFD (gh #332); bytes that aren't UTF-8 still
+        /// show as U+FFFD, and are not held back.
+        #[test]
+        fn test_reader_decodes_utf8_split_across_reads() {
+            let (_master, entry) = pty_backed_entry();
+            let session_id = entry.id.clone();
+            let sessions: Arc<Mutex<HashMap<String, SessionEntry>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            sessions.lock().unwrap().insert(session_id.clone(), entry);
+            let shown = Arc::new(Mutex::new(String::new()));
+            let shown_cb = shown.clone();
+            let coalescer = rx_coalescer::RxCoalescer::start(Duration::from_millis(5), move |b| {
+                shown_cb.lock().unwrap().push_str(&b)
+            });
+            let reader = make_reader_callback(
+                sessions,
+                &session_id,
+                Arc::new(Mutex::new(LineEnding::CrToLf)),
+                Arc::new(ReceiveBuffer::new()),
+                coalescer.pusher(),
+            );
+
+            let text = "23.5°C ±0.1 µs → ok 😀\r";
+            for b in text.as_bytes() {
+                reader(std::slice::from_ref(b));
+            }
+            reader(b"bad \xff\xfe end");
+            coalescer.stop();
+            assert_eq!(
+                *shown.lock().unwrap(),
+                "23.5°C ±0.1 µs → ok 😀\nbad \u{fffd}\u{fffd} end"
+            );
+        }
+
         /// A file transfer owns the byte stream: subscribers must not siphon off
         /// the protocol engine's bytes mid-transfer.
         #[test]
@@ -4795,6 +4859,161 @@ mod tests {
             assert!(seen.lock().unwrap().is_empty());
             assert_eq!(transfer_buffer.lock().unwrap().as_slice(), &[1, 2, 3]);
             harness.coalescer.stop();
+        }
+
+        // ── GUI sends don't hold the sessions lock while they write (gh #330) ──
+
+        fn entry_with_flow_control(flow_control: &str) -> (std::fs::File, SessionEntry) {
+            let (master, slave_path) = pty_pair();
+            let config = SerialConfig {
+                flow_control: flow_control.into(),
+                ..SerialConfig::default()
+            };
+            let serial = SerialSession::open(&slave_path, &config).expect("open PTY");
+            let entry =
+                SessionEntry::new(uuid::Uuid::new_v4().to_string(), slave_path, 115200, serial);
+            (master, entry)
+        }
+
+        /// Everything the master side can read right now, without blocking.
+        fn drain(master: &mut std::fs::File) -> Vec<u8> {
+            use std::io::Read;
+            use std::os::fd::AsRawFd;
+            unsafe {
+                let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+            let mut out = Vec::new();
+            let mut buf = [0u8; 65536];
+            let mut idle = 0;
+            while idle < 20 {
+                match master.read(&mut buf) {
+                    Ok(n) if n > 0 => {
+                        out.extend_from_slice(&buf[..n]);
+                        idle = 0;
+                    }
+                    _ => {
+                        idle += 1;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
+            out
+        }
+
+        fn hex_counts(sessions: &SessionsMap, id: &str) -> (u64, u64) {
+            let sessions = sessions.lock().unwrap();
+            let mut hex = sessions[id].hex_store.lock().unwrap();
+            hex.flush_pending();
+            (hex.rx_bytes(), hex.tx_bytes())
+        }
+
+        /// While one session's send waits out XOFF, another session's RX, whose
+        /// callback takes the sessions-map lock for every chunk, keeps flowing.
+        /// The GUI's send paths used to write under that lock; with the write
+        /// timeout at 5 s, that froze RX on every session for as long.
+        #[test]
+        fn test_a_send_held_by_xoff_does_not_stall_rx_on_another_session() {
+            use std::io::Write;
+            let (mut master_a, entry_a) = entry_with_flow_control("software");
+            let (mut master_b, entry_b) = entry_with_flow_control("none");
+            entry_a.with_serial(|s| s.set_write_timeout(Duration::from_secs(4)));
+            let (id_a, id_b) = (entry_a.id.clone(), entry_b.id.clone());
+
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let coalescer = rx_coalescer::RxCoalescer::start(Duration::from_millis(5), |_| {});
+            entry_b.with_serial(|s| {
+                s.start_reader(make_reader_callback(
+                    sessions.clone(),
+                    &id_b,
+                    Arc::new(Mutex::new(LineEnding::Raw)),
+                    Arc::new(ReceiveBuffer::new()),
+                    coalescer.pusher(),
+                ))
+            });
+            sessions.lock().unwrap().insert(id_a.clone(), entry_a);
+            sessions.lock().unwrap().insert(id_b.clone(), entry_b);
+
+            // The device on A says XOFF, and the tty stops A's output.
+            master_a.write_all(&[0x13]).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+
+            let sender = {
+                let sessions = sessions.clone();
+                let id_a = id_a.clone();
+                std::thread::spawn(move || {
+                    send_to_session(&sessions, &id_a, b"held\r\n", "Session not found", true)
+                })
+            };
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!sender.is_finished(), "the send should be waiting for XON");
+
+            // B's device talks while A's send waits. Its reader needs the
+            // sessions lock to record the bytes.
+            let started = std::time::Instant::now();
+            master_b.write_all(b"B-RX\r\n").unwrap();
+            while hex_counts(&sessions, &id_b).0 < 6 && started.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let took = started.elapsed();
+            assert_eq!(hex_counts(&sessions, &id_b).0, 6, "B's RX never arrived");
+            assert!(took < Duration::from_secs(1), "B's RX took {took:?}");
+            assert!(
+                !sender.is_finished(),
+                "A's send ended before XON, so this proved nothing"
+            );
+
+            // XON lets A's send through, and only then is it recorded as TX.
+            assert_eq!(hex_counts(&sessions, &id_a).1, 0);
+            master_a.write_all(&[0x11]).unwrap();
+            assert_eq!(sender.join().unwrap(), Ok(()));
+            assert_eq!(drain(&mut master_a), b"held\r\n");
+            assert_eq!(hex_counts(&sessions, &id_a).1, 6);
+
+            coalescer.stop();
+            for entry in sessions.lock().unwrap().values_mut() {
+                entry.shutdown();
+            }
+        }
+
+        /// A send that fails part-way records as TX exactly the bytes that
+        /// reached the wire, not all of them and not none.
+        #[test]
+        fn test_a_partial_gui_send_records_only_the_bytes_that_went_out() {
+            let (mut master, entry) = entry_with_flow_control("none");
+            entry.with_serial(|s| s.set_write_timeout(Duration::from_millis(300)));
+            let id = entry.id.clone();
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            sessions.lock().unwrap().insert(id.clone(), entry);
+
+            // Nobody reads the master, so the pty fills and the write times out.
+            let data = vec![b'A'; 1024 * 1024];
+            let err = send_to_session(&sessions, &id, &data, "Session not found", true)
+                .expect_err("a full pty should time the send out");
+            assert!(
+                err.contains(&format!("of {} bytes sent", data.len())),
+                "{err}"
+            );
+
+            let wire = drain(&mut master);
+            assert!(
+                !wire.is_empty() && wire.len() < data.len(),
+                "{}",
+                wire.len()
+            );
+            assert_eq!(hex_counts(&sessions, &id).1, wire.len() as u64);
+
+            sessions.lock().unwrap().get_mut(&id).unwrap().shutdown();
+        }
+
+        /// A session that has gone away is an error, and nothing is recorded.
+        #[test]
+        fn test_a_gui_send_to_an_unknown_session_is_an_error() {
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            assert_eq!(
+                send_to_session(&sessions, "nope", b"x", "Not connected", true),
+                Err("Not connected".to_string())
+            );
         }
 
         // ── Graceful shutdown of an app-owned session (gh #220) ──────

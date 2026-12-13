@@ -3,7 +3,26 @@ use serialport::{self, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a write may wait, in all, for the port to take every byte.
+///
+/// The port's own timeout (100 ms) bounds one `write` syscall, which is right
+/// for the reader but far too short for a send: a device that holds the line
+/// with XOFF (or CTS) while it erases flash must not cost the caller its
+/// command (gh #330). A write retries until this deadline, and only then
+/// fails. Override per session with [`SerialSession::set_write_timeout`].
+pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The most one `write` syscall is handed.
+///
+/// The port's fd is blocking; its timeout only bounds the `poll` before each
+/// syscall. Once poll says "writable", a blocking tty `write` does not return
+/// until it has taken the *whole* buffer, so one large write to a stalled
+/// port blocks in the kernel with no timeout at all. Linux reports a tty
+/// writable only while fewer than 256 bytes are queued (`WAKEUP_CHARS`), so a
+/// chunk this size fits the room poll promised and the deadline stays real.
+const WRITE_CHUNK: usize = 256;
 
 /// Serial port configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,10 +76,151 @@ pub struct SessionStatus {
     pub bytes_received: u64,
 }
 
+/// A write that did not deliver every byte.
+///
+/// `written` is how many leading bytes the driver *did* take before the
+/// failure, so a caller can record exactly what went out (the hex view's TX
+/// stream, for instance) rather than all or nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteError {
+    pub written: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<WriteError> for String {
+    fn from(e: WriteError) -> Self {
+        e.message
+    }
+}
+
+/// A handle that writes to a session's port without borrowing the session.
+///
+/// Taken from [`SerialSession::writer`] under whatever lock guards the
+/// session, then used after that lock is released, so a write that waits out
+/// flow control doesn't hold up everything else that needs the session.
+/// It shares the session's port slot: once the session closes, a write in
+/// progress fails with "port closed" instead of writing to a stale port.
+pub struct SerialWriter {
+    port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
+    write_lock: Arc<Mutex<()>>,
+    bytes_sent: Arc<AtomicU64>,
+    timeout: Duration,
+    flow_control: String,
+}
+
+impl SerialWriter {
+    /// Write every byte of `data`, or fail saying how many went out.
+    ///
+    /// Each attempt holds the port lock for at most one port timeout, so
+    /// DTR/RTS, break and modem-status calls still get through while a write
+    /// is held off by flow control. Writes are serialised among themselves, so
+    /// two senders never interleave their bytes. Once every byte is with the
+    /// driver it waits, within the same deadline, for the output queue to
+    /// drain; if the deadline passes first the bytes stay queued in the driver
+    /// (they go out on XON) and the write still succeeds, since nothing is lost.
+    pub fn write_all(&self, data: &[u8]) -> Result<(), WriteError> {
+        let _one_writer = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + self.timeout;
+        let mut written = 0;
+        while written < data.len() {
+            let attempt = {
+                let mut guard = self.port.lock().unwrap();
+                let Some(port) = guard.as_mut() else {
+                    return Err(self.error(written, data.len(), "port closed".into()));
+                };
+                let end = data.len().min(written + WRITE_CHUNK);
+                port.write(&data[written..end])
+            };
+            match attempt {
+                Ok(n) if n > 0 => {
+                    written += n;
+                    self.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
+                    continue;
+                }
+                // Nothing taken this round: the port is full or stopped.
+                Ok(_) => std::thread::sleep(Duration::from_millis(1)),
+                Err(ref e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => {
+                    return Err(self.error(written, data.len(), format!("Write error: {e}")));
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(self.error(written, data.len(), self.timeout_message()));
+            }
+        }
+        self.drain(deadline);
+        Ok(())
+    }
+
+    /// Wait, until `deadline`, for the driver's output queue to empty, then
+    /// let the port finish the last character. `flush` (tcdrain) alone has no
+    /// timeout and would block for as long as the device withholds XON.
+    fn drain(&self, deadline: Instant) {
+        loop {
+            let mut guard = self.port.lock().unwrap();
+            let Some(port) = guard.as_mut() else { return };
+            match port.bytes_to_write() {
+                Ok(0) | Err(_) => {
+                    if let Err(e) = port.flush() {
+                        log::debug!("serial flush after write: {e}");
+                    }
+                    return;
+                }
+                Ok(queued) if Instant::now() >= deadline => {
+                    log::warn!(
+                        "serial write: {queued} bytes still queued in the driver after {:?}; \
+                         they go out when the port resumes",
+                        self.timeout
+                    );
+                    return;
+                }
+                Ok(_) => {}
+            }
+            drop(guard);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn timeout_message(&self) -> String {
+        let why = match self.flow_control.to_lowercase().as_str() {
+            "software" | "xonxoff" => "software flow control is on and the device has not sent XON",
+            "hardware" | "rtscts" => "hardware flow control is on and CTS is not asserted",
+            _ => "the port is not accepting data",
+        };
+        format!(
+            "Write timed out after {:.1} s: {why}",
+            self.timeout.as_secs_f64()
+        )
+    }
+
+    fn error(&self, written: usize, total: usize, reason: String) -> WriteError {
+        WriteError {
+            written,
+            message: format!("{reason} ({written} of {total} bytes sent)"),
+        }
+    }
+}
+
 /// A serial session wrapping a serial port with background read thread
 #[allow(dead_code)]
 pub struct SerialSession {
-    port: Mutex<Option<Box<dyn SerialPort>>>,
+    port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
+    /// Serialises writers, separately from `port`, so a write waiting on flow
+    /// control doesn't lock out the port's other operations.
+    write_lock: Arc<Mutex<()>>,
+    write_timeout: Mutex<Duration>,
     port_path: String,
     config: Mutex<SerialConfig>,
     running: Arc<AtomicBool>,
@@ -119,7 +279,9 @@ impl SerialSession {
             .map_err(|e| format!("Failed to open {}: {}", port_path, e))?;
 
         Ok(Self {
-            port: Mutex::new(Some(port)),
+            port: Arc::new(Mutex::new(Some(port))),
+            write_lock: Arc::new(Mutex::new(())),
+            write_timeout: Mutex::new(DEFAULT_WRITE_TIMEOUT),
             port_path: port_path.to_string(),
             config: Mutex::new(config.clone()),
             running: Arc::new(AtomicBool::new(true)),
@@ -135,7 +297,9 @@ impl SerialSession {
     #[cfg(test)]
     pub(crate) fn disconnected_for_test(port_path: &str, config: &SerialConfig) -> Self {
         Self {
-            port: Mutex::new(None),
+            port: Arc::new(Mutex::new(None)),
+            write_lock: Arc::new(Mutex::new(())),
+            write_timeout: Mutex::new(DEFAULT_WRITE_TIMEOUT),
             port_path: port_path.to_string(),
             config: Mutex::new(config.clone()),
             running: Arc::new(AtomicBool::new(false)),
@@ -256,16 +420,37 @@ impl SerialSession {
         *self.read_thread.lock().unwrap() = Some(handle);
     }
 
-    /// Write data to the serial port
+    /// Write every byte of `data` to the serial port, waiting up to the write
+    /// timeout for flow control to let it through (see
+    /// [`SerialWriter::write_all`]). `Ok` carries `data.len()`: a short write
+    /// is an error, never a smaller `Ok` (gh #330).
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
-        let mut guard = self.port.lock().unwrap();
-        let port = guard.as_mut().ok_or("Port not open")?;
-        let n = port
-            .write(data)
-            .map_err(|e| format!("Write error: {}", e))?;
-        port.flush().map_err(|e| format!("Flush error: {}", e))?;
-        self.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
-        Ok(n)
+        self.write_all(data)
+            .map(|()| data.len())
+            .map_err(String::from)
+    }
+
+    /// Like [`write`](Self::write), but on failure says how many bytes did go
+    /// out.
+    pub fn write_all(&self, data: &[u8]) -> Result<(), WriteError> {
+        self.writer().write_all(data)
+    }
+
+    /// A handle for writing after the lock that guards this session has been
+    /// released. See [`SerialWriter`].
+    pub fn writer(&self) -> SerialWriter {
+        SerialWriter {
+            port: self.port.clone(),
+            write_lock: self.write_lock.clone(),
+            bytes_sent: self.bytes_sent.clone(),
+            timeout: *self.write_timeout.lock().unwrap(),
+            flow_control: self.config.lock().unwrap().flow_control.clone(),
+        }
+    }
+
+    /// How long a write may wait for the port to take every byte.
+    pub fn set_write_timeout(&self, timeout: Duration) {
+        *self.write_timeout.lock().unwrap() = timeout;
     }
 
     /// Clone the underlying serial port handle (for router forwarding).
@@ -710,6 +895,93 @@ mod tests {
 
             session.close();
             assert!(!session.is_connected());
+        }
+
+        /// Read everything the master end has buffered, without blocking.
+        fn drain_master(master: &mut std::fs::File) -> Vec<u8> {
+            unsafe {
+                let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+            let mut out = Vec::new();
+            let mut buf = [0u8; 65536];
+            let mut idle = 0;
+            while idle < 20 {
+                match master.read(&mut buf) {
+                    Ok(n) if n > 0 => {
+                        out.extend_from_slice(&buf[..n]);
+                        idle = 0;
+                    }
+                    _ => {
+                        idle += 1;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
+            out
+        }
+
+        /// A write bigger than the pty will hold, with nobody reading the other
+        /// end, can't complete. It must fail, not answer `Ok` for the part that
+        /// fitted and drop the rest, and the byte counter must match what
+        /// actually reached the wire (gh #330).
+        #[test]
+        fn test_short_write_is_an_error_not_a_silent_drop() {
+            let (mut master, slave_path) = create_pty_pair();
+            let session = SerialSession::open(&slave_path, &SerialConfig::default()).unwrap();
+            session.set_write_timeout(Duration::from_millis(300));
+
+            let data: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+            let result = session.write(&data);
+            assert!(
+                result.is_err(),
+                "a write that could not complete answered {result:?}"
+            );
+
+            let wire = drain_master(&mut master);
+            assert!(
+                !wire.is_empty() && wire.len() < data.len(),
+                "{}",
+                wire.len()
+            );
+            assert_eq!(wire, data[..wire.len()], "what reached the wire");
+            assert_eq!(session.status().bytes_sent, wire.len() as u64);
+
+            // `write_all` names how much went out, so a caller can record it.
+            let err = session.write_all(&data).unwrap_err();
+            let more = drain_master(&mut master);
+            assert_eq!(err.written, more.len());
+            assert!(err.message.contains("timed out"), "{}", err.message);
+            assert!(err
+                .message
+                .contains(&format!("of {} bytes sent", data.len())));
+            session.close();
+        }
+
+        /// A write that has to wait longer than the port's 100 ms timeout for
+        /// room, but less than the write timeout, delivers every byte.
+        #[test]
+        fn test_write_waits_past_the_port_timeout_for_room() {
+            let (mut master, slave_path) = create_pty_pair();
+            let session = SerialSession::open(&slave_path, &SerialConfig::default()).unwrap();
+
+            let data: Vec<u8> = (0..1024 * 1024).map(|i| (i % 253) as u8).collect();
+            let reader = std::thread::spawn(move || {
+                // Leave the pty full for several port timeouts first.
+                std::thread::sleep(Duration::from_millis(400));
+                let mut got = Vec::new();
+                let mut buf = [0u8; 65536];
+                while got.len() < 1024 * 1024 {
+                    let n = master.read(&mut buf).unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                }
+                got
+            });
+
+            assert_eq!(session.write(&data), Ok(data.len()));
+            assert_eq!(reader.join().unwrap(), data);
+            assert_eq!(session.status().bytes_sent, data.len() as u64);
+            session.close();
         }
 
         /// An *unexpected* disconnect — the device going away rather than the

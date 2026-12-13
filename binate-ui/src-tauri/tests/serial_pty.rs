@@ -274,7 +274,6 @@ fn timestamped_log_stamps_lf_lines() {
 }
 
 #[test]
-#[ignore = "gh #331: timestamped log splits only on LF, so a CR-only device gets one timestamp per 16 KB"]
 fn timestamped_log_stamps_lone_cr_lines() {
     timestamped_log_stamps_each_line("cr");
 }
@@ -312,6 +311,31 @@ fn binary_every_byte_value_goes_out_through_send_hex_unaltered() {
     expected.extend_from_slice(&payload);
     assert_eq!(dev.rx_raw(false), expected, "wire bytes");
     assert_eq!(s.hex_bytes("TX"), expected, "hex view TX");
+}
+
+/// A `send_hex` with a token that isn't hex is rejected whole, with an error
+/// naming the token, and nothing reaches the wire (gh #333): sending the
+/// valid bytes around a typo would put a different frame on the bus.
+#[test]
+fn send_hex_with_a_bad_token_is_rejected_and_sends_nothing() {
+    let dev = device(&["--no-echo"]);
+    let mut s = Session::start(&dev.link, &[]);
+    dev.rx_raw(true);
+
+    let resp = s.call(json!({"cmd": "send_hex", "data": "41 ZZ 42"}));
+    assert_eq!(resp["ok"], false, "{resp}");
+    let err = resp["error"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("\"ZZ\"") && err.contains("position 2"),
+        "{err}"
+    );
+
+    // A good send afterwards is the only thing on the wire.
+    assert_eq!(s.send_hex(b"\x43")["ok"], true);
+    assert_eq!(wire_bytes(&dev, 1), b"C");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(dev.rx_raw(false), b"C", "bytes of the rejected send leaked");
+    assert_eq!(s.hex_bytes("TX"), b"C");
 }
 
 /// Device → host: `hexdump 4096` (which, for this seed, holds all 256 byte
@@ -621,7 +645,6 @@ fn three_concurrent_sessions_on_separate_devices_have_no_cross_talk() {
 /// session's TX until XON, and then deliver what was sent in the meantime.
 /// The XON/XOFF bytes themselves are flow control, not data.
 #[test]
-#[ignore = "gh #330: send fails with a 100 ms write timeout while the port is XOFF'd, and the bytes are dropped"]
 fn xoff_from_the_device_pauses_tx_and_xon_resumes_it() {
     let dev = device(&["--seed", "5", "--no-echo"]);
     let mut s = Session::start(&dev.link, &["--flow-control", "software"]);
@@ -676,9 +699,41 @@ fn xoff_from_the_device_pauses_tx_and_xon_resumes_it() {
     assert!(!rx.contains(&0x13) && !rx.contains(&0x11), "{rx:?}");
 }
 
-/// The half of flow control that works today, kept separately so it stays
-/// covered while the test above is ignored: XOFF/XON are consumed rather than
-/// delivered as data, and a send *after* XON flows normally.
+/// An XOFF that never lifts: the send must not wait forever, and must not
+/// pretend it worked. It fails within the write timeout (5 s) with an error
+/// that names flow control, and the session records no TX it didn't send.
+#[test]
+fn a_send_held_by_xoff_past_the_write_timeout_fails_loudly() {
+    let dev = device(&["--seed", "5", "--no-echo"]);
+    let mut s = Session::start(&dev.link, &["--flow-control", "software"]);
+    assert_eq!(dev.control("xoff")["ok"], true);
+    std::thread::sleep(Duration::from_millis(100));
+    dev.rx_raw(true);
+
+    let started = Instant::now();
+    let resp = s.call(json!({"cmd": "send", "data": "echo never\r\n"}));
+    let waited = started.elapsed();
+    assert_eq!(resp["ok"], false, "{resp}");
+    let err = resp["error"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("XON"),
+        "the error should name flow control: {err}"
+    );
+    assert!(err.contains("0 of 12 bytes sent"), "{err}");
+    assert!(
+        waited >= Duration::from_secs(4) && waited < Duration::from_secs(8),
+        "waited {waited:?}"
+    );
+
+    assert_eq!(s.hex_bytes("TX"), b"", "TX recorded for bytes never sent");
+    assert_eq!(s.session_info()["bytes_sent"], 0);
+    assert_eq!(dev.control("xon")["ok"], true);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(dev.rx_raw(false), b"", "a failed send leaked onto the wire");
+}
+
+/// XOFF/XON are consumed rather than delivered as data, and a send *after*
+/// XON flows normally.
 #[test]
 fn xon_xoff_bytes_are_flow_control_not_data() {
     let dev = device(&["--seed", "5", "--no-echo"]);

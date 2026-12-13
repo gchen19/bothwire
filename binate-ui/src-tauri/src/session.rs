@@ -7,10 +7,10 @@ use crate::decoders::{
 };
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
-use crate::pty_session::PtySession;
+use crate::pty_session::{PtySession, PtyWriter};
 use crate::rx_coalescer::RxCoalescer;
 use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
-use crate::serial::SerialSession;
+use crate::serial::{SerialSession, SerialWriter, WriteError};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +22,65 @@ use std::sync::{Arc, Mutex};
 /// — building it its own empty handle is what made every socket command a
 /// no-op against app-owned sessions (gh #222).
 pub type SharedSerial = Arc<Mutex<Option<SerialSession>>>;
+
+/// Writes to a session without borrowing it.
+///
+/// Taken from [`SessionEntry::writer`] under the sessions-map lock and used
+/// after that lock is released. A serial write can wait seconds for flow
+/// control (gh #330), and the RX path of every session takes the same lock for
+/// each chunk it receives, so writing under the lock would stall them all.
+pub enum SessionWriter {
+    Serial(SerialWriter),
+    Pty(PtyWriter),
+}
+
+impl SessionWriter {
+    /// Write every byte of `data`, or fail saying how many went out.
+    pub fn write_all(&self, data: &[u8]) -> Result<(), WriteError> {
+        match self {
+            SessionWriter::Serial(w) => w.write_all(data),
+            SessionWriter::Pty(w) => {
+                let mut written = 0;
+                while written < data.len() {
+                    let reason = match w.write(&data[written..]) {
+                        Ok(0) => "PTY write error: the PTY took no bytes".to_string(),
+                        Ok(n) => {
+                            written += n;
+                            continue;
+                        }
+                        Err(e) => e,
+                    };
+                    return Err(WriteError {
+                        written,
+                        message: format!("{reason} ({written} of {} bytes sent)", data.len()),
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Write `data`, then record in `hex_store` exactly the bytes that went
+    /// out: all of them, or on a failure part-way the ones the port did take,
+    /// since those reached the device. The error says how many.
+    pub fn write_and_record_tx(
+        &self,
+        hex_store: &Mutex<HexStore>,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let result = self.write_all(data);
+        let written = match &result {
+            Ok(()) => data.len(),
+            Err(e) => e.written,
+        };
+        if written > 0 {
+            if let Ok(mut hex) = hex_store.lock() {
+                hex.append_tx(&data[..written]);
+            }
+        }
+        result.map_err(String::from)
+    }
+}
 
 /// The connection backend — either a serial port or a PTY (shell/SSH).
 pub enum SessionBackend {
@@ -182,13 +241,25 @@ impl SessionEntry {
         }
     }
 
-    /// Write data to the session (delegates to the appropriate backend).
+    /// Write every byte of `data` to the session. `Ok` carries `data.len()`;
+    /// a short write is an error. This holds `&self`, and so whatever lock
+    /// guards the entry, for the whole write; to write without holding it,
+    /// take a [`writer`](Self::writer) instead.
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
+        self.writer()?
+            .write_all(data)
+            .map(|()| data.len())
+            .map_err(String::from)
+    }
+
+    /// A handle for writing after the lock that guards this entry is
+    /// released. See [`SessionWriter`].
+    pub fn writer(&self) -> Result<SessionWriter, String> {
         match &self.backend {
             SessionBackend::Serial(_) => self
-                .with_serial(|s| s.write(data))
-                .unwrap_or_else(|| Err("No serial connection".to_string())),
-            SessionBackend::Pty(pty) => pty.write(data),
+                .with_serial(|s| SessionWriter::Serial(s.writer()))
+                .ok_or_else(|| "No serial connection".to_string()),
+            SessionBackend::Pty(pty) => Ok(SessionWriter::Pty(pty.writer())),
         }
     }
 

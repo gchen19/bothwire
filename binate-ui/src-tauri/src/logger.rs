@@ -17,6 +17,9 @@ pub struct SessionLogger {
     format: LogFormat,
     line_buffer: Vec<u8>,
     file_path: String,
+    /// The last line written ended in a CR that was the last byte of its read,
+    /// so it isn't yet known whether an LF follows (CRLF) or not (a lone CR).
+    pending_cr: bool,
 }
 
 impl Default for SessionLogger {
@@ -32,6 +35,7 @@ impl SessionLogger {
             format: LogFormat::Raw,
             line_buffer: Vec::new(),
             file_path: String::new(),
+            pending_cr: false,
         }
     }
 
@@ -42,6 +46,7 @@ impl SessionLogger {
         self.format = format;
         self.file_path = path.to_string();
         self.line_buffer.clear();
+        self.pending_cr = false;
 
         if format == LogFormat::Timestamped {
             let header = format!(
@@ -70,16 +75,48 @@ impl SessionLogger {
                 }
             }
             LogFormat::Timestamped => {
+                if data.is_empty() {
+                    return;
+                }
+                // CR, LF and CRLF all end a line (gh #331); CRLF is one end,
+                // not two. Each line is written with its own terminator, plus
+                // an LF after a lone CR so every stamped line is a line of the
+                // file. A CR that ends a read is written at once (so the line
+                // keeps its own timestamp) and settled by the next byte.
+                let mut data = data;
+                if self.pending_cr {
+                    self.pending_cr = false;
+                    // An LF here completes a CRLF split across reads;
+                    // anything else means the CR stood alone. Either way the
+                    // file line ends with this LF.
+                    if let Some(rest) = data.strip_prefix(b"\n") {
+                        data = rest;
+                    }
+                    self.write_file(b"\n");
+                }
                 self.line_buffer.extend_from_slice(data);
 
-                // Process complete lines
-                while let Some(newline_pos) = self.line_buffer.iter().position(|&b| b == b'\n') {
-                    let line_data: Vec<u8> = self.line_buffer.drain(..=newline_pos).collect();
+                while let Some(pos) = self
+                    .line_buffer
+                    .iter()
+                    .position(|&b| b == b'\n' || b == b'\r')
+                {
+                    let mut end = pos + 1;
+                    let mut lone_cr = false;
+                    if self.line_buffer[pos] == b'\r' {
+                        match self.line_buffer.get(pos + 1) {
+                            Some(b'\n') => end = pos + 2,
+                            Some(_) => lone_cr = true,
+                            None => self.pending_cr = true,
+                        }
+                    }
+                    let line_data: Vec<u8> = self.line_buffer.drain(..end).collect();
                     let timestamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                     let prefix = format!("[{}] ", timestamp);
-                    if let Some(ref mut f) = self.file {
-                        let _ = f.write_all(prefix.as_bytes());
-                        let _ = f.write_all(&line_data);
+                    self.write_file(prefix.as_bytes());
+                    self.write_file(&line_data);
+                    if lone_cr {
+                        self.write_file(b"\n");
                     }
                 }
 
@@ -98,6 +135,11 @@ impl SessionLogger {
         }
 
         if self.format == LogFormat::Timestamped {
+            // A trailing CR with nothing after it was a lone CR.
+            if self.pending_cr {
+                self.pending_cr = false;
+                self.write_file(b"\n");
+            }
             // Flush remaining buffer
             if !self.line_buffer.is_empty() {
                 let timestamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -141,6 +183,12 @@ impl SessionLogger {
     pub fn flush(&mut self) {
         if self.format == LogFormat::Timestamped && !self.line_buffer.is_empty() {
             self.flush_buffer();
+        }
+    }
+
+    fn write_file(&mut self, bytes: &[u8]) {
+        if let Some(ref mut f) = self.file {
+            let _ = f.write_all(bytes);
         }
     }
 
@@ -376,5 +424,84 @@ mod tests {
             "stop() should flush remaining buffer"
         );
         assert!(contents.contains("--- Session log ended at"));
+    }
+
+    /// The data lines of a timestamped log, header and footer dropped.
+    fn stamped_lines(path: &str) -> Vec<String> {
+        let contents = fs::read(path).unwrap();
+        String::from_utf8_lossy(&contents)
+            .split('\n')
+            .filter(|l| l.starts_with('['))
+            .map(|l| l.split_once("] ").unwrap().1.to_string())
+            .collect()
+    }
+
+    /// A device that ends lines with a lone CR gets one timestamp per line,
+    /// like CRLF and LF devices do (gh #331).
+    #[test]
+    fn test_timestamped_lone_cr_lines_each_get_a_timestamp() {
+        let (_tmp, path) = tmp_path("cr.log");
+        let mut logger = SessionLogger::new();
+        logger.start(&path, LogFormat::Timestamped).unwrap();
+        logger.log(b"fw 1.2.3\rZephyr version 3.7.0\ruart:~$ ");
+        logger.stop();
+        assert_eq!(
+            stamped_lines(&path),
+            ["fw 1.2.3\r", "Zephyr version 3.7.0\r", "uart:~$ "]
+        );
+    }
+
+    /// CR, LF and CRLF mixed in one read: CRLF is one line end, not two.
+    #[test]
+    fn test_timestamped_mixed_line_endings() {
+        let (_tmp, path) = tmp_path("mixed.log");
+        let mut logger = SessionLogger::new();
+        logger.start(&path, LogFormat::Timestamped).unwrap();
+        logger.log(b"a\r\nb\nc\rd\r\n\r\ne");
+        logger.stop();
+        assert_eq!(stamped_lines(&path), ["a\r", "b", "c\r", "d\r", "\r", "e"]);
+    }
+
+    /// A CRLF whose CR ends one read and whose LF starts the next is still one
+    /// line end; a CR that ends a read and is followed by anything else stood
+    /// alone.
+    #[test]
+    fn test_timestamped_cr_and_lf_in_different_reads() {
+        let (_tmp, path) = tmp_path("split.log");
+        let mut logger = SessionLogger::new();
+        logger.start(&path, LogFormat::Timestamped).unwrap();
+        logger.log(b"one\r");
+        logger.log(b"\ntwo\r");
+        logger.log(b"three\r");
+        logger.log(b"");
+        logger.log(b"\n");
+        logger.log(b"four\r");
+        logger.stop();
+        assert_eq!(
+            stamped_lines(&path),
+            ["one\r", "two\r", "three\r", "four\r"]
+        );
+
+        // The file holds the device's bytes plus only the timestamps and the
+        // LF that ends each lone-CR line.
+        let contents = String::from_utf8(fs::read(&path).unwrap()).unwrap();
+        let body: String = contents
+            .split_inclusive('\n')
+            .filter(|l| l.starts_with('['))
+            .map(|l| l.split_once("] ").unwrap().1)
+            .collect();
+        assert_eq!(body, "one\r\ntwo\r\nthree\r\nfour\r\n");
+    }
+
+    /// A lone CR is a line end the moment the next byte arrives, so the line
+    /// before it is on disk without waiting for more data.
+    #[test]
+    fn test_timestamped_cr_line_is_written_without_waiting() {
+        let (_tmp, path) = tmp_path("prompt.log");
+        let mut logger = SessionLogger::new();
+        logger.start(&path, LogFormat::Timestamped).unwrap();
+        logger.log(b"booting\r");
+        assert!(fs::read_to_string(&path).unwrap().contains("] booting\r"));
+        logger.stop();
     }
 }

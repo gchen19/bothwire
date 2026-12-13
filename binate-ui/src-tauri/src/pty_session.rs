@@ -9,9 +9,33 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+/// Writes to a PTY session's stdin without borrowing the session. Taken under
+/// whatever lock guards the session and used after it is released.
+pub struct PtyWriter {
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    bytes_sent: Arc<AtomicU64>,
+}
+
+impl PtyWriter {
+    /// One write to the PTY, then a flush. `Ok` carries how many bytes the
+    /// PTY took, which can be fewer than `data.len()`.
+    pub fn write(&self, data: &[u8]) -> Result<usize, String> {
+        let mut guard = self.writer.lock().unwrap();
+        let writer = guard.as_mut().ok_or("PTY writer not available")?;
+        let n = writer
+            .write(data)
+            .map_err(|e| format!("PTY write error: {}", e))?;
+        writer
+            .flush()
+            .map_err(|e| format!("PTY flush error: {}", e))?;
+        self.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
 /// A PTY-based session that can run a local shell or SSH process.
 pub struct PtySession {
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     reader_handle: Mutex<Option<JoinHandle<()>>>,
     running: Arc<AtomicBool>,
     bytes_sent: Arc<AtomicU64>,
@@ -70,7 +94,7 @@ impl PtySession {
             .map_err(|e| format!("Failed to get PTY writer: {}", e))?;
 
         Ok(Self {
-            writer: Mutex::new(Some(writer)),
+            writer: Arc::new(Mutex::new(Some(writer))),
             reader_handle: Mutex::new(None),
             running: Arc::new(AtomicBool::new(true)),
             bytes_sent: Arc::new(AtomicU64::new(0)),
@@ -130,7 +154,7 @@ impl PtySession {
             .map_err(|e| format!("Failed to get PTY writer: {}", e))?;
 
         Ok(Self {
-            writer: Mutex::new(Some(writer)),
+            writer: Arc::new(Mutex::new(Some(writer))),
             reader_handle: Mutex::new(None),
             running: Arc::new(AtomicBool::new(true)),
             bytes_sent: Arc::new(AtomicU64::new(0)),
@@ -187,16 +211,16 @@ impl PtySession {
 
     /// Write data to the PTY stdin.
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
-        let mut guard = self.writer.lock().unwrap();
-        let writer = guard.as_mut().ok_or("PTY writer not available")?;
-        let n = writer
-            .write(data)
-            .map_err(|e| format!("PTY write error: {}", e))?;
-        writer
-            .flush()
-            .map_err(|e| format!("PTY flush error: {}", e))?;
-        self.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
-        Ok(n)
+        self.writer().write(data)
+    }
+
+    /// A handle for writing after the lock that guards this session has been
+    /// released, like [`SerialSession::writer`](crate::serial::SerialSession::writer).
+    pub fn writer(&self) -> PtyWriter {
+        PtyWriter {
+            writer: self.writer.clone(),
+            bytes_sent: self.bytes_sent.clone(),
+        }
     }
 
     /// Resize the PTY (sends SIGWINCH to the child process).
