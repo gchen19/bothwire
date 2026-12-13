@@ -426,7 +426,10 @@ const HANDLERS: Record<string, Handler> = {
 
   // ── Sessions ──────────────────────────────────────────────────────────────
   list_sessions: () => currentFixture().sessions,
-  discover_external_sessions: () => currentFixture().external,
+  // `DiscoveryResult`'s shape (utils/externalSessions.ts), not a bare array:
+  // App reads `.sessions`, so an array here silently showed no external row
+  // in the `external` fixture (found by the gh #324 feature-map walk).
+  discover_external_sessions: () => ({ sessions: currentFixture().external, reaped: [] }),
   modbus_sessions_list: () => currentFixture().modbusClients,
   modbus_server_status: () => currentFixture().modbusServers,
   select_session: () => null,

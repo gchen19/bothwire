@@ -59,8 +59,12 @@ describe("installDevMocks", () => {
     clearMocks();
     localStorage.setItem("binate-dev-fixture", "external");
     installDevMocks();
-    const external = await invoke<unknown[]>("discover_external_sessions");
-    expect(external).toHaveLength(1);
+    // The `DiscoveryResult` shape App reads (gh #324 caught a bare array here).
+    const external = await invoke<{ sessions: unknown[]; reaped: string[] }>(
+      "discover_external_sessions",
+    );
+    expect(external.sessions).toHaveLength(1);
+    expect(external.reaped).toEqual([]);
   });
 
   it("delivers events to listen() handlers", async () => {

@@ -151,7 +151,29 @@ async function checkResponsive(tag: string, ...maskSelectors: string[]) {
   }
 }
 
+/**
+ * Move the pointer off every control, and prove it left.
+ *
+ * Nothing positions the pointer before a capture, so it sits wherever Xvfb or
+ * the last click left it. If that is over a control, the baseline records the
+ * control's `:hover` style, and any layout shift then changes which control
+ * lights up. The top-left corner holds no control on any captured screen.
+ */
+async function parkPointer() {
+  await browser.action("pointer").move({ x: 1, y: 1 }).perform();
+  // Outlast the hover transitions (0.15s) before anything is captured.
+  await browser.pause(250);
+  const hovered = await browser.execute(() => {
+    const el = document.querySelector(
+      'button:hover, a:hover, input:hover, select:hover, [role="tab"]:hover, [role="separator"]:hover',
+    );
+    return el ? el.outerHTML.slice(0, 120) : null;
+  });
+  assert.equal(hovered, null, `pointer is still over a control: ${hovered}`);
+}
+
 async function checkOne(tag: string, opts: { blockOut?: Rect[] } = {}) {
+  await parkPointer();
   if (updatingBaselines) {
     // Say so per screen. The silent no-op this replaced (gh #200) was hard to
     // spot precisely because an update run and a passing compare run looked
