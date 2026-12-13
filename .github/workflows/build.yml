@@ -101,9 +101,26 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python3 binate-ui/e2e/test_fake_device.py -v
 
+      - name: Benchmark harness self-test (gating)
+        # bench/ grades the MCP-vs-scripts agent benchmark (gh #320). Its oracles
+        # must reject wrong answers, and the hand-written reference solver must
+        # pass every task, before any agent score means anything. Offline,
+        # stdlib only, fake devices on ptys.
+        working-directory: ${{ github.workspace }}
+        run: python3 bench/test_bench.py -v && python3 bench/run.py --solver reference-pyserial --seeds 20 --require-pass --jobs 8
+
       - name: Rust tests
         working-directory: binate-ui/src-tauri
         run: cargo test
+
+      - name: Benchmark CLI reference solver (gating)
+        # The same tasks, driven through the `binate` CLI that `cargo test` just
+        # built (gh #320): if the CLI can't do what a raw pyserial script can,
+        # the benchmark's MCP arm is measuring a broken tool.
+        working-directory: binate-ui/src-tauri
+        run: |
+          target="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          python3 ../../bench/run.py --solver reference-cli --binate "$target/debug/binate" --seeds 5 --require-pass --jobs 4
 
       - name: Lint (gating — ESLint errors + Stylelint)
         # Errors gate; warnings (jsx-a11y debt, exhaustive-deps) are reported and
