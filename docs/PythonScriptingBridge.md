@@ -167,6 +167,13 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 {"cmd": "activity_log", "limit": 50}
 ```
 
+`wait_for` and `wait_for_regex` take an optional `"new_only": true` (gh #328). Without it a
+match anywhere in the receive buffer counts, as the Python client and `binate receive
+--wait-for` expect. With it, only data past the session's last `send`/`send_hex` and its last
+match counts: a prompt left over from the previous command can't end the wait, while a reply
+that arrived before the wait was issued still does. Either way the answer's `buffer` is the
+whole buffer. The MCP's `serial_receive` and `serial_probe` always send it.
+
 `client_hello` names the connection in Binate's activity log (gh #221) — the Python
 client sends it automatically on connect (pass `Binate(name="…")` to override).
 It is optional: a client that never says hello shows up as `client <n>` and works

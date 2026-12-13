@@ -80,13 +80,58 @@ impl RxObservers {
 }
 
 /// Accumulates RX data for pattern matching and buffer inspection.
+///
+/// Besides the text, the buffer keeps a *cursor*: where data nobody has waited
+/// past yet begins. A send moves it to the end of the buffer (what came before
+/// a command is not its reply), and a match moves it to the end of the match.
+/// A `wait_for` with `new_only` matches only from the cursor, so the previous
+/// command's prompt can't satisfy the wait for this one's (gh #328) — while a
+/// reply that arrived before the wait was issued still counts, because it is
+/// past the send. Positions are absolute byte counts that a clear never
+/// rewinds, so the cursor survives another client clearing the buffer.
 pub struct ReceiveBuffer {
-    buffer: Arc<Mutex<String>>,
+    inner: Arc<Mutex<BufferInner>>,
     /// The start of a UTF-8 character whose remaining bytes haven't arrived
     /// yet. A serial read can end anywhere, and decoding each read on its own
     /// turned a `°` split across two reads into two U+FFFD, so a `wait_for`
     /// on text containing it never matched (gh #315).
     partial: Mutex<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct BufferInner {
+    text: String,
+    /// Absolute position of `text[0]`: bytes dropped by earlier clears.
+    base: u64,
+    /// Absolute position where unconsumed data starts.
+    cursor: u64,
+}
+
+impl BufferInner {
+    /// Absolute position of the end of the buffer.
+    fn end(&self) -> u64 {
+        self.base + self.text.len() as u64
+    }
+
+    /// Byte offset into `text` where a search starts: the cursor for a
+    /// `new_only` wait, else the start. A cursor from before the last clear
+    /// points at the start of what is left.
+    fn search_from(&self, new_only: bool) -> usize {
+        if !new_only {
+            return 0;
+        }
+        let mut at = (self.cursor.saturating_sub(self.base) as usize).min(self.text.len());
+        // The cursor only ever lands on a boundary, but never slice mid-char.
+        while !self.text.is_char_boundary(at) {
+            at += 1;
+        }
+        at
+    }
+
+    /// Record a match ending at byte offset `end` of `text`.
+    fn consume_to(&mut self, end: usize) {
+        self.cursor = self.cursor.max(self.base + end as u64);
+    }
 }
 
 /// How many trailing bytes of `bytes` are an incomplete — but so far valid —
@@ -133,7 +178,7 @@ impl Default for ReceiveBuffer {
 impl ReceiveBuffer {
     pub fn new() -> Self {
         Self {
-            buffer: Arc::new(Mutex::new(String::new())),
+            inner: Arc::new(Mutex::new(BufferInner::default())),
             partial: Mutex::new(Vec::new()),
         }
     }
@@ -145,38 +190,64 @@ impl ReceiveBuffer {
     pub fn feed(&self, data: &[u8]) {
         let mut partial = self.partial.lock().unwrap();
         let text = decode_utf8_carrying(&mut partial, data);
-        self.buffer.lock().unwrap().push_str(&text);
+        self.inner.lock().unwrap().text.push_str(&text);
     }
 
     /// Get buffer contents, optionally clearing.
     pub fn get(&self, clear: bool) -> String {
-        let mut buf = self.buffer.lock().unwrap();
-        let contents = buf.clone();
+        let mut buf = self.inner.lock().unwrap();
+        let contents = buf.text.clone();
         if clear {
-            buf.clear();
+            Self::clear_locked(&mut buf);
         }
         contents
     }
 
     /// Clear the buffer.
     pub fn clear(&self) {
-        self.buffer.lock().unwrap().clear();
+        Self::clear_locked(&mut self.inner.lock().unwrap());
+    }
+
+    fn clear_locked(buf: &mut BufferInner) {
+        buf.base = buf.end();
+        buf.text.clear();
+    }
+
+    /// Mark everything received so far as not being the reply to what is
+    /// about to be sent: a `new_only` wait after this sees only later data.
+    pub fn note_send(&self) {
+        let mut buf = self.inner.lock().unwrap();
+        buf.cursor = buf.cursor.max(buf.end());
     }
 
     /// Wait for a literal pattern to appear in the buffer.
     /// Returns `Ok(buffer_snapshot)` on match or `Err(buffer_snapshot)` on timeout.
     pub fn wait_for(&self, pattern: &str, timeout: Duration) -> Result<String, String> {
+        self.wait_for_new(pattern, timeout, false)
+    }
+
+    /// `wait_for`, but with `new_only` the pattern must lie wholly after the
+    /// cursor: past the last send and the last match (gh #328). Either way
+    /// the snapshot returned is the whole buffer, older data included.
+    pub fn wait_for_new(
+        &self,
+        pattern: &str,
+        timeout: Duration,
+        new_only: bool,
+    ) -> Result<String, String> {
         let deadline = Instant::now() + timeout;
         loop {
             {
-                let buf = self.buffer.lock().unwrap();
-                if buf.contains(pattern) {
-                    return Ok(buf.clone());
+                let mut buf = self.inner.lock().unwrap();
+                let from = buf.search_from(new_only);
+                if let Some(at) = buf.text[from..].find(pattern) {
+                    buf.consume_to(from + at + pattern.len());
+                    return Ok(buf.text.clone());
                 }
             }
             if Instant::now() >= deadline {
-                let buf = self.buffer.lock().unwrap();
-                return Err(buf.clone());
+                let buf = self.inner.lock().unwrap();
+                return Err(buf.text.clone());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -189,6 +260,19 @@ impl ReceiveBuffer {
         pattern: &str,
         timeout: Duration,
     ) -> Result<(String, String), String> {
+        self.wait_for_regex_new(pattern, timeout, false)
+    }
+
+    /// `wait_for_regex` with `wait_for_new`'s `new_only` rule: the match must
+    /// start at or after the cursor. The search still sees older data as
+    /// context, so `^`, `\b` and the like mean what they do over the whole
+    /// buffer.
+    pub fn wait_for_regex_new(
+        &self,
+        pattern: &str,
+        timeout: Duration,
+        new_only: bool,
+    ) -> Result<(String, String), String> {
         let re = match regex::Regex::new(pattern) {
             Ok(r) => r,
             Err(e) => return Err(format!("Invalid regex: {}", e)),
@@ -196,14 +280,19 @@ impl ReceiveBuffer {
         let deadline = Instant::now() + timeout;
         loop {
             {
-                let buf = self.buffer.lock().unwrap();
-                if let Some(m) = re.find(&buf) {
-                    return Ok((m.as_str().to_string(), buf.clone()));
+                let mut buf = self.inner.lock().unwrap();
+                let from = buf.search_from(new_only);
+                if let Some((matched, end)) = re
+                    .find_at(&buf.text, from)
+                    .map(|m| (m.as_str().to_string(), m.end()))
+                {
+                    buf.consume_to(end);
+                    return Ok((matched, buf.text.clone()));
                 }
             }
             if Instant::now() >= deadline {
-                let buf = self.buffer.lock().unwrap();
-                return Err(buf.clone());
+                let buf = self.inner.lock().unwrap();
+                return Err(buf.text.clone());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1131,6 +1220,8 @@ fn write_and_record(bytes: &[u8], deps: &ScriptDeps) -> String {
         Some(s) => SessionWriter::Serial(s.writer()),
         None => return error_response("No serial connection"),
     };
+    // What is buffered now can't be the reply to this send (gh #328).
+    deps.receive_buffer.note_send();
     match writer.write_and_record_tx(&deps.hex_store, bytes) {
         Ok(()) => ok_response(),
         Err(e) => error_response(&e),
@@ -1197,6 +1288,17 @@ fn handle_send_break(deps: &ScriptDeps) -> String {
     }
 }
 
+/// `wait_for`/`wait_for_regex`'s optional `new_only`: match only data past the
+/// session's last send and last match, not a stale prompt already in the
+/// buffer (gh #328). Off by default, so a match anywhere in the buffer counts,
+/// as it always has — the CLI and the Python client rely on that.
+fn new_only(parsed: &serde_json::Value) -> bool {
+    parsed
+        .get("new_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
 fn handle_wait_for(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
     let pattern = match parsed.get("pattern").and_then(|v| v.as_str()) {
         Some(p) => p,
@@ -1208,7 +1310,10 @@ fn handle_wait_for(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
         .unwrap_or(10.0);
     let duration = Duration::from_secs_f64(timeout);
 
-    match deps.receive_buffer.wait_for(pattern, duration) {
+    match deps
+        .receive_buffer
+        .wait_for_new(pattern, duration, new_only(parsed))
+    {
         Ok(buffer) => {
             serde_json::json!({"ok": true, "match": pattern, "buffer": buffer}).to_string()
         }
@@ -1229,7 +1334,10 @@ fn handle_wait_for_regex(parsed: &serde_json::Value, deps: &ScriptDeps) -> Strin
         .unwrap_or(10.0);
     let duration = Duration::from_secs_f64(timeout);
 
-    match deps.receive_buffer.wait_for_regex(pattern, duration) {
+    match deps
+        .receive_buffer
+        .wait_for_regex_new(pattern, duration, new_only(parsed))
+    {
         Ok((matched, buffer)) => {
             serde_json::json!({"ok": true, "match": matched, "buffer": buffer}).to_string()
         }
@@ -1960,6 +2068,100 @@ mod tests {
 
         let result = buf.wait_for("OK", Duration::from_secs(2));
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_receive_buffer_new_only_skips_the_prompt_before_a_send() {
+        // gh #328: the previous command's prompt is in the buffer. After a
+        // send, a `new_only` wait must hold out for the next prompt — and
+        // still hand back everything, the old prompt included.
+        let buf = Arc::new(ReceiveBuffer::new());
+        buf.feed(b"version\r\nfw 1.0\r\nuart:~$ ");
+        buf.note_send();
+        buf.feed(b"sensor get 2\r\n"); // the echo
+        let stale = buf.wait_for_new("uart:~$ ", Duration::from_millis(150), true);
+        assert!(stale.is_err(), "matched the stale prompt: {stale:?}");
+
+        let feeder = buf.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            feeder.feed(b"sensor 2: temp=21.5\r\nuart:~$ ");
+        });
+        let got = buf
+            .wait_for_new("uart:~$ ", Duration::from_secs(2), true)
+            .unwrap();
+        assert!(got.starts_with("version"), "older data dropped: {got:?}");
+        assert!(got.contains("sensor 2: temp="), "{got:?}");
+
+        // Without `new_only`, the old behaviour: anything buffered counts.
+        assert!(buf.wait_for("fw 1.0", Duration::from_millis(10)).is_ok());
+    }
+
+    #[test]
+    fn test_receive_buffer_new_only_sees_a_reply_that_beat_the_wait() {
+        // A fast device answers before the wait is even issued. The reply is
+        // past the send, so it counts — the window opens at the send, not at
+        // the wait.
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"uart:~$ ");
+        buf.note_send();
+        buf.feed(b"token\r\ntoken: abc\r\nuart:~$ ");
+        assert!(buf
+            .wait_for_new("token: ", Duration::from_millis(10), true)
+            .is_ok());
+        // The match consumed through "token: ": the prompt after it is still
+        // ahead of the cursor, the token line is not.
+        assert!(buf
+            .wait_for_new("uart:~$ ", Duration::from_millis(10), true)
+            .is_ok());
+        assert!(buf
+            .wait_for_new("uart:~$ ", Duration::from_millis(10), true)
+            .is_err());
+        assert!(buf
+            .wait_for_new("token: ", Duration::from_millis(10), true)
+            .is_err());
+    }
+
+    #[test]
+    fn test_receive_buffer_cursor_survives_a_clear() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"OK\r\n");
+        buf.note_send();
+        buf.clear();
+        // Everything after a clear is newer than the send before it.
+        buf.feed(b"OK\r\n");
+        assert!(buf
+            .wait_for_new("OK", Duration::from_millis(10), true)
+            .is_ok());
+        assert!(buf
+            .wait_for_new("OK", Duration::from_millis(10), true)
+            .is_err());
+        assert_eq!(buf.get(false), "OK\r\n");
+    }
+
+    #[test]
+    fn test_receive_buffer_wait_for_regex_new_only() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"value=1\n");
+        buf.note_send();
+        assert!(buf
+            .wait_for_regex_new(r"value=\d+", Duration::from_millis(100), true)
+            .is_err());
+        buf.feed(b"value=2\n");
+        let (m, all) = buf
+            .wait_for_regex_new(r"value=\d+", Duration::from_millis(100), true)
+            .unwrap();
+        assert_eq!(m, "value=2");
+        assert_eq!(all, "value=1\nvalue=2\n");
+        // `^` still means the start of the buffer (or of a line, with (?m)),
+        // not the cursor.
+        buf.feed(b"value=3\n");
+        assert!(buf
+            .wait_for_regex_new(r"^value", Duration::from_millis(10), true)
+            .is_err());
+        assert!(buf
+            .wait_for_regex_new(r"(?m)^value=3", Duration::from_millis(10), true)
+            .is_ok());
     }
 
     // ── Server Lifecycle Tests ────────────────────────────────────────
@@ -2783,6 +2985,36 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["match"], "temp=23.5");
+    }
+
+    #[test]
+    fn test_wait_for_new_only_command_skips_matches_before_the_send() {
+        // gh #328, over the socket protocol: a send moves the cursor, and
+        // `wait_for`/`wait_for_regex` with `new_only` ignore matches before
+        // it but still return the whole buffer. Without `new_only` they
+        // match anywhere, as the CLI and the Python client expect.
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"OK\r\n");
+        deps.receive_buffer.note_send(); // as `send` does before writing
+        for cmd in ["wait_for", "wait_for_regex"] {
+            let req =
+                serde_json::json!({"cmd": cmd, "pattern": "OK", "timeout": 0.1, "new_only": true});
+            let v: serde_json::Value =
+                serde_json::from_str(&dispatch_command(&req.to_string(), &deps)).unwrap();
+            assert_eq!(v["error"], "timeout", "{cmd}: {v}");
+            assert_eq!(v["buffer"], "OK\r\n", "{cmd}: {v}");
+
+            let req = serde_json::json!({"cmd": cmd, "pattern": "OK", "timeout": 0.1});
+            let v: serde_json::Value =
+                serde_json::from_str(&dispatch_command(&req.to_string(), &deps)).unwrap();
+            assert_eq!(v["ok"], true, "{cmd} without new_only: {v}");
+        }
+        deps.receive_buffer.feed(b"OK\r\n");
+        let req = serde_json::json!({"cmd": "wait_for", "pattern": "OK", "timeout": 0.5, "new_only": true});
+        let v: serde_json::Value =
+            serde_json::from_str(&dispatch_command(&req.to_string(), &deps)).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["buffer"], "OK\r\nOK\r\n", "{v}");
     }
 
     // ── log_start / log_stop Tests ────────────────────────────────────

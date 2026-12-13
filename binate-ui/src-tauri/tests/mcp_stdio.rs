@@ -168,23 +168,30 @@ impl ToolReply {
     }
 
     /// The tool's JSON payload — every binate tool answers with one, and
-    /// encodes its own failures in it as `{"ok": false, "error": ...}`.
+    /// encodes its own failures in it as `{"ok": false, "error": ...}`, with
+    /// `isError: true` on the result (gh #329).
     fn json(&self) -> Value {
         serde_json::from_str(&self.text())
             .unwrap_or_else(|e| panic!("tool result is not JSON ({e}): {}", self.raw))
     }
 
-    /// The payload, asserting `ok: true`.
+    /// The payload, asserting `ok: true` and no `isError`.
     fn ok(&self) -> Value {
         let v = self.json();
         assert_eq!(v["ok"], json!(true), "expected ok: true, got {v}");
+        assert!(!self.is_error_flag(), "ok: true with isError: {}", self.raw);
         v
     }
 
-    /// The payload's error text, asserting `ok: false`.
+    /// The payload's error text, asserting `ok: false` and `isError: true`.
     fn err(&self) -> String {
         let v = self.json();
         assert_eq!(v["ok"], json!(false), "expected ok: false, got {v}");
+        assert!(
+            self.is_error_flag(),
+            "a tool failure must set isError: true (gh #329): {}",
+            self.raw
+        );
         v["error"]
             .as_str()
             .filter(|e| !e.is_empty())
@@ -785,10 +792,10 @@ fn valid_required_args(schema: &Value) -> serde_json::Map<String, Value> {
 /// socket and no device, so this is the "no hang" half of the contract.
 const BAD_ARGS_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The error a bad call returned, asserting it is *structured*: the server's
-/// convention (rmcp's) is a tool result with `isError: true` and a text
-/// message; a JSON-RPC error or a binate `{"ok": false, "error"}` payload would
-/// also be an answer an agent can act on. An empty or successful result is not.
+/// The error a bad call returned, asserting it is *structured*: a tool result
+/// with `isError: true` and a text message (the MCP spec's tool-execution
+/// error, gh #329), or a JSON-RPC error for a protocol-level one. An `ok:
+/// false` body without `isError`, an empty or a successful result is not.
 fn structured_error(reply: &ToolReply, what: &str) -> String {
     if let Some(err) = reply.rpc_error() {
         let msg = err["message"].as_str().unwrap_or_default().to_string();
@@ -808,12 +815,10 @@ fn structured_error(reply: &ToolReply, what: &str) -> String {
         );
         return text;
     }
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v) if v["ok"] == json!(false) && v["error"].as_str().is_some_and(|e| !e.is_empty()) => {
-            v["error"].as_str().unwrap().to_string()
-        }
-        _ => panic!("{what}: expected a structured error, got {}", reply.raw),
-    }
+    panic!(
+        "{what}: expected an isError result or a JSON-RPC error, got {}",
+        reply.raw
+    );
 }
 
 /// Every required argument, left out in turn: a structured error naming the
@@ -873,13 +878,11 @@ fn every_tool_rejects_a_wrongly_typed_required_argument() {
     mcp.call("ports_list", json!({})).ok();
 }
 
-/// A wrong type should say *which* argument is wrong, as a missing one does.
-/// Today it doesn't: serde's message is `invalid type: integer `12345`,
-/// expected a string` with no field name, so an agent that sent several
-/// arguments has to guess which one to fix.
+/// A wrong type should say *which* argument is wrong, as a missing one does
+/// (gh #329). serde_json's own message, ``invalid type: integer `12345`,
+/// expected a string``, has no field name, so an agent that sent several
+/// arguments had to guess which one to fix.
 #[test]
-#[ignore = "gh #329: wrong-type errors don't name the argument (rmcp's Parameters<T> \
-            surfaces serde_json's message, which carries no field path)"]
 fn a_wrongly_typed_argument_is_named_in_the_error() {
     let mut mcp = McpChild::start(Some("full"));
     for (name, schema) in tools_with_required_args(&mut mcp) {
@@ -1514,16 +1517,12 @@ mod workflows {
     }
 
     /// The ordinary shell loop — send a command, wait for the prompt — must
-    /// wait for *this* command's prompt.
+    /// wait for *this* command's prompt (gh #328).
     ///
-    /// It doesn't: `wait_for` scans the session's whole accumulated receive
-    /// buffer and nothing over MCP clears it (`serial_receive` has no `clear`,
-    /// and `serial_probe` clears only a session it opened itself). Once one
-    /// prompt has been seen, every later `wait_for` on the prompt matches the
-    /// stale one immediately, before the device has answered.
+    /// `wait_for` used to scan the session's whole accumulated receive buffer,
+    /// so once one prompt had been seen, every later `wait_for` on the prompt
+    /// matched the stale one immediately, before the device had answered.
     #[test]
-    #[ignore = "gh #328: serial_receive wait_for matches a stale prompt already in the \
-                buffer; nothing over MCP clears or windows the receive buffer"]
     fn waiting_for_the_prompt_after_a_send_waits_for_the_new_one() {
         // A device that takes 1 s to answer makes the race deterministic.
         let dev = FakeDevice::spawn(&["--seed", "3", "--response-delay-ms", "1000"]);

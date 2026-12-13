@@ -97,7 +97,7 @@ Restart Claude Desktop.
 
 ## Tools reference (34 tools)
 
-Every tool returns a JSON string. On success: the underlying socket response (shape documented in `app_control_server.rs` / `script_server.rs`). On failure: `{"ok": false, "error": "..."}`.
+Every tool returns a JSON string. On success: the underlying socket response (shape documented in `app_control_server.rs` / `script_server.rs`). On failure: `{"ok": false, "error": "..."}`, with the result's `isError` set to `true` as the MCP spec asks of a tool execution error (gh #329) — a client can tell the call failed without parsing the body, and the `ok` field stays for those that do. Arguments that don't fit the schema are also an `isError` result, and name the argument: ``missing field `data` ``, or ``argument `session_id`: invalid type: integer `5`, expected a string``. Protocol errors — an unknown tool, a malformed request — are JSON-RPC errors.
 
 ### Core serial (7)
 
@@ -107,7 +107,7 @@ Every tool returns a JSON string. On success: the underlying socket response (sh
 | `serial_probe` | **One-call serial I/O** (gh #167): open `port` (reusing a live session already on it, else spawning a headless one), optionally `send` data (escapes decoded; `hex: true` for hex), then collect the response until `wait_for` matches or for `read_ms` (default 1000, max 30000). Returns `{ok, data, data_hex, matched, bytes_received, reused_existing_session, spawned_headless, session_open, session_id, elapsed_ms}`. Closes what it opened unless `keep_open: true`; a *reused* session is never closed. Resets the session's receive buffer for a clean window. |
 | `serial_connect` | Open a new serial session in the app. Args: `port`, optional `baud` (default 115200). Returns `session_id`. **Falls back to a headless session automatically** when the app isn't running (response carries `mode: "headless"`). |
 | `serial_send` | Send text (or hex bytes when `hex: true`) to a session. Args: `data`, optional `hex`, optional `session_id`. |
-| `serial_receive` | Return buffered RX data, or wait for a literal pattern if `wait_for` is provided. Args: optional `wait_for`, `timeout_sec` (default 5, max 120; the socket deadline auto-extends past it), `session_id`. |
+| `serial_receive` | Return buffered RX data, or wait for a literal pattern if `wait_for` is provided. Only data past the session's last send and last match can satisfy `wait_for`, so "send, then wait for the prompt" waits for the *new* prompt; the returned `buffer` is still the whole buffer (gh #328). Args: optional `wait_for`, `timeout_sec` (default 5, max 120; the socket deadline auto-extends past it), `session_id`. |
 | `session_info` | Return session metadata (port, baud, byte counters, connection state). Args: optional `session_id`. |
 | `session_disconnect` | Close a session. Args: `session_id` (required). |
 
@@ -260,9 +260,7 @@ every socket, registry and config path in a per-test temp dir. The workflow test
 | 10 — Router / sniffer | — | all (needs the GUI) |
 | Error behavior & timeouts | a hung device: `wait_for` returns `timeout` inside `timeout_sec` + 5 s, then the session works once the device is unhung (its control-channel `break`, not the `send_break` tool); a device reset mid-session; two sessions with calls in flight at once | the wedged-app pre-flight against a real app |
 
-Two tests are `#[ignore]`d because they document open bugs: wrong-type errors don't name the
-argument, and `wait_for` matches a prompt that was already in the buffer (see Known
-limitations). Run them with `cargo test --test mcp_stdio -- --ignored`.
+The two tests that pinned gh #328 and gh #329 while those were open now run with the rest.
 
 A deliberate schema change fails the snapshot tests until it is accepted: re-run with
 `INSTA_UPDATE=always cargo test --test mcp_stdio` (or `cargo insta review`) and commit the
@@ -393,14 +391,22 @@ plus endpoints generating traffic.
   not real-time.
 - **Router is app-level**: `router_*` tools need the Binate GUI app running
   (the headless `binate direct` session has no router engine).
-- **`wait_for` matches anything already buffered** (gh #328): `serial_receive`'s
-  `wait_for` scans the session's whole receive buffer, and nothing over MCP clears it,
-  so after one prompt has arrived a later "send, then wait for the prompt" returns at
-  once on the old prompt. Until that is fixed, wait for text only the new answer
-  contains (`sensor 2:` rather than `uart:~$`).
-- **Wrong-type errors don't name the argument** (gh #329): a missing argument is reported as
-  ``missing field `data` ``, but a wrongly typed one only as
-  ``invalid type: integer `5`, expected a string``.
+- **`wait_for` windows from the last send or match** (gh #328, fixed): `serial_receive`'s
+  and `serial_probe`'s `wait_for` match only data past the session's last send and last
+  match, so the previous command's prompt no longer ends the wait for this one's. The window
+  opens at the send rather than at the `serial_receive` call on purpose: a fast device has
+  usually answered before the agent's next call arrives, and that answer must still count.
+  Two consequences: a wait with no send since the last match (say, for a boot log after a
+  reset) sees everything after that match, and data that arrived before the session's first
+  send or match counts too. The CLI's `binate receive --wait-for` and the Python client still
+  match anywhere in the buffer — they don't send `new_only`.
+- **Argument errors name the argument; tool failures set `isError`** (gh #329, fixed): a
+  wrongly typed argument used to read only ``invalid type: integer `5`, expected a string``,
+  and a tool's own failure (`{"ok": false, ...}`) went out with `isError: false`. binate-mcp
+  now parses arguments with its own extractor (a stand-in for rmcp's `Parameters<T>`) that
+  prefixes the argument's name, and marks every `ok: false` result `isError: true`. That
+  includes a `serial_receive` `wait_for` timeout, whose body still carries the buffer;
+  `serial_probe` reports no match as `matched: false`, a result rather than a failure.
 
 ### Error behavior & timeouts (v3, gh #164 / #166)
 

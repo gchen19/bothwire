@@ -382,7 +382,7 @@ expression: normalized_tools(None)
         },
         "wait_for": {
           "default": null,
-          "description": "Optional literal pattern to wait for (matches `binate receive --wait-for`).",
+          "description": "Optional literal pattern to wait for. Only data after the session's\nlast send or last match counts, so a prompt already buffered doesn't.",
           "type": [
             "string",
             "null"

@@ -8,11 +8,15 @@
 
 use app_lib::ipc::{self, LocalStream};
 use rmcp::{
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{Implementation, ServerCapabilities, ServerConfig},
+    handler::server::{common::FromContextPart, router::tool::ToolRouter, tool::ToolCallContext},
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
+        ServerCapabilities, ServerConfig,
+    },
+    service::RequestContext,
     tool, tool_handler, tool_router,
     transport::stdio,
-    ServerHandler, ServiceExt,
+    ErrorData, RoleServer, ServerHandler, ServiceExt,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -363,6 +367,145 @@ fn ensure_ok(resp: &Value) -> Result<(), String> {
         .and_then(|v| v.as_str())
         .unwrap_or("Unknown error");
     Err(err.to_string())
+}
+
+/// Tool-argument extractor, standing in for rmcp's `Parameters<T>` (gh #329).
+///
+/// rmcp's deserializes the arguments with serde_json, whose errors carry no
+/// field path: a wrongly typed argument read only ``invalid type: integer `5`,
+/// expected a string``, and an agent that sent several arguments had to guess
+/// which one to fix. This one deserializes argument by argument and names the
+/// argument in the error. It keeps rmcp's name because `#[tool]` finds a tool's
+/// input schema by looking for a parameter type called `Parameters`, and its
+/// error keeps rmcp's `failed to deserialize parameters:` prefix, which is what
+/// makes rmcp answer with an `isError: true` result rather than a JSON-RPC error.
+struct Parameters<P>(P);
+
+impl<P: JsonSchema> JsonSchema for Parameters<P> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        P::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        P::json_schema(generator)
+    }
+}
+
+impl<S, P: serde::de::DeserializeOwned> FromContextPart<ToolCallContext<'_, S>> for Parameters<P> {
+    fn from_context_part(context: &mut ToolCallContext<'_, S>) -> Result<Self, ErrorData> {
+        let arguments = context.arguments.take().unwrap_or_default();
+        parse_tool_args(arguments).map(Parameters).map_err(|e| {
+            ErrorData::invalid_params(format!("failed to deserialize parameters: {e}"), None)
+        })
+    }
+}
+
+/// Deserialize tool arguments into `P`, prefixing any error raised while
+/// reading one argument's value with that argument's name. Errors about the
+/// object as a whole (``missing field `data` ``) already name the field and
+/// pass through unchanged.
+fn parse_tool_args<P: serde::de::DeserializeOwned>(
+    args: JsonObject,
+) -> Result<P, serde_json::Error> {
+    let fields = args
+        .into_iter()
+        .map(|(name, value)| (name.clone(), NamedArg { name, value }));
+    P::deserialize(serde::de::value::MapDeserializer::new(fields))
+}
+
+/// One argument's value, deserialized exactly as serde_json would, except that
+/// an error names the argument.
+struct NamedArg {
+    name: String,
+    value: Value,
+}
+
+impl NamedArg {
+    fn named(name: &str, e: serde_json::Error) -> serde_json::Error {
+        serde::de::Error::custom(format!("argument `{name}`: {e}"))
+    }
+}
+
+impl<'de> serde::de::IntoDeserializer<'de, serde_json::Error> for NamedArg {
+    type Deserializer = Self;
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+/// Forward each `deserialize_*` to the same method on `Value`, so `Option`,
+/// enums and the rest behave as they do in serde_json.
+macro_rules! forward_named_arg {
+    ($($method:ident($($arg:ident: $ty:ty),*);)*) => {$(
+        fn $method<V: serde::de::Visitor<'de>>(
+            self,
+            $($arg: $ty,)*
+            visitor: V,
+        ) -> Result<V::Value, serde_json::Error> {
+            let name = self.name;
+            self.value
+                .$method($($arg,)* visitor)
+                .map_err(|e| NamedArg::named(&name, e))
+        }
+    )*};
+}
+
+impl<'de> serde::Deserializer<'de> for NamedArg {
+    type Error = serde_json::Error;
+
+    forward_named_arg! {
+        deserialize_any();
+        deserialize_bool();
+        deserialize_i8();
+        deserialize_i16();
+        deserialize_i32();
+        deserialize_i64();
+        deserialize_i128();
+        deserialize_u8();
+        deserialize_u16();
+        deserialize_u32();
+        deserialize_u64();
+        deserialize_u128();
+        deserialize_f32();
+        deserialize_f64();
+        deserialize_char();
+        deserialize_str();
+        deserialize_string();
+        deserialize_bytes();
+        deserialize_byte_buf();
+        deserialize_option();
+        deserialize_unit();
+        deserialize_unit_struct(name: &'static str);
+        deserialize_newtype_struct(name: &'static str);
+        deserialize_seq();
+        deserialize_tuple(len: usize);
+        deserialize_tuple_struct(name: &'static str, len: usize);
+        deserialize_map();
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]);
+        deserialize_enum(name: &'static str, variants: &'static [&'static str]);
+        deserialize_identifier();
+        deserialize_ignored_any();
+    }
+}
+
+/// Mark a tool's own failure as one, per the MCP spec (gh #329).
+///
+/// Every binate tool answers with a JSON body and reports its failures in it
+/// as `{"ok": false, "error": ...}` — an unknown session, a missing port, a
+/// `wait_for` timeout. Those went out with `isError: false`, so a client had
+/// to parse the body to learn the call failed. They now set `isError: true`;
+/// the body, `ok` field included, is unchanged for clients that read it.
+/// Protocol errors (an unknown tool, a malformed request) stay JSON-RPC errors.
+fn flag_tool_failure(result: &mut CallToolResult) {
+    if result.is_error == Some(true) {
+        return;
+    }
+    let failed = result.content.iter().filter_map(|c| c.as_text()).any(|t| {
+        serde_json::from_str::<Value>(&t.text).is_ok_and(|v| v.get("ok") == Some(&json!(false)))
+    });
+    if failed {
+        result.is_error = Some(true);
+    }
 }
 
 /// Tool methods return a JSON string. Errors are encoded as
@@ -1580,8 +1723,9 @@ struct ProbeIo {
 /// concurrent script or `wait_for` on another connection, and destroying it
 /// would break that consumer. On reused sessions the timed-read path returns
 /// only the delta that arrived during the window (by offsetting against the
-/// buffer length at the start); the `wait_for` path may match data that was
-/// already buffered.
+/// buffer length at the start), and the `wait_for` path matches only data past
+/// the session's last send and last match — a prompt already in the buffer
+/// doesn't count (gh #328) — though it still returns the whole buffer.
 fn probe_io(session_id: &str, args: &SerialProbeArgs, owned: bool) -> Result<ProbeIo, String> {
     let mut start_offset = 0usize;
     if owned {
@@ -1614,11 +1758,7 @@ fn probe_io(session_id: &str, args: &SerialProbeArgs, owned: bool) -> Result<Pro
             .unwrap_or(5.0)
             .clamp(0.1, PROBE_MAX_WAIT_SEC);
         let ceiling = wait_ceiling(wait);
-        let resp = send_session_cmd_timeout(
-            session_id,
-            json!({"cmd": "wait_for", "pattern": pattern, "timeout": wait}),
-            ceiling,
-        )?;
+        let resp = send_session_cmd_timeout(session_id, wait_for_new_cmd(pattern, wait), ceiling)?;
         let buffer = resp
             .get("buffer")
             .and_then(|b| b.as_str())
@@ -1660,6 +1800,16 @@ fn probe_io(session_id: &str, args: &SerialProbeArgs, owned: bool) -> Result<Pro
             buffer,
         })
     }
+}
+
+/// A session `wait_for` that matches only data past the session's last send
+/// and last match, so the previous command's prompt — still in the buffer —
+/// can't end the wait for this one's (gh #328). A reply that arrived before
+/// the wait was issued still counts: it is past the send. The answer carries
+/// the whole buffer, older data included. A session that predates `new_only`
+/// ignores it and matches anywhere, as before.
+fn wait_for_new_cmd(pattern: &str, wait: f64) -> Value {
+    json!({"cmd": "wait_for", "pattern": pattern, "timeout": wait, "new_only": true})
 }
 
 /// Hex rendering of the probe buffer (first `cap` bytes).
@@ -1786,7 +1936,8 @@ struct SerialSendArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct SerialReceiveArgs {
-    /// Optional literal pattern to wait for (matches `binate receive --wait-for`).
+    /// Optional literal pattern to wait for. Only data after the session's
+    /// last send or last match counts, so a prompt already buffered doesn't.
     #[serde(default)]
     wait_for: Option<String>,
     /// Timeout in seconds when `wait_for` is set. Defaults to 5.
@@ -2146,11 +2297,7 @@ impl BinateTools {
                 .clamp(0.0, PROBE_MAX_WAIT_SEC);
             let ceiling = wait_ceiling(wait);
             let res = tokio::task::spawn_blocking(move || {
-                send_session_cmd_timeout(
-                    &id,
-                    json!({"cmd": "wait_for", "pattern": pattern, "timeout": wait}),
-                    ceiling,
-                )
+                send_session_cmd_timeout(&id, wait_for_new_cmd(&pattern, wait), ceiling)
             })
             .await
             .map_err(|e| format!("wait task failed: {}", e))
@@ -2555,6 +2702,21 @@ impl BinateTools {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for BinateTools {
+    /// `#[tool_handler]`'s own `call_tool`, plus `isError` on a tool's own
+    /// failures (`flag_tool_failure`, gh #329).
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tcc = ToolCallContext::new(self, request, context);
+        let mut response = self.tool_router.call(tcc).await?;
+        if let CallToolResponse::Complete(result) = &mut response {
+            flag_tool_failure(result);
+        }
+        Ok(response)
+    }
+
     fn get_info(&self) -> ServerConfig {
         let mut instructions = String::from(
             "Drive serial devices as tool calls — no GUI required. Quick start: `ports_list` \
@@ -2594,6 +2756,68 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
+
+    fn args(v: Value) -> JsonObject {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn test_tool_args_name_a_wrongly_typed_argument() {
+        // gh #329: serde_json's own message has no field name.
+        let err =
+            parse_tool_args::<SerialSendArgs>(args(json!({"data": "hi", "session_id": 12345})))
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("argument `session_id`"), "{err}");
+        assert!(
+            err.contains("invalid type: integer `12345`, expected a string"),
+            "{err}"
+        );
+        let err = parse_tool_args::<ModemSetArgs>(args(json!({"signal": "dtr", "enabled": "yes"})))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("argument `enabled`"), "{err}");
+    }
+
+    #[test]
+    fn test_tool_args_otherwise_parse_as_serde_json_does() {
+        // A missing argument is reported by the struct, already by name.
+        let err = parse_tool_args::<SerialSendArgs>(args(json!({})))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "missing field `data`");
+        // Defaults, explicit nulls for options, and unknown keys as before.
+        let a: SerialSendArgs = parse_tool_args(args(
+            json!({"data": "hi", "session_id": null, "extra": [1]}),
+        ))
+        .unwrap();
+        assert_eq!(a.data, "hi");
+        assert!(!a.hex && !a.raw && a.session_id.is_none());
+        let a: SerialProbeArgs = parse_tool_args(args(
+            json!({"port": "/dev/x", "baud": 9600, "timeout_sec": 1, "keep_open": true}),
+        ))
+        .unwrap();
+        assert_eq!(
+            (a.baud, a.timeout_sec, a.keep_open),
+            (Some(9600), Some(1.0), true)
+        );
+    }
+
+    #[test]
+    fn test_tool_failures_are_flagged_is_error() {
+        // gh #329: an `ok: false` body is a tool execution error.
+        let mut failed = CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            json!({"ok": false, "error": "No session"}).to_string(),
+        )]);
+        flag_tool_failure(&mut failed);
+        assert_eq!(failed.is_error, Some(true));
+
+        for body in [json!({"ok": true}).to_string(), "not json".to_string()] {
+            let mut fine = CallToolResult::success(vec![rmcp::model::ContentBlock::text(body)]);
+            flag_tool_failure(&mut fine);
+            assert_ne!(fine.is_error, Some(true));
+        }
+    }
 
     /// Spawn a fake local-socket server that reads one JSON command and
     /// responds with a pre-set JSON response. Returns the socket address and
