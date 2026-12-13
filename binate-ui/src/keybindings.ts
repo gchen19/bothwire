@@ -39,7 +39,6 @@ export const KEY_ACTIONS: KeyActionDef[] = [
   // Connection management
   { id: "new_connection", label: "New Connection", category: "Connection", default: "Cmd+Shift+N" },
   { id: "close_session", label: "Close Session", category: "Connection", default: "Cmd+W", defaultOther: "Ctrl+Shift+W" },
-  { id: "reconnect", label: "Reconnect / Disconnect", category: "Connection", default: "Cmd+Shift+R" },
   { id: "next_session", label: "Next Session", category: "Connection", default: "Cmd+]", defaultOther: "Ctrl+Shift+]" },
   { id: "prev_session", label: "Previous Session", category: "Connection", default: "Cmd+[", defaultOther: "Ctrl+Shift+[" },
   // Terminal & data
@@ -146,6 +145,10 @@ export function resolveKeybindings(
 ): Record<string, string> {
   const out = platformDefaultKeybindings();
   for (const [id, shortcut] of Object.entries(stored ?? {})) {
+    // An action that no longer exists (`reconnect`, removed in gh #341 because
+    // nothing handled it) is dropped, or its stored combo would still claim a
+    // key in the conflict check.
+    if (!(id in DEFAULT_KEYBINDINGS)) continue;
     if (shortcut === DEFAULT_KEYBINDINGS[id]) continue; // untouched default
     out[id] = resolveShortcut(shortcut);
   }

@@ -121,6 +121,42 @@ describe("ProfileManager", () => {
     expect(screen.getByTestId("save-name-input")).toBeInTheDocument();
   });
 
+  // gh #340: "Save as Profile" on a session opens the manager on its save form.
+  it("opens on the save form, focused on its named field, with startSaving", async () => {
+    render(<ProfileManager {...defaultProps} startSaving />);
+    const name = await screen.findByRole("textbox", { name: "Profile name" });
+    expect(name).toHaveFocus();
+    expect(screen.getByText("/dev/ttyUSB0 @ 115200 baud")).toBeInTheDocument();
+  });
+
+  it("ignores startSaving when there are no settings to save", () => {
+    render(<ProfileManager {...defaultProps} currentSettings={undefined} startSaving />);
+    expect(screen.queryByTestId("save-form")).not.toBeInTheDocument();
+  });
+
+  it("edits a profile in a labelled form that takes focus", async () => {
+    (invoke as ReturnType<typeof vi.fn>).mockResolvedValue(mockProfiles);
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ProfileManager {...defaultProps} />);
+    await user.click((await screen.findAllByRole("button", { name: "Edit" }))[0]);
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Arduino Uno");
+    for (const label of ["Port", "Baud", "Data Bits", "Stop Bits", "Parity", "Flow Control"]) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+  });
+
+  it("moves focus to No, not Yes, when a delete asks to confirm", async () => {
+    (invoke as ReturnType<typeof vi.fn>).mockResolvedValue(mockProfiles);
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<ProfileManager {...defaultProps} />);
+    await user.click((await screen.findAllByRole("button", { name: "Delete" }))[0]);
+    expect(screen.getByRole("button", { name: "No" })).toHaveFocus();
+    expect(invoke).not.toHaveBeenCalledWith("profile_delete", expect.anything());
+  });
+
   it("calls onClose when overlay is clicked", async () => {
     render(<ProfileManager {...defaultProps} />);
     // The overlay is the outer div — click it

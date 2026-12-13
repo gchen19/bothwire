@@ -129,6 +129,37 @@ describe("HomeLauncher", () => {
     );
   });
 
+  // gh #340: the saved profiles are where the profile manager is reached from.
+  it("opens the profile manager from the saved profiles, and re-reads them after", async () => {
+    const onManageProfiles = vi.fn();
+    const { rerender } = render(
+      <HomeLauncher
+        recents={[]}
+        settings={SETTINGS}
+        onConnect={vi.fn()}
+        onNewConnection={vi.fn()}
+        onManageProfiles={onManageProfiles}
+      />,
+    );
+    await screen.findByTestId("home-profiles");
+    fireEvent.click(screen.getByRole("button", { name: "Manage profiles…" }));
+    expect(onManageProfiles).toHaveBeenCalled();
+
+    const reads = () => vi.mocked(invoke).mock.calls.filter((c) => c[0] === "profile_list").length;
+    const before = reads();
+    rerender(
+      <HomeLauncher
+        recents={[]}
+        settings={SETTINGS}
+        onConnect={vi.fn()}
+        onNewConnection={vi.fn()}
+        onManageProfiles={onManageProfiles}
+        profilesRevision={1}
+      />,
+    );
+    await vi.waitFor(() => expect(reads()).toBe(before + 1));
+  });
+
   it("lists a port once — under Recent, with its last-used settings", async () => {
     renderLauncher([serialRecent("/dev/ttyUSB0", 9600)]);
     await screen.findByTestId("home-ports");
@@ -193,6 +224,36 @@ describe("HomeLauncher", () => {
     await screen.findByTestId("home-recents");
     fireEvent.click(screen.getByTestId("home-new-connection"));
     expect(onNewConnection).toHaveBeenCalled();
+  });
+
+  // gh #342: home has no toolbar, so its action row carries what a first
+  // launch needs — the same row whether or not there is anything listed.
+  it.each([
+    ["with things to list", () => mockBackend(), "home-profiles"],
+    ["with nothing to list", () => mockBackend({ ports: [], profiles: [] }), "home-empty"],
+  ])("offers Local Shell, Modbus and Settings %s", async (_, backend, loaded) => {
+    backend();
+    const onConnect = vi.fn();
+    const onOpenModbus = vi.fn();
+    const onOpenSettings = vi.fn();
+    render(
+      <HomeLauncher
+        recents={[]}
+        settings={SETTINGS}
+        onConnect={onConnect}
+        onNewConnection={vi.fn()}
+        onOpenModbus={onOpenModbus}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    await screen.findByTestId(loaded);
+
+    fireEvent.click(screen.getByRole("button", { name: "Local Shell" }));
+    expect(onConnect).toHaveBeenCalledWith(expect.objectContaining({ type: "shell" }));
+    fireEvent.click(screen.getByRole("button", { name: "Modbus" }));
+    expect(onOpenModbus).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(onOpenSettings).toHaveBeenCalled();
   });
 
   it("notices a device plugged in while the screen is open", async () => {

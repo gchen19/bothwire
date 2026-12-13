@@ -251,6 +251,7 @@ const EXTERNAL_ROW = "sidebar-session-7f3a1c92-0e4d-4b8a-9f21-6d0c5e8a4b13";
 const LOCAL_ROW = "sidebar-session-mock-serial-1";
 
 const NEW_CONNECTION_HOME: Step = { role: "button", name: "New Connection", within: "home-launcher" };
+const MANAGE_PROFILES: Step = { role: "button", name: "Manage profiles…" };
 const CANCEL: Step = { role: "button", name: "Cancel" };
 const CLOSE_SESSION: Step = { role: "button", name: "Close session" };
 const HOME: Locator = { role: "heading", name: "Binate" };
@@ -322,6 +323,33 @@ export const FEATURES: FeatureEntry[] = [
     findings: ["F25"],
   },
   {
+    id: "home.manage-profiles",
+    name: "Profile manager, from the home screen's saved profiles",
+    area: "home",
+    path: [MANAGE_PROFILES],
+    target: { role: "heading", name: "Connection Profiles" },
+    maxSteps: 1,
+  },
+  {
+    id: "home.profile-rename",
+    name: "Rename or edit a saved profile",
+    area: "home",
+    path: [MANAGE_PROFILES, { role: "button", name: "Edit", nth: 0 }],
+    target: { role: "textbox", name: "Name" },
+    maxSteps: 2,
+    findings: ["F13"],
+  },
+  {
+    id: "home.profile-delete",
+    name: "Delete a saved profile",
+    area: "home",
+    path: [MANAGE_PROFILES, { role: "button", name: "Delete", nth: 0 }],
+    target: { role: "button", name: "Yes" },
+    maxSteps: 2,
+    covers: ["No"],
+    findings: ["F13"],
+  },
+  {
     id: "home.refresh",
     name: "Refresh ports and profiles",
     area: "home",
@@ -331,6 +359,17 @@ export const FEATURES: FeatureEntry[] = [
   },
   {
     id: "home.local-shell",
+    name: "Local shell from the home screen",
+    area: "home",
+    path: [{ role: "button", name: "Local Shell" }],
+    target: TERMINAL,
+    maxSteps: 1,
+    back: [CLOSE_SESSION],
+    returnsTo: HOME,
+    findings: ["F25"],
+  },
+  {
+    id: "home.local-shell-fresh",
     name: "Local shell from the empty home screen",
     area: "home",
     needsSession: "fresh",
@@ -339,17 +378,16 @@ export const FEATURES: FeatureEntry[] = [
     maxSteps: 1,
     back: [CLOSE_SESSION],
     returnsTo: HOME,
-    findings: ["F16", "F25"],
+    findings: ["F25"],
   },
   {
     id: "home.settings",
     name: "Settings, from the home screen",
     area: "home",
-    path: [],
+    path: [{ role: "button", name: "Settings", within: "home-launcher" }],
     target: { role: "heading", name: "Appearance" },
     shortcut: "open_settings",
-    maxSteps: 0,
-    mouseGap: "F01",
+    maxSteps: 1,
     back: [CLOSE],
   },
   {
@@ -367,12 +405,21 @@ export const FEATURES: FeatureEntry[] = [
     id: "home.modbus",
     name: "Modbus client, from the home screen",
     area: "home",
+    path: [{ role: "button", name: "Modbus", within: "home-launcher" }],
+    target: { role: "tab", name: "Client" },
+    maxSteps: 1,
+    back: [{ role: "button", name: "Toggle Modbus Client" }],
+    returnsTo: HOME,
+  },
+  {
+    id: "connect.modbus",
+    name: "Modbus client, via the dialog's Modbus tab",
+    area: "connect",
     path: [NEW_CONNECTION_HOME, { role: "tab", name: "Modbus" }, { role: "button", name: "Open Modbus Panel" }],
     target: { role: "tab", name: "Client" },
     maxSteps: 3,
     back: [{ role: "button", name: "Toggle Modbus Client" }],
     returnsTo: HOME,
-    findings: ["F01", "F02"],
   },
 
   // ── New Connection dialog ───────────────────────────────────────────────────
@@ -404,7 +451,6 @@ export const FEATURES: FeatureEntry[] = [
     target: { text: /Opens a local shell session/ },
     maxSteps: 2,
     back: [CANCEL],
-    findings: ["F16"],
   },
   {
     id: "connect.router",
@@ -441,15 +487,6 @@ export const FEATURES: FeatureEntry[] = [
     // The inline Cancel (the first of two) closes only the save field.
     back: [{ role: "button", name: "Cancel", nth: 0 }],
     findings: ["F11", "F13"],
-  },
-  {
-    id: "connect.profile-manage",
-    name: "Rename, edit or delete a saved profile",
-    area: "connect",
-    path: [],
-    target: { role: "heading", name: "Connection Profiles" },
-    maxSteps: 0,
-    unreachable: "F08",
   },
 
   // ── Session toolbar ─────────────────────────────────────────────────────────
@@ -612,7 +649,6 @@ export const FEATURES: FeatureEntry[] = [
     shortcut: "toggle_hex",
     maxSteps: 1,
     back: [{ role: "button", name: "Toggle Hex View" }],
-    findings: ["F10"],
   },
   {
     id: "toolbar.decoder",
@@ -873,7 +909,18 @@ export const FEATURES: FeatureEntry[] = [
     path: [{ testId: LOCAL_ROW, finding: "F05", action: "contextmenu", keys: SHIFT_F10 }],
     target: { role: "menu", name: "/dev/ttyUSB0" },
     maxSteps: 1,
-    findings: ["F08"],
+  },
+  {
+    id: "sessions.save-profile",
+    name: "Save a session as a profile",
+    area: "sessions",
+    needsSession: "serial",
+    path: [
+      { testId: LOCAL_ROW, finding: "F05", action: "contextmenu", keys: SHIFT_F10 },
+      { role: "menuitem", name: "Save as Profile" },
+    ],
+    target: { role: "textbox", name: "Profile name" },
+    maxSteps: 2,
   },
 
   // ── External sessions ───────────────────────────────────────────────────────
@@ -1057,6 +1104,18 @@ export const FEATURES: FeatureEntry[] = [
     path: [{ testId: "tab-mock-serial-1", finding: "F05", action: "contextmenu", keys: SHIFT_F10 }],
     target: { role: "menuitem", name: "Rename" },
     maxSteps: 1,
+  },
+  {
+    id: "tabs.save-profile",
+    name: "Save a tab's session as a profile",
+    area: "tabs",
+    needsSession: "tabs",
+    path: [
+      { testId: "tab-mock-serial-1", finding: "F05", action: "contextmenu", keys: SHIFT_F10 },
+      { role: "menuitem", name: "Save as Profile" },
+    ],
+    target: { role: "textbox", name: "Profile name" },
+    maxSteps: 2,
   },
   {
     id: "tabs.new-connection",
@@ -1257,7 +1316,6 @@ export const FEATURES: FeatureEntry[] = [
  * shortcut has to say what it reaches.
  */
 export const UNMAPPED_SHORTCUTS: Record<string, string> = {
-  reconnect: "F09 — bound and rebindable, but App registers no handler.",
   prev_session: "Mirror of next_session (sessions.select / tabs.select).",
   send_file: "Ships unbound; toolbar.send-file is the control.",
   cycle_line_ending: "Cycles the value in place; overflow.line-ending is the control.",
@@ -1296,22 +1354,22 @@ export interface Finding {
 
 /** One-line index of the review. The write-up is in docs/FeatureMap.md. */
 export const FINDINGS: Record<FindingId, Finding> = {
-  F01: { title: "Home screen renders no toolbar: Settings and sessions-pane modes are shortcut-only there", kind: "shortcut-only", followUp: true },
-  F02: { title: "Modbus from home is three steps through a dialog tab that only points elsewhere", kind: "buried", followUp: true },
+  F01: { title: "Home screen renders no toolbar: the sessions-pane modes are shortcut-only there (Settings got a button in #342)", kind: "shortcut-only", followUp: true },
+  F02: { title: "Modbus from home is three steps through a dialog tab that only points elsewhere", kind: "buried", followUp: false, fixedBy: "#342" },
   F03: { title: "Modal dialogs ignore Escape and don't manage focus", kind: "dead-end", followUp: false, fixedBy: "#322" },
   F04: { title: "The batch-options popover ignores Escape (the macro list's half was fixed by #322)", kind: "dead-end", followUp: true },
   F05: { title: "Session rows and tabs have no role: Tab stops since #322, but not a list or tablist", kind: "unnamed", followUp: true },
   F06: { title: "Context menus and tab rename are pointer-only", kind: "mouse-only", followUp: false, fixedBy: "#322" },
   F07: { title: "Sessions-pane resizer is not focusable or keyboard-operable", kind: "mouse-only", followUp: false, fixedBy: "#322" },
-  F08: { title: "ProfileManager is never mounted; profiles can't be renamed or deleted", kind: "dead", followUp: true },
-  F09: { title: "The reconnect shortcut is bound and rebindable but does nothing", kind: "dead", followUp: true },
-  F10: { title: "Hex view advertises a ⌘F search that doesn't exist", kind: "dead", followUp: true },
+  F08: { title: "ProfileManager is never mounted; profiles can't be renamed or deleted", kind: "dead", followUp: false, fixedBy: "#340" },
+  F09: { title: "The reconnect shortcut is bound and rebindable but does nothing", kind: "dead", followUp: false, fixedBy: "#341" },
+  F10: { title: "Hex view advertises a ⌘F search that doesn't exist", kind: "dead", followUp: false, fixedBy: "#341" },
   F11: { title: "Inputs and selects named only by placeholder, or not at all", kind: "unnamed", followUp: true },
   F12: { title: "Panes have no role or name (hex, decoder, rail, terminal, tab strip)", kind: "unnamed", followUp: true },
   F13: { title: "Same accessible name for different controls on one screen", kind: "naming", followUp: true },
   F14: { title: "Inconsistent names for the same thing across screens", kind: "naming", followUp: true },
   F15: { title: "Script panel shortcuts are hard-coded ⌘ glyphs outside the keybinding system", kind: "naming", followUp: true },
-  F16: { title: "The one-click Local Shell disappears once the home screen has anything to list", kind: "buried", followUp: true },
+  F16: { title: "The one-click Local Shell disappears once the home screen has anything to list", kind: "buried", followUp: false, fixedBy: "#342" },
   F17: { title: "Duplicate entry points (by design) whose names don't line up", kind: "duplicate", followUp: false },
   F18: { title: "Toggles styled as active without aria-pressed (script list, sessions pane, Log)", kind: "naming", followUp: true },
   F19: { title: "Shortcut buttons in Settings are named by key combo only", kind: "unnamed", followUp: true },

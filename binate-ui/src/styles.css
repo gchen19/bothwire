@@ -984,7 +984,8 @@ html, body, #root {
 }
 .home-inner {
   width: 100%;
-  max-width: 520px;
+  /* Wide enough for the five home actions on one row (~528px, gh #342). */
+  max-width: 560px;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -1120,6 +1121,7 @@ html, body, #root {
 
 .home-actions {
   display: flex;
+  flex-wrap: wrap; /* five actions since gh #342; a narrow window wraps them */
   align-items: center;
   justify-content: center;
   gap: 8px;
@@ -1720,7 +1722,9 @@ html, body, #root {
 .hex-view-actions {
   display: flex;
   gap: 4px;
-  /* Buttons never shrink; the hint between them absorbs the loss. */
+  /* Buttons never shrink. The toolbar's space-between puts the slack between
+     them and the title; the ⌘F search hint that used to fill it advertised a
+     search that doesn't exist and is gone (gh #341). */
   flex: 0 0 auto;
 }
 
@@ -1824,21 +1828,6 @@ html, body, #root {
 .hex-tx-dot {
   color: var(--accent);
   font-size: 11px;
-}
-
-.hex-view-hint {
-  color: var(--fg-faint);
-  font-size: 10px;
-  /* `flex: 1` alone still floors at the text's intrinsic width, because a flex
-     item's default `min-width: auto` is its content — so the hint pushed the
-     toolbar wider than its pane instead of giving way (gh #235). It is a hint;
-     it truncates. */
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  text-align: center;
 }
 
 .hex-view-footer {

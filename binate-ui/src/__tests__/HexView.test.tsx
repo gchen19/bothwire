@@ -28,6 +28,16 @@ describe("HexView", () => {
     expect(screen.getByTestId("hex-view")).toBeInTheDocument();
   });
 
+  // gh #341: the header used to read "Cmd+F to search", and there is no hex
+  // search — no field, no handler. Advertise only what exists.
+  it("advertises no search, because it has none", () => {
+    mockInvoke.mockResolvedValue({ entries: [], total_entries: 0, rx_bytes: 0, tx_bytes: 0 });
+    render(<HexView visible={true} />);
+    const pane = screen.getByTestId("hex-view");
+    expect(pane.textContent).not.toMatch(/search/i);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
   it("does not render when not visible", () => {
     render(<HexView visible={false} />);
     expect(screen.queryByTestId("hex-view")).not.toBeInTheDocument();

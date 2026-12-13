@@ -275,7 +275,6 @@ pub const DEFAULT_KEYBINDINGS: &[(&str, &str)] = &[
     // Connection management
     ("new_connection", "Cmd+Shift+N"),
     ("close_session", "Cmd+W"),
-    ("reconnect", "Cmd+Shift+R"),
     ("next_session", "Cmd+]"),
     ("prev_session", "Cmd+["),
     // Terminal & data

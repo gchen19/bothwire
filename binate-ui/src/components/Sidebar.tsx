@@ -108,6 +108,16 @@ export function clampSidebarWidth(width: number): number {
   );
 }
 
+/**
+ * Whether "Save as Profile" applies to a session (gh #340). A profile is a
+ * serial port and its framing, so it fits only a serial session this app owns:
+ * a shell, SSH, router or Modbus session has nothing a profile could hold, and
+ * an external one isn't ours to describe.
+ */
+export function canSaveAsProfile(s: SessionInfo | undefined): boolean {
+  return !!s && !s.external && (s.sessionType ?? "serial") === "serial";
+}
+
 interface SidebarProps {
   sessions: SessionInfo[];
   selectedSessionId: string | null;
@@ -246,7 +256,8 @@ function Sidebar({
             // (gh #186).
             [{ label: t("sidebar.externalSessionMenuNote"), onClick: () => setContextMenu(null) }]
           : [
-              ...(onSaveProfile
+              ...(onSaveProfile &&
+              canSaveAsProfile(sessions.find((s) => s.id === contextMenu.sessionId))
                 ? [
                     {
                       label: t("sidebar.saveAsProfile"),

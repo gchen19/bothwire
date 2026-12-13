@@ -35,8 +35,9 @@ A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices 
   - `useKeyboardShortcuts` resolves the **binding** but deliberately not the pressed combo, so
     a Super press can't stand in for a Ctrl one.
   - Anything user-visible goes through `modifierLabel()` / `formatShortcut()`; never bake a
-    modifier into a translation. `hexView.searchHint` interpolates `{{mod}}` for exactly this
-    reason — it used to read "Cmd+F to search" on Linux.
+    modifier into a translation (interpolate `{{mod}}`). The hex pane's old search hint read
+    "Cmd+F to search" on Linux for want of this — and was later removed outright, because there
+    was no hex search behind it (gh #341). Advertise only shortcuts something handles.
   - Platform detection lives in `src/platform.ts` and is **synchronous** (Tauri's `os` plugin
     is async, and a shortcut table that is briefly wrong is one that misfires on the first
     keypress). `__setPlatformForTests` pins it; every test touching shortcuts must, or it

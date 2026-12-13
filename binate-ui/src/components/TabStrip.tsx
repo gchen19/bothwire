@@ -13,7 +13,7 @@ import {
 } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
-import type { SessionInfo } from "./Sidebar";
+import { canSaveAsProfile, type SessionInfo } from "./Sidebar";
 
 interface TabStripProps {
   sessions: SessionInfo[];
@@ -253,7 +253,8 @@ function TabStrip({
                   },
                 ]
               : []),
-            ...(onSaveProfile
+            ...(onSaveProfile &&
+            canSaveAsProfile(sessions.find((s) => s.id === contextMenu.sessionId))
               ? [{ label: t("tabStrip.saveAsProfile"), onClick: () => onSaveProfile(contextMenu.sessionId) }]
               : []),
             ...(sessions.find((s) => s.id === contextMenu.sessionId)?.external

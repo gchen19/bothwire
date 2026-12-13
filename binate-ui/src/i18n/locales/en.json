@@ -117,7 +117,9 @@
     "connectProfile": "Connect using {{name}}",
     "emptyGuidance": "Plug in a serial device to see it here, or start an SSH or local shell session.",
     "morePorts_one": "{{count}} more port — open New Connection",
-    "morePorts_other": "{{count}} more ports — open New Connection"
+    "morePorts_other": "{{count}} more ports — open New Connection",
+    "manageProfiles": "Manage profiles…",
+    "modbus": "Modbus"
   },
   "toolbar": {
     "cycleSidebar": "Sessions pane: expanded / rail / hidden",
@@ -271,7 +273,7 @@
     "portB": "Port B",
     "advanced": "Advanced",
     "autoStart": "Start routing automatically on connect",
-    "modbusDescription": "Open the Modbus Client from the toolbar (broadcast icon). Supports Serial RTU, Serial ASCII, and Modbus TCP transports. Device profiles, register polling, and raw frame logging are all in the panel.",
+    "modbusDescription": "Open the Modbus client with the Modbus button (broadcast icon) on the home screen or the toolbar, or with the button below. Supports Serial RTU, Serial ASCII, and Modbus TCP transports. Device profiles, register polling, and raw frame logging are all in the panel.",
     "profileNamePlaceholder": "Profile name...",
     "saveButton": "Save",
     "saveAsProfile": "Save as Profile",
@@ -481,7 +483,9 @@
     "labelFlowControl": "Flow Control",
     "flowNone": "None",
     "flowRtsCts": "RTS/CTS",
-    "flowXonXoff": "XON/XOFF"
+    "flowXonXoff": "XON/XOFF",
+    "search": "Search profiles",
+    "profileName": "Profile name"
   },
   "macroEditor": {
     "title": "Macros",
@@ -532,7 +536,6 @@
     "toggleDecoders": "Enable or disable decoders"
   },
   "hexView": {
-    "searchHint": "{{mod}}+F to search",
     "autoScroll": "Auto-scroll",
     "autoScrollOn": "Auto-scroll ON",
     "autoScrollOff": "Auto-scroll OFF",

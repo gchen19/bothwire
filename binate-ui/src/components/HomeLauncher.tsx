@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
   ArrowsClockwise,
+  Broadcast,
   ClockCounterClockwise,
+  Gear,
   Globe,
   PlugsConnected,
   Terminal,
@@ -12,7 +14,7 @@ import {
   ArrowsLeftRight,
 } from "@phosphor-icons/react";
 import type { ConnectionConfig } from "./ConnectionDialog";
-import type { ConnectionProfile } from "./ProfileManager";
+import { configFromProfile, type ConnectionProfile } from "./ProfileManager";
 import type { AppSettings } from "./SettingsPanel";
 import {
   configFromRecent,
@@ -65,6 +67,15 @@ interface HomeLauncherProps {
   settings: AppSettings | null;
   onConnect: (config: ConnectionConfig) => void;
   onNewConnection: () => void;
+  /** Open the Modbus panel — gh #342. Home has no toolbar to find it on. */
+  onOpenModbus?: () => void;
+  /** Open Settings — gh #342. Without this it was reachable only by shortcut. */
+  onOpenSettings?: () => void;
+  /** Open the profile manager (rename, edit, delete) — gh #340. */
+  onManageProfiles?: () => void;
+  /** Bumped by the owner when profiles change elsewhere (the profile manager),
+   *  so the saved-profiles list re-reads them. */
+  profilesRevision?: number;
 }
 
 /** How often to re-enumerate ports while the launcher is on screen. */
@@ -87,6 +98,10 @@ export default function HomeLauncher({
   settings,
   onConnect,
   onNewConnection,
+  onOpenModbus,
+  onOpenSettings,
+  onManageProfiles,
+  profilesRevision = 0,
 }: HomeLauncherProps) {
   const { t, i18n } = useTranslation();
   const [ports, setPorts] = useState<PortInfo[]>([]);
@@ -116,7 +131,6 @@ export default function HomeLauncher({
   // unmounts, so it never runs behind a live terminal.
   useEffect(() => {
     void loadPorts();
-    void loadProfiles();
     const id = setInterval(() => void loadPorts(), PORT_POLL_MS);
     const onFocus = () => void loadPorts();
     window.addEventListener("focus", onFocus);
@@ -124,7 +138,11 @@ export default function HomeLauncher({
       clearInterval(id);
       window.removeEventListener("focus", onFocus);
     };
-  }, [loadPorts, loadProfiles]);
+  }, [loadPorts]);
+
+  useEffect(() => {
+    void loadProfiles();
+  }, [loadProfiles, profilesRevision]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -191,20 +209,7 @@ export default function HomeLauncher({
       identityFile: "",
     });
 
-  const connectProfile = (p: ConnectionProfile) =>
-    onConnect({
-      type: "serial",
-      port: p.port,
-      baud: p.baud_rate,
-      dataBits: p.data_bits,
-      stopBits: p.stop_bits,
-      parity: p.parity,
-      flowControl: p.flow_control,
-      host: "",
-      sshPort: 22,
-      username: "",
-      identityFile: "",
-    });
+  const connectProfile = (p: ConnectionProfile) => onConnect(configFromProfile(p));
 
   const connectShell = () =>
     onConnect({
@@ -240,6 +245,66 @@ export default function HomeLauncher({
   const nothingToShow =
     recents.length === 0 && ports.length === 0 && profiles.length === 0;
 
+  /**
+   * One action row for both states (gh #342). Local Shell used to live only in
+   * the empty state, so once anything was listed a shell cost three steps
+   * through the dialog. Modbus and Settings are here because home renders no
+   * toolbar: from here they were a dialog tab away and a shortcut away. Refresh
+   * re-reads the lists, so it only shows when there are lists.
+   */
+  const actions = (
+    <div className="home-actions">
+      <button
+        className="welcome-connect-btn"
+        onClick={onNewConnection}
+        data-testid="home-new-connection"
+      >
+        <PlugsConnected size={20} />
+        {t("welcome.newConnection")}
+      </button>
+      <button
+        className="home-secondary-btn"
+        onClick={connectShell}
+        data-testid="home-local-shell"
+      >
+        <Terminal size={16} />
+        {t("home.localShell")}
+      </button>
+      {onOpenModbus && (
+        <button
+          className="home-secondary-btn"
+          onClick={onOpenModbus}
+          data-testid="home-modbus"
+        >
+          <Broadcast size={16} />
+          {t("home.modbus")}
+        </button>
+      )}
+      {!nothingToShow && (
+        <button
+          className="home-secondary-btn"
+          onClick={handleRefresh}
+          title={t("home.refresh")}
+          aria-label={t("home.refresh")}
+          data-testid="home-refresh"
+        >
+          <ArrowsClockwise size={16} className={refreshing ? "spinning" : ""} />
+        </button>
+      )}
+      {onOpenSettings && (
+        <button
+          className="home-secondary-btn"
+          onClick={onOpenSettings}
+          title={t("toolbar.settings")}
+          aria-label={t("toolbar.settings")}
+          data-testid="home-settings"
+        >
+          <Gear size={16} />
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <div className="home-launcher" data-testid="home-launcher">
       <div className="home-inner">
@@ -251,24 +316,7 @@ export default function HomeLauncher({
         {nothingToShow ? (
           <div className="home-empty" data-testid="home-empty">
             <p className="home-empty-text">{t("home.emptyGuidance")}</p>
-            <div className="home-actions">
-              <button
-                className="welcome-connect-btn"
-                onClick={onNewConnection}
-                data-testid="home-new-connection"
-              >
-                <PlugsConnected size={20} />
-                {t("welcome.newConnection")}
-              </button>
-              <button
-                className="home-secondary-btn"
-                onClick={connectShell}
-                data-testid="home-local-shell"
-              >
-                <Terminal size={16} />
-                {t("home.localShell")}
-              </button>
-            </div>
+            {actions}
           </div>
         ) : (
           <>
@@ -374,29 +422,20 @@ export default function HomeLauncher({
                       </li>
                     ))}
                   </ul>
+                  {onManageProfiles && (
+                    <button
+                      className="home-more-link"
+                      onClick={onManageProfiles}
+                      data-testid="home-manage-profiles"
+                    >
+                      {t("home.manageProfiles")}
+                    </button>
+                  )}
                 </section>
               )}
             </div>
 
-            <div className="home-actions">
-              <button
-                className="welcome-connect-btn"
-                onClick={onNewConnection}
-                data-testid="home-new-connection"
-              >
-                <PlugsConnected size={20} />
-                {t("welcome.newConnection")}
-              </button>
-              <button
-                className="home-secondary-btn"
-                onClick={handleRefresh}
-                title={t("home.refresh")}
-                aria-label={t("home.refresh")}
-                data-testid="home-refresh"
-              >
-                <ArrowsClockwise size={16} className={refreshing ? "spinning" : ""} />
-              </button>
-            </div>
+            {actions}
           </>
         )}
       </div>

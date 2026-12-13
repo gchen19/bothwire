@@ -1,6 +1,7 @@
 # Feature map
 
-*Added by gh #324. Updated for the keyboard fixes in gh #322.*
+*Added by gh #324. Updated for the keyboard fixes in gh #322 and the
+reachability fixes in gh #340, #341 and #342.*
 
 A map of every user-facing feature in the Binate UI: how to reach it, how many
 steps it takes, whether a keyboard alone can get there, and how you get back.
@@ -8,7 +9,8 @@ The map is data (`binate-ui/src/featureMap.ts`); a test
 (`binate-ui/src/__tests__/featureMap.test.tsx`) walks it against the real
 `<App />` on every `npm test`. This document is the review that came out of
 building it, brought up to date once #322's keyboard and accessibility fixes
-landed underneath it.
+landed underneath it, and again for the three reachability fixes that
+followed it.
 
 ## How it works
 
@@ -75,13 +77,13 @@ After the run, the test prints a depth report (`npm test`, so CI logs it):
 
 ```
 feature                    start     steps home keys  shortcut         way back    flags
-home.settings              home      0     0    0     Cmd+,            Esc         shortcut-only
+home.sessions-pane         home      0     0    0     Cmd+Shift+S      control     shortcut-only
 hex.clear                  serial    2     3    25                     same screen Tab past terminal (F25)
 external.end               external  3     4    22                     control     >3 steps
-settings.reset             serial    1     2    55                     Esc
+settings.reset             serial    1     2    54                     Esc
 ...
-89 features (88 reachable) · steps from start mean 1.20, max 3 · >3 from home: 13 · mouse-only: 0 ·
-shortcut-only: 2 · keyboard via shortcut only: 0 · unreachable: 1 · Tab past the terminal: 12
+95 features (95 reachable) · steps from start mean 1.24, max 3 · >3 from home: 13 · mouse-only: 0 ·
+shortcut-only: 1 · keyboard via shortcut only: 0 · unreachable: 0 · Tab past the terminal: 12
 ```
 
 - `steps` counts clicks from the start state; `home` counts them from the
@@ -108,22 +110,22 @@ all three.
 
 ## Results
 
-89 features are mapped across the home screen, New Connection, the session
+95 features are mapped across the home screen, New Connection, the session
 toolbar and its overflow menu, the sessions pane, tabs layout, Settings, the
-hex, decoder, script and batch panes, and the router and Modbus views. 88 are
-reachable.
+profile manager, the hex, decoder, script and batch panes, and the router and
+Modbus views. All 95 are reachable (88 of 89 before #340).
 
 | Measure | Value |
 |---|---|
-| Steps from a feature's start state | mean 1.20, max 3 |
+| Steps from a feature's start state | mean 1.24, max 3 |
 | Features more than 3 steps from home | 13 (all router and Modbus views, plus External → End) |
 | Mouse-only | 0 (6 before #322) |
-| Shortcut-only | 2 |
+| Shortcut-only | 1 (2 before #342) |
 | Keyboard only via a shortcut | 0 (2 before #322) |
-| Unreachable | 1 (ProfileManager) |
+| Unreachable | 0 (1 before #340: ProfileManager) |
 | Walks whose Tab path crosses the terminal | 12 |
-| Most key presses on one walk | 55 (Settings → Reset; 70 before #322) |
-| Way back by Escape | 31 of 88 (every dialog, menu and popover but batch options) |
+| Most key presses on one walk | 54 (Settings → Reset; 70 before #322, 55 before #341 removed a keybinding row) |
+| Way back by Escape | 36 of 95 (every dialog, menu and popover but batch options) |
 
 The depth is fine. Nothing that's mounted is more than three clicks from its
 start state. With #322 underneath, every reachable feature can also be walked
@@ -131,41 +133,16 @@ from the keyboard alone, and every modal dialog closes on Escape. What's left:
 
 - The terminal keeps Tab once it has focus, so forward Tab can't get past it
   to the panes (F25).
-- A shipped component is never mounted (F08), and a shortcut does nothing
-  (F09).
-- Settings and the sessions-pane modes have no visible control on the home
-  screen (F01).
+- The sessions-pane modes have no visible control on the home screen (F01).
 - Controls without an accessible name or role (F05, F11, F12, F19), and
   names that collide (F13).
 
-The open findings follow, grouped by kind, then the ones #322 fixed. Each has
+The open findings follow, grouped by kind, then the ones #322 and #340–#342
+fixed. Each has
 a recommendation. Those marked **Proposed follow-up** need component changes
 and are listed again at the end; none of them have been filed.
 
 ## Buried features
-
-### F02
-
-**Modbus from home is three steps through a dialog tab that only points
-elsewhere.** On the home screen, Modbus is New Connection → Modbus → Open
-Modbus Panel. The Modbus tab in the connection dialog holds no form, just a
-sentence and a button that opens the panel. Its copy tells you to use the
-toolbar's Modbus button, but home has no toolbar (F01).
-
-*Recommendation:* add a Modbus entry to the home launcher beside Local Shell,
-or make the dialog's Modbus tab the Modbus client form itself. Either makes it
-one or two steps. Fix the copy so it doesn't point to a toolbar that isn't
-there. **Proposed follow-up.**
-
-### F16
-
-**The one-click Local Shell disappears once the home screen has anything to
-list.** The `fresh` home screen offers a Local Shell button. Once there are
-recents, ports or profiles, it's gone, and a shell takes New Connection →
-Shell → Connect.
-
-*Recommendation:* keep Local Shell in the launcher's action row in every home
-state. **Proposed follow-up.**
 
 ### F23
 
@@ -202,55 +179,20 @@ focus to the Macros button.)
 focus in on open, close on Escape and on an outside click, focus back on the
 opener. **Proposed follow-up.**
 
-### F08
-
-**ProfileManager is never mounted; profiles can't be renamed or deleted.**
-`components/ProfileManager.tsx` (about 450 lines, with rename, delete, import
-and export) is imported only for its type. Nothing renders it. The "Save as
-Profile" context-menu item in the sessions pane and tab strip appears only if
-`onSaveProfile` is passed, and App never passes it. So the only way to make a
-profile is the connection dialog's save field, and once a profile exists
-there's no UI to edit or remove it. This is the map's one unreachable entry
-(`connect.profile-manage`).
-
-*Recommendation:* mount ProfileManager, from the connection dialog's profile
-list ("Manage…") or from Settings, and wire `onSaveProfile` in App. If it's
-been replaced by something else, delete it and the dead menu item.
-**Proposed follow-up.**
-
-### F09
-
-**The reconnect shortcut is bound and rebindable but does nothing.**
-`KEY_ACTIONS` lists `reconnect` (⌘⇧R, "Reconnect / Disconnect"), and Settings
-lets you rebind it, but `useKeyboardShortcuts` has no handler for it. The
-toolbar's "Reconnect" button is the per-session auto-reconnect toggle, which
-is a different thing (F14).
-
-*Recommendation:* implement it, toggling connect and disconnect on the
-selected session, or remove it from `KEY_ACTIONS`. **Proposed follow-up.**
-
-### F10
-
-**Hex view advertises a ⌘F search that doesn't exist.** The hex pane's footer
-reads "⌘+F to search" (`hexView.searchHint`), but no ⌘F handler exists and the
-hex view has no search field. The decoder and router views have their own
-search inputs.
-
-*Recommendation:* drop the hint, or add hex search and a `KEY_ACTIONS` entry
-for it. **Proposed follow-up.**
-
 ## Shortcut-only features
 
 ### F01
 
-**Home screen renders no toolbar: Settings and sessions-pane modes are
-shortcut-only there.** With no session, nothing on screen opens Settings (⌘,)
-or changes the sessions pane mode (⌘⇧S, or double-clicking the rail). These
-are the map's two shortcut-only entries, and a mouse user on first launch
-can't reach Settings at all.
+**Home screen renders no toolbar: the sessions-pane modes are shortcut-only
+there.** With no session, nothing on screen changes the sessions pane mode
+(⌘⇧S, or double-clicking the rail). That is the map's one shortcut-only
+entry, `home.sessions-pane`. Settings was the other half of this finding: a
+mouse user on first launch couldn't reach it at all. #342 gave the home
+launcher a Settings button, so `home.settings` is one click now; see "Partly
+fixed" under "Fixed by #340, #341 and #342".
 
-*Recommendation:* add a Settings button (gear) to the home launcher's header.
-Give the collapsed sessions rail a real expand button. **Proposed follow-up.**
+*Recommendation:* give the collapsed sessions rail a real expand button, and
+the expanded pane a way to collapse. **Proposed follow-up.**
 
 ## Keyboard trap
 
@@ -357,8 +299,9 @@ visually hidden suffix is fine where the visible label must stay short.
 - Settings uses Title Case; the rest of the app uses sentence case.
 - "Toggle Modbus Client" doesn't toggle: it jumps to an existing client or
   opens a new one.
-- "Reconnect" on the toolbar is the auto-reconnect toggle, while the
-  "Reconnect / Disconnect" shortcut is something else (F09).
+- "Reconnect" on the toolbar is the auto-reconnect toggle. Its accessible
+  name already says "Auto-reconnect"; the visible label doesn't. (The
+  "Reconnect / Disconnect" shortcut it was confused with is gone, #341.)
 - Recent-connection buttons run their parts together into one name, e.g.
   "/dev/ttyUSB0115200 8N14 minutes ago".
 
@@ -493,6 +436,74 @@ resize the pane, like every `ResizableSplitter`.
 - F19: each keybinding's reset button is named for its action
   ("Reset to default: Toggle Hex View"); the combo buttons still aren't.
 
+## Fixed by #340, #341 and #342
+
+The reachability fixes that followed the map. As with #322's, each finding
+stays here as the record, `FINDINGS` marks it `fixedBy` its issue, and the
+test fails if an entry cites it again. The entries that proved each gap now
+walk the fix instead.
+
+### F08
+
+**ProfileManager was never mounted; profiles couldn't be renamed or
+deleted.** *Fixed by #340.* The home screen's saved profiles end in a
+"Manage profiles…" link, styled like the ports list's "N more ports" link,
+which opens the manager: rename and edit, delete, connect, search. "Save as
+Profile" in the session and tab context menus is wired too, and opens the
+manager on its save form, filled from that session. It is offered only on a
+serial session this app owns, since a profile is a port and its framing. The
+manager's search and name fields and its edit form's labels now give their
+controls accessible names, the edit form's Name field takes focus when it
+opens, and a delete's confirmation puts focus on No. The map's one
+unreachable entry became `home.manage-profiles`, with `home.profile-rename`,
+`home.profile-delete`, `sessions.save-profile` and `tabs.save-profile`
+beside it.
+
+### F09
+
+**The reconnect shortcut was bound and rebindable but did nothing.** *Fixed
+by #341.* There was no reconnect logic to wire it to: the only reconnecting
+in the app is the backend's auto-reconnect loop, which runs on a dropped port
+and has no command to trigger it by hand. So the binding is gone, from
+`KEY_ACTIONS` and the Rust `DEFAULT_KEYBINDINGS` alike, and Settings no longer
+offers it. Settings files written before still hold `reconnect: Cmd+Shift+R`;
+`resolveKeybindings` now drops stored bindings for actions that don't exist,
+so that combo can't come back as a phantom conflict. The map's
+`UNMAPPED_SHORTCUTS` excuse for it went with it. A real Reconnect /
+Disconnect action is still a reasonable feature; it needs that backend
+command first.
+
+### F10
+
+**The hex view advertised a ⌘F search that didn't exist.** *Fixed by #341.*
+No hex search exists or is planned in the issue, so the header's "⌘+F to
+search" hint is gone, with its string and style. The header's
+`space-between` layout keeps the buttons where they were. `toolbar.hex` no
+longer cites F10.
+
+### F02
+
+**Modbus from home was three steps through a dialog tab that only pointed
+elsewhere.** *Fixed by #342.* The home launcher's action row has a Modbus
+button (the toolbar's broadcast icon, with a label) that opens the panel in
+one step, in every home state. The dialog's Modbus tab stays, as a second
+route, and its copy now names the home screen's button as well as the
+toolbar's. `home.modbus` is the one-step path; the old three-step one is kept
+as `connect.modbus`.
+
+### F16
+
+**The one-click Local Shell disappeared once the home screen had anything to
+list.** *Fixed by #342.* The launcher renders one action row in both states,
+so Local Shell sits beside New Connection whether or not recents, ports or
+profiles are listed. `home.local-shell` now walks the populated home screen,
+and `home.local-shell-fresh` the empty one.
+
+### Partly fixed
+
+- F01: home has a Settings button now (#342); the sessions-pane modes are
+  still shortcut-only there.
+
 ## Fixed while mapping
 
 `devMocks.ts` returned a bare array from `discover_external_sessions`, but App
@@ -511,10 +522,10 @@ Not filed. Each would cite its finding id so the test's `keyboardGap` or
 | 1 | F25 | Terminal is a keyboard trap: add a Tab-moves-focus toggle | #322's deferred follow-up |
 | 2 | F05, F12 | Sessions list and tab strip with real roles and one Tab stop walked with arrow keys; focus back to the tab after rename | #322's deferred follow-up |
 | 3 | F04 | Batch options popover: focus in, Escape closes, focus returns | |
-| 4 | F08 | Mount ProfileManager and wire "Save as Profile", or delete both | |
-| 5 | F09 | Implement or remove the reconnect shortcut | |
-| 6 | F10 | Remove the hex ⌘F hint or implement hex search | |
-| 7 | F01, F02, F16 | Home launcher: Settings button, Modbus entry, always-on Local Shell | |
+| 4 | F08 | Mount ProfileManager and wire "Save as Profile", or delete both | Fixed by #340 |
+| 5 | F09 | Implement or remove the reconnect shortcut | Fixed by #341 (removed) |
+| 6 | F10 | Remove the hex ⌘F hint or implement hex search | Fixed by #341 (removed) |
+| 7 | F01, F02, F16 | Home launcher: Settings button, Modbus entry, always-on Local Shell | Fixed by #342, but for F01's sessions-pane half |
 | 8 | F11, F13, F19 | Accessible names: label inputs, make duplicate names distinct, name shortcut buttons | |
 | 9 | F14, F15, F17 | Naming pass: one case style and ellipsis, consistent pair names, script shortcuts into KEY_ACTIONS | |
 | 10 | F18 | aria-pressed on the script-list toggle, a stateful name for the sessions-pane button | |

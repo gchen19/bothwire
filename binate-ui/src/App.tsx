@@ -109,6 +109,11 @@ import { FONT_SIZE_EVENT } from "./hooks/useViewerMetrics";
 import ActivityPanel from "./components/ActivityPanel";
 import ToolbarOverflow, { ToolbarOverflowRow } from "./components/ToolbarOverflow";
 import HomeLauncher from "./components/HomeLauncher";
+import ProfileManager, {
+  configFromProfile,
+  type ConnectionProfile,
+  type ProfileSettings,
+} from "./components/ProfileManager";
 import { recentFromConfig, withRecent, type RecentConnection } from "./recents";
 
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
@@ -258,6 +263,16 @@ function App() {
   // user's serial defaults, and those are five separate fields.
   const [recents, setRecents] = useState<RecentConnection[]>([]);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+
+  // The connection profile manager (gh #340): opened from the home screen's
+  // saved profiles, or by "Save as Profile" on a session, which hands it the
+  // session's settings as `draft`. Closing it bumps `profilesRevision` so the
+  // launcher re-reads a list that may have been renamed or pruned.
+  const [profileManager, setProfileManager] = useState<{ draft?: ProfileSettings } | null>(null);
+  const [profilesRevision, setProfilesRevision] = useState(0);
+  // The framing each serial session was opened with, by session id. The
+  // session list carries only port and baud, and a profile needs all of it.
+  const serialConfigs = useRef(new Map<string, ProfileSettings>());
 
   // Load persisted settings once on mount. Panel visibility — including the
   // sessions-pane mode — is seeded by usePanelVisibility, which owns both
@@ -926,6 +941,14 @@ function App() {
             baudRate: config.baud,
             connected: true,
           };
+          serialConfigs.current.set(sessionId, {
+            port: config.port,
+            baud: config.baud,
+            dataBits: config.dataBits,
+            stopBits: config.stopBits,
+            parity: config.parity,
+            flowControl: config.flowControl,
+          });
         }
 
         // Clear terminal for fresh session
@@ -1009,6 +1032,7 @@ function App() {
       } else {
         invoke("close_session", { sessionId: id }).catch(() => {});
       }
+      serialConfigs.current.delete(id);
       if (closingSession?.sessionType === "router") {
         setShowRouter(false);
       }
@@ -1039,6 +1063,43 @@ function App() {
     // type, and Modbus entries arrive from a poll that doesn't change
     // `selectedSession` — without it the lookup reads a stale list (gh #191).
     [selectedSession, sessions, t]
+  );
+
+  /**
+   * "Save as Profile" on a session row or tab (gh #340): open the profile
+   * manager with its save form filled from that session. A session this window
+   * opened has its full framing on record; one it didn't (a webview reload over
+   * a live backend) has only port and baud, so the rest comes from the serial
+   * defaults — the same ones a detected port on the home screen connects with.
+   */
+  const handleSaveProfile = useCallback(
+    (id: string) => {
+      const session = sessions.find((s) => s.id === id);
+      if (!session) return;
+      const draft = serialConfigs.current.get(id) ?? {
+        port: session.portName,
+        baud: session.baudRate,
+        dataBits: appSettings?.default_data_bits ?? 8,
+        stopBits: appSettings?.default_stop_bits ?? 1,
+        parity: appSettings?.default_parity ?? "none",
+        flowControl: appSettings?.default_flow_control ?? "none",
+      };
+      setProfileManager({ draft });
+    },
+    [sessions, appSettings]
+  );
+
+  const closeProfileManager = useCallback(() => {
+    setProfileManager(null);
+    setProfilesRevision((n) => n + 1);
+  }, []);
+
+  const handleProfileConnect = useCallback(
+    (profile: ConnectionProfile) => {
+      closeProfileManager();
+      void handleConnect(configFromProfile(profile));
+    },
+    [closeProfileManager, handleConnect]
   );
 
   const handleClear = () => {
@@ -1190,6 +1251,7 @@ function App() {
           onSelectSession={handleSelectSession}
           onCloseSession={handleCloseSession}
           onNewConnection={() => setShowDialog(true)}
+          onSaveProfile={handleSaveProfile}
           getSessionIcon={getSessionIcon}
           mode={effectiveSidebarMode}
           width={sidebarWidth}
@@ -1208,6 +1270,7 @@ function App() {
             onCloseSession={handleCloseSession}
             onNewConnection={() => setShowDialog(true)}
             onRenameSession={handleRenameSession}
+            onSaveProfile={handleSaveProfile}
             getSessionIcon={getSessionIcon}
           />
         )}
@@ -1681,6 +1744,10 @@ function App() {
               settings={appSettings}
               onConnect={handleConnect}
               onNewConnection={() => setShowDialog(true)}
+              onOpenModbus={() => setShowModbus(true)}
+              onOpenSettings={() => setShowSettings(true)}
+              onManageProfiles={() => setProfileManager({})}
+              profilesRevision={profilesRevision}
             />
           )}
           {/* Router session: show RouterView as main content */}
@@ -1844,6 +1911,14 @@ function App() {
         onClose={() => setShowDialog(false)}
         onConnect={handleConnect}
         onOpenModbus={() => setShowModbus(true)}
+      />
+
+      <ProfileManager
+        open={profileManager !== null}
+        onClose={closeProfileManager}
+        onConnect={handleProfileConnect}
+        startSaving={Boolean(profileManager?.draft)}
+        currentSettings={profileManager?.draft}
       />
 
       <MacroEditor

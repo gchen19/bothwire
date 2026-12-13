@@ -149,6 +149,31 @@ describe("Sidebar", () => {
 
   // ── Tri-state pane (gh #192) ───────────────────────────────────────────────
 
+  // gh #340: the menu item is wired now, and offered only where a profile fits.
+  describe("Save as Profile", () => {
+    const sessions = [
+      { id: "s1", sessionType: "serial", portName: "/dev/ttyUSB0", baudRate: 115200, connected: true },
+      { id: "sh", sessionType: "shell", portName: "Local Shell", baudRate: 0, connected: true },
+    ];
+    const openMenu = (id: string) =>
+      fireEvent.contextMenu(screen.getByTestId(`sidebar-session-${id}`));
+
+    it("is offered on a serial session and calls onSaveProfile with its id", () => {
+      const onSaveProfile = vi.fn();
+      render(<Sidebar {...defaultProps} sessions={sessions} onSaveProfile={onSaveProfile} />);
+      openMenu("s1");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Save as Profile" }));
+      expect(onSaveProfile).toHaveBeenCalledWith("s1");
+    });
+
+    it("is not offered on a session a profile can't describe", () => {
+      render(<Sidebar {...defaultProps} sessions={sessions} onSaveProfile={vi.fn()} />);
+      openMenu("sh");
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "Save as Profile" })).not.toBeInTheDocument();
+    });
+  });
+
   describe("mode cycle helpers", () => {
     it("cycles expanded -> rail -> hidden -> expanded", () => {
       expect(nextSidebarMode("expanded")).toBe("rail");

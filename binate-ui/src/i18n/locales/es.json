@@ -117,7 +117,9 @@
     "connectProfile": "Conectar usando {{name}}",
     "emptyGuidance": "Conecta un dispositivo serie para verlo aquí, o inicia una sesión SSH o de shell local.",
     "morePorts_one": "{{count}} puerto más — abre Nueva conexión",
-    "morePorts_other": "{{count}} puertos más — abre Nueva conexión"
+    "morePorts_other": "{{count}} puertos más — abre Nueva conexión",
+    "manageProfiles": "Gestionar perfiles…",
+    "modbus": "Modbus"
   },
   "toolbar": {
     "cycleSidebar": "Panel de sesiones: expandido / barra de iconos / oculto",
@@ -271,7 +273,7 @@
     "portB": "Puerto B",
     "advanced": "Avanzado",
     "autoStart": "Iniciar el enrutamiento automáticamente al conectar",
-    "modbusDescription": "Abre el cliente Modbus desde la barra de herramientas (ícono de difusión). Admite los transportes Serial RTU, Serial ASCII y Modbus TCP. Los perfiles de dispositivo, el sondeo de registros y el registro de tramas sin procesar están todos en el panel.",
+    "modbusDescription": "Abre el cliente Modbus con el botón Modbus (ícono de difusión) de la pantalla de inicio o de la barra de herramientas, o con el botón de abajo. Admite los transportes Serial RTU, Serial ASCII y Modbus TCP. Los perfiles de dispositivo, el sondeo de registros y el registro de tramas sin procesar están todos en el panel.",
     "profileNamePlaceholder": "Nombre del perfil...",
     "saveButton": "Guardar",
     "saveAsProfile": "Guardar como perfil",
@@ -481,7 +483,9 @@
     "labelFlowControl": "Control de flujo",
     "flowNone": "Ninguno",
     "flowRtsCts": "RTS/CTS",
-    "flowXonXoff": "XON/XOFF"
+    "flowXonXoff": "XON/XOFF",
+    "search": "Buscar perfiles",
+    "profileName": "Nombre del perfil"
   },
   "macroEditor": {
     "title": "Macros",
@@ -532,7 +536,6 @@
     "toggleDecoders": "Activar o desactivar decodificadores"
   },
   "hexView": {
-    "searchHint": "{{mod}}+F para buscar",
     "autoScroll": "Desplazamiento automático",
     "autoScrollOn": "Auto-desplazamiento ACTIVADO",
     "autoScrollOff": "Auto-desplazamiento DESACTIVADO",

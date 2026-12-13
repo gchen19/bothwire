@@ -140,6 +140,16 @@ describe("keybindings: resolveKeybindings (macOS)", () => {
     expect(resolveKeybindings(undefined)).toEqual(DEFAULT_KEYBINDINGS);
     expect(resolveKeybindings(null)).toEqual(DEFAULT_KEYBINDINGS);
   });
+
+  // gh #341: `reconnect` had no handler and was removed. Every settings.json
+  // written before that still holds it, and a stored binding for an action
+  // that doesn't exist would claim its combo in the conflict check forever.
+  it("drops stored bindings for actions that no longer exist", () => {
+    expect(KEY_ACTIONS.map((a) => a.id)).not.toContain("reconnect");
+    const merged = resolveKeybindings({ ...DEFAULT_KEYBINDINGS, reconnect: "Cmd+Shift+R" });
+    expect(merged).not.toHaveProperty("reconnect");
+    expect(detectConflicts({ ...merged, toggle_hex: "Cmd+Shift+R" })).toEqual({});
+  });
 });
 
 
@@ -312,8 +322,8 @@ describe("keybindings: display formatting", () => {
     expect(formatShortcut("Mod+F")).toBe("Cmd+F");
     __setPlatformForTests("windows");
     expect(formatShortcut("Mod+F")).toBe("Ctrl+F");
-    // The hex pane hint and a keybinding label now come from the same source,
-    // which is why "Cmd+F to search" could render on Linux before.
+    // A literal Cmd is resolved too: the hex pane's search hint (removed in
+    // gh #341) rendered "Cmd+F to search" on Linux before it went through this.
     expect(formatShortcut("Cmd+F")).toBe("Ctrl+F");
   });
 });
