@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useId } from "react";
+import useModalDialog from "../hooks/useModalDialog";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -54,6 +55,8 @@ function ProfileManager({
   // Save current form state
   const [saveName, setSaveName] = useState("");
   const [showSaveForm, setShowSaveForm] = useState(false);
+  const dialog = useModalDialog(open, onClose);
+  const titleId = useId();
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -159,10 +162,17 @@ function ProfileManager({
         className="profile-manager-dialog"
         onClick={(e) => e.stopPropagation()}
         data-testid="profile-manager"
+        {...dialog}
+        aria-labelledby={titleId}
       >
         <div className="profile-manager-header">
-          <h2 className="dialog-title">{t("profileManager.title")}</h2>
-          <button className="icon-button" onClick={onClose} title={t("common.close")}>
+          <h2 className="dialog-title" id={titleId}>{t("profileManager.title")}</h2>
+          <button
+            className="icon-button"
+            onClick={onClose}
+            title={t("common.close")}
+            aria-label={t("common.close")}
+          >
             <X size={18} />
           </button>
         </div>
@@ -268,6 +278,7 @@ function ProfileManager({
                         className="icon-button"
                         onClick={() => handleConnect(profile)}
                         title={t("profileManager.connect")}
+                        aria-label={t("profileManager.connect")}
                         data-testid="connect-profile-btn"
                       >
                         <PlugsConnected size={16} />
@@ -279,6 +290,7 @@ function ProfileManager({
                           setShowSaveForm(false);
                         }}
                         title={t("profileManager.edit")}
+                        aria-label={t("profileManager.edit")}
                         data-testid="edit-profile-btn"
                       >
                         <Pencil size={16} />
@@ -305,6 +317,7 @@ function ProfileManager({
                           className="icon-button"
                           onClick={() => setDeleteConfirm(profile.id)}
                           title={t("profileManager.delete")}
+                          aria-label={t("profileManager.delete")}
                           data-testid="delete-profile-btn"
                         >
                           <Trash size={16} />

@@ -328,11 +328,22 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
       {/* Traffic log + optional hex/decoder side panes */}
       <div className="router-content-area">
         {(showHex || showDecoder) ? (
-          <ResizableSplitter direction="horizontal" minFirstPane={200} minSecondPane={200} defaultFirstPaneSize={500}>
+          <ResizableSplitter
+            direction="horizontal"
+            minFirstPane={200}
+            minSecondPane={200}
+            defaultFirstPaneSize={500}
+            label={t("app.routerTrafficSplitter")}
+          >
             {trafficLog}
             <div className="router-side-panes">
               {showHex && showDecoder ? (
-                <ResizableSplitter direction="horizontal" minFirstPane={150} minSecondPane={150}>
+                <ResizableSplitter
+                  direction="horizontal"
+                  minFirstPane={150}
+                  minSecondPane={150}
+                  label={t("app.hexAndDecoderSplitter")}
+                >
                   <HexView visible={true} routerMode />
                   <DecoderPane routerMode />
                 </ResizableSplitter>

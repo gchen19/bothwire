@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useId } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowsClockwise,
@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import type { ConnectionProfile } from "./ProfileManager";
 import type { AppSettings } from "./SettingsPanel";
 import FormField, { FormFieldGroup } from "./FormField";
+import useModalDialog from "../hooks/useModalDialog";
 
 interface PortInfo {
   path: string;
@@ -70,9 +71,18 @@ export function serialFramingIsDefault(
   return dataBits === 8 && stopBits === 1 && parity === "none" && flowControl === "none";
 }
 
+/** The tablist's order — what the arrow keys walk. Matches the rendered order. */
+const CONNECTION_TABS: ConnectionType[] = ["serial", "ssh", "shell", "router", "modbus"];
+
 function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: ConnectionDialogProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<ConnectionType>("serial");
+  const dialog = useModalDialog(open, onClose);
+  const titleId = useId();
+  // SSH's host field takes focus when the tab is *chosen* (click, Enter,
+  // Space), not when the arrow keys pass over it: an autoFocus that fired on
+  // every arrow press would pull focus out of the tablist mid-walk (gh #322).
+  const [focusSshHost, setFocusSshHost] = useState(false);
 
   // Serial state
   const [ports, setPorts] = useState<PortInfo[]>([]);
@@ -311,14 +321,51 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
 
   return (
     <div className="dialog-overlay" onClick={onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
-        <h2 className="dialog-title">{t("connectionDialog.title")}</h2>
+      <div
+        className="dialog"
+        onClick={(e) => e.stopPropagation()}
+        {...dialog}
+        aria-labelledby={titleId}
+        data-testid="connection-dialog"
+      >
+        <h2 className="dialog-title" id={titleId}>{t("connectionDialog.title")}</h2>
 
-        {/* Tab bar */}
-        <div className="connection-tabs" data-testid="connection-tabs">
+        {/* Tab bar. A real tablist (gh #322): one Tab stop, arrow keys move
+            between the connection types, and the selected one is announced as
+            selected rather than only drawn in the accent colour. */}
+        <div
+          className="connection-tabs"
+          data-testid="connection-tabs"
+          role="tablist"
+          aria-label={t("connectionDialog.title")}
+          onKeyDown={(e) => {
+            const order = CONNECTION_TABS;
+            // Relative to the focused tab, which is normally the selected one
+            // but need not be (a pointer can focus without selecting).
+            const focused = order.findIndex(
+              (tab) => (e.target as HTMLElement).dataset?.testid === `tab-${tab}`,
+            );
+            const at = focused >= 0 ? focused : order.indexOf(activeTab);
+            let next: number | null = null;
+            if (e.key === "ArrowRight") next = (at + 1) % order.length;
+            else if (e.key === "ArrowLeft") next = (at - 1 + order.length) % order.length;
+            else if (e.key === "Home") next = 0;
+            else if (e.key === "End") next = order.length - 1;
+            if (next === null) return;
+            e.preventDefault();
+            setFocusSshHost(false);
+            setActiveTab(order[next]);
+            e.currentTarget
+              .querySelector<HTMLElement>(`[data-testid="tab-${order[next]}"]`)
+              ?.focus();
+          }}
+        >
           <button
             className={`connection-tab ${activeTab === "serial" ? "active" : ""}`}
             onClick={() => setActiveTab("serial")}
+            role="tab"
+            aria-selected={activeTab === "serial"}
+            tabIndex={activeTab === "serial" ? 0 : -1}
             data-testid="tab-serial"
           >
             <PlugsConnected size={16} />
@@ -326,7 +373,13 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
           </button>
           <button
             className={`connection-tab ${activeTab === "ssh" ? "active" : ""}`}
-            onClick={() => setActiveTab("ssh")}
+            onClick={() => {
+              setFocusSshHost(true);
+              setActiveTab("ssh");
+            }}
+            role="tab"
+            aria-selected={activeTab === "ssh"}
+            tabIndex={activeTab === "ssh" ? 0 : -1}
             data-testid="tab-ssh"
           >
             <Globe size={16} />
@@ -335,6 +388,9 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
           <button
             className={`connection-tab ${activeTab === "shell" ? "active" : ""}`}
             onClick={() => setActiveTab("shell")}
+            role="tab"
+            aria-selected={activeTab === "shell"}
+            tabIndex={activeTab === "shell" ? 0 : -1}
             data-testid="tab-shell"
           >
             <Terminal size={16} />
@@ -343,6 +399,9 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
           <button
             className={`connection-tab ${activeTab === "router" ? "active" : ""}`}
             onClick={() => setActiveTab("router")}
+            role="tab"
+            aria-selected={activeTab === "router"}
+            tabIndex={activeTab === "router" ? 0 : -1}
             data-testid="tab-router"
           >
             <ArrowsLeftRight size={16} />
@@ -351,6 +410,9 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
           <button
             className={`connection-tab ${activeTab === "modbus" ? "active" : ""}`}
             onClick={() => setActiveTab("modbus")}
+            role="tab"
+            aria-selected={activeTab === "modbus"}
+            tabIndex={activeTab === "modbus" ? 0 : -1}
             data-testid="tab-modbus"
           >
             <Broadcast size={16} />
@@ -540,7 +602,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                   onChange={(e) => setSshHost(e.target.value)}
                   placeholder={t("connectionDialog.placeholderHost")}
                   data-testid="ssh-host"
-                  autoFocus
+                  autoFocus={focusSshHost}
                 />
               </FormField>
 

@@ -93,6 +93,7 @@ export default function ActivityPanel({
             onClick={handleExport}
             disabled={rows.length === 0}
             title={t("activity.export")}
+            aria-label={t("activity.export")}
             data-testid="activity-export"
           >
             <DownloadSimple size={13} />
@@ -102,6 +103,7 @@ export default function ActivityPanel({
               className="activity-panel-btn"
               onClick={onClose}
               title={t("activity.close")}
+              aria-label={t("activity.close")}
               data-testid="activity-close"
             >
               <X size={13} />

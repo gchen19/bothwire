@@ -54,6 +54,23 @@ export default function MacroList({
     return () => document.removeEventListener("mousedown", handler);
   }, [open, onClose, anchorRef]);
 
+  // Keyboard: focus moves into the popover on open, and Escape closes it with
+  // focus back on the toolbar button that opened it (gh #322). Without this the
+  // popover opened "somewhere else" for a keyboard user and could only be
+  // dismissed with a pointer.
+  useEffect(() => {
+    if (!open) return;
+    popoverRef.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      onClose();
+      anchorRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose, anchorRef]);
+
   const loadMacros = async () => {
     try {
       const list = await invoke<Macro[]>("macro_list");
@@ -77,7 +94,13 @@ export default function MacroList({
   if (!open) return null;
 
   return (
-    <div className="macro-list-popover" ref={popoverRef} data-testid="macro-list">
+    <div
+      className="macro-list-popover"
+      ref={popoverRef}
+      data-testid="macro-list"
+      role="dialog"
+      aria-label={t("macroList.title")}
+    >
       <div className="macro-list-header">
         <span className="macro-list-title">{t("macroList.title")}</span>
         <button

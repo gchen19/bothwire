@@ -523,6 +523,7 @@
     "title": "Decodificador",
     "toggle": "Activar/desactivar...",
     "searchPlaceholder": "Buscar...",
+    "autoScroll": "Desplazamiento automático",
     "autoScrollOn": "Desplazamiento automático: activado",
     "autoScrollOff": "Desplazamiento automático: desactivado",
     "clearMessages": "Limpiar mensajes",
@@ -532,6 +533,7 @@
   },
   "hexView": {
     "searchHint": "{{mod}}+F para buscar",
+    "autoScroll": "Desplazamiento automático",
     "autoScrollOn": "Auto-desplazamiento ACTIVADO",
     "autoScrollOff": "Auto-desplazamiento DESACTIVADO",
     "clearTitle": "Limpiar vista hex",
@@ -580,7 +582,11 @@
     "connectionFailed": "Error de conexión: {{error}}",
     "sessionClosed": "Sesión cerrada.",
     "dragToResizeScriptPanel": "Arrastra para redimensionar el panel de scripts",
-    "terminalAndPanelsSplitter": "Redimensionar el terminal y los paneles laterales"
+    "terminalAndPanelsSplitter": "Redimensionar el terminal y los paneles laterales",
+    "hexAndDecoderSplitter": "Redimensionar los paneles hexadecimal y decodificador",
+    "scriptListSplitter": "Redimensionar la lista de scripts y el editor",
+    "scriptEditorLogSplitter": "Redimensionar el editor de scripts y el registro",
+    "routerTrafficSplitter": "Redimensionar el registro de tráfico y los paneles laterales"
   },
   "serialControls": {
     "selectFileToSend": "Seleccionar archivo para enviar",

@@ -573,7 +573,9 @@ function App() {
       return;
     }
     invoke<boolean>("get_auto_reconnect", { sessionId: selectedSession })
-      .then(setAutoReconnect)
+      // Strictly a boolean: it drives `aria-pressed`, and anything else there
+      // (an empty IPC reply) renders an invalid `aria-pressed=""` (gh #322).
+      .then((on) => setAutoReconnect(on === true))
       .catch(() => setAutoReconnect(false));
     setReconnectAttempt(0);
   }, [selectedSession]);
@@ -1363,6 +1365,8 @@ function App() {
                     onClick={toggleMacroList}
                     disabled={!connected}
                     title={t("toolbar.macros")}
+                    aria-haspopup="dialog"
+                    aria-expanded={showMacroList}
                     data-testid="macro-toggle"
                   >
                     <Command size={14} />
@@ -1766,7 +1770,12 @@ function App() {
                       combinatorics messy for little gain, so once Activity
                       joins, the panes share the row evenly instead. */}
                   {showHexView && showDecoder && !showActivity ? (
-                    <ResizableSplitter direction="horizontal" minFirstPane={PANE_MIN_WIDTH} minSecondPane={PANE_MIN_WIDTH}>
+                    <ResizableSplitter
+                      direction="horizontal"
+                      minFirstPane={PANE_MIN_WIDTH}
+                      minSecondPane={PANE_MIN_WIDTH}
+                      label={t("app.hexAndDecoderSplitter")}
+                    >
                       <HexView visible={true} key={selectedSession ?? "none"} />
                       <DecoderPane key={selectedSession ?? "none"} />
                     </ResizableSplitter>

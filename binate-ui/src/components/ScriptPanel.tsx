@@ -860,6 +860,7 @@ export default function ScriptPanel() {
             minFirstPane={160}
             minSecondPane={200}
             defaultFirstPaneSize={220}
+            label={t("app.scriptListSplitter")}
           >
             <BatchScriptList
               folderPath={batch.folderPath}
@@ -1008,6 +1009,7 @@ function EditorAndLog({
         direction={logPosition === "right" ? "horizontal" : "vertical"}
         minFirstPane={120}
         minSecondPane={80}
+        label={t("app.scriptEditorLogSplitter")}
       >
         {editor}
         {log}

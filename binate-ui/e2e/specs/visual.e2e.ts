@@ -137,12 +137,18 @@ const RESIZE_TOLERANCE = 4;
  * one width would mask the wrong pixels at the next.
  */
 async function checkResponsive(tag: string, ...maskSelectors: string[]) {
-  for (const width of RESPONSIVE_WIDTHS) {
-    await setViewportWidth(width);
-    const blockOut = maskSelectors.length ? await masksOf(...maskSelectors) : [];
-    await check(tag, blockOut.length ? { blockOut } : {});
+  // Restore the base width even when a capture fails. Without this, a mismatch
+  // at a narrow width leaves the window there, and every later test fails on
+  // "element not clickable" instead of reporting its own result.
+  try {
+    for (const width of RESPONSIVE_WIDTHS) {
+      await setViewportWidth(width);
+      const blockOut = maskSelectors.length ? await masksOf(...maskSelectors) : [];
+      await check(tag, blockOut.length ? { blockOut } : {});
+    }
+  } finally {
+    await setViewportWidth(BASE_WIDTH);
   }
-  await setViewportWidth(BASE_WIDTH);
 }
 
 async function checkOne(tag: string, opts: { blockOut?: Rect[] } = {}) {

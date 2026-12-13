@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId } from "react";
+import useModalDialog from "../hooks/useModalDialog";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
@@ -44,6 +45,8 @@ export default function MacroEditor({
   onMacrosChanged,
 }: MacroEditorProps) {
   const { t } = useTranslation();
+  const dialog = useModalDialog(open, onClose);
+  const titleId = useId();
   const [macros, setMacros] = useState<Macro[]>([]);
   const [editingMacro, setEditingMacro] = useState<Macro | null>(null);
   const [, setIsNew] = useState(false);
@@ -155,13 +158,16 @@ export default function MacroEditor({
         className="macro-editor-dialog"
         onClick={(e) => e.stopPropagation()}
         data-testid="macro-editor"
+        {...dialog}
+        aria-labelledby={titleId}
       >
         <div className="macro-editor-header">
-          <h2 className="dialog-title">{t("macroEditor.title")}</h2>
+          <h2 className="dialog-title" id={titleId}>{t("macroEditor.title")}</h2>
           <button
             className="icon-button"
             onClick={onClose}
             title={t("common.close")}
+            aria-label={t("common.close")}
             data-testid="macro-editor-close"
           >
             <X size={16} />
@@ -208,6 +214,7 @@ export default function MacroEditor({
                       className="icon-button"
                       onClick={() => handleEdit(m)}
                       title={t("macroEditor.edit")}
+                      aria-label={t("macroEditor.edit")}
                     >
                       <Pencil size={12} />
                     </button>
@@ -215,6 +222,7 @@ export default function MacroEditor({
                       className="icon-button"
                       onClick={() => handleDelete(m.id)}
                       title={t("macroEditor.delete")}
+                      aria-label={t("macroEditor.delete")}
                       data-testid="delete-macro-btn"
                     >
                       <Trash size={12} />
@@ -327,6 +335,7 @@ export default function MacroEditor({
                         onClick={() => moveAction(i, -1)}
                         disabled={i === 0}
                         title={t("macroEditor.moveUp")}
+                        aria-label={t("macroEditor.moveUp")}
                       >
                         <ArrowUp size={12} />
                       </button>
@@ -335,6 +344,7 @@ export default function MacroEditor({
                         onClick={() => moveAction(i, 1)}
                         disabled={i === editingMacro.actions.length - 1}
                         title={t("macroEditor.moveDown")}
+                        aria-label={t("macroEditor.moveDown")}
                       >
                         <ArrowDown size={12} />
                       </button>
@@ -342,6 +352,7 @@ export default function MacroEditor({
                         className="icon-button"
                         onClick={() => removeAction(i)}
                         title={t("macroEditor.removeAction")}
+                        aria-label={t("macroEditor.removeAction")}
                       >
                         <Trash size={12} />
                       </button>

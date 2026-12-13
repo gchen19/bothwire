@@ -16,7 +16,7 @@
 // without hardware and deterministic enough to gate on.
 
 import assert from "node:assert";
-import { browser, $ } from "@wdio/globals";
+import { browser, $, $$ } from "@wdio/globals";
 import AxeBuilder from "@axe-core/webdriverio";
 
 /** Only these fail the build. Minor/moderate are reported, not gated. */
@@ -177,23 +177,47 @@ suite("Binate UI accessibility", () => {
     });
   }
 
-  // Not something axe can answer, and expected to fail until gh #238 lands:
-  // `ResizableSplitter` and the two hand-rolled copies in App.tsx bind
-  // `onMouseDown` and nothing else, so every pane boundary is mouse-only and
-  // invisible to assistive tech. Un-skip this as part of that fix — it asserts
-  // exactly the shape the fix should take.
-  it.skip("pane splitters are exposed to assistive tech and the keyboard", async () => {
+  // Not something axe can answer. Skipped until gh #238 made every pane boundary
+  // a `ResizableSplitter` (role="separator", focusable, arrow-key resizable);
+  // un-skipped in gh #322, which also brought the sessions-pane edge — the one
+  // boundary #238 did not reach — up to the same shape. It runs against the
+  // last screen `before()` left open: a serial session with the hex and decoder
+  // panes, so the terminal|panels and hex|decoder dividers (and the sessions
+  // edge, when the pane is expanded) are on screen.
+  it("pane splitters are exposed to assistive tech and the keyboard", async () => {
     const splitters = await $$('[role="separator"]');
+    // At least terminal|panels and hex|decoder; the sessions edge too unless a
+    // narrow window has collapsed the pane to its rail, which has no edge.
+    const count = await splitters.length;
     assert.ok(
-      splitters.length > 0,
-      'no element exposes role="separator" (gh #238)',
+      count >= 2,
+      `expected the terminal|panels and hex|decoder separators; found ${count}`,
     );
     for (const sp of splitters) {
+      const name = (await sp.getAttribute("aria-label")) ?? "";
       const tabindex = await sp.getAttribute("tabindex");
       assert.ok(
         tabindex !== null && tabindex !== "-1",
-        "a separator is not focusable, so it cannot be resized from the keyboard",
+        `separator "${name}" is not focusable, so it cannot be resized from the keyboard`,
+      );
+      assert.ok(name.trim().length > 0, "a separator has no accessible name");
+      assert.ok(
+        (await sp.getAttribute("aria-valuenow")) !== null,
+        `separator "${name}" is focusable but announces no position`,
       );
     }
+
+    // And the keyboard actually moves one — the part a static check can't see.
+    const divider = await $('[data-testid="content-splitter"]');
+    const before = Number(await divider.getAttribute("aria-valuenow"));
+    await browser.execute((el) => (el as unknown as HTMLElement).focus(), divider);
+    await browser.keys(["Shift", "ArrowLeft"]);
+    await browser.keys(["Shift", "ArrowLeft"]);
+    await browser.pause(200);
+    const after = Number(await divider.getAttribute("aria-valuenow"));
+    assert.ok(
+      after < before,
+      `Shift+ArrowLeft did not move the terminal|panels divider (aria-valuenow ${before} -> ${after})`,
+    );
   });
 });

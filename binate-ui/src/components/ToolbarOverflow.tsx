@@ -85,6 +85,15 @@ export default function ToolbarOverflow({
         ref={buttonRef}
         className={`toolbar-btn toolbar-overflow-btn ${open ? "active" : ""}`}
         onClick={() => setOpen((v) => !v)}
+        // Enter and Space open it as any button does; ArrowDown too, which is
+        // what a keyboard user reaches for on a control that drops a panel
+        // (gh #322).
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" && !open) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}

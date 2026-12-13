@@ -193,11 +193,12 @@ trap cleanup EXIT INT TERM
 # Index registry — one per spec that opens a session, and they must not share:
 #   0  batch-debug        1  interactive-debug     2  scripting
 #   3  visual             4  pane-overflow (gh #235)   5  a11y (gh #245)
+#   6  keyboard (gh #322)
 # Adding a session-opening spec means adding an index here too; picking an index
 # that does not exist leaves the spec with an empty port and a connect that
 # never completes.
 VPORTS=""
-for i in 0 1 2 3 4 5; do
+for i in 0 1 2 3 4 5 6; do
   p="/tmp/binate-e2e-tty-$i"
   python3 e2e/virtual-serial.py "$p" &
   for _ in $(seq 1 50); do [[ -e "$p" ]] && break; sleep 0.1; done

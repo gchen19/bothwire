@@ -61,6 +61,29 @@ function TabStrip({
     []
   );
 
+  /**
+   * Keyboard access to a tab (gh #322): the tabs were `<div onClick>`, so a
+   * keyboard user could not switch sessions in the tabs layout. Enter/Space
+   * select, F2 renames (the platform convention, and the double-click's only
+   * keyboard route), and Shift+F10 or the Menu key opens the context menu.
+   * Only the tab's own keydowns — its close button and rename input handle
+   * their own.
+   */
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, session: SessionInfo) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelectSession(session.id);
+    } else if (e.key === "F2" && onRenameSession) {
+      e.preventDefault();
+      startRename(session);
+    } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      setContextMenu({ sessionId: session.id, x: rect.left + 8, y: rect.bottom });
+    }
+  };
+
   const startRename = useCallback(
     (session: SessionInfo) => {
       setRenamingId(session.id);
@@ -123,6 +146,11 @@ function TabStrip({
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
               onDoubleClick={() => onRenameSession && startRename(session)}
+              onKeyDown={(e) => handleTabKeyDown(e, session)}
+              // A Tab stop (gh #322). Not `role="tab"`: the tab holds its own
+              // close button, and a tab's children are presentational.
+              tabIndex={0}
+              aria-current={session.id === selectedSessionId ? "true" : undefined}
               title={
                 session.connected
                   ? tooltip
@@ -184,6 +212,7 @@ function TabStrip({
                     onCloseSession(session.id);
                   }}
                   title={t("tabStrip.closeSession")}
+                  aria-label={t("tabStrip.closeSession")}
                   data-testid={`tab-close-${session.id}`}
                 >
                   <X size={12} />
@@ -198,6 +227,7 @@ function TabStrip({
         className="tab-new"
         onClick={onNewConnection}
         title={t("tabStrip.newConnection")}
+        aria-label={t("tabStrip.newConnection")}
         data-testid="tab-new-connection"
       >
         <Plus size={16} weight="bold" />
@@ -207,6 +237,10 @@ function TabStrip({
         <ContextMenu
           position={{ x: contextMenu.x, y: contextMenu.y }}
           onClose={() => setContextMenu(null)}
+          label={(() => {
+            const s = sessions.find((x) => x.id === contextMenu.sessionId);
+            return s ? s.customName || s.portName : undefined;
+          })()}
           items={[
             ...(onRenameSession
               ? [

@@ -1388,6 +1388,7 @@ export default function ModbusClientPanel({
                 setShowSaveForm((v) => !v);
                 setDeleteConfirm(null);
               }}
+              aria-label={t("modbusClient.saveProfileTitle")}
               data-testid="modbus-save-profile-toggle"
             >
               <FloppyDisk size={14} />

@@ -234,7 +234,9 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
           <button
             className={`hex-view-btn ${autoScroll ? "active" : ""}`}
             onClick={() => setAutoScroll(!autoScroll)}
+            aria-pressed={autoScroll}
             title={autoScroll ? t("hexView.autoScrollOn") : t("hexView.autoScrollOff")}
+            aria-label={t("hexView.autoScroll")}
             data-testid="hex-autoscroll-toggle"
           >
             <ArrowDown size={12} />
@@ -243,6 +245,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
             className="hex-view-btn"
             onClick={handleClear}
             title={t("hexView.clearTitle")}
+            aria-label={t("hexView.clearTitle")}
             data-testid="hex-clear-btn"
           >
             <Trash size={12} />

@@ -523,6 +523,7 @@
     "title": "Decoder",
     "toggle": "Toggle...",
     "searchPlaceholder": "Search...",
+    "autoScroll": "Auto-scroll",
     "autoScrollOn": "Auto-scroll ON",
     "autoScrollOff": "Auto-scroll OFF",
     "clearMessages": "Clear messages",
@@ -532,6 +533,7 @@
   },
   "hexView": {
     "searchHint": "{{mod}}+F to search",
+    "autoScroll": "Auto-scroll",
     "autoScrollOn": "Auto-scroll ON",
     "autoScrollOff": "Auto-scroll OFF",
     "clearTitle": "Clear hex view",
@@ -580,7 +582,11 @@
     "connectionFailed": "Connection failed: {{error}}",
     "sessionClosed": "Session closed.",
     "dragToResizeScriptPanel": "Drag to resize script panel",
-    "terminalAndPanelsSplitter": "Resize the terminal and side panels"
+    "terminalAndPanelsSplitter": "Resize the terminal and side panels",
+    "hexAndDecoderSplitter": "Resize the hex and decoder panes",
+    "scriptListSplitter": "Resize the script list and editor",
+    "scriptEditorLogSplitter": "Resize the script editor and log",
+    "routerTrafficSplitter": "Resize the traffic log and side panes"
   },
   "serialControls": {
     "selectFileToSend": "Select file to send",

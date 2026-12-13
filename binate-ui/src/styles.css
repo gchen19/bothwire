@@ -440,6 +440,14 @@ html, body, #root {
   background: var(--accent-blue);
 }
 
+/* Focusable since gh #322 (arrow keys resize the pane), so it shows focus.
+   `:focus-visible`, so a pointer drag doesn't leave a ring behind. */
+.sidebar-resizer:focus-visible {
+  background: var(--accent-blue);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
 /* Rail: icons only, but still shows connection state + selection and switches
    sessions on click. Double-click anywhere on it returns to expanded. */
 .sidebar--rail {
@@ -527,6 +535,14 @@ html, body, #root {
   cursor: pointer;
   border-bottom: 1px solid var(--surface-5);
   transition: background 0.15s;
+}
+
+/* Rows and tabs became Tab stops in gh #322. The ring is inset because both
+   sit in containers that clip their overflow. */
+.sidebar-session:focus-visible,
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .sidebar-session:hover {
@@ -1143,6 +1159,13 @@ html, body, #root {
   color: var(--fg);
   font-size: 11px;
   outline: none;
+}
+
+/* `outline: none` above removes the UA ring; this puts one back for keyboard
+   focus (gh #322), the rule `keyboard.a11y.test.tsx` enforces. */
+.toolbar-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .toolbar-font-size {
@@ -1915,6 +1938,11 @@ html, body, #root {
   max-width: 100px;
   min-width: 0;
   flex: 0 10 auto;
+}
+
+.decoder-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .decoder-search-wrapper {
@@ -3732,6 +3760,11 @@ select.form-select {
   font-size: 11px;
   flex: 1;
   outline: none;
+}
+
+.router-search-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .router-filter-select {

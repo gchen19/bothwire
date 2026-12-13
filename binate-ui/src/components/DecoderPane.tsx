@@ -334,7 +334,9 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
           <button
             className={`hex-view-btn ${autoScroll ? "active" : ""}`}
             onClick={() => setAutoScroll(!autoScroll)}
+            aria-pressed={autoScroll}
             title={autoScroll ? t("decoderPane.autoScrollOn") : t("decoderPane.autoScrollOff")}
+            aria-label={t("decoderPane.autoScroll")}
             data-testid="decoder-autoscroll-toggle"
           >
             <ArrowDown size={12} />
@@ -343,6 +345,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
             className="hex-view-btn"
             onClick={handleClear}
             title={t("decoderPane.clearMessages")}
+            aria-label={t("decoderPane.clearMessages")}
             data-testid="decoder-clear-btn"
           >
             <Trash size={12} />

@@ -165,6 +165,47 @@ function Sidebar({
     []
   );
 
+  /**
+   * Keyboard access to a session row (gh #322). The rows were `<div onClick>`,
+   * so with the sessions pane expanded a keyboard user could not select a
+   * session at all, nor reach its menu. Enter/Space select; Shift+F10 and the
+   * Menu key open the context menu at the row, the platform-standard keys for
+   * it. Only the row's own keydowns — a press on its close button is that
+   * button's.
+   */
+  const handleRowKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLElement>, sessionId: string) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onSelectSession(sessionId);
+      } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+        e.preventDefault();
+        const rect = e.currentTarget.getBoundingClientRect();
+        setContextMenu({ sessionId, x: rect.left + 8, y: rect.bottom });
+      }
+    },
+    [onSelectSession]
+  );
+
+  /** Arrow-key resize for the pane's edge — the drag's keyboard twin (gh #322). */
+  const handleResizerKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      const step = e.shiftKey ? 96 : 16;
+      let next: number | null = null;
+      if (e.key === "ArrowLeft") next = width - step;
+      else if (e.key === "ArrowRight") next = width + step;
+      else if (e.key === "Home") next = SIDEBAR_MIN_WIDTH;
+      else if (e.key === "End") next = SIDEBAR_MAX_WIDTH;
+      if (next === null) return;
+      e.preventDefault();
+      const clamped = clampSidebarWidth(next);
+      onResize?.(clamped);
+      onResizeCommit?.(clamped);
+    },
+    [width, onResize, onResizeCommit]
+  );
+
   // Drag-to-resize: mirrors the inline panel splitter in App.tsx — clamp against
   // the min/max, update live through onResize, persist once on mouseup.
   const handleResizeStart = useCallback(
@@ -194,6 +235,10 @@ function Sidebar({
     <ContextMenu
       position={{ x: contextMenu.x, y: contextMenu.y }}
       onClose={() => setContextMenu(null)}
+      label={(() => {
+        const s = sessions.find((x) => x.id === contextMenu.sessionId);
+        return s ? s.customName || s.portName : undefined;
+      })()}
       items={
         sessions.find((s) => s.id === contextMenu.sessionId)?.external
           ? // An external session has no actions here on purpose: this app
@@ -242,6 +287,7 @@ function Sidebar({
             className="icon-button"
             onClick={onNewConnection}
             title={t("sidebar.newConnection")}
+            aria-label={t("sidebar.newConnection")}
           >
             <Plus size={16} weight="bold" />
           </button>
@@ -263,6 +309,13 @@ function Sidebar({
                 aria-current={selected ? "true" : undefined}
                 onClick={() => onSelectSession(session.id)}
                 onContextMenu={(e) => handleContextMenu(e, session.id)}
+                onKeyDown={(e) => {
+                  // A real button already handles Enter/Space; only the menu
+                  // keys need adding.
+                  if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                    handleRowKeyDown(e, session.id);
+                  }
+                }}
               >
                 <IconComponent
                   size={18}
@@ -290,6 +343,8 @@ function Sidebar({
           className="icon-button"
           onClick={onNewConnection}
           title={t("sidebar.newConnection")}
+          aria-label={t("sidebar.newConnection")}
+          data-testid="sidebar-new-connection"
         >
           <Plus size={16} weight="bold" />
         </button>
@@ -327,6 +382,12 @@ function Sidebar({
               data-external={session.external ? "true" : "false"}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
+              onKeyDown={(e) => handleRowKeyDown(e, session.id)}
+              // A Tab stop, so the list is reachable without a pointer
+              // (gh #322). No `role="button"`: the row holds its own close
+              // button, and a button inside a button is invalid ARIA.
+              tabIndex={0}
+              aria-current={session.id === selectedSessionId ? "true" : undefined}
               data-testid={`sidebar-session-${session.id}`}
               data-session-type={session.sessionType || "serial"}
               title={
@@ -378,6 +439,8 @@ function Sidebar({
                     onCloseSession(session.id);
                   }}
                   title={t("sidebar.closeSession")}
+                  aria-label={t("sidebar.closeSession")}
+                  data-testid={`sidebar-close-${session.id}`}
                 >
                   <X size={12} />
                 </button>
@@ -394,6 +457,14 @@ function Sidebar({
         aria-orientation="vertical"
         aria-label={t("sidebar.resize")}
         title={t("sidebar.resize")}
+        // Focusable and arrow-key resizable, like every ResizableSplitter
+        // (gh #238). This edge was the one boundary #238 did not reach, and a
+        // focusable separator needs a value to announce.
+        tabIndex={0}
+        aria-valuenow={clampSidebarWidth(width)}
+        aria-valuemin={SIDEBAR_MIN_WIDTH}
+        aria-valuemax={SIDEBAR_MAX_WIDTH}
+        onKeyDown={handleResizerKeyDown}
         onMouseDown={handleResizeStart}
       />
 

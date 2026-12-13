@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { ArrowUp, ArrowDown, File, Folder } from "@phosphor-icons/react";
+import useModalDialog from "../hooks/useModalDialog";
 
 type Protocol = "xmodem" | "ymodem" | "zmodem";
 type Direction = "send" | "receive";
@@ -23,6 +24,9 @@ export default function TransferDialog({ open, onClose }: TransferDialogProps) {
   const [direction, setDirection] = useState<Direction>("send");
   const [path, setPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const dialog = useModalDialog(open, onClose);
+  const titleId = useId();
+  const protocolId = useId();
 
   if (!open) return null;
 
@@ -72,13 +76,16 @@ export default function TransferDialog({ open, onClose }: TransferDialogProps) {
         onClick={(e) => e.stopPropagation()}
         data-testid="transfer-dialog"
         style={{ maxWidth: 420 }}
+        {...dialog}
+        aria-labelledby={titleId}
       >
-        <h2 className="dialog-title">{t("transferDialog.title")}</h2>
+        <h2 className="dialog-title" id={titleId}>{t("transferDialog.title")}</h2>
 
         <div className="dialog-form">
           <div className="form-row">
-            <label>{t("transferDialog.protocol")}</label>
+            <label htmlFor={protocolId}>{t("transferDialog.protocol")}</label>
             <select
+              id={protocolId}
               value={protocol}
               onChange={(e) => setProtocol(e.target.value as Protocol)}
               data-testid="transfer-protocol"
@@ -91,12 +98,21 @@ export default function TransferDialog({ open, onClose }: TransferDialogProps) {
           </div>
 
           <div className="form-row">
-            <label>{t("transferDialog.direction")}</label>
-            <div style={{ display: "flex", gap: 8 }}>
+            {/* Kept a <label> for the shared `.form-row label` styling; it names
+                the button group below rather than a single control. */}
+            <label id={`${titleId}-direction`}>{t("transferDialog.direction")}</label>
+            {/* Two mutually exclusive toggles: `aria-pressed` says which is on,
+                which was previously only the button's fill colour (gh #322). */}
+            <div
+              style={{ display: "flex", gap: 8 }}
+              role="group"
+              aria-labelledby={`${titleId}-direction`}
+            >
               <button
                 type="button"
                 className={`btn ${direction === "send" ? "btn-connect" : "btn-cancel"}`}
                 onClick={() => handleDirection("send")}
+                aria-pressed={direction === "send"}
                 data-testid="transfer-direction-send"
               >
                 <ArrowUp size={14} /> {t("transferDialog.send")}
@@ -105,6 +121,7 @@ export default function TransferDialog({ open, onClose }: TransferDialogProps) {
                 type="button"
                 className={`btn ${direction === "receive" ? "btn-connect" : "btn-cancel"}`}
                 onClick={() => handleDirection("receive")}
+                aria-pressed={direction === "receive"}
                 data-testid="transfer-direction-receive"
               >
                 <ArrowDown size={14} /> {t("transferDialog.receive")}

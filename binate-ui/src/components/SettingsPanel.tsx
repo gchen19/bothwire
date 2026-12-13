@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useId } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
@@ -16,6 +16,7 @@ import {
   detectConflicts,
   warningsFor,
 } from "../keybindings";
+import useModalDialog from "../hooks/useModalDialog";
 
 interface JSONPluginInfo {
   id: string;
@@ -123,6 +124,10 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   const [dictError, setDictError] = useState<string | null>(null);
   // action id currently being recorded ("Press keys…"), or null.
   const [recording, setRecording] = useState<string | null>(null);
+  // Settings renders nothing until its settings arrive, so that — not `open` —
+  // is when there is a dialog to move focus into.
+  const dialog = useModalDialog(open && settings !== null, onClose);
+  const titleId = useId();
 
   const refreshPlugins = useCallback(() => {
     invoke<JSONPluginInfo[]>("json_plugins_list")
@@ -291,10 +296,22 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
 
   return (
     <div className="dialog-overlay" onClick={onClose} data-testid="settings-overlay">
-      <div className="dialog settings-dialog" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="dialog settings-dialog"
+        onClick={(e) => e.stopPropagation()}
+        {...dialog}
+        aria-labelledby={titleId}
+        data-testid="settings-dialog"
+      >
         <div className="settings-header">
-          <span className="dialog-title">{t("settings.title")}</span>
-          <button className="icon-button" onClick={onClose} title={t("common.close")} data-testid="settings-close">
+          <span className="dialog-title" id={titleId}>{t("settings.title")}</span>
+          <button
+            className="icon-button"
+            onClick={onClose}
+            title={t("common.close")}
+            aria-label={t("common.close")}
+            data-testid="settings-close"
+          >
             <X size={16} />
           </button>
         </div>
@@ -649,6 +666,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                     <button
                       className="icon-button"
                       onClick={() => handleDeleteColorRule(idx)}
+                      aria-label={t("settings.removeColorRule")}
                       data-testid={`hex-color-delete-${idx}`}
                       title={t("settings.removeColorRule")}
                     >
@@ -696,6 +714,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                     <button
                       className="icon-button"
                       onClick={() => handleDeletePlugin(p.id)}
+                      aria-label={t("settings.removePlugin")}
                       data-testid={`plugin-delete-${p.id}`}
                       title={t("settings.removePlugin")}
                     >
@@ -748,6 +767,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                     <button
                       className="icon-button"
                       onClick={() => handleDeleteDictionary(d.id)}
+                      aria-label={t("settings.removeDictionary")}
                       data-testid={`dictionary-delete-${d.id}`}
                       title={t("settings.removeDictionary")}
                     >
@@ -818,6 +838,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                           onClick={() => resetBinding(action.id)}
                           disabled={isDefault}
                           title={t("settings.keybindingResetToDefault")}
+                          aria-label={`${t("settings.keybindingResetToDefault")}: ${action.label}`}
                           data-testid={`keybinding-reset-${action.id}`}
                         >
                           <ArrowCounterClockwise size={14} />
