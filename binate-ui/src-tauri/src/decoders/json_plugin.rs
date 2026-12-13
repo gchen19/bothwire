@@ -121,10 +121,19 @@ impl JSONPluginDecoder {
 
     /// Returns a version of `data` with regex matches wrapped in ANSI SGR
     /// color codes. Returns `None` if nothing matched (no colorization done).
+    ///
+    /// Every rule's regex runs against the original text, never against
+    /// another rule's output, so no rule can match inside an escape code
+    /// (gh #338). Where matches overlap, **the earlier rule in the plugin
+    /// wins, character by character**: each character takes the color of the
+    /// first rule whose match covers it, and a later rule colors only what no
+    /// earlier rule claimed. So `ERROR` (red) before `.*` (green) gives a
+    /// green line with a red `ERROR` in it. The codes go in in one pass, one
+    /// `color … reset` pair per run of same-colored text, never nested.
     pub fn colorize(&self, data: &[u8], direction: Direction) -> Option<Vec<u8>> {
         let text = std::str::from_utf8(data).ok()?;
-        let mut result = text.to_string();
-        let mut did_colorize = false;
+        // The SGR code each byte is painted with, if any.
+        let mut paint: Vec<Option<&'static str>> = vec![None; text.len()];
 
         for (rule, regex) in &self.compiled {
             if !matches_direction(rule.direction.as_deref(), direction) {
@@ -132,19 +141,38 @@ impl JSONPluginDecoder {
             }
             let Some(re) = regex else { continue };
             let sgr = sgr_code_for(color_for(&rule.color));
-            let ranges: Vec<_> = re.find_iter(&result).map(|m| m.range()).collect();
-            if ranges.is_empty() {
-                continue;
-            }
-            for range in ranges.iter().rev() {
-                let matched = result[range.clone()].to_string();
-                let replacement = format!("{}{}{}", sgr, matched, "\x1b[0m");
-                result.replace_range(range.clone(), &replacement);
-                did_colorize = true;
+            for m in re.find_iter(text) {
+                for slot in &mut paint[m.range()] {
+                    slot.get_or_insert(sgr);
+                }
             }
         }
 
-        did_colorize.then(|| result.into_bytes())
+        if paint.iter().all(Option::is_none) {
+            return None;
+        }
+
+        // Run boundaries fall on match boundaries, which regex keeps on char
+        // boundaries, so slicing `text` at them is safe.
+        let mut out = String::with_capacity(text.len() + 16);
+        let mut start = 0;
+        while start < text.len() {
+            let sgr = paint[start];
+            let end = paint[start..]
+                .iter()
+                .position(|p| *p != sgr)
+                .map_or(text.len(), |n| start + n);
+            match sgr {
+                Some(code) => {
+                    out.push_str(code);
+                    out.push_str(&text[start..end]);
+                    out.push_str("\x1b[0m");
+                }
+                None => out.push_str(&text[start..end]),
+            }
+            start = end;
+        }
+        Some(out.into_bytes())
     }
 
     /// Match a hex byte pattern like `"AA 55 ?? 01"` against `data`.
@@ -491,6 +519,69 @@ mod tests {
         );
     }
 
+    /// The #338 repro: a later rule matching digits used to match inside the
+    /// earlier rule's `ESC[36m` / `ESC[0m` and split them.
+    #[test]
+    fn test_colorize_later_rule_does_not_match_inside_escape_codes() {
+        let d = def(
+            "Test",
+            vec![
+                rule("Temp", Some("TEMP"), "cyan"),
+                rule("Num", Some(r"\d+"), "green"),
+            ],
+        );
+        let out = JSONPluginDecoder::new(d)
+            .colorize(b"TEMP 25", Direction::Rx)
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&out).unwrap(),
+            "\x1b[36mTEMP\x1b[0m \x1b[32m25\x1b[0m"
+        );
+    }
+
+    /// Overlaps resolve per character in rule order: the first rule to cover a
+    /// character colors it, and a later rule keeps only what is left.
+    #[test]
+    fn test_colorize_earlier_rule_wins_overlaps() {
+        let d = def(
+            "Test",
+            vec![
+                rule("Error", Some("ERROR"), "red"),
+                rule("Line", Some(".*"), "green"),
+            ],
+        );
+        let decoder = JSONPluginDecoder::new(d);
+        let out = decoder.colorize(b"x ERROR 3", Direction::Rx).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&out).unwrap(),
+            "\x1b[32mx \x1b[0m\x1b[31mERROR\x1b[0m\x1b[32m 3\x1b[0m"
+        );
+
+        // Reversed order: the catch-all comes first and takes the whole line.
+        let d = def(
+            "Test",
+            vec![
+                rule("Line", Some(".*"), "green"),
+                rule("Error", Some("ERROR"), "red"),
+            ],
+        );
+        let out = JSONPluginDecoder::new(d)
+            .colorize(b"x ERROR 3", Direction::Rx)
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&out).unwrap(),
+            "\x1b[32mx ERROR 3\x1b[0m"
+        );
+    }
+
+    #[test]
+    fn test_colorize_only_empty_matches_is_none() {
+        let d = def("Test", vec![rule("Empty", Some("^"), "red")]);
+        assert!(JSONPluginDecoder::new(d)
+            .colorize(b"abc", Direction::Rx)
+            .is_none());
+    }
+
     #[test]
     fn test_invalid_regex_does_not_crash() {
         let d = def("Test", vec![rule("Bad", Some("[invalid regex"), "red")]);
@@ -642,5 +733,180 @@ mod tests {
 
         let tx_complete = decoder.process(b"C\n", Direction::Tx);
         assert_eq!(tx_complete.len(), 1);
+    }
+}
+
+/// Property tests (gh #317).
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::decoders::prop_support::{assert_chunking_invariant, assert_survives};
+    use crate::test_rng::{check, Rng};
+
+    const PATTERNS: &[&str] = &[
+        r"TEMP:\s*\d+",
+        "^OK$",
+        "ERROR",
+        ".*",
+        r"\d+",
+        "é",
+        "^$",
+        "(",
+        "[a-z]+",
+        r"\x00",
+        r"(?i)warn",
+        "€|日本",
+    ];
+    const HEX_PATTERNS: &[&str] = &[
+        "AA 55", "?? 01", "4F 4B", "", "ZZ", "+1", "?? ??", "41", "FFFF", "c3 a9",
+    ];
+    const COLORS: &[&str] = &["cyan", "GREEN", "red", "yellow", "magenta", "nope"];
+
+    fn definition(rng: &mut Rng) -> JSONDecoderDefinition {
+        let rules = (0..rng.range(1, 4))
+            .map(|i| DecoderRule {
+                id: format!("r{i}"),
+                label: format!("rule{i}"),
+                pattern: rng.bool().then(|| rng.pick(PATTERNS).to_string()),
+                hex_pattern: rng.bool().then(|| rng.pick(HEX_PATTERNS).to_string()),
+                color: rng.pick(COLORS).to_string(),
+                direction: rng
+                    .pick(&[None, Some("TX"), Some("rx"), Some("both")])
+                    .map(str::to_string),
+            })
+            .collect();
+        JSONDecoderDefinition {
+            id: "prop".to_string(),
+            name: "Prop".to_string(),
+            description: None,
+            rules,
+        }
+    }
+
+    fn text(rng: &mut Rng) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..rng.below(8) {
+            match rng.below(3) {
+                0 => {
+                    let len = rng.len_upto(24);
+                    out.extend(rng.bytes_biased(len, b"\r\n\xAA\x55\x01OK"));
+                }
+                _ => out.extend_from_slice(
+                    rng.pick(&["TEMP: 25", "OK", "ERROR 3", "warn", "é€", "日本", "  ", "x"])
+                        .as_bytes(),
+                ),
+            }
+            out.extend_from_slice(rng.pick(&[&b"\r\n"[..], b"\n", b"\r", b""]));
+        }
+        out
+    }
+
+    #[test]
+    fn prop_json_plugin_arbitrary_bytes_never_panic() {
+        check("prop_json_plugin_arbitrary_bytes_never_panic", 300, |rng| {
+            let def = definition(rng);
+            let len = rng.len_upto(300);
+            let input = rng.bytes_biased(len, b"\r\n\xAA\x55");
+            let mut decoder = JSONPluginDecoder::new(def);
+            assert_survives(rng, &mut decoder, &input);
+            let _ = decoder.colorize(&input, Direction::Rx);
+            let _ = decoder.colorize(&text(rng), Direction::Tx);
+            let pattern = String::from_utf8_lossy(&rng.bytes_biased(12, b" ?0aF")).to_string();
+            let _ = JSONPluginDecoder::matches_hex_pattern(&input, &pattern);
+        });
+    }
+
+    #[test]
+    fn prop_json_plugin_chunking_invariance() {
+        check("prop_json_plugin_chunking_invariance", 300, |rng| {
+            let def = definition(rng);
+            let input = text(rng);
+            let direction = if rng.bool() {
+                Direction::Rx
+            } else {
+                Direction::Tx
+            };
+            assert_chunking_invariant(rng, &input, direction, &|| {
+                Box::new(JSONPluginDecoder::new(def.clone()))
+            });
+        });
+    }
+
+    /// RX and TX keep separate line buffers, so interleaving the two streams'
+    /// reads must not change what either decodes.
+    #[test]
+    fn prop_json_plugin_directions_do_not_mix() {
+        check("prop_json_plugin_directions_do_not_mix", 200, |rng| {
+            let def = definition(rng);
+            let rx = text(rng);
+            let tx = text(rng);
+            let alone = |input: &[u8], dir: Direction| {
+                let mut d = JSONPluginDecoder::new(def.clone());
+                crate::decoders::prop_support::keys(&d.process(input, dir))
+            };
+            let mut d = JSONPluginDecoder::new(def.clone());
+            let (mut got_rx, mut got_tx) = (Vec::new(), Vec::new());
+            let mut rx_reads = rng.random_chunks(&rx).into_iter();
+            let mut tx_reads = rng.random_chunks(&tx).into_iter();
+            loop {
+                let (read, dir, sink) = if rng.bool() {
+                    match rx_reads.next() {
+                        Some(r) => (r, Direction::Rx, &mut got_rx),
+                        None => match tx_reads.next() {
+                            Some(r) => (r, Direction::Tx, &mut got_tx),
+                            None => break,
+                        },
+                    }
+                } else {
+                    match tx_reads.next() {
+                        Some(r) => (r, Direction::Tx, &mut got_tx),
+                        None => match rx_reads.next() {
+                            Some(r) => (r, Direction::Rx, &mut got_rx),
+                            None => break,
+                        },
+                    }
+                };
+                sink.extend(crate::decoders::prop_support::keys(&d.process(read, dir)));
+            }
+            assert_eq!(got_rx, alone(&rx, Direction::Rx));
+            assert_eq!(got_tx, alone(&tx, Direction::Tx));
+        });
+    }
+
+    /// Strip well-formed SGR sequences (`ESC [ digits/; m`).
+    fn strip_sgr(s: &str) -> String {
+        let re = Regex::new("\x1b\\[[0-9;]*m").unwrap();
+        re.replace_all(s, "").into_owned()
+    }
+
+    /// Colorizing only adds colour: removing the SGR codes gives back the text,
+    /// and the codes are well formed — flat `color text reset` runs, with no
+    /// escape byte anywhere else and nothing nested.
+    ///
+    /// Each rule's regex used to run over the output of the rules before it,
+    /// escape codes included, so a later rule that matched digits (`\d+`) or
+    /// `[` split an earlier rule's `ESC[36m` (gh #338).
+    #[test]
+    fn prop_json_plugin_colorize_preserves_text() {
+        let well_formed =
+            Regex::new("^(?:[^\x1b]|\x1b\\[(?:3[1-6]|90)m[^\x1b]+\x1b\\[0m)*$").unwrap();
+        check("prop_json_plugin_colorize_preserves_text", 300, |rng| {
+            let mut def = definition(rng);
+            for rule in &mut def.rules {
+                rule.pattern = Some(rng.pick(PATTERNS).to_string());
+                rule.direction = None;
+            }
+            let words = [
+                "TEMP: 25", "OK", "ERROR 3", "warn", "é€", "日本", " ", "x", "[1;2]",
+            ];
+            let original: String = (0..rng.range(1, 6)).map(|_| *rng.pick(&words)).collect();
+            let input = original.as_bytes();
+            let decoder = JSONPluginDecoder::new(def);
+            if let Some(out) = decoder.colorize(input, Direction::Rx) {
+                let out = String::from_utf8(out).expect("colorize keeps UTF-8");
+                assert_eq!(strip_sgr(&out), original, "colorized: {out:?}");
+                assert!(well_formed.is_match(&out), "malformed SGR: {out:?}");
+            }
+        });
     }
 }

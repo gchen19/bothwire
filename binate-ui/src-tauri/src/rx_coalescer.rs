@@ -379,3 +379,82 @@ mod tests {
         assert!(dropped.load(Ordering::Relaxed) > 0);
     }
 }
+
+/// Property tests (gh #317). The flush thread runs on a real 1 ms timer, so a
+/// replayed seed reproduces the input exactly but not the flush timing; the
+/// properties hold for every interleaving of pushes and flushes.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::check;
+
+    const PIECES: &[&str] = &[
+        "a",
+        "OK\r\n",
+        "é",
+        "€",
+        "日本語",
+        "\u{1F600}",
+        "\x1b[31m",
+        "",
+        "0123456789",
+    ];
+
+    #[test]
+    fn prop_rx_coalescer_conserves_order_and_bytes() {
+        check("prop_rx_coalescer_conserves_order_and_bytes", 60, |rng| {
+            let unbounded = rng.one_in(3);
+            let cap = if unbounded {
+                DEFAULT_MAX_PENDING_BYTES
+            } else {
+                rng.range(8, 120)
+            };
+            let out = Arc::new(Mutex::new(Vec::<String>::new()));
+            let sink = out.clone();
+            let c = RxCoalescer::start_with_cap(Duration::from_millis(1), cap, move |b| {
+                sink.lock().unwrap().push(b)
+            });
+            let pusher = c.pusher();
+            let mut pushes = Vec::new();
+            for _ in 0..rng.below(60) {
+                let s: String = (0..rng.below(6)).map(|_| *rng.pick(PIECES)).collect();
+                pusher.push(&s);
+                pushes.push(s);
+                if rng.one_in(8) {
+                    std::thread::yield_now();
+                }
+            }
+            c.stop();
+
+            let batches = out.lock().unwrap().clone();
+            let input: String = pushes.concat();
+            let emitted: String = batches.concat();
+            assert_eq!(
+                emitted.len() as u64 + c.dropped_bytes(),
+                input.len() as u64,
+                "every byte is emitted or counted as dropped"
+            );
+            for b in &batches {
+                assert!(!b.is_empty(), "no empty flushes");
+                assert!(b.len() <= cap, "batch of {} over cap {cap}", b.len());
+            }
+            if unbounded {
+                assert_eq!(emitted, input);
+            } else {
+                // Drops only remove bytes, so what is emitted is the input with
+                // pieces taken out — in order.
+                let mut rest = input.as_bytes().iter();
+                assert!(
+                    emitted.as_bytes().iter().all(|b| rest.any(|x| x == b)),
+                    "emitted is not a subsequence of the input"
+                );
+                // The newest output always survives.
+                if let Some(last) = pushes.iter().rev().find(|p| !p.is_empty()) {
+                    if last.len() + 3 <= cap {
+                        assert!(emitted.ends_with(last.as_str()), "lost the latest push");
+                    }
+                }
+            }
+        });
+    }
+}

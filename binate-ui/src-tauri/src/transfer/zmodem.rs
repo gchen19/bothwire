@@ -403,49 +403,46 @@ where
     R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
 {
     let deadline = std::time::Instant::now() + timeout;
+    // A ZPAD read where a later header byte was expected may itself start the
+    // real header — line noise ending in `*` or `* ZDLE` just before it — so
+    // it is carried over rather than dropped, along with any run of ZPADs
+    // (only one or two used to be accepted) (gh #317).
+    let mut carried_zpad = false;
 
     loop {
-        if std::time::Instant::now() >= deadline {
-            return None;
+        if !carried_zpad {
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            let remaining = deadline - std::time::Instant::now();
+
+            let byte = match recv_fn(1, remaining) {
+                Some(b) if !b.is_empty() => b[0],
+                _ => return None,
+            };
+
+            if byte != ZPAD {
+                continue;
+            }
         }
-        let remaining = deadline - std::time::Instant::now();
+        carried_zpad = false;
 
-        let byte = match recv_fn(1, remaining) {
-            Some(b) if !b.is_empty() => b[0],
-            _ => return None,
+        // Any further ZPADs, then ZDLE
+        let next = loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match recv_fn(1, remaining) {
+                Some(b) if !b.is_empty() && b[0] == ZPAD => {}
+                Some(b) if !b.is_empty() => break b[0],
+                _ => return None,
+            }
         };
-
-        if byte != ZPAD {
+        if next != ZDLE {
             continue;
         }
-
-        // May have second ZPAD
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let next = match recv_fn(1, remaining) {
+        let format_byte = match recv_fn(1, remaining) {
             Some(b) if !b.is_empty() => b[0],
-            _ => return None,
-        };
-
-        let format_byte = if next == ZPAD {
-            // Two ZPADs -- next should be ZDLE
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            match recv_fn(1, remaining) {
-                Some(b) if !b.is_empty() && b[0] == ZDLE => {}
-                _ => continue,
-            }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            match recv_fn(1, remaining) {
-                Some(b) if !b.is_empty() => b[0],
-                _ => continue,
-            }
-        } else if next == ZDLE {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            match recv_fn(1, remaining) {
-                Some(b) if !b.is_empty() => b[0],
-                _ => continue,
-            }
-        } else {
-            continue;
+            _ => continue,
         };
 
         match format_byte {
@@ -473,6 +470,7 @@ where
                     }
                 }
             }
+            ZPAD => carried_zpad = true,
             _ => continue,
         }
     }
@@ -632,6 +630,14 @@ where
     let zdata = ZHeader::with_position(ZFrameType::ZDATA, offset as u32);
     send_fn(&zdata.to_binary32()).map_err(ZmodemError::SendFailed)?;
 
+    // ZDATA is always followed by at least one subpacket — an empty ZCRCE one
+    // when there is nothing left to send, as lrzsz's `sz` does. Without it a
+    // receiver reads our ZEOF header as subpacket data, and an empty file
+    // failed to transfer (gh #317).
+    if offset >= data.len() {
+        send_fn(&build_subpacket(&[], ZCRCE)).map_err(ZmodemError::SendFailed)?;
+    }
+
     while offset < data.len() {
         let chunk_end = std::cmp::min(offset + SUBPACKET_SIZE, data.len());
         let chunk = &data[offset..chunk_end];
@@ -755,6 +761,16 @@ where
         .ok_or_else(|| ZmodemError::Timeout("Expected ZEOF".into()))?;
     if zeof.frame_type != ZFrameType::ZEOF {
         return Err(ZmodemError::ProtocolError("Expected ZEOF".into()));
+    }
+    // ZEOF carries the sender's end offset. Each subpacket's CRC can't tell
+    // that a whole subpacket went missing; this can. Accepting the short file
+    // as complete wrote it to disk as a success (gh #317).
+    if zeof.position() != file_data.len() as u32 {
+        return Err(ZmodemError::ProtocolError(format!(
+            "ZEOF at offset {} but {} bytes received",
+            zeof.position(),
+            file_data.len()
+        )));
     }
 
     // Send ZRINIT
@@ -1104,5 +1120,304 @@ mod tests {
         let input: Vec<u8> = (0..102400).map(|i| (i % 256) as u8).collect();
         let (output, _, _) = run_loopback(&input, "large.bin").unwrap();
         assert_eq!(output, input);
+    }
+}
+
+/// Property tests (gh #317).
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::{check, hex, Rng};
+    use crate::transfer::prop_support::{payload, Script};
+    use std::time::Duration;
+
+    const T: Duration = Duration::from_secs(5);
+    const TERMINATORS: [u8; 4] = [ZCRCW, ZCRCE, ZCRCG, ZCRCQ];
+
+    fn header(rng: &mut Rng) -> ZHeader {
+        let frame_type = ZFrameType::from_u8(rng.below(17) as u8).unwrap();
+        let pos = if rng.bool() {
+            rng.below(70_000) as u32
+        } else {
+            rng.next_u64() as u32
+        };
+        ZHeader::with_position(frame_type, pos)
+    }
+
+    /// Line noise, dense in ZPAD and ZDLE, but without a header introducer
+    /// (`ZDLE` then a format byte): after one the reader rightly consumes a
+    /// header's worth of bytes, which may be the real header's.
+    fn noise(rng: &mut Rng) -> Vec<u8> {
+        let n = rng.len_upto(30);
+        let mut out = rng.bytes_biased(n, &[ZPAD, ZDLE, b'B', b'A', b'C', 0x11, 0x0D]);
+        for i in 1..out.len() {
+            if out[i - 1] == ZDLE && matches!(out[i], ZHEX | ZBIN | ZBIN32) {
+                out[i] = b'D';
+            }
+        }
+        out
+    }
+
+    /// What `prop_zmodem_header_roundtrip` found: noise ending in `* ZDLE`
+    /// made the reader take the real header's ZPAD as a format byte and drop
+    /// it, losing the header.
+    #[test]
+    fn zpad_after_noise_starts_the_header() {
+        let h = ZHeader::with_position(ZFrameType::ZNAK, 0x3AE2);
+        for prefix in [&[ZPAD, ZDLE][..], &[ZPAD], &[ZPAD, ZPAD, ZPAD]] {
+            let mut wire = prefix.to_vec();
+            wire.extend(h.to_binary16());
+            let mut script = Script::new(wire);
+            assert_eq!(
+                read_header(&mut |n, t| script.recv(n, t), T),
+                Some(h.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn empty_file_roundtrips() {
+        let (data, name, size) = receive(&mut Script::new(send(&[], "empty"))).unwrap();
+        assert_eq!((data.len(), name.as_str(), size), (0, "empty", 0));
+    }
+
+    #[test]
+    fn missing_subpacket_is_an_error() {
+        let data = vec![0x55u8; 2 * SUBPACKET_SIZE];
+        let mut wire = ZHeader::new(ZFrameType::ZRQINIT).to_hex();
+        wire.extend(ZHeader::new(ZFrameType::ZFILE).to_binary32());
+        wire.extend(build_subpacket(&build_file_info("f", data.len()), ZCRCW));
+        wire.extend(ZHeader::new(ZFrameType::ZDATA).to_binary32());
+        // The first of the two subpackets never arrives.
+        wire.extend(build_subpacket(&data[SUBPACKET_SIZE..], ZCRCE));
+        wire.extend(ZHeader::with_position(ZFrameType::ZEOF, data.len() as u32).to_binary32());
+        assert!(receive(&mut Script::new(wire)).is_err());
+    }
+
+    /// encode → decode for all three header formats, both directly and
+    /// through the stream reader with line noise in front.
+    #[test]
+    fn prop_zmodem_header_roundtrip() {
+        check("prop_zmodem_header_roundtrip", 400, |rng| {
+            let h = header(rng);
+            assert_eq!(ZHeader::parse_hex(&h.to_hex()[4..]), Some(h.clone()));
+            assert_eq!(
+                ZHeader::parse_binary16(&h.to_binary16()[3..]),
+                Some(h.clone())
+            );
+            assert_eq!(
+                ZHeader::parse_binary32(&h.to_binary32()[3..]),
+                Some(h.clone())
+            );
+            assert_eq!(
+                h.position(),
+                ZHeader::with_position(h.frame_type, h.position()).position()
+            );
+
+            let encoded = match rng.below(3) {
+                0 => h.to_hex(),
+                1 => h.to_binary16(),
+                _ => h.to_binary32(),
+            };
+            let mut wire = noise(rng);
+            wire.extend_from_slice(&encoded);
+            let mut script = Script::new(wire.clone());
+            let got = read_header(&mut |n, t| script.recv(n, t), T);
+            assert_eq!(got, Some(h), "stream: {}", hex(&wire));
+        });
+    }
+
+    #[test]
+    fn prop_zmodem_zdle_roundtrip() {
+        check("prop_zmodem_zdle_roundtrip", 400, |rng| {
+            let len = rng.len_upto(600);
+            let data = rng.bytes_biased(len, MUST_ESCAPE);
+            let encoded = zdle_encode(&data);
+            // Nothing that must be escaped appears raw, except ZDLE leading an
+            // escape pair.
+            let mut i = 0;
+            while i < encoded.len() {
+                if encoded[i] == ZDLE {
+                    i += 2;
+                    continue;
+                }
+                assert!(
+                    !must_escape(encoded[i]),
+                    "raw {:02X} in {}",
+                    encoded[i],
+                    hex(&encoded)
+                );
+                i += 1;
+            }
+            assert_eq!(zdle_decode(&encoded), Some((data, encoded.len())));
+        });
+    }
+
+    #[test]
+    fn prop_zmodem_subpacket_roundtrip() {
+        check("prop_zmodem_subpacket_roundtrip", 300, |rng| {
+            let len = rng.len_upto(SUBPACKET_SIZE);
+            let data = rng.bytes_biased(len, MUST_ESCAPE);
+            let term = *rng.pick(&TERMINATORS);
+            let wire = build_subpacket(&data, term);
+            let mut script = Script::new(wire.clone());
+            let got = read_subpacket(&mut |n, t| script.recv(n, t), T);
+            assert_eq!(got, Some((data, term)), "wire: {}", hex(&wire));
+        });
+    }
+
+    #[test]
+    fn prop_zmodem_file_info_roundtrip() {
+        check("prop_zmodem_file_info_roundtrip", 300, |rng| {
+            let pieces = ["a", "fw", ".bin", " ", "é", "日本", "-", "\u{1F600}"];
+            let name: String = (0..rng.range(1, 30)).map(|_| *rng.pick(&pieces)).collect();
+            let size = if rng.bool() {
+                rng.below(10_000)
+            } else {
+                rng.next_u64() as usize
+            };
+            assert_eq!(
+                parse_file_info(&build_file_info(&name, size)),
+                Some((name, size))
+            );
+            let len = rng.len_upto(80);
+            let _ = parse_file_info(&rng.bytes_biased(len, b"\0 0123456789"));
+        });
+    }
+
+    /// The replies a receiver gives when all goes well.
+    fn happy_responses() -> Vec<u8> {
+        let rinit = ZHeader::new(ZFrameType::ZRINIT).to_hex();
+        let mut r = rinit.clone();
+        r.extend(ZHeader::with_position(ZFrameType::ZRPOS, 0).to_hex());
+        r.extend(rinit);
+        r.extend(ZHeader::new(ZFrameType::ZFIN).to_hex());
+        r
+    }
+
+    fn send(data: &[u8], name: &str) -> Vec<u8> {
+        let mut responses = Script::new(happy_responses());
+        let mut wire = Vec::new();
+        send_zmodem(
+            data,
+            name,
+            |b: &[u8]| {
+                wire.extend_from_slice(b);
+                Ok(())
+            },
+            |n, t| responses.recv(n, t),
+            |_, _| {},
+        )
+        .unwrap();
+        wire
+    }
+
+    fn receive(script: &mut Script) -> Result<(Vec<u8>, String, usize), ZmodemError> {
+        receive_zmodem(|_: &[u8]| Ok(()), |n, t| script.recv(n, t), |_, _| {})
+    }
+
+    /// send → receive: what `send_zmodem` writes decodes to the exact file,
+    /// name and size — the empty file included.
+    #[test]
+    fn prop_zmodem_send_receive_roundtrip() {
+        check("prop_zmodem_send_receive_roundtrip", 120, |rng| {
+            let data = payload(rng);
+            let wire = send(&data, "f.bin");
+            let got = receive(&mut Script::new(wire));
+            let (got, name, size) = got.unwrap_or_else(|e| panic!("{} bytes: {e}", data.len()));
+            assert_eq!((name.as_str(), size), ("f.bin", data.len()));
+            assert!(got == data, "{} bytes in, {} out", data.len(), got.len());
+        });
+    }
+
+    /// A damaged stream never panics, and never yields a file other than the
+    /// one sent: CRC-32 guards each subpacket, and the ZEOF offset and the
+    /// declared size guard against a subpacket going missing whole.
+    #[test]
+    fn prop_zmodem_receiver_rejects_corruption() {
+        check("prop_zmodem_receiver_rejects_corruption", 150, |rng| {
+            let len = rng.range(1, 5000);
+            let data = rng.bytes(len);
+            let mut wire = Vec::new();
+            let mut pieces = vec![
+                ZHeader::new(ZFrameType::ZRQINIT).to_hex(),
+                ZHeader::new(ZFrameType::ZFILE).to_binary32(),
+                build_subpacket(&build_file_info("f.bin", data.len()), ZCRCW),
+                ZHeader::new(ZFrameType::ZDATA).to_binary32(),
+            ];
+            let chunks: Vec<&[u8]> = data.chunks(SUBPACKET_SIZE).collect();
+            for (i, c) in chunks.iter().enumerate() {
+                let term = if i + 1 == chunks.len() { ZCRCE } else { ZCRCG };
+                pieces.push(build_subpacket(c, term));
+            }
+            if chunks.len() > 1 && rng.one_in(4) {
+                // A whole subpacket lost: every remaining CRC still checks out.
+                let i = rng.range(4, 4 + chunks.len() - 2);
+                pieces.remove(i);
+            }
+            pieces.push(ZHeader::with_position(ZFrameType::ZEOF, data.len() as u32).to_binary32());
+            pieces.push(ZHeader::new(ZFrameType::ZFIN).to_hex());
+            for mut p in pieces {
+                if rng.one_in(4) {
+                    rng.mutate(&mut p);
+                }
+                if rng.one_in(8) {
+                    wire.extend(noise(rng));
+                }
+                wire.extend(p);
+            }
+            // ZMODEM reads byte by byte, so timeouts must be rare to get anywhere.
+            let result = receive(&mut Script::with_timeouts(
+                wire,
+                Rng::new(rng.next_u64()),
+                20_000,
+            ));
+            if let Ok((got, name, size)) = result {
+                assert_eq!((name.as_str(), size), ("f.bin", data.len()));
+                assert!(
+                    got == data,
+                    "accepted {} bytes that differ from the {} sent",
+                    got.len(),
+                    data.len()
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn prop_zmodem_arbitrary_bytes_never_panic() {
+        check("prop_zmodem_arbitrary_bytes_never_panic", 200, |rng| {
+            // Valid headers and subpackets shuffled with noise get the engines
+            // past their first checks.
+            let mut stream = Vec::new();
+            for _ in 0..rng.below(12) {
+                match rng.below(4) {
+                    0 => stream.extend(header(rng).to_hex()),
+                    1 => stream.extend(header(rng).to_binary32()),
+                    2 => {
+                        let n = rng.len_upto(100);
+                        let d = rng.bytes(n);
+                        let term = *rng.pick(&TERMINATORS);
+                        stream.extend(build_subpacket(&d, term));
+                    }
+                    _ => stream.extend(noise(rng)),
+                }
+            }
+            let _ = receive(&mut Script::with_timeouts(
+                stream.clone(),
+                Rng::new(rng.next_u64()),
+                2000,
+            ));
+            let n = rng.len_upto(3000);
+            let data = rng.bytes(n);
+            let mut responses = Script::with_timeouts(stream, Rng::new(rng.next_u64()), 2000);
+            let _ = send_zmodem(
+                &data,
+                "x",
+                |_: &[u8]| Ok(()),
+                |n, t| responses.recv(n, t),
+                |_, _| {},
+            );
+        });
     }
 }

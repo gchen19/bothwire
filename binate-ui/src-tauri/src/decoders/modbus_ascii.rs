@@ -30,17 +30,20 @@ impl ModbusASCIIDecoder {
             return None;
         }
 
-        // Parse hex bytes
-        let bytes: Vec<u8> = match (0..hex_str.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex_str[i..i + 2], 16))
-            .collect::<Result<Vec<u8>, _>>()
-        {
-            Ok(b) => b,
-            Err(_) => return None,
-        };
+        // Parse hex bytes pairwise from the raw bytes. Slicing the str at
+        // `i..i + 2` panicked on a multi-byte char (line noise arrives as
+        // U+FFFD after the lossy conversion), and `from_str_radix` would also
+        // have taken a `+` sign as a digit (gh #317).
+        let nibble = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        let bytes: Vec<u8> = hex_str
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+            .collect::<Option<Vec<u8>>>()?;
 
-        if bytes.len() < 2 {
+        // Unit id + function code + LRC. Two bytes (`:XXXX`, which the hex
+        // length check lets through) left no function code to index (gh #317).
+        if bytes.len() < 3 {
             return None;
         }
 
@@ -209,5 +212,149 @@ mod tests {
     fn test_lrc_computation() {
         let data: [u8; 6] = [0x01, 0x03, 0x00, 0x6B, 0x00, 0x03];
         assert_eq!(modbus_pdu::lrc(&data), 0x8E);
+    }
+}
+
+/// Property tests (gh #317).
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::decoders::modbus_rtu::ModbusRTUDecoder;
+    use crate::decoders::prop_support::{
+        assert_chunking_invariant, assert_survives, keys, modbus_parts,
+    };
+    use crate::test_rng::{check, hex, Rng};
+
+    fn ascii_frame(rng: &mut Rng, unit: u8, fc: u8, data: &[u8]) -> String {
+        let mut bytes = vec![unit, fc];
+        bytes.extend_from_slice(data);
+        bytes.push(modbus_pdu::lrc(&bytes));
+        let lower = rng.one_in(4);
+        let hex: String = bytes
+            .iter()
+            .map(|b| {
+                if lower {
+                    format!("{b:02x}")
+                } else {
+                    format!("{b:02X}")
+                }
+            })
+            .collect();
+        format!(":{hex}\r\n")
+    }
+
+    fn stream(rng: &mut Rng) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..rng.below(6) {
+            match rng.below(4) {
+                0 => {
+                    let len = rng.len_upto(40);
+                    out.extend(rng.bytes_biased(len, b":0123456789ABCDEF\r\n\xC3\xA9"));
+                }
+                1 => {
+                    // A runt: `:` and a few hex digits.
+                    out.push(b':');
+                    for _ in 0..rng.below(9) {
+                        out.push(*rng.pick(b"0123456789ABCDEF"));
+                    }
+                    out.extend_from_slice(b"\r\n");
+                }
+                _ => {
+                    let (unit, fc, data) = modbus_parts(rng);
+                    let mut f = ascii_frame(rng, unit, fc, &data).into_bytes();
+                    if rng.one_in(3) {
+                        rng.mutate(&mut f);
+                    }
+                    out.extend(f);
+                }
+            }
+        }
+        out
+    }
+
+    /// The cases the properties found: a multi-byte char inside the hex digits
+    /// made `&hex_str[i..i + 2]` slice into it, and a 4-digit frame indexed a
+    /// function code it did not have.
+    #[test]
+    fn non_ascii_in_hex_digits_does_not_panic() {
+        let mut decoder = ModbusASCIIDecoder::new();
+        assert!(decoder.process(b":\xFF010\r\n", Direction::Rx).is_empty());
+        assert!(decoder
+            .process(":0\u{e9}103\r\n".as_bytes(), Direction::Rx)
+            .is_empty());
+        // Two bytes is unit id + LRC with no function code.
+        assert!(decoder.process(b":0102\r\n", Direction::Rx).is_empty());
+        // A sign is not a hex digit either.
+        assert!(decoder.process(b":+1+3FC\r\n", Direction::Rx).is_empty());
+    }
+
+    #[test]
+    fn prop_ascii_arbitrary_bytes_never_panic() {
+        check("prop_ascii_arbitrary_bytes_never_panic", 400, |rng| {
+            let len = rng.len_upto(300);
+            let input = if rng.bool() {
+                rng.bytes(len)
+            } else {
+                rng.bytes_biased(len, b":0A\r\n\xE2\x82\xAC")
+            };
+            assert_survives(rng, &mut ModbusASCIIDecoder::new(), &input);
+        });
+    }
+
+    #[test]
+    fn prop_ascii_chunking_invariance() {
+        check("prop_ascii_chunking_invariance", 300, |rng| {
+            let input = stream(rng);
+            assert_chunking_invariant(rng, &input, Direction::Rx, &|| {
+                Box::new(ModbusASCIIDecoder::new())
+            });
+        });
+    }
+
+    /// encode → decode: a frame with a correct LRC decodes as valid, and its
+    /// PDU fields are exactly what the RTU decoder reports for the same PDU —
+    /// the two framings must agree on everything above the framing.
+    #[test]
+    fn prop_ascii_frame_roundtrip_agrees_with_rtu() {
+        check("prop_ascii_frame_roundtrip_agrees_with_rtu", 400, |rng| {
+            let (unit, fc, data) = modbus_parts(rng);
+            let wire = ascii_frame(rng, unit, fc, &data);
+            let msgs = ModbusASCIIDecoder::new().process(wire.as_bytes(), Direction::Rx);
+            assert_eq!(msgs.len(), 1, "{wire:?}");
+            let m = &msgs[0];
+            assert!(!m.summary.contains("LRC ERROR"), "{wire:?} → {}", m.summary);
+            assert_eq!(m.raw, wire.trim_end());
+
+            let mut rtu = vec![unit, fc];
+            rtu.extend_from_slice(&data);
+            let crc = modbus_pdu::crc16(&rtu);
+            rtu.extend_from_slice(&crc.to_le_bytes());
+            let via_rtu = ModbusRTUDecoder::new().decode_immediate(&rtu, Direction::Rx);
+            let fields = |k: &[crate::decoders::prop_support::MsgKey]| k[0].3.clone();
+            assert_eq!(
+                fields(&keys(&msgs)),
+                fields(&keys(&via_rtu)),
+                "PDU {}",
+                hex(&rtu)
+            );
+            assert_eq!(m.color, via_rtu[0].color);
+        });
+    }
+
+    /// The LRC catches any single-byte change, so replacing one hex digit with
+    /// a different one must decode as an LRC error.
+    #[test]
+    fn prop_ascii_changed_digit_is_detected() {
+        check("prop_ascii_changed_digit_is_detected", 300, |rng| {
+            let (unit, fc, data) = modbus_parts(rng);
+            let mut wire = ascii_frame(rng, unit, fc, &data).into_bytes();
+            let i = rng.range(1, wire.len() - 3); // a hex digit, not ':' or CRLF
+            let old = (wire[i] as char).to_digit(16).unwrap();
+            let new = (old + rng.range(1, 15) as u32) % 16;
+            wire[i] = std::char::from_digit(new, 16).unwrap().to_ascii_uppercase() as u8;
+            let msgs = ModbusASCIIDecoder::new().process(&wire, Direction::Rx);
+            assert_eq!(msgs.len(), 1);
+            assert_eq!(msgs[0].color, MessageColor::Red, "{}", hex(&wire));
+        });
     }
 }

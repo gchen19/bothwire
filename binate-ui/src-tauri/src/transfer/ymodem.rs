@@ -13,20 +13,34 @@ use super::xmodem::{ACK, BLOCK_SIZE, CAN, CRC_INIT, EOT, LARGE_BLOCK_SIZE, NAK, 
 
 const MAX_RETRIES: usize = 10;
 
+/// The longest prefix of `s` that is at most `max` bytes and ends on a char
+/// boundary.
+fn fitting_prefix(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Build Block 0 metadata: "filename\0filesize\0" padded to 128 bytes with 0x00.
+///
+/// A name too long for the block is shortened (at a char boundary) so the
+/// size always fits whole. Truncating the block instead cut the size digits —
+/// the receiver then truncated the file to the wrong length — or, past 127
+/// bytes, the name's terminator, which the receiver reads as end-of-batch
+/// (gh #317).
 pub fn build_block0(file_name: &str, file_size: usize) -> Vec<u8> {
+    let size = file_size.to_string();
+    let name = fitting_prefix(file_name, BLOCK_SIZE - size.len() - 2);
     let mut block = Vec::new();
-    block.extend_from_slice(file_name.as_bytes());
+    block.extend_from_slice(name.as_bytes());
     block.push(0x00); // null separator
-    block.extend_from_slice(format!("{}", file_size).as_bytes());
+    block.extend_from_slice(size.as_bytes());
     block.push(0x00); // null terminator
 
     // Pad to 128 bytes with 0x00
-    while block.len() < BLOCK_SIZE {
-        block.push(0x00);
-    }
-    // Truncate if too long
-    block.truncate(BLOCK_SIZE);
+    block.resize(BLOCK_SIZE, 0x00);
     block
 }
 
@@ -369,8 +383,9 @@ where
         let crc_hi = block_raw[2 + block_size];
         let crc_lo = block_raw[2 + block_size + 1];
 
-        // Validate sequence
-        if seq != expected_seq || seq.wrapping_add(seq_comp) != 0xFF {
+        // Validate the block number's complement here and the number itself
+        // after the CRC: a duplicate needs telling apart.
+        if seq.wrapping_add(seq_comp) != 0xFF {
             send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
             continue;
         }
@@ -380,6 +395,19 @@ where
         let received_crc = ((crc_hi as u16) << 8) | (crc_lo as u16);
         if expected_crc != received_crc {
             send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
+            continue;
+        }
+
+        if seq != expected_seq {
+            // A resend of the block just accepted means our ACK was lost: ACK
+            // it again and drop the copy. NAKing it made the sender resend it
+            // until it gave up with TooManyRetries (gh #317).
+            let reply = if block_count > 0 && seq == expected_seq.wrapping_sub(1) {
+                ACK
+            } else {
+                NAK
+            };
+            send_fn(&[reply]).map_err(YmodemError::SendFailed)?;
             continue;
         }
 
@@ -681,5 +709,247 @@ mod tests {
         let input: Vec<u8> = (0..65536).map(|i| (i % 256) as u8).collect();
         let (output, _, _) = run_loopback(&input, "large.bin").unwrap();
         assert_eq!(output, input);
+    }
+}
+
+/// Property tests (gh #317).
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::{check, hex, Rng};
+    use crate::transfer::prop_support::{payload, Script, Wire};
+    use std::time::Duration;
+
+    fn file_name(rng: &mut Rng) -> String {
+        let pieces = [
+            "a",
+            "firmware",
+            ".bin",
+            "-",
+            "é",
+            "日本",
+            " ",
+            "v1.2",
+            "\u{1F600}",
+            "_",
+        ];
+        let n = if rng.one_in(4) {
+            rng.range(20, 60)
+        } else {
+            rng.range(1, 6)
+        };
+        (0..n).map(|_| *rng.pick(&pieces)).collect()
+    }
+
+    /// Block 0 for any non-empty name decodes to the size it was built with,
+    /// and to the name itself — or, for a name too long for the 128-byte
+    /// block, a prefix of it. The size is what the receiver truncates the file
+    /// to, so it must never come back altered.
+    #[test]
+    fn prop_ymodem_block0_roundtrip() {
+        check("prop_ymodem_block0_roundtrip", 300, |rng| {
+            let name = file_name(rng);
+            let size = match rng.below(3) {
+                0 => rng.below(1000),
+                1 => rng.next_u64() as usize,
+                _ => rng.below(100_000_000),
+            };
+            let block = build_block0(&name, size);
+            assert_eq!(block.len(), BLOCK_SIZE);
+            let parsed = parse_block0(&block);
+            let Some((got_name, got_size)) = parsed else {
+                panic!(
+                    "block 0 for {name:?} ({} bytes), size {size} parsed as end-of-batch",
+                    name.len()
+                );
+            };
+            assert_eq!(got_size, size, "name {name:?} ({} bytes)", name.len());
+            assert!(
+                name.starts_with(&got_name),
+                "{got_name:?} is not a prefix of {name:?}"
+            );
+            if name.len() + size.to_string().len() + 2 <= BLOCK_SIZE {
+                assert_eq!(got_name, name);
+            }
+        });
+    }
+
+    /// What `prop_ymodem_block0_roundtrip` found: a long name pushed the size
+    /// digits out of the block (the receiver then truncated the file to the
+    /// wrong length) or the name's own terminator (read as end-of-batch).
+    #[test]
+    fn long_name_keeps_the_size() {
+        let name = "n".repeat(124);
+        assert_eq!(
+            parse_block0(&build_block0(&name, 1000)),
+            Some(("n".repeat(122), 1000))
+        );
+        let name = "é".repeat(70); // 140 bytes; the cut must land on a char boundary
+        let (got, size) = parse_block0(&build_block0(&name, 7)).unwrap();
+        assert_eq!(size, 7);
+        assert_eq!(got, "é".repeat(62));
+    }
+
+    #[test]
+    fn prop_ymodem_parse_block0_never_panics() {
+        check("prop_ymodem_parse_block0_never_panics", 300, |rng| {
+            let len = rng.len_upto(200);
+            let data = rng.bytes_biased(len, b"\0 0123456789a\xC3\xA9");
+            let _ = parse_block0(&data);
+        });
+    }
+
+    /// The sender's replies a receiver gives when all goes well.
+    fn happy_responses(blocks: usize) -> Vec<u8> {
+        let mut r = vec![CRC_INIT, ACK, CRC_INIT];
+        r.extend(std::iter::repeat(ACK).take(blocks));
+        r.extend_from_slice(&[NAK, ACK, CRC_INIT, ACK]);
+        r
+    }
+
+    fn receive(script: &mut Script) -> Result<(Vec<u8>, String, usize), YmodemError> {
+        receive_ymodem(|_: &[u8]| Ok(()), |n, t| script.recv(n, t), |_, _| {})
+    }
+
+    /// send → receive: what `send_ymodem` writes decodes to the exact file,
+    /// name and size.
+    #[test]
+    fn prop_ymodem_send_receive_roundtrip() {
+        check("prop_ymodem_send_receive_roundtrip", 120, |rng| {
+            let data = payload(rng);
+            let name = file_name(rng);
+            let name = fitting_prefix(&name, 100);
+            let mut responses = Script::new(happy_responses(split_into_blocks(&data).len()));
+            let mut wire = Vec::new();
+            send_ymodem(
+                &data,
+                name,
+                |b: &[u8]| {
+                    wire.extend_from_slice(b);
+                    Ok(())
+                },
+                |n, t| responses.recv(n, t),
+                |_, _| {},
+            )
+            .unwrap();
+            let (got, got_name, got_size) = receive(&mut Script::new(wire)).unwrap();
+            assert_eq!(got_name, name);
+            assert_eq!(got_size, data.len());
+            assert!(got == data, "{} bytes in, {} out", data.len(), got.len());
+        });
+    }
+
+    /// A damaged stream never panics, and never yields a file that was not
+    /// sent: whatever comes back is a prefix of the file, under its own name.
+    #[test]
+    fn prop_ymodem_receiver_rejects_corruption() {
+        check("prop_ymodem_receiver_rejects_corruption", 150, |rng| {
+            let len = rng.len_upto(4000);
+            let data = rng.bytes(len);
+            let name = "f.bin";
+            let mut wire = build_packet(&build_block0(name, data.len()), 0, false);
+            if rng.one_in(6) {
+                rng.mutate(&mut wire);
+            }
+            for (i, (block, large)) in split_into_blocks(&data).iter().enumerate() {
+                let mut p = build_packet(block, (i + 1) as u8, *large);
+                if rng.one_in(3) {
+                    rng.mutate(&mut p);
+                }
+                if rng.one_in(6) {
+                    let n = rng.len_upto(20);
+                    wire.extend(rng.bytes_biased(n, &[SOH, STX, EOT, CAN]));
+                }
+                wire.extend(p);
+            }
+            wire.extend_from_slice(&[EOT, EOT]);
+            wire.extend(build_packet(&[0u8; BLOCK_SIZE], 0, false));
+            let script_rng = Rng::new(rng.next_u64());
+            let result = receive(&mut Script::with_timeouts(wire, script_rng, 60));
+            if let Ok((got, got_name, size)) = result {
+                if got_name.is_empty() {
+                    return; // read the (damaged) block 0 as end-of-batch
+                }
+                assert_eq!((got_name.as_str(), size), (name, data.len()));
+                assert!(
+                    data.starts_with(&got),
+                    "accepted data that was not sent: {}",
+                    hex(&got)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn prop_ymodem_arbitrary_bytes_never_panic() {
+        check("prop_ymodem_arbitrary_bytes_never_panic", 200, |rng| {
+            let len = rng.len_upto(2000);
+            let stream =
+                rng.bytes_biased(len, &[SOH, STX, EOT, ACK, NAK, CAN, CRC_INIT, 0x00, 0xFF]);
+            let _ = receive(&mut Script::with_timeouts(
+                stream.clone(),
+                Rng::new(rng.next_u64()),
+                30,
+            ));
+            let n = rng.len_upto(1500);
+            let data = rng.bytes(n);
+            let mut responses = Script::with_timeouts(stream, Rng::new(rng.next_u64()), 30);
+            let _ = send_ymodem(
+                &data,
+                "x",
+                |_: &[u8]| Ok(()),
+                |n, t| responses.recv(n, t),
+                |_, _| {},
+            );
+        });
+    }
+
+    /// Two live engines; one data-block ACK is lost on the line. The receiver
+    /// must ACK the resent duplicate and the transfer must succeed.
+    #[test]
+    fn prop_ymodem_lost_ack_recovers() {
+        check("prop_ymodem_lost_ack_recovers", 12, |rng| {
+            let len = rng.range(1, 4000);
+            let data = rng.bytes(len);
+            let blocks = split_into_blocks(&data).len();
+            let drop_ack = rng.range(1, blocks);
+            let (to_rx, to_tx) = (Wire::default(), Wire::default());
+            let sender = {
+                let (to_rx, to_tx, data) = (to_rx.clone(), to_tx.clone(), data.clone());
+                std::thread::spawn(move || {
+                    send_ymodem(
+                        &data,
+                        "f.bin",
+                        |b: &[u8]| {
+                            to_rx.send(b);
+                            Ok(())
+                        },
+                        |n, _| to_tx.recv(n, Duration::from_millis(30)),
+                        |_, _| {},
+                    )
+                })
+            };
+            let mut acks = 0;
+            let received = receive_ymodem(
+                |b: &[u8]| {
+                    if b == [ACK] {
+                        acks += 1;
+                        if acks == drop_ack {
+                            return Ok(()); // lost on the line
+                        }
+                    }
+                    to_tx.send(b);
+                    Ok(())
+                },
+                |n, _| to_rx.recv(n, Duration::from_secs(1)),
+                |_, _| {},
+            );
+            let sent = sender.join().unwrap();
+            assert!(
+                sent.is_ok(),
+                "ACK {drop_ack} of {blocks} lost: sender {sent:?}"
+            );
+            assert!(received.unwrap().0 == data);
+        });
     }
 }

@@ -24,6 +24,8 @@ pub mod serial;
 pub mod session;
 pub mod settings;
 pub mod stream;
+#[cfg(test)]
+mod test_rng;
 pub mod transfer;
 
 use app_control_server::{AppControlDeps, AppControlServer};

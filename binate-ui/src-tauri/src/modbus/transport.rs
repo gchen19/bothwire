@@ -203,6 +203,56 @@ fn rtu_first_frame_len(buf: &[u8]) -> Option<usize> {
     }
 }
 
+/// The wire form of one RTU frame: unit_id + fc + data + CRC-16 (low byte first).
+fn encode_rtu_frame(unit_id: u8, function_code: u8, data: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(4 + data.len());
+    frame.push(unit_id);
+    frame.push(function_code);
+    frame.extend_from_slice(data);
+    let crc = modbus_pdu::crc16(&frame);
+    frame.push((crc & 0xFF) as u8);
+    frame.push(((crc >> 8) & 0xFF) as u8);
+    frame
+}
+
+/// Decode the response frame at the start of one silence-delimited read.
+///
+/// Isolates the first complete frame: a duplicated response or stray trailing
+/// bytes share the silence window with the real frame, and CRC-ing the whole
+/// blob would fail. Length-aware framing keeps just the first frame and drops
+/// the rest (Modbus spec); an unrecognized function code falls back to the
+/// whole blob.
+fn decode_rtu_frame(bytes: &[u8]) -> Result<ModbusResponse, ModbusTransportError> {
+    if bytes.len() < 4 {
+        return Err(ModbusTransportError::FrameTooShort(bytes.len()));
+    }
+
+    let frame_len = rtu_first_frame_len(bytes).unwrap_or(bytes.len());
+    if frame_len < 4 || frame_len > bytes.len() {
+        // The declared length is implausibly short, or the frame didn't
+        // fully arrive within this window — treat as a short frame.
+        return Err(ModbusTransportError::FrameTooShort(bytes.len()));
+    }
+    let frame = &bytes[..frame_len];
+
+    let payload = &frame[..frame.len() - 2];
+    let received_crc = (frame[frame.len() - 2] as u16) | ((frame[frame.len() - 1] as u16) << 8);
+    let computed_crc = modbus_pdu::crc16(payload);
+
+    if received_crc != computed_crc {
+        return Err(ModbusTransportError::CrcError {
+            expected: computed_crc,
+            received: received_crc,
+        });
+    }
+
+    Ok(ModbusResponse {
+        unit_id: frame[0],
+        function_code: frame[1],
+        data: frame[2..frame.len() - 2].to_vec(),
+    })
+}
+
 impl ModbusTransport for SerialRTUTransport {
     fn send_request(
         &mut self,
@@ -221,13 +271,7 @@ impl ModbusTransport for SerialRTUTransport {
         self.rx_buffer.lock().unwrap().clear();
 
         // Build RTU frame: unit_id + fc + data + crc(lo, hi).
-        let mut frame = Vec::with_capacity(4 + data.len());
-        frame.push(unit_id);
-        frame.push(function_code);
-        frame.extend_from_slice(data);
-        let crc = modbus_pdu::crc16(&frame);
-        frame.push((crc & 0xFF) as u8);
-        frame.push(((crc >> 8) & 0xFF) as u8);
+        let frame = encode_rtu_frame(unit_id, function_code, data);
 
         self.session
             .write(&frame)
@@ -280,47 +324,16 @@ impl ModbusTransport for SerialRTUTransport {
                 cb(&bytes);
             }
 
-            if bytes.len() < 4 {
-                return Err(ModbusTransportError::FrameTooShort(bytes.len()));
-            }
-
-            // Isolate the first complete frame: a duplicated response or stray
-            // trailing bytes share the silence window with the real frame, and
-            // CRC-ing the whole blob would fail. Length-aware framing keeps just
-            // the first frame and drops the rest (Modbus spec). Fall back to the
-            // whole blob for an unrecognized function code.
-            let frame_len = rtu_first_frame_len(&bytes).unwrap_or(bytes.len());
-            if frame_len < 4 || frame_len > bytes.len() {
-                // The declared length is implausibly short, or the frame didn't
-                // fully arrive within this window — treat as a short frame.
-                return Err(ModbusTransportError::FrameTooShort(bytes.len()));
-            }
-            let frame = &bytes[..frame_len];
-
-            let payload = &frame[..frame.len() - 2];
-            let received_crc =
-                (frame[frame.len() - 2] as u16) | ((frame[frame.len() - 1] as u16) << 8);
-            let computed_crc = modbus_pdu::crc16(payload);
-
-            if received_crc != computed_crc {
-                return Err(ModbusTransportError::CrcError {
-                    expected: computed_crc,
-                    received: received_crc,
-                });
-            }
+            let response = decode_rtu_frame(&bytes)?;
 
             // Discard a well-formed frame meant for another unit and keep
             // waiting for ours. A broadcast request (unit 0) expects no reply,
             // so don't filter in that case.
-            if unit_id != 0 && frame[0] != unit_id {
+            if unit_id != 0 && response.unit_id != unit_id {
                 continue;
             }
 
-            return Ok(ModbusResponse {
-                unit_id: frame[0],
-                function_code: frame[1],
-                data: frame[2..frame.len() - 2].to_vec(),
-            });
+            return Ok(response);
         }
     }
 
@@ -335,13 +348,7 @@ impl ModbusTransport for SerialRTUTransport {
 
         // Broadcast frame: unit_id 0 + fc + data + crc(lo, hi). Write it and
         // return — the spec says servers must not reply to a broadcast.
-        let mut frame = Vec::with_capacity(4 + data.len());
-        frame.push(0);
-        frame.push(function_code);
-        frame.extend_from_slice(data);
-        let crc = modbus_pdu::crc16(&frame);
-        frame.push((crc & 0xFF) as u8);
-        frame.push(((crc >> 8) & 0xFF) as u8);
+        let frame = encode_rtu_frame(0, function_code, data);
 
         self.session
             .write(&frame)
@@ -800,5 +807,103 @@ mod tests {
         }
         // Unrecognized function code → caller falls back to silence framing.
         assert_eq!(rtu_first_frame_len(&[0x01, 0x42]), None);
+    }
+}
+
+/// Property tests (gh #317): RTU framing round-trips through the
+/// length-aware response decoder, and a damaged frame is never accepted.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::{check, hex, Rng};
+
+    /// A response the decoder can frame by length (and so may be followed by
+    /// trailing bytes), or one with an unknown function code (which it frames
+    /// by the whole read). Returns (unit, fc, data, length_known).
+    fn response(rng: &mut Rng) -> (u8, u8, Vec<u8>, bool) {
+        let unit = rng.byte();
+        match rng.below(6) {
+            0 => {
+                let fc = rng.range(1, 4) as u8;
+                let bc = rng.len_upto(250);
+                let mut data = vec![bc as u8];
+                data.extend(rng.bytes(bc));
+                (unit, fc, data, true)
+            }
+            1 => (unit, 0x80 | rng.byte(), vec![rng.byte()], true),
+            2 => (unit, 0x07, vec![rng.byte()], true),
+            3 => (
+                unit,
+                *rng.pick(&[0x05, 0x06, 0x0F, 0x10]),
+                rng.bytes(4),
+                true,
+            ),
+            _ => {
+                let fc = *rng.pick(&[0x00, 0x08, 0x11, 0x2B, 0x42, 0x7F]);
+                let n = rng.len_upto(250);
+                (unit, fc, rng.bytes(n), false)
+            }
+        }
+    }
+
+    #[test]
+    fn prop_rtu_transport_frame_roundtrip() {
+        check("prop_rtu_transport_frame_roundtrip", 400, |rng| {
+            let (unit, fc, data, length_known) = response(rng);
+            let mut read = encode_rtu_frame(unit, fc, &data);
+            if length_known && rng.bool() {
+                // A duplicated response, or stray bytes, in the same window.
+                let extra = if rng.bool() {
+                    read.clone()
+                } else {
+                    let n = rng.range(1, 10);
+                    rng.bytes(n)
+                };
+                read.extend(extra);
+            }
+            assert_eq!(
+                decode_rtu_frame(&read),
+                Ok(ModbusResponse {
+                    unit_id: unit,
+                    function_code: fc,
+                    data
+                }),
+                "read: {}",
+                hex(&read)
+            );
+        });
+    }
+
+    /// CRC-16 detects every single-bit error. Bits of the function code and
+    /// byte count are left alone: they decide the frame's length, and a
+    /// frame re-cut at another length is no longer a single-bit error.
+    #[test]
+    fn prop_rtu_transport_single_bit_error_is_rejected() {
+        check(
+            "prop_rtu_transport_single_bit_error_is_rejected",
+            400,
+            |rng| {
+                let (unit, fc, data, _) = response(rng);
+                let mut read = encode_rtu_frame(unit, fc, &data);
+                let later = rng.range(3, read.len() - 1);
+                let i = *rng.pick(&[0, later]);
+                read[i] ^= 1 << rng.below(8);
+                assert!(decode_rtu_frame(&read).is_err(), "accepted {}", hex(&read));
+            },
+        );
+    }
+
+    #[test]
+    fn prop_rtu_transport_arbitrary_bytes_never_panic() {
+        check(
+            "prop_rtu_transport_arbitrary_bytes_never_panic",
+            400,
+            |rng| {
+                let len = rng.len_upto(300);
+                let read = rng.bytes(len);
+                let _ = rtu_first_frame_len(&read);
+                let _ = decode_rtu_frame(&read);
+            },
+        );
     }
 }

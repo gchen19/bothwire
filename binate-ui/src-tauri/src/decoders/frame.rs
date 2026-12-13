@@ -34,6 +34,18 @@ impl Default for FrameFormat {
     }
 }
 
+/// What `try_parse_frame` found at the front of the buffer.
+enum Parse {
+    /// A complete frame, and how many bytes it and the garbage before it took.
+    Frame(DecodedMessage, usize),
+    /// A frame starts at this offset but has not fully arrived. Everything
+    /// before the offset is garbage that can never be part of a frame.
+    Pending(usize),
+    /// No frame start in the buffer (a start sequence may still be completing
+    /// in its last `start_bytes.len() - 1` bytes).
+    NoStart,
+}
+
 /// Configurable binary frame decoder
 pub struct FrameDecoder {
     format: FrameFormat,
@@ -82,57 +94,81 @@ impl FrameDecoder {
         }
     }
 
-    fn try_parse_frame(
-        &self,
-        data: &[u8],
-        direction: Direction,
-    ) -> Option<(DecodedMessage, usize)> {
+    fn try_parse_frame(&self, data: &[u8], direction: Direction) -> Parse {
         let fmt = &self.format;
-
-        // Find start bytes
-        let start_pos = data
-            .windows(fmt.start_bytes.len())
-            .position(|w| w == fmt.start_bytes.as_slice())?;
-
-        let frame_start = start_pos;
-        let remaining = &data[frame_start..];
-
-        // Need enough bytes for start + length field
-        let length_end = fmt.length_field_offset + fmt.length_field_size;
-        if remaining.len() < length_end {
-            return None;
-        }
-
-        // Read length field
-        let length_value = if fmt.length_field_size == 1 {
-            remaining[fmt.length_field_offset] as usize
-        } else if fmt.length_field_size == 2 {
-            if fmt.big_endian {
-                (remaining[fmt.length_field_offset] as usize) << 8
-                    | remaining[fmt.length_field_offset + 1] as usize
-            } else {
-                remaining[fmt.length_field_offset] as usize
-                    | (remaining[fmt.length_field_offset + 1] as usize) << 8
-            }
-        } else {
-            return None;
-        };
-
-        // Calculate total frame size
         let checksum_size = if fmt.checksum_type != ChecksumType::None {
             1
         } else {
             0
         };
+        let length_end = fmt.length_field_offset + fmt.length_field_size;
 
-        let total_frame_size = if fmt.length_includes_header {
-            length_value + checksum_size
-        } else {
-            length_end + length_value + checksum_size
+        // Candidate frame starts are tried in order: a start whose length field
+        // declares a frame shorter than its own header is line noise, not a
+        // frame, so skip it and resync on the next one (gh #317).
+        let mut search_from = 0;
+        let (frame_start, remaining, length_value, total_frame_size) = loop {
+            let Some(rest) = data.get(search_from..) else {
+                return Parse::NoStart;
+            };
+            // An empty start sequence means frames follow back to back.
+            // (`windows(0)` panics, so it can't go through the search.)
+            let start_pos = if fmt.start_bytes.is_empty() {
+                if rest.is_empty() {
+                    return Parse::NoStart;
+                }
+                search_from
+            } else {
+                match rest
+                    .windows(fmt.start_bytes.len())
+                    .position(|w| w == fmt.start_bytes.as_slice())
+                {
+                    Some(i) => search_from + i,
+                    None => return Parse::NoStart,
+                }
+            };
+            let remaining = &data[start_pos..];
+
+            // Need enough bytes for start + length field
+            if remaining.len() < length_end {
+                return Parse::Pending(start_pos);
+            }
+
+            // Read length field
+            let length_value = if fmt.length_field_size == 1 {
+                remaining[fmt.length_field_offset] as usize
+            } else if fmt.length_field_size == 2 {
+                if fmt.big_endian {
+                    (remaining[fmt.length_field_offset] as usize) << 8
+                        | remaining[fmt.length_field_offset + 1] as usize
+                } else {
+                    remaining[fmt.length_field_offset] as usize
+                        | (remaining[fmt.length_field_offset + 1] as usize) << 8
+                }
+            } else {
+                // No length field this decoder can read: nothing ever decodes.
+                return Parse::NoStart;
+            };
+
+            // Calculate total frame size
+            let total_frame_size = if fmt.length_includes_header {
+                length_value + checksum_size
+            } else {
+                length_end + length_value + checksum_size
+            };
+
+            // This includes the zero-size frame (`length_includes_header`, a
+            // length of 0, no checksum) that consumed nothing, so `process`
+            // looped on it forever.
+            if total_frame_size < length_end + checksum_size {
+                search_from = start_pos + 1;
+                continue;
+            }
+            break (start_pos, remaining, length_value, total_frame_size);
         };
 
         if remaining.len() < total_frame_size {
-            return None; // Incomplete
+            return Parse::Pending(frame_start);
         }
 
         let frame_data = &remaining[..total_frame_size];
@@ -197,7 +233,7 @@ impl FrameDecoder {
             color,
         };
 
-        Some((msg, frame_start + total_frame_size))
+        Parse::Frame(msg, frame_start + total_frame_size)
     }
 }
 
@@ -214,18 +250,30 @@ impl ProtocolDecoder for FrameDecoder {
         self.buffer.extend_from_slice(data);
         let mut messages = Vec::new();
 
-        while let Some((msg, consumed)) = self.try_parse_frame(&self.buffer.clone(), direction) {
-            self.buffer.drain(..consumed);
-            messages.push(msg);
-        }
-
-        // If buffer is too large without finding start bytes, trim garbage
-        if self.buffer.len() > 1024 {
-            // Keep only last portion that might contain start of a frame
-            let keep = self.format.start_bytes.len() + 256;
-            if self.buffer.len() > keep {
-                let drain = self.buffer.len() - keep;
-                self.buffer.drain(..drain);
+        // Trim only what can never be part of a frame (gh #337): the garbage
+        // before a pending frame's start, or, with no start in sight, all but
+        // the tail a start sequence could still be completing in. A frame
+        // whose start has been seen is kept whole however long it is, so the
+        // buffer is bounded by the format's largest frame (its length field's
+        // maximum plus header and checksum), not by a fixed size. The old
+        // fixed trim (last `start_bytes.len() + 256` bytes once past 1 KiB)
+        // cut the start off any longer frame that was still arriving.
+        loop {
+            match self.try_parse_frame(&self.buffer, direction) {
+                Parse::Frame(msg, consumed) => {
+                    self.buffer.drain(..consumed);
+                    messages.push(msg);
+                }
+                Parse::Pending(start) => {
+                    self.buffer.drain(..start);
+                    break;
+                }
+                Parse::NoStart => {
+                    let keep = self.format.start_bytes.len().saturating_sub(1);
+                    let drop = self.buffer.len().saturating_sub(keep);
+                    self.buffer.drain(..drop);
+                    break;
+                }
             }
         }
 
@@ -479,5 +527,281 @@ mod tests {
         let decoder = FrameDecoder::new();
         assert!(decoder.name().contains("Frame"));
         assert!(decoder.id().starts_with("frame-"));
+    }
+}
+
+/// Property tests (gh #317).
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::decoders::prop_support::{assert_chunking_invariant, assert_survives};
+    use crate::test_rng::{check, hex, Rng};
+
+    const CHECKSUMS: [ChecksumType; 3] =
+        [ChecksumType::None, ChecksumType::Xor, ChecksumType::Sum8];
+
+    /// Any format the struct can express, degenerate ones included.
+    fn any_format(rng: &mut Rng) -> FrameFormat {
+        let start_len = rng.below(4);
+        FrameFormat {
+            name: "P".to_string(),
+            start_bytes: rng.bytes_biased(start_len, &[0xAA, 0x55, 0x7E]),
+            length_field_offset: rng.below(5),
+            length_field_size: *rng.pick(&[0usize, 1, 1, 2, 2, 3]),
+            length_includes_header: rng.bool(),
+            big_endian: rng.bool(),
+            checksum_type: *rng.pick(&CHECKSUMS),
+        }
+    }
+
+    /// A format a device could actually use: a start sequence, and a length
+    /// field after it.
+    fn sane_format(rng: &mut Rng) -> FrameFormat {
+        let start_len = rng.range(1, 3);
+        FrameFormat {
+            name: "P".to_string(),
+            start_bytes: rng.bytes_biased(start_len, &[0xAA, 0x55, 0x7E]),
+            length_field_offset: start_len + rng.below(3),
+            length_field_size: rng.range(1, 2),
+            length_includes_header: rng.bool(),
+            big_endian: rng.bool(),
+            checksum_type: *rng.pick(&CHECKSUMS),
+        }
+    }
+
+    /// Encode one frame of `fmt` around `payload`. `None` if the payload is too
+    /// long for the length field.
+    fn encode(rng: &mut Rng, fmt: &FrameFormat, payload: &[u8]) -> Option<Vec<u8>> {
+        let mut f = fmt.start_bytes.clone();
+        while f.len() < fmt.length_field_offset {
+            f.push(rng.byte()); // bytes between the start sequence and the length
+        }
+        let length_end = fmt.length_field_offset + fmt.length_field_size;
+        let length = if fmt.length_includes_header {
+            length_end + payload.len()
+        } else {
+            payload.len()
+        };
+        let max = if fmt.length_field_size == 1 {
+            0xFF
+        } else {
+            0xFFFF
+        };
+        if length > max {
+            return None;
+        }
+        let le = (length as u16).to_le_bytes();
+        let be = (length as u16).to_be_bytes();
+        match (fmt.length_field_size, fmt.big_endian) {
+            (1, _) => f.push(length as u8),
+            (_, true) => f.extend_from_slice(&be),
+            (_, false) => f.extend_from_slice(&le),
+        }
+        f.extend_from_slice(payload);
+        let sum = FrameDecoder::with_format(fmt.clone()).compute_checksum(&f, fmt.checksum_type);
+        if fmt.checksum_type != ChecksumType::None {
+            f.push(sum);
+        }
+        Some(f)
+    }
+
+    fn stream(rng: &mut Rng, fmt: &FrameFormat, max_payload: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..rng.below(6) {
+            if rng.one_in(3) {
+                let len = rng.len_upto(64);
+                let favourites = fmt.start_bytes.clone();
+                out.extend(rng.bytes_biased(len, &favourites));
+            } else {
+                let len = rng.len_upto(max_payload);
+                let payload = rng.bytes(len);
+                if let Some(mut f) = encode(rng, fmt, &payload) {
+                    if rng.one_in(4) {
+                        rng.mutate(&mut f);
+                    }
+                    out.extend(f);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn prop_frame_arbitrary_bytes_never_panic() {
+        check("prop_frame_arbitrary_bytes_never_panic", 400, |rng| {
+            let fmt = if rng.bool() {
+                FrameFormat::default()
+            } else {
+                any_format(rng)
+            };
+            let len = rng.len_upto(1500);
+            let mut favourites = fmt.start_bytes.clone();
+            favourites.extend_from_slice(&[0x00, 0x01, 0xFF]);
+            let input = rng.bytes_biased(len, &favourites);
+            assert_survives(rng, &mut FrameDecoder::with_format(fmt), &input);
+        });
+    }
+
+    /// The default format is the one the app ships.
+    #[test]
+    fn prop_frame_chunking_invariance_default_format() {
+        check(
+            "prop_frame_chunking_invariance_default_format",
+            300,
+            |rng| {
+                let fmt = FrameFormat::default();
+                let input = stream(rng, &fmt, 255);
+                // Lead with a lot of garbage now and then.
+                let mut input = input;
+                if rng.one_in(4) {
+                    let n = rng.range(900, 1400);
+                    let mut noise = rng.bytes(n);
+                    noise.retain(|&b| b != 0xAA);
+                    noise.extend(input);
+                    input = noise;
+                }
+                assert_chunking_invariant(rng, &input, Direction::Rx, &|| {
+                    Box::new(FrameDecoder::new())
+                });
+            },
+        );
+    }
+
+    /// Frames longer than 257 bytes (a 2-byte length field, or bytes between
+    /// the start sequence and the length) used to lose their start to the
+    /// fixed 1 KiB trim while still arriving, so they decoded in one read but
+    /// not byte by byte (gh #337).
+    #[test]
+    fn prop_frame_chunking_invariance_any_format() {
+        check("prop_frame_chunking_invariance_any_format", 300, |rng| {
+            let fmt = sane_format(rng);
+            let mut input = stream(rng, &fmt, 700);
+            if rng.bool() {
+                let n = rng.range(900, 1400);
+                let mut noise = rng.bytes(n);
+                noise.retain(|b| !fmt.start_bytes.contains(b));
+                noise.extend(input);
+                input = noise;
+            }
+            let make = {
+                let fmt = fmt.clone();
+                move || Box::new(FrameDecoder::with_format(fmt.clone())) as Box<dyn ProtocolDecoder>
+            };
+            assert_chunking_invariant(rng, &input, Direction::Rx, &make);
+        });
+    }
+
+    /// encode → decode: back-to-back frames of any sane format come out one
+    /// message each, checksum valid, raw bytes intact.
+    #[test]
+    fn prop_frame_roundtrip() {
+        check("prop_frame_roundtrip", 300, |rng| {
+            let fmt = sane_format(rng);
+            let mut wire = Vec::new();
+            let mut frames = Vec::new();
+            for _ in 0..rng.range(1, 5) {
+                let len = rng.len_upto(300);
+                let payload = rng.bytes(len);
+                if let Some(f) = encode(rng, &fmt, &payload) {
+                    wire.extend_from_slice(&f);
+                    frames.push(f);
+                }
+            }
+            let msgs = FrameDecoder::with_format(fmt.clone()).process(&wire, Direction::Rx);
+            assert_eq!(msgs.len(), frames.len(), "{fmt:?}\n  wire: {}", hex(&wire));
+            for (m, f) in msgs.iter().zip(&frames) {
+                assert_eq!(m.color, MessageColor::Cyan, "{fmt:?}: {}", m.summary);
+                let spaced: Vec<String> = f.iter().map(|b| format!("{b:02X}")).collect();
+                assert_eq!(m.raw, spaced.join(" "), "{fmt:?}");
+            }
+        });
+    }
+
+    /// The hang the no-panic property would have hit: a zero-length frame that
+    /// counts its header consumed no bytes, so `process` never returned.
+    #[test]
+    fn zero_length_frame_does_not_hang() {
+        let fmt = FrameFormat {
+            length_includes_header: true,
+            ..FrameFormat::default()
+        };
+        let mut decoder = FrameDecoder::with_format(fmt);
+        // AA 00 is bogus; the real frame after it (length 3 = AA 03 + 1 byte)
+        // still decodes.
+        let msgs = decoder.process(&[0xAA, 0x00, 0xAA, 0x03, 0x42], Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].raw, "AA 03 42");
+    }
+
+    /// The #337 repro: a 503-byte frame behind 600 bytes of garbage, fed byte
+    /// by byte, used to lose its start to the trim once the buffer passed 1 KiB.
+    #[test]
+    fn long_frame_survives_garbage_and_bytewise_reads() {
+        let fmt = FrameFormat {
+            length_field_size: 2,
+            ..FrameFormat::default()
+        };
+        let mut input = vec![0x00; 600];
+        input.extend_from_slice(&[0xAA, 0x01, 0xF4]);
+        input.extend([0x42; 500]);
+        let mut decoder = FrameDecoder::with_format(fmt);
+        let msgs: Vec<_> = input
+            .iter()
+            .flat_map(|b| decoder.process(std::slice::from_ref(b), Direction::Rx))
+            .collect();
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].summary.contains("503 bytes"), "{}", msgs[0].summary);
+    }
+
+    /// Memory stays bounded: garbage with no start sequence is not kept, and a
+    /// pending frame holds at most one frame's worth.
+    #[test]
+    fn buffer_is_bounded_by_the_largest_frame() {
+        let fmt = FrameFormat {
+            start_bytes: vec![0xAA, 0x55],
+            length_field_offset: 2,
+            ..FrameFormat::default()
+        };
+        let mut decoder = FrameDecoder::with_format(fmt);
+        for _ in 0..100 {
+            decoder.process(&[0x00; 1000], Direction::Rx);
+        }
+        // Only the tail a start sequence could still be completing in.
+        assert_eq!(decoder.buffer, [0x00]);
+
+        // A trailing `AA` might be the first half of the next start sequence.
+        decoder.process(&[0x01, 0xAA], Direction::Rx);
+        assert_eq!(decoder.buffer, [0xAA]);
+
+        // A frame declaring 255 payload bytes keeps garbage out but itself in.
+        decoder.process(&[0x55, 0xFF], Direction::Rx);
+        decoder.process(&[0x11; 200], Direction::Rx);
+        assert_eq!(decoder.buffer.len(), 3 + 200); // AA 55 FF + payload so far
+        let msgs = decoder.process(&[0x00; 1000], Direction::Rx); // completes it, then garbage
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(decoder.buffer, [0x00]);
+
+        // A format whose length field cannot be read decodes nothing and
+        // keeps nothing.
+        let bad = FrameFormat {
+            length_field_size: 3,
+            ..FrameFormat::default()
+        };
+        let mut decoder = FrameDecoder::with_format(bad);
+        for _ in 0..10 {
+            assert!(decoder.process(&[0xAA; 1000], Direction::Rx).is_empty());
+        }
+        assert!(decoder.buffer.is_empty());
+    }
+
+    #[test]
+    fn empty_start_bytes_do_not_panic() {
+        let fmt = FrameFormat {
+            start_bytes: Vec::new(),
+            length_field_offset: 0,
+            ..FrameFormat::default()
+        };
+        let msgs = FrameDecoder::with_format(fmt).process(&[0x01, 0x42, 0x00], Direction::Rx);
+        assert_eq!(msgs.len(), 2); // [01 42] then the empty frame [00]
     }
 }

@@ -75,12 +75,15 @@ impl NMEADecoder {
             return false;
         }
         let checksum_str = &trimmed[star_pos + 1..];
-        if checksum_str.len() < 2 {
-            return false;
-        }
-        let expected = match u8::from_str_radix(&checksum_str[..2], 16) {
-            Ok(v) => v,
-            Err(_) => return false,
+        // `get`, not `[..2]`: the two bytes after `*` need not be ASCII — a
+        // noisy line arrives as U+FFFD (3 bytes) after the lossy UTF-8
+        // conversion, and slicing inside it panicked (gh #317).
+        let expected = match checksum_str
+            .get(..2)
+            .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            Some(v) => v,
+            None => return false,
         };
 
         // XOR all bytes between $ and *
@@ -351,5 +354,160 @@ mod tests {
         let decoder = NMEADecoder::new();
         assert_eq!(decoder.name(), "NMEA 0183");
         assert_eq!(decoder.id(), "nmea-0183");
+    }
+}
+
+/// Property tests (gh #317): arbitrary bytes never panic, chunking never
+/// changes what is decoded, and a well-formed sentence decodes to its parts.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::decoders::prop_support::{assert_chunking_invariant, assert_survives};
+    use crate::test_rng::{check, hex, Rng};
+
+    const FIELD_POOL: &[&str] = &[
+        "",
+        "0",
+        "123519",
+        "4807.038",
+        "N",
+        "01131.000",
+        "E",
+        "1",
+        "08",
+        "0.9",
+        "545.4",
+        "M",
+        "46.9",
+        "A",
+        "V",
+        "*",
+        "$",
+        "é",
+        "€",
+        "日本",
+        "\u{FFFD}",
+        " ",
+        "4A",
+    ];
+
+    fn xor(body: &[u8]) -> u8 {
+        body.iter().fold(0, |acc, b| acc ^ b)
+    }
+
+    /// One sentence-shaped run of bytes: valid, or broken in one of the ways a
+    /// noisy line breaks them.
+    fn sentence(rng: &mut Rng) -> Vec<u8> {
+        let talker = *rng.pick(&["GPGGA", "GPRMC", "GNGSA", "GPGSV", "PUBX", "X", ""]);
+        let mut body = talker.as_bytes().to_vec();
+        for _ in 0..rng.below(16) {
+            body.push(b',');
+            body.extend_from_slice(rng.pick(FIELD_POOL).as_bytes());
+        }
+        let cs = xor(&body);
+        let mut out = vec![b'$'];
+        out.extend_from_slice(&body);
+        match rng.below(8) {
+            0 => {} // no checksum at all
+            1 => out.extend_from_slice(format!("*{:02x}", cs).as_bytes()),
+            2 => out.extend_from_slice(format!("*{:02X}", cs ^ 0x5A).as_bytes()),
+            3 => {
+                // Star followed by junk — including non-ASCII and invalid UTF-8.
+                out.push(b'*');
+                let len = rng.below(5);
+                let junk = rng.bytes_biased(len, &[b'A', b'0', 0xC3, 0xE2, 0x82, 0xAC, 0xFF]);
+                out.extend_from_slice(&junk);
+            }
+            _ => out.extend_from_slice(format!("*{:02X}", cs).as_bytes()),
+        }
+        match rng.below(4) {
+            0 => out.push(b'\n'),
+            1 => {}
+            _ => out.extend_from_slice(b"\r\n"),
+        }
+        if rng.one_in(4) {
+            rng.mutate(&mut out);
+        }
+        out
+    }
+
+    /// A stream of sentences interleaved with line noise.
+    fn stream(rng: &mut Rng) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..rng.below(8) {
+            if rng.bool() {
+                out.extend(sentence(rng));
+            } else {
+                let len = rng.len_upto(40);
+                out.extend(rng.bytes_biased(len, b"$*,\r\n"));
+            }
+        }
+        out
+    }
+
+    /// The case `prop_nmea_arbitrary_bytes_never_panic` first found: a non-hex,
+    /// non-UTF-8 byte after `*` became U+FFFD and `&checksum[..2]` sliced into it.
+    #[test]
+    fn invalid_utf8_after_star_does_not_panic() {
+        let msgs = NMEADecoder::new().process(b"$GPGGA*\xFF\r\n", Direction::Rx);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].color, MessageColor::Red);
+        assert!(!NMEADecoder::validate_checksum("$A*\u{20AC}"));
+    }
+
+    #[test]
+    fn prop_nmea_arbitrary_bytes_never_panic() {
+        check("prop_nmea_arbitrary_bytes_never_panic", 400, |rng| {
+            let len = rng.len_upto(300);
+            let input = if rng.bool() {
+                rng.bytes(len)
+            } else {
+                rng.bytes_biased(len, b"$*,\r\n0A")
+            };
+            assert_survives(rng, &mut NMEADecoder::new(), &input);
+            let text = String::from_utf8_lossy(&input);
+            let _ = NMEADecoder::validate_checksum(&text);
+        });
+    }
+
+    #[test]
+    fn prop_nmea_chunking_invariance() {
+        check("prop_nmea_chunking_invariance", 300, |rng| {
+            let input = stream(rng);
+            assert_chunking_invariant(rng, &input, Direction::Rx, &|| Box::new(NMEADecoder::new()));
+        });
+    }
+
+    #[test]
+    fn prop_nmea_valid_sentence_roundtrip() {
+        check("prop_nmea_valid_sentence_roundtrip", 300, |rng| {
+            let talker = *rng.pick(&["GPGGA", "GPRMC", "GNGSA", "PUBX"]);
+            // Field values free of the framing characters `$ * , \r \n`.
+            let values: Vec<String> = (0..rng.below(16))
+                .map(|_| {
+                    let v = *rng.pick(FIELD_POOL);
+                    v.replace(['$', '*'], "")
+                })
+                .collect();
+            let mut body = talker.to_string();
+            for v in &values {
+                body.push(',');
+                body.push_str(v);
+            }
+            let line = format!("${}*{:02X}", body, xor(body.as_bytes()));
+            let wire = format!("{line}\r\n");
+            assert!(NMEADecoder::validate_checksum(&wire), "{line:?}");
+
+            let msgs = NMEADecoder::new().process(wire.as_bytes(), Direction::Rx);
+            assert_eq!(msgs.len(), 1, "{}", hex(wire.as_bytes()));
+            let m = &msgs[0];
+            assert_eq!(m.summary, talker);
+            assert_eq!(m.color, MessageColor::Cyan);
+            assert_eq!(m.raw, line);
+            assert_eq!(m.fields[0].value, talker);
+            assert_eq!(m.fields[1].value, "Valid");
+            let decoded: Vec<&str> = m.fields[2..].iter().map(|f| f.value.as_str()).collect();
+            assert_eq!(decoded, values);
+        });
     }
 }

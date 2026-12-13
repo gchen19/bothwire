@@ -599,3 +599,72 @@ mod tests {
         assert!(is_likely_response(0x10, &pdu_data));
     }
 }
+
+/// Property tests (gh #317): CRC-16/MODBUS against an independent bit-serial
+/// reference, the LRC's defining identity, and no panics from the PDU field
+/// parsers on any function code / payload.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::{check, hex, reference_crc};
+
+    #[test]
+    fn prop_modbus_crc16_matches_reference() {
+        check("prop_modbus_crc16_matches_reference", 300, |rng| {
+            let len = rng.len_upto(300);
+            let data = rng.bytes(len);
+            let want = reference_crc(16, 0x8005, 0xFFFF, true, 0, &data) as u16;
+            assert_eq!(crc16(&data), want, "data: {}", hex(&data));
+        });
+    }
+
+    #[test]
+    fn prop_modbus_crc16_residue_is_zero() {
+        // Appending the CRC low byte first (the RTU wire order) gives a frame
+        // whose CRC is zero — the identity an RTU receiver relies on.
+        check("prop_modbus_crc16_residue_is_zero", 300, |rng| {
+            let len = rng.len_upto(256);
+            let mut frame = rng.bytes(len);
+            let crc = crc16(&frame);
+            frame.push((crc & 0xFF) as u8);
+            frame.push((crc >> 8) as u8);
+            assert_eq!(crc16(&frame), 0, "frame: {}", hex(&frame));
+        });
+    }
+
+    #[test]
+    fn prop_modbus_lrc_sums_to_zero() {
+        check("prop_modbus_lrc_sums_to_zero", 300, |rng| {
+            let len = rng.len_upto(256);
+            let data = rng.bytes(len);
+            let sum = data.iter().fold(0u32, |a, &b| a + b as u32);
+            let l = lrc(&data);
+            assert_eq!((sum + l as u32) % 256, 0, "data: {}", hex(&data));
+        });
+    }
+
+    #[test]
+    fn prop_modbus_pdu_parsers_never_panic() {
+        const FCS: &[u8] = &[
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0F, 0x10, 0x81, 0x83, 0x90, 0x00, 0x2B,
+            0x7F, 0xFF,
+        ];
+        check("prop_modbus_pdu_parsers_never_panic", 500, |rng| {
+            let unit = rng.byte();
+            let fc = if rng.bool() {
+                *rng.pick(FCS)
+            } else {
+                rng.byte()
+            };
+            let len = rng.len_upto(260);
+            let pdu = rng.bytes(len);
+            let is_response = is_likely_response(fc, &pdu);
+            for flag in [is_response, !is_response] {
+                let fields = parse_pdu_fields(unit, fc, &pdu, flag);
+                assert!(fields.len() >= 2, "unit/function fields always present");
+            }
+            let _ = function_code_name(fc);
+            let _ = exception_code_name(rng.byte());
+        });
+    }
+}

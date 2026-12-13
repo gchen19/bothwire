@@ -121,3 +121,90 @@ mod tests {
         assert_eq!(interpret_escapes("plain text"), "plain text");
     }
 }
+
+/// Property tests (gh #317).
+#[cfg(test)]
+mod prop_tests {
+    use super::interpret_escapes;
+    use crate::test_rng::{check, Rng};
+
+    const CHARS: &[char] = &[
+        'a',
+        'Z',
+        '0',
+        'x',
+        'r',
+        'n',
+        '\\',
+        '\r',
+        '\n',
+        '\t',
+        '\0',
+        '\u{1}',
+        '\u{7f}',
+        '\u{80}',
+        '\u{ff}',
+        'é',
+        '€',
+        '日',
+        '\u{1F600}',
+        ' ',
+        'G',
+        'f',
+    ];
+
+    fn string(rng: &mut Rng) -> String {
+        (0..rng.len_upto(40)).map(|_| *rng.pick(CHARS)).collect()
+    }
+
+    /// The inverse `interpret_escapes` is meant to have: every backslash
+    /// escaped, the named controls written by name or as `\xNN`, any other
+    /// char below U+0100 optionally as `\xNN`.
+    fn escape(rng: &mut Rng, s: &str) -> String {
+        let mut out = String::new();
+        for c in s.chars() {
+            let named = match c {
+                '\\' => Some("\\\\"),
+                '\r' => Some("\\r"),
+                '\n' => Some("\\n"),
+                '\t' => Some("\\t"),
+                '\0' => Some("\\0"),
+                _ => None,
+            };
+            match named {
+                Some(e) if c == '\\' || rng.bool() => out.push_str(e),
+                _ if (c as u32) < 0x100 && rng.bool() => {
+                    if rng.bool() {
+                        out.push_str(&format!("\\x{:02X}", c as u32));
+                    } else {
+                        out.push_str(&format!("\\x{:02x}", c as u32));
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn prop_escapes_roundtrip() {
+        check("prop_escapes_roundtrip", 500, |rng| {
+            let s = string(rng);
+            let escaped = escape(rng, &s);
+            assert_eq!(interpret_escapes(&escaped), s, "escaped form: {escaped:?}");
+        });
+    }
+
+    /// Arbitrary input — dense in backslashes, `x`, hex digits and multi-byte
+    /// chars right after `\x` — never panics, and text with no backslash
+    /// passes through untouched.
+    #[test]
+    fn prop_escapes_arbitrary_input_never_panics() {
+        check("prop_escapes_arbitrary_input_never_panics", 500, |rng| {
+            let s = string(rng);
+            let _ = interpret_escapes(&s);
+            let plain: String = s.chars().filter(|&c| c != '\\').collect();
+            assert_eq!(interpret_escapes(&plain), plain);
+        });
+    }
+}

@@ -361,8 +361,9 @@ where
                 let seq_comp = block_data[1];
                 let payload = &block_data[2..2 + block_size];
 
-                // Validate sequence number
-                if seq != expected_seq || seq.wrapping_add(seq_comp) != 0xFF {
+                // Validate the block number's complement here and the number
+                // itself after the checksum: a duplicate needs telling apart.
+                if seq.wrapping_add(seq_comp) != 0xFF {
                     send_fn(&[NAK]).map_err(XmodemError::SendFailed)?;
                     continue;
                 }
@@ -383,6 +384,20 @@ where
                         send_fn(&[NAK]).map_err(XmodemError::SendFailed)?;
                         continue;
                     }
+                }
+
+                if seq != expected_seq {
+                    // A resend of the block just accepted means our ACK was
+                    // lost: ACK it again and drop the copy. NAKing it (as this
+                    // used to) made the sender resend it until it gave up
+                    // with TooManyRetries (gh #317).
+                    let reply = if block_count > 0 && seq == expected_seq.wrapping_sub(1) {
+                        ACK
+                    } else {
+                        NAK
+                    };
+                    send_fn(&[reply]).map_err(XmodemError::SendFailed)?;
+                    continue;
                 }
 
                 file_data.extend_from_slice(payload);
@@ -674,5 +689,247 @@ mod tests {
         let input = vec![0x41, SUB];
         let output = run_loopback(&input, XmodemMode::Checksum).unwrap();
         assert_eq!(output, vec![0x41]); // trailing SUB stripped
+    }
+}
+
+/// Property tests (gh #317).
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::{check, hex, Rng};
+    use crate::transfer::prop_support::{payload, Script, Wire};
+    use std::time::Duration;
+
+    const MODES: [XmodemMode; 3] = [XmodemMode::Checksum, XmodemMode::Crc, XmodemMode::OneK];
+
+    fn strip_sub(data: &[u8]) -> Vec<u8> {
+        let end = data.iter().rposition(|&b| b != SUB).map_or(0, |i| i + 1);
+        data[..end].to_vec()
+    }
+
+    /// The encode side: the packets a sender emits for `data`, in order, each
+    /// with the payload it carries.
+    fn packets(data: &[u8], mode: XmodemMode) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut seq = 1u8;
+        let blocks: Vec<(Vec<u8>, bool)> = match mode {
+            XmodemMode::OneK => split_into_1k_blocks(data),
+            _ => split_into_blocks(data)
+                .into_iter()
+                .map(|b| (b, false))
+                .collect(),
+        };
+        blocks
+            .into_iter()
+            .map(|(block, large)| {
+                let p = match mode {
+                    XmodemMode::Checksum => build_packet_checksum(&block, seq),
+                    _ => build_packet_crc(&block, seq, large),
+                };
+                seq = seq.wrapping_add(1);
+                (p, block)
+            })
+            .collect()
+    }
+
+    fn receive(mode: XmodemMode, script: &mut Script) -> (Result<Vec<u8>, XmodemError>, Vec<u8>) {
+        let mut sent = Vec::new();
+        let result = receive_xmodem(
+            mode,
+            |b: &[u8]| {
+                sent.extend_from_slice(b);
+                Ok(())
+            },
+            |n, t| script.recv(n, t),
+            |_, _| {},
+        );
+        (result, sent)
+    }
+
+    /// encode → decode: the packets for any data, then EOT, decode to the data
+    /// (less the SUB padding XMODEM cannot tell from data), every block ACKed.
+    #[test]
+    fn prop_xmodem_block_roundtrip() {
+        check("prop_xmodem_block_roundtrip", 120, |rng| {
+            let mode = *rng.pick(&MODES);
+            let data = payload(rng);
+            let pkts = packets(&data, mode);
+            let mut wire: Vec<u8> = pkts.iter().flat_map(|(p, _)| p.clone()).collect();
+            wire.push(EOT);
+            let (result, sent) = receive(mode, &mut Script::new(wire));
+            let got = result.unwrap_or_else(|e| panic!("{mode:?}, {} bytes: {e}", data.len()));
+            assert_eq!(got, strip_sub(&data), "{mode:?}");
+            let init = if mode == XmodemMode::Checksum {
+                NAK
+            } else {
+                CRC_INIT
+            };
+            let mut want = vec![init];
+            want.extend(std::iter::repeat(ACK).take(pkts.len() + 1));
+            assert_eq!(sent, want, "{mode:?}: receiver replies");
+        });
+    }
+
+    /// send → receive: what `send_xmodem` writes, against a receiver that ACKs
+    /// everything, is exactly those packets, and `receive_xmodem` decodes it.
+    #[test]
+    fn prop_xmodem_send_receive_roundtrip() {
+        check("prop_xmodem_send_receive_roundtrip", 120, |rng| {
+            let mode = *rng.pick(&MODES);
+            let data = payload(rng);
+            let init = if mode == XmodemMode::Checksum {
+                NAK
+            } else {
+                CRC_INIT
+            };
+            let mut wire = Vec::new();
+            let mut calls = 0;
+            send_xmodem(
+                &data,
+                mode,
+                |b: &[u8]| {
+                    wire.extend_from_slice(b);
+                    Ok(())
+                },
+                |_, _| {
+                    calls += 1;
+                    Some(vec![if calls == 1 { init } else { ACK }])
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            let mut want: Vec<u8> = packets(&data, mode)
+                .into_iter()
+                .flat_map(|(p, _)| p)
+                .collect();
+            want.push(EOT);
+            assert!(
+                wire == want,
+                "{mode:?}: sender output differs from the packets"
+            );
+            let (result, _) = receive(mode, &mut Script::new(wire));
+            assert_eq!(result.unwrap(), strip_sub(&data), "{mode:?}");
+        });
+    }
+
+    /// A damaged stream (bit flips, dropped / inserted / duplicated bytes,
+    /// line noise, timeouts) never panics, and with a CRC never yields data
+    /// that was not sent: whatever comes back is the first `k` blocks.
+    #[test]
+    fn prop_xmodem_receiver_rejects_corruption() {
+        check("prop_xmodem_receiver_rejects_corruption", 150, |rng| {
+            let mode = *rng.pick(&MODES);
+            let len = rng.len_upto(3000);
+            let data = rng.bytes(len);
+            let pkts = packets(&data, mode);
+            let mut wire = Vec::new();
+            for (p, _) in &pkts {
+                let mut p = p.clone();
+                if rng.one_in(3) {
+                    rng.mutate(&mut p);
+                }
+                if rng.one_in(6) {
+                    let n = rng.len_upto(20);
+                    wire.extend(rng.bytes_biased(n, &[SOH, STX, EOT, CAN]));
+                }
+                wire.extend(p);
+            }
+            if rng.bool() {
+                wire.push(EOT);
+            }
+            let script_rng = Rng::new(rng.next_u64());
+            let mut script = Script::with_timeouts(wire, script_rng, 50);
+            let (result, _) = receive(mode, &mut script);
+            if let (Ok(got), true) = (result, mode != XmodemMode::Checksum) {
+                let ok = (0..=pkts.len()).any(|k| {
+                    let prefix: Vec<u8> = pkts[..k].iter().flat_map(|(_, b)| b.clone()).collect();
+                    strip_sub(&prefix) == got
+                });
+                assert!(
+                    ok,
+                    "{mode:?}: accepted data that is no prefix of the blocks: {}",
+                    hex(&got)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn prop_xmodem_arbitrary_bytes_never_panic() {
+        check("prop_xmodem_arbitrary_bytes_never_panic", 200, |rng| {
+            let mode = *rng.pick(&MODES);
+            let len = rng.len_upto(2000);
+            let favourites = [SOH, STX, EOT, ACK, NAK, CAN, CRC_INIT, 0x01, 0xFE];
+            let stream = rng.bytes_biased(len, &favourites);
+            let script_rng = Rng::new(rng.next_u64());
+            let _ = receive(
+                mode,
+                &mut Script::with_timeouts(stream.clone(), script_rng, 30),
+            );
+
+            // The sender against a receiver answering garbage.
+            let n = rng.len_upto(1500);
+            let data = rng.bytes(n);
+            let mut responses = Script::with_timeouts(stream, Rng::new(rng.next_u64()), 30);
+            let _ = send_xmodem(
+                &data,
+                mode,
+                |_: &[u8]| Ok(()),
+                |n, t| responses.recv(n, t),
+                |_, _| {},
+            );
+        });
+    }
+
+    /// Two live engines on an in-memory line; one of the receiver's block ACKs
+    /// is lost, so the sender times out and resends that block. The receiver
+    /// must ACK the duplicate (XMODEM's rule) and the transfer must succeed.
+    #[test]
+    fn prop_xmodem_lost_ack_recovers() {
+        check("prop_xmodem_lost_ack_recovers", 12, |rng| {
+            let mode = *rng.pick(&MODES);
+            let len = rng.range(1, 3000);
+            let data = rng.bytes(len);
+            let blocks = packets(&data, mode).len();
+            let drop_ack = rng.range(1, blocks); // the n-th block ACK is lost
+            let (to_rx, to_tx) = (Wire::default(), Wire::default());
+
+            let sender = {
+                let (to_rx, to_tx, data) = (to_rx.clone(), to_tx.clone(), data.clone());
+                std::thread::spawn(move || {
+                    send_xmodem(
+                        &data,
+                        mode,
+                        |b: &[u8]| {
+                            to_rx.send(b);
+                            Ok(())
+                        },
+                        |n, _| to_tx.recv(n, Duration::from_millis(30)),
+                        |_, _| {},
+                    )
+                })
+            };
+            let mut acks = 0;
+            let received = receive_xmodem(
+                mode,
+                |b: &[u8]| {
+                    if b == [ACK] {
+                        acks += 1;
+                        if acks == drop_ack {
+                            return Ok(()); // lost on the line
+                        }
+                    }
+                    to_tx.send(b);
+                    Ok(())
+                },
+                |n, _| to_rx.recv(n, Duration::from_secs(1)),
+                |_, _| {},
+            );
+            let sent = sender.join().unwrap();
+            assert!(
+                sent.is_ok(),
+                "{mode:?}, ACK {drop_ack} of {blocks} lost: sender {sent:?}"
+            );
+            assert_eq!(received.unwrap(), strip_sub(&data), "{mode:?}");
+        });
     }
 }

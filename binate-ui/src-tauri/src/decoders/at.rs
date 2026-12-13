@@ -252,3 +252,76 @@ mod tests {
         assert_eq!(decoder.id(), "at-commands");
     }
 }
+
+/// Property tests (gh #317): arbitrary bytes never panic and chunking never
+/// changes what is decoded — in particular a CRLF split across two reads.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::decoders::prop_support::{assert_chunking_invariant, assert_survives};
+    use crate::test_rng::{check, Rng};
+
+    const LINES: &[&str] = &[
+        "AT",
+        "at+cgmi",
+        "ATI",
+        "OK",
+        "ok",
+        "ERROR",
+        "+CME ERROR: 10",
+        "+CMS ERROR: 300",
+        "+CREG: 1,5",
+        "+CSQ: 21,99",
+        "+QIURC: \"recv\",0",
+        "+",
+        "+:",
+        ":",
+        "RING",
+        "  OK  ",
+        "AT+CMGS=\"+15551234567\"",
+        "é€",
+        "\u{FFFD}",
+        "",
+    ];
+
+    fn stream(rng: &mut Rng) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..rng.below(10) {
+            match rng.below(3) {
+                0 => {
+                    let len = rng.len_upto(30);
+                    out.extend(rng.bytes_biased(len, b"\r\n+:,AT"));
+                }
+                _ => out.extend_from_slice(rng.pick(LINES).as_bytes()),
+            }
+            out.extend_from_slice(rng.pick(&[&b"\r\n"[..], b"\r", b"\n", b"\n\r", b"\r\r\n", b""]));
+        }
+        if rng.one_in(4) {
+            rng.mutate(&mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn prop_at_arbitrary_bytes_never_panic() {
+        check("prop_at_arbitrary_bytes_never_panic", 400, |rng| {
+            let len = rng.len_upto(300);
+            let input = if rng.bool() {
+                rng.bytes(len)
+            } else {
+                rng.bytes_biased(len, b"\r\n+:,ATOK")
+            };
+            assert_survives(rng, &mut ATCommandDecoder::new(), &input);
+        });
+    }
+
+    #[test]
+    fn prop_at_chunking_invariance() {
+        check("prop_at_chunking_invariance", 300, |rng| {
+            let input = stream(rng);
+            assert_chunking_invariant(rng, &input, Direction::Rx, &|| {
+                Box::new(ATCommandDecoder::new())
+            });
+        });
+    }
+}

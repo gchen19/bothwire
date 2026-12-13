@@ -532,3 +532,153 @@ mod tests {
         assert_eq!(json.timestamp, 1234567890.0);
     }
 }
+
+/// Property tests (gh #317): a model-based check of the hex store under random
+/// appends, flushes, polls and clears.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::{check, hex};
+    use std::sync::{Arc, Mutex};
+
+    type Line = (String, usize, Vec<u8>);
+
+    fn line(e: &HexEntry) -> Line {
+        (e.direction.clone(), e.offset, e.bytes.clone())
+    }
+
+    fn observed(store: &mut HexStore) -> Arc<Mutex<Vec<Line>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        store.lines_flushed_observers.insert(
+            Uuid::new_v4(),
+            Box::new(move |new: &[HexEntry]| sink.lock().unwrap().extend(new.iter().map(line))),
+        );
+        seen
+    }
+
+    /// Every line ever emitted (via the observer) must tile each direction's
+    /// byte stream exactly, in order, with contiguous offsets; full lines are
+    /// 16 bytes and only a flush emits a short one; the store keeps exactly
+    /// the newest `max_entries` of them; `entries_since` hands a poller exactly
+    /// what is new; and the byte counters match.
+    #[test]
+    fn prop_hex_store_model() {
+        check("prop_hex_store_model", 200, |rng| {
+            let max = if rng.one_in(4) {
+                50_000
+            } else {
+                rng.range(1, 40)
+            };
+            let mut store = HexStore::with_max_entries(max);
+            let seen = observed(&mut store);
+            let mut sent: [Vec<u8>; 2] = [Vec::new(), Vec::new()]; // RX, TX since last clear
+            let mut flushed_upto = [0usize; 2]; // bytes covered by a flush
+            let mut base = 0usize; // index in `seen` where the current clear-epoch starts
+            let mut poll_from = 0usize;
+
+            for _ in 0..rng.range(1, 40) {
+                match rng.below(10) {
+                    0 => {
+                        store.flush_pending();
+                        flushed_upto = [sent[0].len(), sent[1].len()];
+                    }
+                    1 if rng.one_in(3) => {
+                        store.clear();
+                        sent = [Vec::new(), Vec::new()];
+                        flushed_upto = [0, 0];
+                        base = seen.lock().unwrap().len();
+                        poll_from = 0;
+                    }
+                    2 => {
+                        // An incremental poller sees exactly the lines it has not
+                        // seen yet that are still retained.
+                        let all = seen.lock().unwrap();
+                        let epoch = &all[base..];
+                        let live_from = epoch.len().saturating_sub(max);
+                        let want = &epoch[poll_from.max(live_from)..];
+                        let got: Vec<Line> =
+                            store.entries_since(poll_from).iter().map(line).collect();
+                        assert_eq!(got, want, "poll from {poll_from}");
+                        poll_from = store.total_seen();
+                    }
+                    _ => {
+                        let len = rng.len_upto(70);
+                        let data = rng.bytes(len);
+                        if rng.bool() {
+                            store.append_rx(&data);
+                            sent[0].extend_from_slice(&data);
+                        } else {
+                            store.append_tx(&data);
+                            sent[1].extend_from_slice(&data);
+                        }
+                    }
+                }
+            }
+
+            let all = seen.lock().unwrap().clone();
+            let epoch = &all[base..];
+            for (d, name) in [(0usize, "RX"), (1, "TX")] {
+                let lines: Vec<&Line> = epoch.iter().filter(|l| l.0 == name).collect();
+                let mut offset = 0;
+                for l in &lines {
+                    assert_eq!(l.1, offset, "{name} offsets must be contiguous");
+                    assert!(!l.2.is_empty() && l.2.len() <= 16);
+                    if l.2.len() < 16 {
+                        assert!(
+                            offset + l.2.len() <= flushed_upto[d],
+                            "short line without a flush"
+                        );
+                    }
+                    offset += l.2.len();
+                }
+                let tiled: Vec<u8> = lines.iter().flat_map(|l| l.2.clone()).collect();
+                assert!(
+                    sent[d].starts_with(&tiled),
+                    "{name} lines are not a prefix of the stream\n  sent: {}\n  lines: {}",
+                    hex(&sent[d]),
+                    hex(&tiled)
+                );
+                assert!(
+                    sent[d].len() - tiled.len() < 16,
+                    "{name}: a full line was held back"
+                );
+            }
+            assert_eq!(store.rx_bytes(), sent[0].len() as u64);
+            assert_eq!(store.tx_bytes(), sent[1].len() as u64);
+            assert_eq!(store.total_seen(), epoch.len());
+            assert_eq!(store.entry_count(), epoch.len().min(max));
+            let live: Vec<Line> = store.entries().iter().map(line).collect();
+            assert_eq!(live, &epoch[epoch.len() - epoch.len().min(max)..]);
+            for e in store.entries() {
+                let json = HexEntryJson::from(e);
+                assert_eq!(json.hex.len(), 48, "{:?}", json.hex);
+                assert_eq!(json.ascii.chars().count(), 18, "{:?}", json.ascii);
+            }
+        });
+    }
+
+    /// Without flushes, each direction's lines depend only on its bytes, not
+    /// on how the appends split them. (How RX and TX lines interleave in
+    /// `entries()` does depend on the reads, by design: it is arrival order.)
+    #[test]
+    fn prop_hex_store_chunking_invariance() {
+        check("prop_hex_store_chunking_invariance", 200, |rng| {
+            let len = rng.len_upto(400);
+            let data = rng.bytes(len);
+            let lines = |reads: &[&[u8]]| {
+                let mut s = HexStore::new();
+                for r in reads {
+                    s.append_rx(r);
+                    s.append_tx(r);
+                }
+                s.flush_pending();
+                let mut lines: Vec<Line> = s.entries().iter().map(line).collect();
+                lines.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+                lines
+            };
+            let reads = rng.chunks(&data);
+            assert_eq!(lines(&[&data]), lines(&reads), "data: {}", hex(&data));
+        });
+    }
+}

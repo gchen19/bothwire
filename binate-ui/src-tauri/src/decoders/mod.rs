@@ -248,6 +248,149 @@ pub fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
+/// Shared helpers for the decoder property tests (gh #317).
+#[cfg(test)]
+pub(crate) mod prop_support {
+    use super::*;
+    use crate::test_rng::{hex, Rng};
+
+    /// Everything a message carries except its wall-clock timestamp, which
+    /// differs between two otherwise identical decodes.
+    pub type MsgKey = (
+        String,
+        String,
+        String,
+        Vec<(String, String)>,
+        Direction,
+        MessageColor,
+    );
+
+    pub fn keys(msgs: &[DecodedMessage]) -> Vec<MsgKey> {
+        msgs.iter()
+            .map(|m| {
+                (
+                    m.decoder_name.clone(),
+                    m.summary.clone(),
+                    m.raw.clone(),
+                    m.fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.value.clone()))
+                        .collect(),
+                    m.direction,
+                    m.color,
+                )
+            })
+            .collect()
+    }
+
+    /// Function codes worth hitting: every one the PDU parser knows, their
+    /// exception forms, and a few it does not.
+    pub const MODBUS_FCS: &[u8] = &[
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0F, 0x10, 0x81, 0x83, 0x86, 0x90, 0x00, 0x2B,
+        0x42, 0xFF,
+    ];
+
+    /// Unit id, function code and PDU data of a Modbus frame: request-shaped,
+    /// response-shaped, exception-shaped, or arbitrary.
+    pub fn modbus_parts(rng: &mut Rng) -> (u8, u8, Vec<u8>) {
+        let unit = if rng.bool() {
+            rng.range(1, 247) as u8
+        } else {
+            rng.byte()
+        };
+        let fc = if rng.one_in(5) {
+            rng.byte()
+        } else {
+            *rng.pick(MODBUS_FCS)
+        };
+        let data = match rng.below(5) {
+            0 => rng.bytes(4), // read request / write-single echo / write-multiple response
+            1 => {
+                let bc = rng.len_upto(250);
+                let mut d = vec![bc as u8];
+                d.extend(rng.bytes(bc));
+                d
+            }
+            2 => {
+                let bc = rng.len_upto(240);
+                let mut d = rng.bytes(4);
+                d.push(bc as u8);
+                d.extend(rng.bytes(bc));
+                d
+            }
+            3 => vec![rng.byte()], // exception code / exception status
+            _ => {
+                let len = rng.len_upto(252);
+                rng.bytes(len)
+            }
+        };
+        (unit, fc, data)
+    }
+
+    /// Feed `chunks` to `decoder` as successive reads; collect every message.
+    pub fn feed(
+        decoder: &mut dyn ProtocolDecoder,
+        chunks: &[&[u8]],
+        direction: Direction,
+    ) -> Vec<MsgKey> {
+        let mut out = Vec::new();
+        for chunk in chunks {
+            out.extend(keys(&decoder.process(chunk, direction)));
+        }
+        out
+    }
+
+    /// Decode `input` in one read, byte by byte, and in random reads, each
+    /// with a fresh decoder from `make`: all three must produce the same
+    /// messages. Each run doubles as a no-panic check on that chunking.
+    pub fn assert_chunking_invariant(
+        rng: &mut Rng,
+        input: &[u8],
+        direction: Direction,
+        make: &dyn Fn() -> Box<dyn ProtocolDecoder>,
+    ) {
+        let whole = feed(make().as_mut(), &[input], direction);
+        let bytewise: Vec<&[u8]> = input.chunks(1).collect();
+        let by_byte = feed(make().as_mut(), &bytewise, direction);
+        assert_eq!(
+            whole,
+            by_byte,
+            "one read vs byte-by-byte differ\n  input: {}",
+            hex(input)
+        );
+        let chunks = rng.random_chunks(input);
+        let sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
+        let chunked = feed(make().as_mut(), &chunks, direction);
+        assert_eq!(
+            whole,
+            chunked,
+            "one read vs random reads differ\n  input: {}\n  read sizes: {sizes:?}",
+            hex(input)
+        );
+    }
+
+    /// Feed `input` in arbitrary reads, then `reset` and feed it again: the
+    /// decoder must survive both and decode identically after the reset.
+    pub fn assert_survives(rng: &mut Rng, decoder: &mut dyn ProtocolDecoder, input: &[u8]) {
+        let direction = if rng.bool() {
+            Direction::Rx
+        } else {
+            Direction::Tx
+        };
+        let chunks = rng.chunks(input);
+        let first = feed(decoder, &chunks, direction);
+        decoder.reset();
+        let second = feed(decoder, &chunks, direction);
+        decoder.reset();
+        assert_eq!(
+            first,
+            second,
+            "decode after reset() differs\n  input: {}",
+            hex(input)
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +505,51 @@ mod tests {
         let msgs = engine.process(b"OK\r\n", Direction::Rx);
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].summary, "OK");
+    }
+}
+
+/// Engine-level property (gh #317): every built-in decoder enabled at once, plus
+/// a JSON plugin, survives arbitrary bytes in arbitrary reads and directions.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::check;
+
+    #[test]
+    fn prop_engine_all_decoders_never_panic() {
+        let plugin = json_plugin::JSONDecoderDefinition {
+            id: "p".to_string(),
+            name: "P".to_string(),
+            description: None,
+            rules: vec![json_plugin::DecoderRule {
+                id: "r".to_string(),
+                label: "num".to_string(),
+                pattern: Some(r"\d+".to_string()),
+                hex_pattern: Some("AA ??".to_string()),
+                color: "green".to_string(),
+                direction: None,
+            }],
+        };
+        check("prop_engine_all_decoders_never_panic", 150, |rng| {
+            let mut engine = DecoderEngine::with_defaults();
+            engine.add_json_plugins(std::slice::from_ref(&plugin));
+            for info in engine.list() {
+                engine.enable(&info.id);
+            }
+            let len = rng.len_upto(600);
+            let input = rng.bytes_biased(len, b"$*:,\r\n+AT\xAA");
+            for chunk in rng.chunks(&input) {
+                let dir = if rng.bool() {
+                    Direction::Rx
+                } else {
+                    Direction::Tx
+                };
+                engine.process(chunk, dir);
+            }
+            if rng.one_in(4) {
+                engine.reset_all();
+            }
+            let _ = engine.messages(None, Some(10));
+        });
     }
 }

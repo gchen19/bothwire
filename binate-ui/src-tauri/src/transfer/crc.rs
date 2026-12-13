@@ -124,3 +124,48 @@ mod tests {
         assert_eq!(crc1, crc2);
     }
 }
+
+/// Property tests (gh #317): both CRCs against an independent bit-serial
+/// reference, and the residue identities receivers rely on.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::test_rng::{check, hex, reference_crc};
+
+    #[test]
+    fn prop_crc16_xmodem_matches_reference() {
+        check("prop_crc16_xmodem_matches_reference", 300, |rng| {
+            let len = rng.len_upto(1100);
+            let data = rng.bytes(len);
+            let want = reference_crc(16, 0x1021, 0, false, 0, &data) as u16;
+            assert_eq!(crc16_xmodem(&data), want, "data: {}", hex(&data));
+        });
+    }
+
+    #[test]
+    fn prop_crc32_matches_reference() {
+        check("prop_crc32_matches_reference", 300, |rng| {
+            let len = rng.len_upto(1100);
+            let data = rng.bytes(len);
+            let want = reference_crc(32, 0x04C1_1DB7, 0xFFFF_FFFF, true, 0xFFFF_FFFF, &data);
+            assert_eq!(crc32(&data) as u64, want, "data: {}", hex(&data));
+        });
+    }
+
+    #[test]
+    fn prop_crc_residues() {
+        check("prop_crc_residues", 300, |rng| {
+            let len = rng.len_upto(600);
+            let data = rng.bytes(len);
+            // CRC-16/XMODEM appended big-endian (the X/YMODEM wire order) leaves 0.
+            let mut framed = data.clone();
+            framed.extend_from_slice(&crc16_xmodem(&data).to_be_bytes());
+            assert_eq!(crc16_xmodem(&framed), 0, "data: {}", hex(&data));
+            // CRC-32 appended little-endian (ZMODEM's order) leaves the fixed
+            // CRC-32 residue.
+            let mut framed = data.clone();
+            framed.extend_from_slice(&crc32(&data).to_le_bytes());
+            assert_eq!(crc32(&framed), 0x2144_DF1C, "data: {}", hex(&data));
+        });
+    }
+}

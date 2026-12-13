@@ -87,6 +87,46 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+/// The wire form of one ASCII frame: `:<HEX(unit_id, fc, data, lrc)>\r\n`.
+fn encode_frame(unit_id: u8, function_code: u8, data: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(3 + data.len());
+    payload.push(unit_id);
+    payload.push(function_code);
+    payload.extend_from_slice(data);
+    let lrc = modbus_pdu::lrc(&payload);
+    payload.push(lrc);
+    format!(":{}\r\n", hex_encode_upper(&payload)).into_bytes()
+}
+
+/// Decode a frame line as [`find_complete_frame`] returns it (`:` then hex,
+/// whitespace trimmed): strip the `:`, hex-decode, split off and verify the LRC.
+fn decode_frame(line: &str) -> Result<ModbusResponse, ModbusTransportError> {
+    let hex_part = line
+        .strip_prefix(':')
+        .ok_or(ModbusTransportError::InvalidResponse)?;
+    let bytes = hex_decode(hex_part).ok_or(ModbusTransportError::InvalidResponse)?;
+    // Need at least unit_id + fc + lrc.
+    if bytes.len() < 3 {
+        return Err(ModbusTransportError::FrameTooShort(bytes.len()));
+    }
+
+    let received_lrc = *bytes.last().unwrap();
+    let body = &bytes[..bytes.len() - 1];
+    let computed_lrc = modbus_pdu::lrc(body);
+    if received_lrc != computed_lrc {
+        return Err(ModbusTransportError::LrcError {
+            expected: computed_lrc,
+            received: received_lrc,
+        });
+    }
+
+    Ok(ModbusResponse {
+        unit_id: bytes[0],
+        function_code: bytes[1],
+        data: bytes[2..bytes.len() - 1].to_vec(),
+    })
+}
+
 /// Scan `buf` for a completed frame line: the first newline-terminated line
 /// whose content (after stripping whitespace) starts with `:` and is at least
 /// 5 chars long. Returns the trimmed frame string if found, else `None`.
@@ -95,10 +135,12 @@ fn hex_nibble(b: u8) -> Option<u8> {
 /// before the new request, so leaving it around for the duration of this call
 /// is fine and mirrors the Swift implementation's re-scan-on-each-chunk shape.
 fn find_complete_frame(buf: &[u8]) -> Option<String> {
-    if !buf.contains(&b'\n') {
-        return None;
-    }
-    let text = String::from_utf8_lossy(buf);
+    // Only lines that have their newline. Splitting the whole buffer also
+    // yielded the unterminated tail, so once any earlier line had ended (a
+    // stray CRLF, a noise line) a response still arriving was taken as a
+    // complete frame, cut short — an LRC error or a bogus decode (gh #317).
+    let end = buf.iter().rposition(|&b| b == b'\n')?;
+    let text = String::from_utf8_lossy(&buf[..end]);
     for line in text.split('\n') {
         let trimmed = line.trim_matches(|c: char| c.is_whitespace());
         if trimmed.starts_with(':') && trimmed.len() >= 5 {
@@ -126,22 +168,13 @@ impl ModbusTransport for SerialASCIITransport {
         self.rx_buffer.lock().unwrap().clear();
 
         // Build the ASCII frame: `:<hex(unit_id, fc, data, lrc)>\r\n`
-        let mut payload = Vec::with_capacity(3 + data.len());
-        payload.push(unit_id);
-        payload.push(function_code);
-        payload.extend_from_slice(data);
-        let lrc = modbus_pdu::lrc(&payload);
-        payload.push(lrc);
-
-        let hex = hex_encode_upper(&payload);
-        let frame_str = format!(":{}\r\n", hex);
-        let frame_bytes = frame_str.as_bytes();
+        let frame_bytes = encode_frame(unit_id, function_code, data);
 
         self.session
-            .write(frame_bytes)
+            .write(&frame_bytes)
             .map_err(ModbusTransportError::SendFailed)?;
         if let Some(cb) = &self.on_sent {
-            cb(frame_bytes);
+            cb(&frame_bytes);
         }
 
         // Wait for a CRLF-terminated line beginning with ':'. Poll the buffer
@@ -170,32 +203,7 @@ impl ModbusTransport for SerialASCIITransport {
             cb(frame_line.as_bytes());
         }
 
-        // Strip leading ':', hex-decode, split off LRC, verify.
-        let hex_part = &frame_line[1..];
-        let bytes = match hex_decode(hex_part) {
-            Some(b) => b,
-            None => return Err(ModbusTransportError::InvalidResponse),
-        };
-        // Need at least unit_id + fc + lrc.
-        if bytes.len() < 3 {
-            return Err(ModbusTransportError::FrameTooShort(bytes.len()));
-        }
-
-        let received_lrc = *bytes.last().unwrap();
-        let body = &bytes[..bytes.len() - 1];
-        let computed_lrc = modbus_pdu::lrc(body);
-        if received_lrc != computed_lrc {
-            return Err(ModbusTransportError::LrcError {
-                expected: computed_lrc,
-                received: received_lrc,
-            });
-        }
-
-        Ok(ModbusResponse {
-            unit_id: bytes[0],
-            function_code: bytes[1],
-            data: bytes[2..bytes.len() - 1].to_vec(),
-        })
+        decode_frame(&frame_line)
     }
 
     fn send_broadcast(
@@ -209,21 +217,13 @@ impl ModbusTransport for SerialASCIITransport {
 
         // Broadcast frame: `:<hex(0, fc, data, lrc)>\r\n`. Write and return —
         // a broadcast expects no reply.
-        let mut payload = Vec::with_capacity(3 + data.len());
-        payload.push(0);
-        payload.push(function_code);
-        payload.extend_from_slice(data);
-        let lrc = modbus_pdu::lrc(&payload);
-        payload.push(lrc);
-
-        let frame_str = format!(":{}\r\n", hex_encode_upper(&payload));
-        let frame_bytes = frame_str.as_bytes();
+        let frame_bytes = encode_frame(0, function_code, data);
 
         self.session
-            .write(frame_bytes)
+            .write(&frame_bytes)
             .map_err(ModbusTransportError::SendFailed)?;
         if let Some(cb) = &self.on_sent {
-            cb(frame_bytes);
+            cb(&frame_bytes);
         }
 
         // Broadcast turnaround, then discard any non-conformant echo.
@@ -563,5 +563,131 @@ mod tests {
 
             session.close();
         }
+    }
+}
+
+/// Property tests (gh #317): framing round-trips, and a partly received
+/// response is never mistaken for a complete one.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::decoders::prop_support::modbus_parts;
+    use crate::test_rng::{check, hex, Rng};
+
+    /// Lines a noisy bus might carry ahead of the response: no `:` in them.
+    fn noise_lines(rng: &mut Rng) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..rng.below(3) {
+            let n = rng.len_upto(20);
+            let mut line = rng.bytes_biased(n, b"0123456789ABCDEF\r \xC3\xA9");
+            line.retain(|&b| b != b':' && b != b'\n');
+            out.extend(line);
+            out.extend_from_slice(rng.pick(&[&b"\r\n"[..], b"\n"]));
+        }
+        out
+    }
+
+    /// What `prop_ascii_transport_prefix_never_yields_partial_frame` found.
+    #[test]
+    fn partial_frame_after_a_finished_line_is_not_complete() {
+        assert_eq!(find_complete_frame(b"\r\n:0103020064"), None);
+        assert_eq!(
+            find_complete_frame(b"\r\n:0103020064B6\r\n"),
+            Some(":0103020064B6".to_string())
+        );
+    }
+
+    #[test]
+    fn prop_ascii_transport_frame_roundtrip() {
+        check("prop_ascii_transport_frame_roundtrip", 400, |rng| {
+            let (unit, fc, data) = modbus_parts(rng);
+            let mut buf = noise_lines(rng);
+            buf.extend(encode_frame(unit, fc, &data));
+            let n = rng.len_upto(10);
+            buf.extend(rng.bytes(n)); // whatever follows
+            let line =
+                find_complete_frame(&buf).unwrap_or_else(|| panic!("no frame in {}", hex(&buf)));
+            assert_eq!(
+                decode_frame(&line),
+                Ok(ModbusResponse {
+                    unit_id: unit,
+                    function_code: fc,
+                    data
+                }),
+                "buffer: {}",
+                hex(&buf)
+            );
+        });
+    }
+
+    /// `send_request` re-scans the RX buffer as bytes trickle in, so every
+    /// prefix of the incoming stream is seen. A prefix must yield either no
+    /// frame yet or the frame the whole stream yields — never a cut-off one.
+    #[test]
+    fn prop_ascii_transport_prefix_never_yields_partial_frame() {
+        check(
+            "prop_ascii_transport_prefix_never_yields_partial_frame",
+            300,
+            |rng| {
+                let (unit, fc, data) = modbus_parts(rng);
+                let mut buf = noise_lines(rng);
+                buf.extend(encode_frame(unit, fc, &data));
+                let full = find_complete_frame(&buf);
+                assert!(full.is_some());
+                for end in 0..=buf.len() {
+                    let partial = find_complete_frame(&buf[..end]);
+                    assert!(
+                        partial.is_none() || partial == full,
+                        "after {end} of {} bytes: {partial:?}, complete: {full:?}\n  stream: {}",
+                        buf.len(),
+                        hex(&buf)
+                    );
+                }
+            },
+        );
+    }
+
+    /// LRC catches any single changed byte, so changing one hex digit of a
+    /// frame to a different digit must be rejected.
+    #[test]
+    fn prop_ascii_transport_changed_digit_is_rejected() {
+        check(
+            "prop_ascii_transport_changed_digit_is_rejected",
+            300,
+            |rng| {
+                let (unit, fc, data) = modbus_parts(rng);
+                let mut wire = encode_frame(unit, fc, &data);
+                let i = rng.range(1, wire.len() - 3);
+                let old = (wire[i] as char).to_digit(16).unwrap();
+                let new = (old + rng.range(1, 15) as u32) % 16;
+                wire[i] = std::char::from_digit(new, 16).unwrap().to_ascii_uppercase() as u8;
+                let line = find_complete_frame(&wire).unwrap();
+                assert!(
+                    matches!(
+                        decode_frame(&line),
+                        Err(ModbusTransportError::LrcError { .. })
+                    ),
+                    "{}",
+                    hex(&wire)
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn prop_ascii_transport_arbitrary_bytes_never_panic() {
+        check(
+            "prop_ascii_transport_arbitrary_bytes_never_panic",
+            400,
+            |rng| {
+                let len = rng.len_upto(200);
+                let buf = rng.bytes_biased(len, b":0123456789abcdefABCDEF\r\n \xE2\x82\xAC");
+                if let Some(line) = find_complete_frame(&buf) {
+                    let _ = decode_frame(&line);
+                }
+                let _ = decode_frame(&String::from_utf8_lossy(&buf));
+                let _ = hex_decode(&String::from_utf8_lossy(&buf));
+            },
+        );
     }
 }
