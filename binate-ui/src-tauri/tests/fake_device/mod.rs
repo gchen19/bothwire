@@ -77,13 +77,20 @@ impl FakeDevice {
     }
 
     /// Send one control command (`reset`, `hang`, `break`, `unplug`, `replug`,
-    /// `oracle`, `state`, ...) and return the device's JSON answer.
+    /// `xoff`, `xon`, `oracle`, `state`, ...) and return the device's JSON answer.
     pub fn control(&self, cmd: &str) -> Value {
-        let mut stream = UnixStream::connect(&self.control_path).expect("connect control socket");
+        self.request(json!({ "cmd": cmd }))
+    }
+
+    /// Send a control request with arguments, e.g.
+    /// `json!({"cmd": "rx_raw", "clear": true})`.
+    pub fn request(&self, req: Value) -> Value {
+        let mut stream = UnixStream::connect(&self.control_path)
+            .unwrap_or_else(|e| panic!("connect control socket {}: {e}", self.control_path));
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("set timeout");
-        writeln!(stream, "{}", json!({ "cmd": cmd })).expect("write control request");
+        writeln!(stream, "{}", req).expect("write control request");
         let mut line = String::new();
         BufReader::new(stream)
             .read_line(&mut line)
@@ -94,6 +101,23 @@ impl FakeDevice {
     /// The device's seeded facts (firmware version, devices, sensors, token).
     pub fn facts(&self) -> Value {
         self.control("state")["facts"].clone()
+    }
+
+    /// The device's `state`: profile, facts, flash CRC, byte counters
+    /// (`rx_bytes`, `tx_bytes`), flow-control state (`xoff`, `rx_while_xoff`).
+    pub fn state(&self) -> Value {
+        self.control("state")
+    }
+
+    /// Every byte the device has received on the wire, before its shell saw
+    /// them; `clear` empties the capture after reading it.
+    pub fn rx_raw(&self, clear: bool) -> Vec<u8> {
+        let resp = self.request(json!({ "cmd": "rx_raw", "clear": clear }));
+        let hex = resp["hex"].as_str().expect("rx_raw hex");
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("rx_raw hex digit"))
+            .collect()
     }
 
     /// Every oracle event so far.

@@ -81,6 +81,29 @@ impl RxObservers {
 /// Accumulates RX data for pattern matching and buffer inspection.
 pub struct ReceiveBuffer {
     buffer: Arc<Mutex<String>>,
+    /// The start of a UTF-8 character whose remaining bytes haven't arrived
+    /// yet. A serial read can end anywhere, and decoding each read on its own
+    /// turned a `°` split across two reads into two U+FFFD, so a `wait_for`
+    /// on text containing it never matched (gh #315).
+    partial: Mutex<Vec<u8>>,
+}
+
+/// How many trailing bytes of `bytes` are an incomplete — but so far valid —
+/// UTF-8 sequence, to hold back until the next read completes it. Only the
+/// last three bytes can be one (a sequence is at most four long), and std's own
+/// validation decides, so a byte that can never start a valid sequence is not
+/// held.
+fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
+    let lo = bytes.len().saturating_sub(3);
+    for i in (lo..bytes.len()).rev() {
+        if bytes[i] & 0xC0 != 0x80 {
+            return match std::str::from_utf8(&bytes[i..]) {
+                Err(e) if e.valid_up_to() == 0 && e.error_len().is_none() => bytes.len() - i,
+                _ => 0,
+            };
+        }
+    }
+    0
 }
 
 impl Default for ReceiveBuffer {
@@ -93,14 +116,23 @@ impl ReceiveBuffer {
     pub fn new() -> Self {
         Self {
             buffer: Arc::new(Mutex::new(String::new())),
+            partial: Mutex::new(Vec::new()),
         }
     }
 
     /// Feed received data (called from the serial reader callback).
+    ///
+    /// Bytes that aren't UTF-8 still become U+FFFD, as before; what changed is
+    /// that a character split across two reads is decoded whole.
     pub fn feed(&self, data: &[u8]) {
-        let text = String::from_utf8_lossy(data);
-        let mut buf = self.buffer.lock().unwrap();
-        buf.push_str(&text);
+        let mut partial = self.partial.lock().unwrap();
+        let mut bytes = std::mem::take(&mut *partial);
+        bytes.extend_from_slice(data);
+        let keep = incomplete_utf8_tail(&bytes);
+        let (done, rest) = bytes.split_at(bytes.len() - keep);
+        let text = String::from_utf8_lossy(done);
+        self.buffer.lock().unwrap().push_str(&text);
+        *partial = rest.to_vec();
     }
 
     /// Get buffer contents, optionally clearing.
@@ -1775,6 +1807,57 @@ mod tests {
         assert_eq!(buf.get(false), "Hello World");
         // Non-clearing get should preserve contents
         assert_eq!(buf.get(false), "Hello World");
+    }
+
+    /// A multi-byte character split across reads must decode whole (gh #315):
+    /// a device writing one byte at a time made `°` arrive as two U+FFFD.
+    #[test]
+    fn test_receive_buffer_joins_utf8_split_across_feeds() {
+        let buf = ReceiveBuffer::new();
+        let text = "23.5°C → µs 😀";
+        for b in text.as_bytes() {
+            buf.feed(std::slice::from_ref(b));
+        }
+        assert_eq!(buf.get(false), text);
+        assert!(buf
+            .wait_for("°C → µs 😀", Duration::from_millis(10))
+            .is_ok());
+    }
+
+    /// Bytes that can't be UTF-8 still become U+FFFD and aren't held back, and
+    /// a held lead byte that the next read doesn't complete is replaced then.
+    #[test]
+    fn test_receive_buffer_invalid_utf8_is_still_replaced() {
+        let buf = ReceiveBuffer::new();
+        buf.feed(b"a\xff");
+        assert_eq!(buf.get(false), "a\u{FFFD}");
+        buf.feed(b"\xc2");
+        assert_eq!(
+            buf.get(false),
+            "a\u{FFFD}",
+            "a lone lead byte waits for more"
+        );
+        buf.feed(b"b");
+        assert_eq!(buf.get(false), "a\u{FFFD}\u{FFFD}b");
+        // Every ASCII byte survives, binary or not.
+        buf.get(true);
+        buf.feed(b"\x00\r\n\x11\x13\x1b\x80\x7f");
+        assert_eq!(buf.get(false), "\0\r\n\u{11}\u{13}\u{1b}\u{FFFD}\u{7f}");
+    }
+
+    #[test]
+    fn test_incomplete_utf8_tail() {
+        assert_eq!(incomplete_utf8_tail(b""), 0);
+        assert_eq!(incomplete_utf8_tail(b"abc"), 0);
+        assert_eq!(incomplete_utf8_tail("°".as_bytes()), 0);
+        assert_eq!(incomplete_utf8_tail(&"°".as_bytes()[..1]), 1);
+        assert_eq!(incomplete_utf8_tail(&"→".as_bytes()[..2]), 2);
+        assert_eq!(incomplete_utf8_tail(&"😀".as_bytes()[..3]), 3);
+        assert_eq!(incomplete_utf8_tail("😀".as_bytes()), 0);
+        // Never a valid start: not held.
+        assert_eq!(incomplete_utf8_tail(b"\xff"), 0);
+        assert_eq!(incomplete_utf8_tail(b"\xe0\x80"), 0); // overlong
+        assert_eq!(incomplete_utf8_tail(b"\x80\x80"), 0);
     }
 
     #[test]

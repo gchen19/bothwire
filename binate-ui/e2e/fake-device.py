@@ -29,8 +29,12 @@ JSON object per line and answers one JSON line:
     {"cmd": "break"}              -> what a serial BREAK does: interrupts a hang
     {"cmd": "unplug"}             -> close the pty and remove the link (a USB pull)
     {"cmd": "replug"}             -> a fresh pty under the same link
+    {"cmd": "xoff"} / "xon"       -> send XOFF (0x13) / XON (0x11) to the client, as a
+                                     device asking it to pause / resume sending
+    {"cmd": "rx_raw", "clear": b} -> every byte received so far, as hex (capped)
     {"cmd": "oracle"}             -> {"ok": true, "events": [...]} every event so far
-    {"cmd": "state"}              -> profile, the seeded facts, flash CRC, hung/plugged
+    {"cmd": "state"}              -> profile, the seeded facts, flash CRC, hung/plugged,
+                                     byte counters
     {"cmd": "quit"}
 
 Determinism: everything a test might assert on is derived from `--seed`. Content
@@ -65,6 +69,10 @@ PROMPT = "uart:~$ "
 ZEPHYR_VERSION = "3.7.0"
 FLASH_SIZE = 4096
 HEXDUMP_MAX = 65536
+UPLOAD_MAX = 65536
+UPLOAD_EVENT_HEX_MAX = 4096  # an upload's bytes are in its oracle event up to this size
+RX_RAW_MAX = 1 << 20         # how much raw input `rx_raw` keeps
+XON, XOFF = 0x11, 0x13
 CTRL_C = 0x03
 BACKSPACES = (0x08, 0x7F)
 
@@ -204,6 +212,20 @@ class Device:
         self.boot_time = time.monotonic()
         self.line = bytearray()
         self.last_term = None
+        # Raw input capture and byte counters (gh #315): what arrived on the
+        # wire before any line discipline, so a test can tell "the client sent
+        # the wrong bytes" from "the shell parsed them oddly".
+        self.rx_raw = bytearray()
+        self.rx_total = 0
+        self.tx_total = 0
+        # Software flow control: whether we have told the client XOFF, and how
+        # many bytes it sent us anyway.
+        self.xoff_sent = False
+        self.rx_while_xoff = 0
+        # `upload <n>`: the next n bytes are data, not shell input.
+        self.upload_remaining = 0
+        self.upload_buf = bytearray()
+        self.upload_skip = None
         self.master = None
         self.slave = None
         self.plugged = False
@@ -290,10 +312,11 @@ class Device:
             while i < len(data):
                 n = len(data) - i if chunk <= 0 else self.timing.randint(1, chunk)
                 try:
-                    os.write(self.master, data[i:i + n])
+                    written = os.write(self.master, data[i:i + n])
                 except OSError:
                     return
-                i += n
+                self.tx_total += written
+                i += written
                 if delay and i < len(data):
                     time.sleep(delay)
 
@@ -309,6 +332,11 @@ class Device:
 
     def feed(self, data):
         """Handle bytes the client sent."""
+        self.rx_total += len(data)
+        if len(self.rx_raw) < RX_RAW_MAX:
+            self.rx_raw += data[:RX_RAW_MAX - len(self.rx_raw)]
+        if self.xoff_sent:
+            self.rx_while_xoff += len(data)
         if not self.baud_matches():
             self.record("rx_garbled", bytes=len(data), reason="baud_mismatch")
             return
@@ -316,6 +344,9 @@ class Device:
             self.feed_byte(b)
 
     def feed_byte(self, b):
+        if self.upload_remaining:
+            self.feed_upload_byte(b)
+            return
         if b == CTRL_C:
             self.record("ctrl_c", hung=self.hung)
             with self.lock:
@@ -366,6 +397,27 @@ class Device:
         self.line.append(b)
         if self.p["echo"]:
             self.write(bytes([b]))
+
+    def feed_upload_byte(self, b):
+        # In 'any' mode the command line's CRLF (or LFCR) is one terminator, so
+        # its second half is not the first data byte.
+        skip, self.upload_skip = self.upload_skip, None
+        if skip is not None and b == skip:
+            return
+        self.upload_buf.append(b)
+        self.upload_remaining -= 1
+        if self.upload_remaining:
+            return
+        data = bytes(self.upload_buf)
+        self.upload_buf = bytearray()
+        digest = hashlib.sha256(data).hexdigest()
+        fields = {"length": len(data), "sha256": digest}
+        if len(data) <= UPLOAD_EVENT_HEX_MAX:
+            fields["data"] = data.hex()
+        self.record("upload", **fields)
+        with self.lock:
+            self.out_line(f"GOT {len(data)} sha256 {digest}")
+            self.prompt()
 
     # ── commands ──────────────────────────────────────────────────────────────
 
@@ -469,6 +521,24 @@ class Device:
             self.write(self.eol)
             self.out_line("END")
             self.prompt()
+
+    def cmd_upload(self, cmd, args):
+        """`upload <n>`: take the next n bytes verbatim (no echo, no line editing,
+        Ctrl-C included) and answer with their SHA-256. A binary-safe path from
+        the client to the device, which the shell itself can't be."""
+        try:
+            length = int(args[0], 0)
+            if not 0 < length <= UPLOAD_MAX:
+                raise ValueError
+        except (IndexError, ValueError):
+            self.respond(cmd, [f"usage: upload <1-{UPLOAD_MAX}>"])
+            return
+        self.upload_remaining = length
+        self.upload_buf = bytearray()
+        self.upload_skip = None
+        if self.p["eol_in"] == "any" and self.last_term in (0x0D, 0x0A):
+            self.upload_skip = 0x0A if self.last_term == 0x0D else 0x0D
+        self.respond(cmd, [f"READY {length}"], prompt=False)
 
     def cmd_flash(self, cmd, args):
         usage = "usage: flash write <addr> <hex> | flash read <addr> <len> | flash crc | flash erase"
@@ -581,13 +651,24 @@ class Device:
             for raw in f:
                 try:
                     req = json.loads(raw)
-                    resp = self.control(req.get("cmd"))
+                    resp = self.control(req.get("cmd"), req)
                 except Exception as exc:  # report, never crash the device
                     resp = {"ok": False, "error": str(exc)}
                 f.write((json.dumps(resp) + "\n").encode())
                 f.flush()
 
-    def control(self, cmd):
+    def send_flow(self, byte, event):
+        with self.lock:
+            if self.master is None:
+                return {"ok": False, "error": "unplugged"}
+            # Recorded before the byte goes out, like every answer (gh #314).
+            self.record(event)
+            self.xoff_sent = byte == XOFF
+            os.write(self.master, bytes([byte]))
+        return {"ok": True}
+
+    def control(self, cmd, req=None):
+        req = req or {}
         if cmd == "ping":
             return {"ok": True}
         if cmd == "reset":
@@ -616,6 +697,16 @@ class Device:
                 self.open_pty()
                 self.record("replug", slave=self.slave_name)
             return {"ok": True, "slave": self.slave_name}
+        if cmd == "xoff":
+            return self.send_flow(XOFF, "xoff")
+        if cmd == "xon":
+            return self.send_flow(XON, "xon")
+        if cmd == "rx_raw":
+            with self.lock:
+                data = bytes(self.rx_raw)
+                if req.get("clear"):
+                    self.rx_raw = bytearray()
+            return {"ok": True, "hex": data.hex(), "length": len(data)}
         if cmd == "oracle":
             with self.events_lock:
                 return {"ok": True, "events": list(self.events)}
@@ -629,6 +720,10 @@ class Device:
                 "hung": self.hung,
                 "plugged": self.plugged,
                 "link": self.link,
+                "rx_bytes": self.rx_total,
+                "tx_bytes": self.tx_total,
+                "xoff": self.xoff_sent,
+                "rx_while_xoff": self.rx_while_xoff,
             }
         if cmd == "quit":
             threading.Thread(target=lambda: (time.sleep(0.05), self.shutdown()), daemon=True).start()
@@ -687,6 +782,7 @@ COMMANDS = {
     "log": Device.cmd_log,
     "hexdump": Device.cmd_hexdump,
     "flash": Device.cmd_flash,
+    "upload": Device.cmd_upload,
     "reboot": Device.cmd_reboot,
     "hang": Device.cmd_hang,
 }

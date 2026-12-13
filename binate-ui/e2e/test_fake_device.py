@@ -105,11 +105,11 @@ class FakeDevice:
             time.sleep(0.005)
         return buf
 
-    def control(self, cmd):
+    def control(self, cmd, **fields):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.connect(self.link + ".ctl")
         with s, s.makefile("rwb") as f:
-            f.write((json.dumps({"cmd": cmd}) + "\n").encode())
+            f.write((json.dumps({"cmd": cmd, **fields}) + "\n").encode())
             f.flush()
             return json.loads(f.readline())
 
@@ -242,6 +242,56 @@ class BinaryAndChunking(DeviceCase):
         chunked = self.spawn("--seed", "5", "--no-echo", "--chunk", "3",
                              "--byte-delay-ms", "0").command("hexdump 2048", prompt="END\r\nuart:~$ ")
         self.assertEqual(whole, chunked)
+
+
+class UploadFlowControlAndCounters(DeviceCase):
+    """The hooks the serial I/O suite (gh #315) grades from."""
+
+    def test_upload_takes_every_byte_value_verbatim(self):
+        dev = self.spawn("--no-echo")
+        payload = bytes(range(256))  # 0x03, 0x0D, 0x0A, 0x7F, 0x11, 0x13 included
+        self.assertIn(b"READY 256", dev.command("upload 256", eol="\r\n", prompt="READY 256\r\n"))
+        dev.send(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        self.assertIn(f"GOT 256 sha256 {digest}".encode(), dev.read_until("uart:~$ "))
+        ups = [e for e in dev.control("oracle")["events"] if e["event"] == "upload"]
+        self.assertEqual(ups, [dict(ups[0], length=256, sha256=digest, data=payload.hex())])
+        # Back to the shell afterwards: the upload swallowed nothing extra.
+        self.assertIn(b"Zephyr", dev.command("kernel version"))
+
+    def test_upload_in_cr_mode_keeps_a_leading_lf_as_data(self):
+        dev = self.spawn("--no-echo", "--eol-in", "cr")
+        dev.command("upload 2", eol="\r", prompt="READY 2\r\n")
+        dev.send(b"\n\x00")
+        out = dev.read_until("uart:~$ ")
+        self.assertIn(hashlib.sha256(b"\n\x00").hexdigest().encode(), out)
+
+    def test_xoff_and_xon_reach_the_client_and_input_while_paused_is_counted(self):
+        dev = self.spawn("--no-echo")
+        self.assertTrue(dev.control("xoff")["ok"])
+        self.assertEqual(dev.read_until(b"\x13"), b"\x13")
+        dev.send("abc")
+        deadline = time.monotonic() + 2
+        while dev.control("state")["rx_while_xoff"] < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        state = dev.control("state")
+        self.assertTrue(state["xoff"])
+        self.assertEqual(state["rx_while_xoff"], 3)
+        self.assertTrue(dev.control("xon")["ok"])
+        self.assertEqual(dev.read_until(b"\x11"), b"\x11")
+        self.assertFalse(dev.control("state")["xoff"])
+        kinds = [e["event"] for e in dev.control("oracle")["events"]]
+        self.assertLess(kinds.index("xoff"), kinds.index("xon"))
+
+    def test_rx_raw_is_the_wire_bytes_and_the_counters_agree(self):
+        dev = self.spawn("--no-echo")
+        out = dev.command("kernel version", eol="\r\n")
+        raw = dev.control("rx_raw", clear=True)
+        self.assertEqual(bytes.fromhex(raw["hex"]), b"kernel version\r\n")
+        self.assertEqual(dev.control("rx_raw")["length"], 0)
+        state = dev.control("state")
+        self.assertEqual(state["rx_bytes"], len(b"kernel version\r\n"))
+        self.assertEqual(state["tx_bytes"], len(out))
 
 
 class Flash(DeviceCase):

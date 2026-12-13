@@ -6,7 +6,7 @@ Two pty-backed devices live here. Both are stdlib-only Python and need no privil
 |---|---|---|
 | Talks back | No: drains input, or replays a `.scn` scenario one way | Yes: a small Zephyr-shell model |
 | Used by | the WebdriverIO e2e port pool (`scripts/e2e.sh`), decoder panes | serial I/O tests (gh #315), MCP contract tests (gh #316), the agent benchmark (gh #320) |
-| Control | none | `<link>.ctl` Unix socket: reset, hang, break, unplug/replug, oracle, state |
+| Control | none | `<link>.ctl` Unix socket: reset, hang, break, unplug/replug, xoff/xon, rx_raw, oracle, state |
 
 ## fake-device.py (gh #314)
 
@@ -23,8 +23,16 @@ link and control socket exist.
 `sensor get <0-7>`, `echo <text>`, `token`, `store <text>`, `log on|off`,
 `hexdump <n>` (raw bytes between `BEGIN n` and `END`), `flash write <addr> <hex>`,
 `flash read <addr> <len>`, `flash crc`, `flash erase` (a 4 KiB region, erased to 0xFF),
-`reboot` (boot noise, banner, boot log, prompt), `hang` (ignores input until Ctrl-C or a
-control-channel `break`).
+`upload <n>` (prints `READY n`, takes the next n bytes verbatim — Ctrl-C, CR and LF
+included — and answers `GOT n sha256 <hex>`; in `eol_in any` mode the command's CR LF is
+one terminator, so its LF is not data), `reboot` (boot noise, banner, boot log, prompt),
+`hang` (ignores input until Ctrl-C or a control-channel `break`).
+
+**Control extras for the serial I/O suite (gh #315):** `xoff` / `xon` write 0x13 / 0x11 to
+the client, as a device pausing and resuming it; `state` then reports `xoff` and
+`rx_while_xoff` (bytes the client sent anyway). `{"cmd": "rx_raw", "clear": true}` returns
+every byte received on the wire (hex, capped at 1 MiB) before the shell parsed it. `state`
+also carries `rx_bytes` / `tx_bytes` counters to compare with a client's own.
 
 **Quirks** (flags or `--profile '{json}'`): `prompt`, `eol_out` (`crlf`|`lf`|`cr`), `eol_in`
 (`any`|`cr`|`lf`|`crlf`), `echo`, `chunk` (max bytes per write), `byte_delay_ms`,
@@ -38,8 +46,9 @@ changes how bytes arrive and never what they are. `kernel uptime` is the one wal
 value; it is recorded in the oracle.
 
 **Oracle.** `{"cmd": "oracle"}` on the control socket (or `--oracle file.jsonl`) returns
-every event: lines received, each command and its response, hexdump SHA-256, flash
-writes, stored values, resets, hangs, ignored and garbled input. Tests and the benchmark
+every event: lines received, each command and its response, hexdump SHA-256, uploads
+(length, SHA-256, and the bytes up to 4 KiB), flash writes, stored values, resets, hangs,
+xoff/xon, ignored and garbled input. Tests and the benchmark
 grade from this rather than from what a client says it saw.
 
 **Self-test:** `python3 e2e/test_fake_device.py -v` (gating in CI on Linux and macOS).
@@ -62,7 +71,9 @@ grade from this rather than from what a client says it saw.
   Binate client looked mismatched and got junk.
 
 From Rust, `src-tauri/tests/fake_device/mod.rs` spawns the device and wraps the control
-socket (`FakeDevice::spawn`, `control`, `facts`, `events_of`); `tests/fake_device_helper.rs`
-shows a `serialport` client holding a conversation with it.
+socket (`FakeDevice::spawn`, `control`, `request`, `facts`, `state`, `rx_raw`, `events_of`);
+`tests/fake_device_helper.rs` shows a `serialport` client holding a conversation with it, and
+`tests/serial_pty.rs` (gh #315) drives a real `binate direct` session against it through
+`tests/session_client/mod.rs`.
 
 Windows has no pty; com0com or a real loopback is a question for the HIL lane (gh #319).
