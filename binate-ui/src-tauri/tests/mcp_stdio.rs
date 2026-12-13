@@ -6,16 +6,121 @@
 //! actually completes an `initialize` round-trip over stdio and then lists its
 //! tools. This does, by speaking newline-delimited JSON-RPC to a real child
 //! process — no sockets, no app, no hardware.
+//!
+//! It also pins the tool *contract* (gh #316): the input schemas of both
+//! profiles (insta snapshots in `tests/snapshots/`), the `core` schema budget
+//! #261 chose, the error shape of every bad call, and — on Linux, against the
+//! fake device from #314 — the golden agent workflows over real round trips.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Ceiling for one request/response round-trip. Generous: a debug-built
 /// binary starting cold on a busy CI runner still answers well inside it.
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Everything a `binate-mcp` child could touch outside its own stdio, moved
+/// into one throwaway directory per test (gh #316): the headless-session
+/// registry, the session sockets (`BINATE_SOCKET_DIR`, inherited by the
+/// `binate direct` children it spawns), an app socket nothing serves (so the
+/// app reads as "down"), and `HOME`/XDG dirs for anything that resolves a
+/// config path. No test here can see — or disturb — a real Binate on the
+/// machine, and parallel tests can't see each other's sessions. The directory
+/// also stops the socket litter #261 found under `/tmp`.
+struct McpEnv {
+    dir: tempfile::TempDir,
+}
+
+impl McpEnv {
+    fn new() -> Self {
+        // Short, under /tmp on Unix: a session socket's path must fit in
+        // sun_path (~104-108 bytes), and $TMPDIR can be long (macOS).
+        #[cfg(unix)]
+        let dir = tempfile::Builder::new()
+            .prefix("mcp.")
+            .tempdir_in("/tmp")
+            .expect("tempdir for the MCP env");
+        #[cfg(not(unix))]
+        let dir = tempfile::Builder::new()
+            .prefix("mcp.")
+            .tempdir()
+            .expect("tempdir for the MCP env");
+        std::fs::create_dir_all(dir.path().join("home")).expect("home dir");
+        Self { dir }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn registry(&self) -> PathBuf {
+        self.path().join("mcp-sessions.json")
+    }
+
+    /// An app-socket address nothing serves, so the app reads as "down".
+    fn absent_app_socket(&self) -> String {
+        if cfg!(unix) {
+            self.path()
+                .join("no-app.sock")
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            // Named pipes live in one machine-wide namespace, not a directory.
+            let tag = self
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            format!(r"\\.\pipe\binate-mcp-test-no-app-{tag}")
+        }
+    }
+
+    fn apply(&self, cmd: &mut Command) {
+        let home = self.path().join("home");
+        cmd.env("BINATE_MCP_REGISTRY", self.registry())
+            // Unix only; Windows pipes ignore it (see `ipc::socket_path`).
+            .env("BINATE_SOCKET_DIR", self.path())
+            .env("BINATE_MCP_APP_SOCKET", self.absent_app_socket())
+            .env("BINATE_BIN", env!("CARGO_BIN_EXE_binate"))
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_STATE_HOME", home.join(".local/state"))
+            .env("XDG_RUNTIME_DIR", self.path())
+            .env_remove("BINATE_MCP_TIMEOUT_SECS");
+    }
+
+    /// Pids of the headless sessions the registry still tracks.
+    fn tracked_pids(&self) -> Vec<u32> {
+        std::fs::read_to_string(self.registry())
+            .ok()
+            .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r["pid"].as_u64().map(|p| p as u32))
+            .collect()
+    }
+}
+
+impl Drop for McpEnv {
+    /// `binate direct` children outlive the MCP that spawned them by design
+    /// (gh #165). A test that fails before its `direct_disconnect` must not
+    /// leave one running, so stop whatever the registry still names.
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        for pid in self.tracked_pids() {
+            // SAFETY: plain syscall; the pid came from this test's own registry.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+        }
+    }
+}
 
 /// Newline-delimited JSON-RPC over the child's stdio, read on a worker thread
 /// so every wait is deadline-bounded (a wedged server fails the test in
@@ -24,6 +129,68 @@ struct McpChild {
     child: Child,
     stdin: std::process::ChildStdin,
     lines: mpsc::Receiver<String>,
+    /// Responses that arrived while waiting for a different id (pipelined
+    /// calls), with their arrival time.
+    stash: HashMap<u64, (Value, Instant)>,
+    next_id: u64,
+    env: McpEnv,
+}
+
+/// One `tools/call` answer, with how long it took to arrive.
+struct ToolReply {
+    raw: Value,
+    elapsed: Duration,
+}
+
+impl ToolReply {
+    /// A JSON-RPC level error (unknown tool, malformed request).
+    fn rpc_error(&self) -> Option<&Value> {
+        self.raw.get("error")
+    }
+
+    /// The MCP `isError` flag on a tool result.
+    fn is_error_flag(&self) -> bool {
+        self.raw["result"]["isError"] == json!(true)
+    }
+
+    /// The concatenated text content of the result.
+    fn text(&self) -> String {
+        self.raw["result"]["content"]
+            .as_array()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default()
+    }
+
+    /// The tool's JSON payload — every binate tool answers with one, and
+    /// encodes its own failures in it as `{"ok": false, "error": ...}`.
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.text())
+            .unwrap_or_else(|e| panic!("tool result is not JSON ({e}): {}", self.raw))
+    }
+
+    /// The payload, asserting `ok: true`.
+    fn ok(&self) -> Value {
+        let v = self.json();
+        assert_eq!(v["ok"], json!(true), "expected ok: true, got {v}");
+        v
+    }
+
+    /// The payload's error text, asserting `ok: false`.
+    fn err(&self) -> String {
+        let v = self.json();
+        assert_eq!(v["ok"], json!(false), "expected ok: false, got {v}");
+        v["error"]
+            .as_str()
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| panic!("ok: false without an error string: {v}"))
+            .to_string()
+    }
 }
 
 impl McpChild {
@@ -34,11 +201,9 @@ impl McpChild {
     /// `profile` is the `BINATE_MCP_TOOLS` value, or `None` to leave it unset
     /// and exercise the default (gh #261).
     fn spawn_with_profile(profile: Option<&str>) -> Self {
-        // Point the session registry at a throwaway file and the app socket at
-        // an address nothing serves: the handshake must not depend on — or
-        // disturb — a real Binate on the machine.
-        let registry = std::env::temp_dir().join(format!("mcp-stdio-{}.json", std::process::id()));
+        let env = McpEnv::new();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_binate-mcp"));
+        env.apply(&mut cmd);
         // Explicitly cleared when unset, so a `BINATE_MCP_TOOLS` in the
         // developer's own environment cannot change what this asserts.
         match profile {
@@ -46,14 +211,6 @@ impl McpChild {
             None => cmd.env_remove("BINATE_MCP_TOOLS"),
         };
         let mut child = cmd
-            .env("BINATE_MCP_REGISTRY", &registry)
-            .env(
-                "BINATE_MCP_APP_SOCKET",
-                std::env::temp_dir()
-                    .join(format!("mcp-stdio-no-app-{}.sock", std::process::id()))
-                    .to_string_lossy()
-                    .to_string(),
-            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -65,7 +222,33 @@ impl McpChild {
             child,
             stdin,
             lines,
+            stash: HashMap::new(),
+            next_id: 100,
+            env,
         }
+    }
+
+    /// Spawn and complete the handshake, ready for `tools/*` requests.
+    fn start(profile: Option<&str>) -> Self {
+        let mut mcp = Self::spawn_with_profile(profile);
+        mcp.send(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "binate-tests", "version": "0"},
+            }
+        }));
+        let init = mcp.response(1);
+        assert!(
+            init.get("error").is_none(),
+            "initialize failed: {}",
+            init["error"]
+        );
+        mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        mcp
     }
 
     fn send(&mut self, msg: Value) {
@@ -78,21 +261,86 @@ impl McpChild {
     /// Next JSON message from the server, ignoring anything that isn't a
     /// response to `id` (log lines, notifications).
     fn response(&mut self, id: u64) -> Value {
-        let deadline = std::time::Instant::now() + RPC_TIMEOUT;
+        self.response_within(id, RPC_TIMEOUT).0
+    }
+
+    /// The response to `id` and when it arrived, failing the test if none
+    /// comes within `timeout`. Responses to other ids are kept for later.
+    fn response_within(&mut self, id: u64, timeout: Duration) -> (Value, Instant) {
+        if let Some(hit) = self.stash.remove(&id) {
+            return hit;
+        }
+        let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline
-                .checked_duration_since(std::time::Instant::now())
+                .checked_duration_since(Instant::now())
                 .unwrap_or_default();
-            let line = self.lines.recv_timeout(remaining).unwrap_or_else(|_| {
-                panic!("no response to request {} within {:?}", id, RPC_TIMEOUT)
-            });
+            let line = self
+                .lines
+                .recv_timeout(remaining)
+                .unwrap_or_else(|_| panic!("no response to request {} within {:?}", id, timeout));
             let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
-            if v.get("id").and_then(|i| i.as_u64()) == Some(id) {
-                return v;
+            let now = Instant::now();
+            match v.get("id").and_then(|i| i.as_u64()) {
+                Some(got) if got == id => return (v, now),
+                Some(other) => {
+                    self.stash.insert(other, (v, now));
+                }
+                None => {}
             }
         }
+    }
+
+    /// Fire a `tools/call` without waiting; returns its request id.
+    fn send_call(&mut self, name: &str, args: Value) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }));
+        id
+    }
+
+    /// Call a tool and wait (bounded) for its answer.
+    fn call_within(&mut self, name: &str, args: Value, timeout: Duration) -> ToolReply {
+        let sent = Instant::now();
+        let id = self.send_call(name, args);
+        let (raw, at) = self.response_within(id, timeout);
+        ToolReply {
+            raw,
+            elapsed: at - sent,
+        }
+    }
+
+    fn call(&mut self, name: &str, args: Value) -> ToolReply {
+        self.call_within(name, args, RPC_TIMEOUT)
+    }
+
+    /// `tools/list` for this process's profile.
+    fn list_tools(&mut self) -> Vec<Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}}));
+        let listed = self.response(id);
+        assert!(
+            listed.get("error").is_none(),
+            "tools/list failed: {}",
+            listed["error"]
+        );
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no tools array: {}", listed))
+            .clone()
+    }
+
+    /// `true` while the server process is still running.
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 }
 
@@ -100,6 +348,7 @@ impl Drop for McpChild {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // `self.env` drops after this, stopping any headless session left behind.
     }
 }
 
@@ -148,32 +397,7 @@ const CORE_TOOL_COUNT: usize = 23;
 
 /// Drive a handshake and return the advertised tool names.
 fn list_tools_for(profile: Option<&str>) -> Vec<String> {
-    let mut mcp = McpChild::spawn_with_profile(profile);
-    mcp.send(json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "binate-tests", "version": "0"},
-        }
-    }));
-    let init = mcp.response(1);
-    assert!(
-        init.get("error").is_none(),
-        "initialize failed: {}",
-        init["error"]
-    );
-    mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    mcp.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}));
-    let listed = mcp.response(2);
-    assert!(
-        listed.get("error").is_none(),
-        "tools/list failed: {}",
-        listed["error"]
-    );
-    tool_names(listed["result"]["tools"].as_array().expect("tools array"))
+    tool_names(&McpChild::start(profile).list_tools())
 }
 
 /// `full` is the old surface exactly — nothing lost, nothing invented.
@@ -400,4 +624,931 @@ fn tool_names(tools: &[Value]) -> Vec<String> {
         .iter()
         .filter_map(|t| t["name"].as_str().map(String::from))
         .collect()
+}
+
+// ── Tool contract (gh #316) ─────────────────────────────────────────────────
+//
+// The names above are only half the contract. An agent's prompts and saved
+// workflows also depend on each tool's *arguments* (a renamed or retyped field
+// silently breaks every one of them), on what a bad call returns, and on the
+// size of the advertised schema, which #261 cut so harnesses stop deferring
+// the server.
+
+/// `tools/list` for a profile, normalized for a snapshot: tools sorted by name
+/// and every object's keys sorted, so the snapshot changes only when the
+/// contract does, never with serialization order.
+fn normalized_tools(profile: Option<&str>) -> String {
+    let mut tools = McpChild::start(profile).list_tools();
+    tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let normalized = sort_keys(Value::Array(tools));
+    serde_json::to_string_pretty(&normalized).expect("serialize tools")
+}
+
+fn sort_keys(v: Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k, sort_keys(v)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sort_keys).collect()),
+        other => other,
+    }
+}
+
+/// The schema an agent sees by default. A deliberate change is reviewed by
+/// re-running with `INSTA_UPDATE=always` (or `cargo insta review`) and
+/// committing the new snapshot; an accidental one fails here.
+#[test]
+fn core_profile_tool_schemas_match_the_snapshot() {
+    insta::assert_snapshot!("core_tools_list", normalized_tools(None));
+}
+
+#[test]
+fn full_profile_tool_schemas_match_the_snapshot() {
+    insta::assert_snapshot!("full_tools_list", normalized_tools(Some("full")));
+}
+
+/// Ceiling on the `core` profile's advertised schema, in characters of the
+/// compact JSON `tools` array that `tools/list` returns.
+///
+/// #261 cut the default surface to `core` so a harness stops deferring the
+/// server (a deferred server costs the agent a search round-trip before its
+/// first call, while `bash` is always resident). Measured at 10,638 chars when
+/// this was written (gh #316) — #261 quoted the same surface as ~11,100 by a
+/// whitespace-padded measure. The ceiling leaves room for a small fix, not a
+/// new tool: adding one should be a decision, made here.
+const CORE_SCHEMA_BUDGET_CHARS: usize = 11_000;
+
+#[test]
+fn core_profile_schema_stays_within_its_budget() {
+    let tools = McpChild::start(None).list_tools();
+    let chars = serde_json::to_string(&tools)
+        .expect("serialize tools")
+        .chars()
+        .count();
+    assert!(
+        chars <= CORE_SCHEMA_BUDGET_CHARS,
+        "the core tools/list schema is {chars} chars, over its {CORE_SCHEMA_BUDGET_CHARS}-char \
+         budget (10,638 when the budget was set, gh #316). #261 chose `core` to keep the \
+         default surface small enough that agent harnesses don't defer the server — move the \
+         new surface to the `full` profile, shorten descriptions, or raise the budget \
+         deliberately."
+    );
+}
+
+/// A value of the type a JSON-schema property asks for. Only needs to
+/// deserialize: every call built from these is broken on purpose in exactly
+/// one other argument, so it never reaches a socket or a device.
+fn valid_value(prop: &Value) -> Value {
+    match primary_type(prop).as_deref() {
+        Some("boolean") => json!(true),
+        Some("integer") => json!(1),
+        Some("number") => json!(1.0),
+        Some("array") => json!([]),
+        Some("object") => json!({}),
+        _ => json!("x"),
+    }
+}
+
+/// A value of some *other* type than the property asks for.
+fn wrong_type_value(prop: &Value) -> Value {
+    match primary_type(prop).as_deref() {
+        Some("string") => json!(12345),
+        Some("boolean") => json!("not-a-boolean"),
+        Some("integer") | Some("number") => json!("not-a-number"),
+        _ => json!(12345),
+    }
+}
+
+/// The schema's `type`, ignoring a `null` alternative (`Option<T>`).
+fn primary_type(prop: &Value) -> Option<String> {
+    match &prop["type"] {
+        Value::String(t) => Some(t.clone()),
+        Value::Array(ts) => ts
+            .iter()
+            .filter_map(|t| t.as_str())
+            .find(|t| *t != "null")
+            .map(String::from),
+        _ => None,
+    }
+}
+
+/// `(tool name, input schema)` for every tool with at least one required
+/// argument, across the whole (`full`) surface — read from the server, so a
+/// new tool is covered without touching this file.
+fn tools_with_required_args(mcp: &mut McpChild) -> Vec<(String, Value)> {
+    mcp.list_tools()
+        .into_iter()
+        .filter(|t| {
+            t["inputSchema"]["required"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+        })
+        .map(|t| {
+            (
+                t["name"].as_str().expect("tool name").to_string(),
+                t["inputSchema"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn required_args(schema: &Value) -> Vec<String> {
+    schema["required"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|a| a.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Valid values for every required argument of `schema`.
+fn valid_required_args(schema: &Value) -> serde_json::Map<String, Value> {
+    required_args(schema)
+        .into_iter()
+        .map(|name| {
+            let v = valid_value(&schema["properties"][&name]);
+            (name, v)
+        })
+        .collect()
+}
+
+/// How long a call with bad arguments may take. Rejecting arguments touches no
+/// socket and no device, so this is the "no hang" half of the contract.
+const BAD_ARGS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The error a bad call returned, asserting it is *structured*: the server's
+/// convention (rmcp's) is a tool result with `isError: true` and a text
+/// message; a JSON-RPC error or a binate `{"ok": false, "error"}` payload would
+/// also be an answer an agent can act on. An empty or successful result is not.
+fn structured_error(reply: &ToolReply, what: &str) -> String {
+    if let Some(err) = reply.rpc_error() {
+        let msg = err["message"].as_str().unwrap_or_default().to_string();
+        assert!(
+            !msg.is_empty(),
+            "{what}: JSON-RPC error with no message: {}",
+            reply.raw
+        );
+        return msg;
+    }
+    let text = reply.text();
+    if reply.is_error_flag() {
+        assert!(
+            !text.is_empty(),
+            "{what}: isError with no message: {}",
+            reply.raw
+        );
+        return text;
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) if v["ok"] == json!(false) && v["error"].as_str().is_some_and(|e| !e.is_empty()) => {
+            v["error"].as_str().unwrap().to_string()
+        }
+        _ => panic!("{what}: expected a structured error, got {}", reply.raw),
+    }
+}
+
+/// Every required argument, left out in turn: a structured error naming the
+/// argument, promptly, and the server still standing afterwards.
+#[test]
+fn every_tool_rejects_each_missing_required_argument_by_name() {
+    let mut mcp = McpChild::start(Some("full"));
+    let tools = tools_with_required_args(&mut mcp);
+    assert!(
+        tools.len() >= 10,
+        "expected the required-arg tools of the full surface, got {:?}",
+        tools.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
+    let mut cases = 0;
+    for (name, schema) in &tools {
+        for missing in required_args(schema) {
+            let mut args = valid_required_args(schema);
+            args.remove(&missing);
+            let what = format!("{name} without `{missing}`");
+            let reply = mcp.call_within(name, Value::Object(args), BAD_ARGS_TIMEOUT);
+            let msg = structured_error(&reply, &what);
+            assert!(
+                msg.contains(&missing),
+                "{what}: the error should name the missing argument, got {msg:?}"
+            );
+            cases += 1;
+        }
+    }
+    assert!(mcp.alive(), "the server died after {cases} bad calls");
+    mcp.call("ports_list", json!({})).ok();
+}
+
+/// Every required argument, given the wrong JSON type in turn: a structured
+/// error, promptly, and the server still standing afterwards.
+#[test]
+fn every_tool_rejects_a_wrongly_typed_required_argument() {
+    let mut mcp = McpChild::start(Some("full"));
+    let tools = tools_with_required_args(&mut mcp);
+    let mut cases = 0;
+    for (name, schema) in &tools {
+        for arg in required_args(schema) {
+            let mut args = valid_required_args(schema);
+            let bad = wrong_type_value(&schema["properties"][&arg]);
+            args.insert(arg.clone(), bad.clone());
+            let what = format!("{name} with `{arg}: {bad}`");
+            let reply = mcp.call_within(name, Value::Object(args), BAD_ARGS_TIMEOUT);
+            let msg = structured_error(&reply, &what);
+            assert!(
+                msg.contains("invalid type"),
+                "{what}: the error should say the type is wrong, got {msg:?}"
+            );
+            cases += 1;
+        }
+    }
+    assert!(cases > 0);
+    assert!(mcp.alive(), "the server died after {cases} bad calls");
+    mcp.call("ports_list", json!({})).ok();
+}
+
+/// A wrong type should say *which* argument is wrong, as a missing one does.
+/// Today it doesn't: serde's message is `invalid type: integer `12345`,
+/// expected a string` with no field name, so an agent that sent several
+/// arguments has to guess which one to fix.
+#[test]
+#[ignore = "gh #329: wrong-type errors don't name the argument (rmcp's Parameters<T> \
+            surfaces serde_json's message, which carries no field path)"]
+fn a_wrongly_typed_argument_is_named_in_the_error() {
+    let mut mcp = McpChild::start(Some("full"));
+    for (name, schema) in tools_with_required_args(&mut mcp) {
+        for arg in required_args(&schema) {
+            let mut args = valid_required_args(&schema);
+            args.insert(arg.clone(), wrong_type_value(&schema["properties"][&arg]));
+            let reply = mcp.call_within(&name, Value::Object(args), BAD_ARGS_TIMEOUT);
+            let msg = structured_error(&reply, &name);
+            assert!(
+                msg.contains(&arg),
+                "{name}: the error should name `{arg}`, got {msg:?}"
+            );
+        }
+    }
+}
+
+/// An unknown tool is a JSON-RPC error, not a silent empty result.
+#[test]
+fn an_unknown_tool_is_a_json_rpc_error() {
+    let mut mcp = McpChild::start(None);
+    // `router_start` exists under `full` only (gh #261).
+    for name in ["no_such_tool", "router_start"] {
+        let reply = mcp.call_within(name, json!({}), BAD_ARGS_TIMEOUT);
+        let err = reply
+            .rpc_error()
+            .unwrap_or_else(|| panic!("{name}: expected a JSON-RPC error, got {}", reply.raw));
+        assert!(
+            err["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "{name}: {err}"
+        );
+    }
+    assert!(mcp.alive());
+}
+
+/// The runtime failures an agent hits most — a session id that names nothing,
+/// a port that doesn't exist — answer with the server's own `ok: false`
+/// convention and a message that says what to do next, without hanging.
+/// No device needed, so this runs on every platform.
+#[test]
+fn unknown_sessions_and_missing_ports_get_actionable_errors() {
+    let mut mcp = McpChild::start(None);
+    let ghost = "00000000-0000-4000-8000-000000000316";
+
+    for (tool, args) in [
+        ("serial_send", json!({"data": "hi", "session_id": ghost})),
+        ("serial_receive", json!({"session_id": ghost})),
+        ("session_info", json!({"session_id": ghost})),
+        ("hex_dump", json!({"session_id": ghost})),
+        ("decoder_list", json!({"session_id": ghost})),
+    ] {
+        let reply = mcp.call_within(tool, args, BAD_ARGS_TIMEOUT);
+        let err = reply.err();
+        assert!(
+            err.contains("sessions_discover"),
+            "{tool} on an unknown session should steer to sessions_discover: {err}"
+        );
+    }
+    for tool in ["session_disconnect", "direct_disconnect"] {
+        let reply = mcp.call_within(tool, json!({"session_id": ghost}), BAD_ARGS_TIMEOUT);
+        let err = reply.err();
+        assert!(
+            err.contains("sessions_discover"),
+            "{tool} on an unknown session should steer to sessions_discover: {err}"
+        );
+    }
+
+    // `modem_set` validates `signal` before touching the session.
+    let err = mcp
+        .call_within(
+            "modem_set",
+            json!({"signal": "dcd", "enabled": true, "session_id": ghost}),
+            BAD_ARGS_TIMEOUT,
+        )
+        .err();
+    assert!(err.contains("Unknown signal 'dcd'"), "{err}");
+
+    // With the app down, the app-level tools still answer (gh #261) — and
+    // answer `ok: true`, because the call worked; the app is what's down.
+    let status = mcp
+        .call_within("app_status", json!({}), BAD_ARGS_TIMEOUT)
+        .ok();
+    assert_eq!(status["app"]["running"], json!(false), "{status}");
+    let listed = mcp
+        .call_within("sessions_list", json!({}), BAD_ARGS_TIMEOUT)
+        .ok();
+    assert_eq!(listed["app_running"], json!(false), "{listed}");
+
+    // No active session to default to, and the app is down: say so.
+    let err = mcp
+        .call_within("serial_send", json!({"data": "hi"}), BAD_ARGS_TIMEOUT)
+        .err();
+    assert!(err.contains("isn't running"), "{err}");
+
+    let missing = mcp.env.path().join("no-such-port");
+    let missing = missing.to_string_lossy().to_string();
+    for tool in ["direct_connect", "serial_probe", "serial_connect"] {
+        let reply = mcp.call(tool, json!({"port": missing}));
+        let err = reply.err();
+        assert!(
+            err.contains(&missing),
+            "{tool} on a missing port should name it: {err}"
+        );
+        assert!(
+            reply.elapsed < Duration::from_secs(10),
+            "{tool} took {:?} to fail",
+            reply.elapsed
+        );
+    }
+    assert!(
+        mcp.env.tracked_pids().is_empty(),
+        "a failed open must not leave a tracked session"
+    );
+}
+
+// ── Golden workflows against the fake device (gh #316) ──────────────────────
+//
+// Real round trips: the real `binate-mcp`, the real `binate direct` children
+// it spawns, and `e2e/fake-device.py` (gh #314) on a pty, graded from the
+// device's own oracle rather than from what the tools say they saw.
+//
+// Linux-only: `serialport` can't open a macOS pty (see `direct_lifecycle.rs`).
+
+#[cfg(target_os = "linux")]
+mod fake_device;
+
+#[cfg(target_os = "linux")]
+mod workflows {
+    use super::fake_device::FakeDevice;
+    use super::*;
+
+    /// The commands the device's oracle says it ran, in order.
+    fn device_cmds(dev: &FakeDevice) -> Vec<String> {
+        dev.events_of("cmd")
+            .iter()
+            .filter_map(|e| e["cmd"].as_str().map(String::from))
+            .collect()
+    }
+
+    /// `serial_receive` with `wait_for`, asserting it matched.
+    fn wait_for(mcp: &mut McpChild, sid: &str, pattern: &str) -> String {
+        let v = mcp
+            .call(
+                "serial_receive",
+                json!({"session_id": sid, "wait_for": pattern, "timeout_sec": 5}),
+            )
+            .json();
+        assert_eq!(
+            v["ok"],
+            json!(true),
+            "waiting for {pattern:?} on {sid}: {v}"
+        );
+        v["buffer"].as_str().unwrap_or_default().to_string()
+    }
+
+    fn send(mcp: &mut McpChild, sid: &str, data: &str) {
+        mcp.call("serial_send", json!({"session_id": sid, "data": data}))
+            .ok();
+    }
+
+    fn direct_connect(mcp: &mut McpChild, dev: &FakeDevice) -> String {
+        let v = mcp.call("direct_connect", json!({"port": dev.link})).ok();
+        v["session_id"].as_str().expect("session_id").to_string()
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks for existence.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    fn eventually(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        cond()
+    }
+
+    /// Decode a `hex_dump` row's `"76 65 ...  0D"` hex column.
+    fn hex_bytes(hex: &str) -> Vec<u8> {
+        hex.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).expect("hex byte"))
+            .collect()
+    }
+
+    /// Every byte `hex_dump` shows in one direction, in offset order.
+    fn hex_stream(dump: &Value, direction: &str) -> String {
+        let mut rows: Vec<&Value> = dump["entries"]
+            .as_array()
+            .expect("hex_dump entries")
+            .iter()
+            .filter(|e| e["direction"] == direction)
+            .collect();
+        rows.sort_by_key(|e| e["offset"].as_u64());
+        let bytes: Vec<u8> = rows
+            .iter()
+            .flat_map(|e| hex_bytes(e["hex"].as_str().unwrap_or_default()))
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The path an agent takes from nothing to a decoded protocol message and
+    /// back: `ports_list` → `serial_probe` (kept open) → `serial_send` →
+    /// `serial_receive`/`wait_for` → `hex_dump` → `decoder_enable` →
+    /// `session_disconnect`, with the app down throughout.
+    #[test]
+    fn the_common_agent_workflow_runs_end_to_end() {
+        let dev = FakeDevice::spawn(&["--seed", "7"]);
+        let facts = dev.facts();
+        let mut mcp = McpChild::start(None);
+
+        let ports = mcp.call("ports_list", json!({})).ok();
+        // A pty isn't enumerated as a serial port (no sysfs/udev entry), so
+        // this only pins that the entry point answers with the app down.
+        assert!(ports["ports"].is_array(), "{ports}");
+
+        let probe = mcp
+            .call(
+                "serial_probe",
+                json!({
+                    "port": dev.link,
+                    "send": "version\\r\\n",
+                    "wait_for": dev.prompt(),
+                    "timeout_sec": 5,
+                    "keep_open": true,
+                }),
+            )
+            .ok();
+        assert_eq!(probe["matched"], json!(true), "{probe}");
+        assert_eq!(probe["spawned_headless"], json!(true), "{probe}");
+        let fw = format!(
+            "fw {} build {}",
+            facts["fw_version"].as_str().unwrap(),
+            facts["build"].as_str().unwrap()
+        );
+        assert!(
+            probe["data"].as_str().unwrap().contains(&fw),
+            "expected {fw:?} in {probe}"
+        );
+        let sid = probe["session_id"]
+            .as_str()
+            .expect("keep_open returns the session id")
+            .to_string();
+
+        send(&mut mcp, &sid, "sensor get 2\r\n");
+        let buffer = wait_for(&mut mcp, &sid, "sensor 2: temp=");
+        let expected = facts["sensors"]["2"].as_f64().unwrap();
+        let reading = buffer
+            .split("sensor 2: temp=")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse::<f64>().ok());
+        assert!(
+            reading.is_some_and(|r| (r - expected).abs() < 1e-9),
+            "sensor 2 should read {expected}, got {reading:?} in {buffer:?}"
+        );
+        let plain = mcp.call("serial_receive", json!({"session_id": sid})).ok();
+        assert!(plain["buffer"]
+            .as_str()
+            .unwrap()
+            .contains("sensor 2: temp="));
+
+        let dump = mcp.call("hex_dump", json!({"session_id": sid})).ok();
+        let tx = hex_stream(&dump, "TX");
+        let rx = hex_stream(&dump, "RX");
+        assert!(tx.contains("sensor get 2\r\n"), "TX in hex_dump: {tx:?}");
+        assert!(rx.contains("sensor 2: temp="), "RX in hex_dump: {rx:?}");
+        assert_eq!(dump["tx_bytes"].as_u64(), Some(tx.len() as u64), "{dump}");
+        mcp.call("hex_clear", json!({"session_id": sid})).ok();
+        let cleared = mcp.call("hex_dump", json!({"session_id": sid})).ok();
+        assert_eq!(cleared["entries"], json!([]), "{cleared}");
+
+        let decoders = mcp.call("decoder_list", json!({"session_id": sid})).ok();
+        let has_at = decoders["decoders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["id"] == "at-commands" && d["enabled"] == json!(false));
+        assert!(has_at, "{decoders}");
+        mcp.call(
+            "decoder_enable",
+            json!({"session_id": sid, "decoder_id": "at-commands"}),
+        )
+        .ok();
+        let decoders = mcp.call("decoder_list", json!({"session_id": sid})).ok();
+        assert!(
+            decoders["decoders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["id"] == "at-commands" && d["enabled"] == json!(true)),
+            "{decoders}"
+        );
+        let err = mcp
+            .call(
+                "decoder_enable",
+                json!({"session_id": sid, "decoder_id": "no-such-decoder"}),
+            )
+            .err();
+        assert!(err.contains("no-such-decoder"), "{err}");
+
+        send(&mut mcp, &sid, "AT+CSQ\r\n");
+        wait_for(&mut mcp, &sid, "AT+CSQ: command not found");
+        let mut decoded = Value::Null;
+        let found = eventually(Duration::from_secs(3), || {
+            decoded = mcp
+                .call("decoder_messages", json!({"session_id": sid}))
+                .ok();
+            decoded["messages"].as_array().is_some_and(|m| {
+                m.iter().any(|msg| {
+                    msg["summary"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("AT+CSQ"))
+                })
+            })
+        });
+        assert!(found, "no decoded AT+CSQ message: {decoded}");
+        mcp.call(
+            "decoder_disable",
+            json!({"session_id": sid, "decoder_id": "at-commands"}),
+        )
+        .ok();
+        let decoders = mcp.call("decoder_list", json!({"session_id": sid})).ok();
+        assert!(
+            decoders["decoders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["id"] == "at-commands" && d["enabled"] == json!(false)),
+            "{decoders}"
+        );
+
+        let closed = mcp
+            .call("session_disconnect", json!({"session_id": sid}))
+            .ok();
+        assert_eq!(closed["stopped"], json!(true), "{closed}");
+        let after = mcp.call("sessions_list", json!({})).ok();
+        assert_eq!(after["sessions"], json!([]), "{after}");
+        let err = mcp
+            .call("serial_send", json!({"session_id": sid, "data": "x"}))
+            .err();
+        assert!(err.contains("No session is listening"), "{err}");
+
+        assert_eq!(
+            device_cmds(&dev),
+            vec!["version", "sensor get 2", "AT+CSQ"],
+            "the device's own record of what it ran"
+        );
+    }
+
+    /// `direct_connect` → use → `direct_disconnect`: the child process, its
+    /// socket (inside this test's socket dir) and its registry entry all come
+    /// and go together.
+    #[test]
+    fn direct_connect_and_disconnect_manage_the_headless_process() {
+        let dev = FakeDevice::spawn(&["--seed", "11"]);
+        let facts = dev.facts();
+        let mut mcp = McpChild::start(None);
+
+        let opened = mcp
+            .call("direct_connect", json!({"port": dev.link, "baud": 115200}))
+            .ok();
+        let sid = opened["session_id"].as_str().unwrap().to_string();
+        let pid = opened["pid"].as_u64().unwrap() as u32;
+        let socket = opened["socket"].as_str().unwrap().to_string();
+        assert_eq!(opened["port"], json!(dev.link));
+        assert!(
+            socket.starts_with(mcp.env.path().to_str().unwrap()),
+            "the session socket must live in the test's own dir: {socket}"
+        );
+        assert!(Path::new(&socket).exists(), "{socket} missing");
+        assert!(pid_alive(pid));
+        assert_eq!(mcp.env.tracked_pids(), vec![pid]);
+
+        let info = mcp.call("session_info", json!({"session_id": sid})).ok();
+        assert_eq!(info["host"], json!("direct"), "{info}");
+        assert_eq!(info["pid"].as_u64(), Some(pid as u64), "{info}");
+        assert_eq!(info["connected"], json!(true), "{info}");
+
+        let found = mcp.call("sessions_discover", json!({})).ok();
+        assert!(
+            found["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["session_id"] == json!(sid) && s["alive"] == json!(true)),
+            "{found}"
+        );
+
+        // Hex mode: "token\r\n" as bytes.
+        mcp.call(
+            "serial_send",
+            json!({"session_id": sid, "hex": true, "data": "74 6F 6B 65 6E 0D 0A"}),
+        )
+        .ok();
+        let buffer = wait_for(&mut mcp, &sid, "token: ");
+        let token = facts["token"].as_str().unwrap();
+        assert!(buffer.contains(token), "token {token} not in {buffer:?}");
+        let info = mcp.call("session_info", json!({"session_id": sid})).ok();
+        assert_eq!(info["bytes_sent"].as_u64(), Some(7), "{info}");
+        assert!(info["bytes_received"].as_u64() > Some(0), "{info}");
+
+        let stopped = mcp
+            .call("direct_disconnect", json!({"session_id": sid}))
+            .ok();
+        assert_eq!(stopped["stopped"], json!(true), "{stopped}");
+        assert!(
+            eventually(Duration::from_secs(5), || !pid_alive(pid)),
+            "binate direct (pid {pid}) still running"
+        );
+        assert!(
+            eventually(Duration::from_secs(5), || !Path::new(&socket).exists()),
+            "{socket} left behind"
+        );
+        assert!(mcp.env.tracked_pids().is_empty());
+
+        let again = mcp
+            .call("direct_disconnect", json!({"session_id": sid}))
+            .err();
+        assert!(again.contains("sessions_discover"), "{again}");
+        assert_eq!(device_cmds(&dev), vec!["token"]);
+    }
+
+    /// A device that reboots under an open session: the boot log reaches the
+    /// agent through the ordinary tools, and the session keeps working.
+    #[test]
+    fn a_device_reset_mid_session_arrives_as_a_boot_log() {
+        let dev = FakeDevice::spawn(&["--seed", "5"]);
+        let facts = dev.facts();
+        let mut mcp = McpChild::start(None);
+        let sid = direct_connect(&mut mcp, &dev);
+
+        send(&mut mcp, &sid, "version\r\n");
+        wait_for(&mut mcp, &sid, "Zephyr version");
+
+        assert_eq!(dev.control("reset")["ok"], json!(true));
+        let buffer = wait_for(&mut mcp, &sid, "app: shell ready");
+        let boot = buffer
+            .split("*** Booting Zephyr OS build")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no boot banner in {buffer:?}"));
+        let fw = format!(
+            "fw {} build {}",
+            facts["fw_version"].as_str().unwrap(),
+            facts["build"].as_str().unwrap()
+        );
+        assert!(boot.contains(&fw), "{fw:?} not in the boot log {boot:?}");
+        for d in facts["devices"].as_array().unwrap() {
+            let line = format!(
+                "init: {} {}",
+                d["name"].as_str().unwrap(),
+                d["status"].as_str().unwrap().to_lowercase()
+            );
+            assert!(boot.contains(&line), "{line:?} not in the boot log");
+        }
+
+        let info = mcp.call("session_info", json!({"session_id": sid})).ok();
+        assert_eq!(info["connected"], json!(true), "{info}");
+        send(&mut mcp, &sid, "sensor get 5\r\n");
+        wait_for(&mut mcp, &sid, "sensor 5: temp=");
+
+        assert_eq!(dev.events_of("reset").len(), 1);
+        assert_eq!(device_cmds(&dev), vec!["version", "sensor get 5"]);
+        mcp.call("direct_disconnect", json!({"session_id": sid}))
+            .ok();
+    }
+
+    /// A hung device: waiting on it returns a timeout *result* inside the
+    /// tool's stated ceiling (`timeout_sec`, plus the documented 5 s
+    /// transport grace) rather than hanging the agent — and the same session
+    /// works again once the device is unhung.
+    #[test]
+    fn a_hung_device_times_out_within_the_ceiling_then_recovers() {
+        /// The transport grace binate_mcp.rs adds past a server-side wait
+        /// (`SLOW_COMMAND_GRACE`), which docs/MCP-Server.md promises.
+        const GRACE: Duration = Duration::from_secs(5);
+        let dev = FakeDevice::spawn(&["--seed", "9"]);
+        let facts = dev.facts();
+        let mut mcp = McpChild::start(None);
+        let sid = direct_connect(&mut mcp, &dev);
+
+        send(&mut mcp, &sid, "version\r\n");
+        wait_for(&mut mcp, &sid, "Zephyr version");
+
+        assert_eq!(dev.control("hang")["ok"], json!(true));
+        send(&mut mcp, &sid, "token\r\n");
+        let timeout_sec = 1.5;
+        let reply = mcp.call(
+            "serial_receive",
+            json!({"session_id": sid, "wait_for": "token: ", "timeout_sec": timeout_sec}),
+        );
+        let v = reply.json();
+        assert_eq!(v["ok"], json!(false), "{v}");
+        assert_eq!(v["error"], json!("timeout"), "{v}");
+        let wait = Duration::from_secs_f64(timeout_sec);
+        assert!(
+            reply.elapsed >= wait.mul_f64(0.9),
+            "returned after {:?}, before the {wait:?} wait",
+            reply.elapsed
+        );
+        assert!(
+            reply.elapsed < wait + GRACE,
+            "took {:?}, past the {:?} ceiling",
+            reply.elapsed,
+            wait + GRACE
+        );
+
+        // `serial_probe` reuses the open session and reports the same
+        // no-match as a result, not a failure.
+        let probe = mcp.call(
+            "serial_probe",
+            json!({"port": dev.link, "wait_for": "token: ", "timeout_sec": 1}),
+        );
+        let p = probe.ok();
+        assert_eq!(p["reused_existing_session"], json!(true), "{p}");
+        assert_eq!(p["matched"], json!(false), "{p}");
+        assert!(
+            probe.elapsed < Duration::from_secs(1) + GRACE,
+            "{:?}",
+            probe.elapsed
+        );
+
+        assert_eq!(dev.control("break")["ok"], json!(true));
+        send(&mut mcp, &sid, "token\r\n");
+        let buffer = wait_for(&mut mcp, &sid, "token: ");
+        let token = facts["token"].as_str().unwrap();
+        assert!(buffer.contains(token), "token {token} not in {buffer:?}");
+
+        assert!(!dev.events_of("hang").is_empty());
+        assert!(dev
+            .events_of("unhang")
+            .iter()
+            .any(|e| e["reason"] == "break"));
+        // What was typed during the hang was dropped, not queued.
+        assert_eq!(device_cmds(&dev), vec!["version", "token"]);
+        mcp.call("direct_disconnect", json!({"session_id": sid}))
+            .ok();
+    }
+
+    /// Two sessions on two devices through one server, with calls in flight on
+    /// both at once: a long wait on one doesn't block the other, and nothing
+    /// crosses between them.
+    #[test]
+    fn two_concurrent_sessions_stay_independent() {
+        let dev_a = FakeDevice::spawn(&["--seed", "1"]);
+        let dev_b = FakeDevice::spawn(&["--seed", "2"]);
+        let (facts_a, facts_b) = (dev_a.facts(), dev_b.facts());
+        assert_ne!(facts_a["token"], facts_b["token"]);
+        let mut mcp = McpChild::start(None);
+        let sa = direct_connect(&mut mcp, &dev_a);
+        let sb = direct_connect(&mut mcp, &dev_b);
+        assert_ne!(sa, sb);
+
+        let listed = mcp.call("sessions_list", json!({})).ok();
+        let ports: Vec<(String, String)> = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["session_id"].as_str().unwrap_or_default().to_string(),
+                    s["port"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            ports.contains(&(sa.clone(), dev_a.link.clone())),
+            "{listed}"
+        );
+        assert!(
+            ports.contains(&(sb.clone(), dev_b.link.clone())),
+            "{listed}"
+        );
+
+        // Pipelined: a wait on A that can only time out, then a send and a
+        // wait on B, all before reading any answer.
+        let block = Duration::from_secs(3);
+        let started = Instant::now();
+        let id_a = mcp.send_call(
+            "serial_receive",
+            json!({"session_id": sa, "wait_for": "NEVER", "timeout_sec": block.as_secs_f64()}),
+        );
+        let id_send = mcp.send_call(
+            "serial_send",
+            json!({"session_id": sb, "data": "token\\r\\n"}),
+        );
+        let id_b = mcp.send_call(
+            "serial_receive",
+            json!({"session_id": sb, "wait_for": "token: ", "timeout_sec": 5}),
+        );
+        let (sent, sent_at) = mcp.response_within(id_send, RPC_TIMEOUT);
+        let (b, b_at) = mcp.response_within(id_b, RPC_TIMEOUT);
+        let (a, a_at) = mcp.response_within(id_a, RPC_TIMEOUT);
+        let payload = |v: &Value| -> Value {
+            serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        assert_eq!(payload(&sent)["ok"], json!(true), "{sent}");
+        let b = payload(&b);
+        assert_eq!(b["ok"], json!(true), "{b}");
+        let token_b = facts_b["token"].as_str().unwrap();
+        assert!(b["buffer"].as_str().unwrap().contains(token_b), "{b}");
+        let a = payload(&a);
+        assert_eq!(a["error"], json!("timeout"), "{a}");
+        assert!(
+            sent_at - started < block && b_at - started < block,
+            "B's calls waited behind A's: send at {:?}, wait_for at {:?}",
+            sent_at - started,
+            b_at - started
+        );
+        assert!(a_at > b_at, "A's {block:?} wait should finish last");
+
+        send(&mut mcp, &sa, "token\r\n");
+        let buffer_a = wait_for(&mut mcp, &sa, "token: ");
+        assert!(buffer_a.contains(facts_a["token"].as_str().unwrap()));
+        assert!(
+            !buffer_a.contains(token_b),
+            "B's data reached A: {buffer_a:?}"
+        );
+
+        assert_eq!(device_cmds(&dev_a), vec!["token"]);
+        assert_eq!(device_cmds(&dev_b), vec!["token"]);
+        for sid in [&sa, &sb] {
+            mcp.call("direct_disconnect", json!({"session_id": sid}))
+                .ok();
+        }
+        assert_eq!(
+            mcp.call("sessions_list", json!({})).ok()["sessions"],
+            json!([])
+        );
+    }
+
+    /// The ordinary shell loop — send a command, wait for the prompt — must
+    /// wait for *this* command's prompt.
+    ///
+    /// It doesn't: `wait_for` scans the session's whole accumulated receive
+    /// buffer and nothing over MCP clears it (`serial_receive` has no `clear`,
+    /// and `serial_probe` clears only a session it opened itself). Once one
+    /// prompt has been seen, every later `wait_for` on the prompt matches the
+    /// stale one immediately, before the device has answered.
+    #[test]
+    #[ignore = "gh #328: serial_receive wait_for matches a stale prompt already in the \
+                buffer; nothing over MCP clears or windows the receive buffer"]
+    fn waiting_for_the_prompt_after_a_send_waits_for_the_new_one() {
+        // A device that takes 1 s to answer makes the race deterministic.
+        let dev = FakeDevice::spawn(&["--seed", "3", "--response-delay-ms", "1000"]);
+        let mut mcp = McpChild::start(None);
+        let probe = mcp
+            .call(
+                "serial_probe",
+                json!({
+                    "port": dev.link,
+                    "send": "version\\r\\n",
+                    "wait_for": dev.prompt(),
+                    "timeout_sec": 5,
+                    "keep_open": true,
+                }),
+            )
+            .ok();
+        let sid = probe["session_id"].as_str().unwrap().to_string();
+
+        send(&mut mcp, &sid, "sensor get 2\r\n");
+        let buffer = wait_for(&mut mcp, &sid, &dev.prompt());
+        assert!(
+            buffer.contains("sensor 2: temp="),
+            "wait_for returned on the previous prompt, before the answer: {buffer:?}"
+        );
+        mcp.call("session_disconnect", json!({"session_id": sid}))
+            .ok();
+    }
 }

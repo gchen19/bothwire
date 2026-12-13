@@ -238,6 +238,36 @@ This test plan assumes:
 
 Work through each row with the agent. **Expected output is the shape of the JSON payload, not exact bytes.** The agent should be able to drive each call unassisted once prompted ("list serial ports", "connect to /dev/pts/4 at 9600 baud", etc.).
 
+### What is automated (gh #316)
+
+`src-tauri/tests/mcp_stdio.rs` drives the real `binate-mcp` over stdio, with the app down and
+every socket, registry and config path in a per-test temp dir. The workflow tests run against
+`e2e/fake-device.py` (gh #314) on a pty and grade from the device's own oracle; they are
+**Linux-only** (`serialport` can't open a macOS pty), the rest run on every runner.
+
+| Section | Automated | Still manual |
+|---|---|---|
+| Contract (no section below) | `tools/list` schema snapshots for `core` and `full` (`tests/snapshots/mcp_stdio__*_tools_list.snap`), the `core` schema budget, and a missing-arg and wrong-type call for every required argument of every tool, generated from the schema | — |
+| 1 — Discovery + lifecycle | rows 2, 3, 7 headless: `ports_list`, `sessions_list`, `session_disconnect` | the GUI rows: `app_status` with the app up, `serial_connect` into the app, `session_select` |
+| 2 — Data I/O | rows 1–6 against a headless session: text and hex `serial_send`, `wait_for` match and timeout, raw buffer, `session_info` byte counters | — |
+| 3 — Modem signals | — | all (a pty has no modem lines) |
+| 4 — Hex view | rows 1–2: `hex_dump` direction tags and bytes, `hex_clear` | — |
+| 5 — Protocol decoders | rows 1–4: list, enable, decoded `AT+CSQ`, disable | — |
+| 6 — Error paths | rows 2–4, plus unknown session ids on every session tool and missing ports on `direct_connect`/`serial_probe`/`serial_connect` | row 1 with a real app |
+| 7 — Workflow composability | rows 1–2, headless (`serial_probe` → send → `wait_for` → `hex_dump` → decoders → disconnect) | row 3 |
+| 8 — Headless sessions | rows 1–5, including the child process, its socket and its registry entry going away | — |
+| 9 — Streaming | — | all |
+| 10 — Router / sniffer | — | all (needs the GUI) |
+| Error behavior & timeouts | a hung device: `wait_for` returns `timeout` inside `timeout_sec` + 5 s, then the session works once the device is unhung (its control-channel `break`, not the `send_break` tool); a device reset mid-session; two sessions with calls in flight at once | the wedged-app pre-flight against a real app |
+
+Two tests are `#[ignore]`d because they document open bugs: wrong-type errors don't name the
+argument, and `wait_for` matches a prompt that was already in the buffer (see Known
+limitations). Run them with `cargo test --test mcp_stdio -- --ignored`.
+
+A deliberate schema change fails the snapshot tests until it is accepted: re-run with
+`INSTA_UPDATE=always cargo test --test mcp_stdio` (or `cargo insta review`) and commit the
+updated `.snap` files with the change.
+
 ### Section 1 — Discovery + lifecycle
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
@@ -363,6 +393,14 @@ plus endpoints generating traffic.
   not real-time.
 - **Router is app-level**: `router_*` tools need the Binate GUI app running
   (the headless `binate direct` session has no router engine).
+- **`wait_for` matches anything already buffered** (gh #328): `serial_receive`'s
+  `wait_for` scans the session's whole receive buffer, and nothing over MCP clears it,
+  so after one prompt has arrived a later "send, then wait for the prompt" returns at
+  once on the old prompt. Until that is fixed, wait for text only the new answer
+  contains (`sensor 2:` rather than `uart:~$`).
+- **Wrong-type errors don't name the argument** (gh #329): a missing argument is reported as
+  ``missing field `data` ``, but a wrongly typed one only as
+  ``invalid type: integer `5`, expected a string``.
 
 ### Error behavior & timeouts (v3, gh #164 / #166)
 
@@ -403,7 +441,7 @@ plus endpoints generating traffic.
 - Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/binate.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
 - Unit tests (`src/bin/binate_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Binate app. The headless-session tests use a tiny throwaway shell script as a stand-in for the `binate` binary (`BINATE_BIN` override), so they exercise the spawn/parse/kill path without serial hardware.
 - **Test-only env overrides.** Alongside `BINATE_BIN` and `BINATE_MCP_REGISTRY`, `app_socket()` honours **`BINATE_MCP_APP_SOCKET`** (gh #177). Production never sets it; the tests point it at a fake app server — or at an address nothing serves — so the app-facing paths (`health`, the app pre-flight, `serial_connect`'s headless fallback) are deterministic instead of depending on whichever real Binate happens to be running on the machine. Tests that set it hold `APP_SOCKET_LOCK`; lock order where several are needed is `BINATE_BIN_LOCK` → `APP_SOCKET_LOCK` → `TIMEOUT_ENV_LOCK`.
-- The **stdio handshake itself** is covered by an integration test, `src-tauri/tests/mcp_stdio.rs`: it spawns the built binary, speaks newline-delimited JSON-RPC (`initialize` → `notifications/initialized` → `tools/list`), and asserts the tool count (34), unique names, and that every tool carries a description and an object input schema. This is the direct regression test for the "`binate ✘ Failed to connect`, zero tools" symptom — **bump the count assertion when adding or removing a `#[tool]`.**
+- The **stdio handshake itself** is covered by an integration test, `src-tauri/tests/mcp_stdio.rs`: it spawns the built binary, speaks newline-delimited JSON-RPC (`initialize` → `notifications/initialized` → `tools/list`), and asserts the tool count per profile, unique names, and that every tool carries a description and an object input schema. This is the direct regression test for the "`binate ✘ Failed to connect`, zero tools" symptom — **bump the count assertion when adding or removing a `#[tool]`.** The same file pins the tool contract (gh #316) — schema snapshots, the `core` budget, error shapes, and the golden workflows; see "What is automated" in the test plan.
 - `src-tauri/tests/direct_lifecycle.rs` (Linux-only, PTY-backed) drives the real `binate direct` binary: it must exit *successfully* and unlink its session socket on SIGTERM/SIGHUP/SIGINT — the `ctrlc` `termination` feature (gh #172) in action rather than by inspection — and it must survive a supervisor that stops reading its stdout. Two ordering rules in `run_direct` follow from that and must be kept: the signal handler is installed **before** anything is announced (a supervisor can stop the session the instant it reads the `Session:` line), and the announcements use best-effort `writeln!`, never `println!` — `read_session_id` drops its pipe handle after the first line, and `println!` panics on the resulting EPIPE.
 - `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc`-shared map of `session_id → TrackedSession {record, Option<Child>}`, mirrored to `~/.config/binate/mcp-sessions.json` on every change). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced. On MCP startup, persisted records are adopted with `child: None` and stopped by pid (`kill_adopted_pid`: SIGINT — which `binate direct` traps for a clean shutdown — escalating to SIGKILL; `taskkill /T /F` with its exit status checked on Windows) after a `pid_identity` check so a recycled pid is never killed; `sessions_discover` prunes an adopted entry only after `pid_alive` confirms the process is gone (never on a socket probe alone), so a just-spawned or merely-busy child can't be dropped.
 - `serial_probe` (`run_serial_probe`) = reuse-scan (probe every UUID-named session socket for a matching connected port) → else `spawn_direct_session` → `probe_io` (buffer reset via `get_buffer {clear:true}`, optional send, `wait_for` or timed `get_buffer`) → auto-teardown of what it opened. `wait_for` timing out is reported as `matched: false`, not an error. Session-socket scans filter on UUID-shaped names (`looks_like_session_id`) so unrelated `binate-*` sockets are never probed.
@@ -451,7 +489,7 @@ Both now degrade instead:
 
 - `sessions_list` falls back to `discover_sessions()` and returns the live headless sessions,
   with `app_running: false` and a note saying where they came from.
-- `app_status` returns `{"app": {"running": false, "reason": …}, "sessions": [...]}`, so
+- `app_status` returns `{"ok": true, "app": {"running": false, "reason": …}, "sessions": [...]}`, so
   "is anything alive?" is answerable in one call.
 
 Only "nothing is listening" degrades. A timeout, a wedged app, or a parse failure still surfaces

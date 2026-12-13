@@ -1495,7 +1495,11 @@ fn app_status_or_offline(registry: &DirectRegistry) -> Result<Value, String> {
         Ok(v) => Ok(v),
         Err(e) if is_not_running_error(&e) => {
             let (sessions, _pruned) = discover_sessions(registry);
+            // `ok: true` like every other tool's answer (and like the app's own
+            // reply): the call succeeded; it is the app that is down. Without
+            // it an agent checking `ok` read this as a failure (gh #316).
             Ok(json!({
+                "ok": true,
                 "app": {"running": false, "reason": e},
                 "sessions": sessions,
                 "note": "No GUI app, but the sessions above are live and every serial tool works \
@@ -4036,6 +4040,10 @@ mod tests {
 
         let registry = DirectRegistry::default();
         let out = app_status_or_offline(&registry).expect("must not error with the app down");
+        assert_eq!(
+            out["ok"], true,
+            "the call succeeded; the app is what's down"
+        );
         assert_eq!(out["app"]["running"], false);
         assert!(out["app"]["reason"]
             .as_str()
