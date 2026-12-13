@@ -93,6 +93,14 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: scripts/release/install-notes.sh --check
 
+      - name: Fake device self-test (gating)
+        # e2e/fake-device.py is the answering device that the serial I/O suite
+        # (gh #315), the MCP contract tests (gh #316) and the agent benchmark
+        # (gh #320) are graded against, so it is tested before anything leans on
+        # it. Stdlib only, real ptys, ~7 s (gh #314).
+        working-directory: ${{ github.workspace }}
+        run: python3 binate-ui/e2e/test_fake_device.py -v
+
       - name: Rust tests
         working-directory: binate-ui/src-tauri
         run: cargo test
@@ -169,6 +177,12 @@ jobs:
 
       - name: Test binate + binate-mcp (unit + MCP stdio handshake)
         run: cargo test --bin binate --bin binate-mcp --test mcp_stdio
+
+      - name: Fake device self-test (macOS ptys)
+        # Same suite as the Linux job; macOS ptys differ in how a hang-up and
+        # termios surface, and the fake device has to behave on both (gh #314).
+        working-directory: ${{ github.workspace }}
+        run: python3 binate-ui/e2e/test_fake_device.py -v
 
   # ── Tauri on Windows (Rust + TypeScript) ──
   # Runs on the `binate-win-build` runner (windows-runner, a Windows 11
