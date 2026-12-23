@@ -115,7 +115,7 @@ SHIM="$WORK/shim"
 make_shims "$SHIM"
 # Nothing here may read or change the files of the person running it.
 export HOME="$WORK/home" OLD_PREFIXES="$WORK/no-old-install"
-unset XDG_CONFIG_HOME
+unset XDG_CONFIG_HOME CARGO_TARGET_DIR
 mkdir -p "$HOME"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -242,6 +242,24 @@ test_cli_missing_binary_is_actionable() {
     check_grep "names the build command"      "cargo build --release --bin bothwire" "$OUT"
     check_missing "installs nothing"          "$WORK/cli-nobin/bin/bothwire"
     rm -rf "$proj"
+}
+
+test_finds_the_build_in_cargo_target_dir() {
+    start "the installers look where CARGO_TARGET_DIR put the build"
+    local bin proj dir
+    for bin in bothwire bothwire-mcp; do
+        proj="$(make_project "$bin")"
+        mv "$proj/bothwire-ui/src-tauri/target" "$proj/elsewhere"
+        for dir in "$proj/elsewhere" ../../elsewhere; do
+            local script=install-cli.sh
+            [ "$bin" = bothwire ] || script=install-mcp.sh
+            CARGO_TARGET_DIR="$dir" run_installer "$proj/scripts/$script" --prefix "$proj/prefix"
+            check      "$bin, $dir: exits 0"     "$RC" 0
+            check_exec "$bin, $dir: installed"   "$proj/prefix/bin/$bin"
+            rm -rf "$proj/prefix"
+        done
+        rm -rf "$proj"
+    done
 }
 
 test_cli_detects_a_binary_that_cannot_run() {
@@ -478,6 +496,7 @@ test_cli_reinstall_is_a_fresh_inode
 test_cli_accepts_prefix_forms
 test_cli_rejects_unknown_argument
 test_cli_missing_binary_is_actionable
+test_finds_the_build_in_cargo_target_dir
 test_cli_detects_a_binary_that_cannot_run
 test_cli_escalates_only_when_it_must
 

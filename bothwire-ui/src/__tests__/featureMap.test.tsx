@@ -1,6 +1,6 @@
 // Reachability, keyboard, way-back and depth checks for the feature map
 // (gh #324). See `src/featureMap.ts` for the map itself and
-// `docs/FeatureMap.md` for what it found.
+// `docs/dev/FeatureMap.md` for what it found.
 //
 // Every entry is walked against the browser dev-mode mocks (`devMocks.ts`) —
 // the same fixtures `npm run dev` paints — with xterm stubbed out the way
@@ -516,18 +516,24 @@ function printReport() {
 
 // ── Harness lifecycle ─────────────────────────────────────────────────────────
 
+// A walk takes 2 to 3 s on the slowest CI machine, and twice that when the
+// machine is busy. A test that times out also keeps running into the next one.
+vi.setConfig({ testTimeout: 20_000 });
+
 beforeAll(() => {
   // Keep the report readable: the mock's own chatter and React's act()
   // advisories (from polling effects) are noise here, not findings.
-  const quiet =
-    (real: (...a: unknown[]) => void, pattern: RegExp) =>
-    (...args: unknown[]) => {
-      if (pattern.test(String(args[0]))) return;
-      real(...args);
-    };
-  vi.spyOn(console, "error").mockImplementation(quiet(console.error.bind(console), /not wrapped in act/));
-  vi.spyOn(console, "warn").mockImplementation(quiet(console.warn.bind(console), /\[bothwire-mock\]/));
-  vi.spyOn(console, "info").mockImplementation(quiet(console.info.bind(console), /\[bothwire-mock\]/));
+  const quiet = (level: "error" | "warn" | "info", pattern: RegExp) => {
+    // Taken before the spy replaces it. Afterwards it would be the spy itself,
+    // and the first message let through would call itself forever.
+    const real = console[level].bind(console);
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      if (!pattern.test(String(args[0]))) real(...args);
+    });
+  };
+  quiet("error", /not wrapped in act/);
+  quiet("warn", /\[bothwire-mock\]/);
+  quiet("info", /\[bothwire-mock\]/);
 });
 
 beforeEach(() => {
@@ -614,8 +620,8 @@ describe("feature map: the data", () => {
     expect(stale).toEqual([]);
   });
 
-  it("every finding cited exists and is written up in docs/FeatureMap.md", () => {
-    const doc = readFileSync(resolve(process.cwd(), "../docs/FeatureMap.md"), "utf8");
+  it("every finding cited exists and is written up in docs/dev/FeatureMap.md", () => {
+    const doc = readFileSync(resolve(process.cwd(), "../docs/dev/FeatureMap.md"), "utf8");
     const cited = citedFindings();
     const missing = [...cited.keys()].filter((id) => !FINDINGS[id]);
     expect(missing).toEqual([]);

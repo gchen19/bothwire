@@ -6626,8 +6626,7 @@ mod tests {
     }
 
     // =======================================================================
-    // Modbus IPC end-to-end tests (gaps #6 and #7 from
-    // ModbusClientTesting-Rust.md)
+    // Modbus IPC end-to-end tests
     //
     // `#[tauri::command]` functions need a `State<AppState>` and `AppHandle`
     // that we can't construct outside a Tauri harness, so these tests

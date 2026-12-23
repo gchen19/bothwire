@@ -1,5 +1,5 @@
 //! Tier-3.5 Modbus **USB unplug / reconnect** HIL test — covers
-//! `docs/ModbusTestMatrix.md` §7.1 (issue #76): the DUT USB-serial adapter is
+//! `docs/dev/ModbusTestMatrix.md` §7.1 (issue #76): the DUT USB-serial adapter is
 //! power-cut mid-session via `uhubctl`, asserting (a) an in-flight request
 //! returns a transport error promptly instead of hanging, and (b) after power
 //! is restored and the adapter re-enumerates, a fresh client reconnects with
@@ -8,9 +8,9 @@
 //! The DUT FTDI sits on a `ppps`-capable hub, so `uhubctl` cuts just its port
 //! while the server adapter stays up. Gated on three env vars in addition to
 //! the usual bench ports — discover the hub location/port with `uhubctl`:
-//!   BOTHWIRE_HIL_PORT_DUT=/dev/serial/by-id/usb-FTDI_..._SERIAL1-if00-port0 \
-//!   BOTHWIRE_HIL_PORT_SERVER=/dev/serial/by-id/usb-FTDI_..._SERIAL2-if00-port0 \
-//!   BOTHWIRE_HIL_UHUB_LOCATION=7-1.4 BOTHWIRE_HIL_UHUB_PORT=1 \
+//!   BOTHWIRE_HIL_PORT_DUT=/dev/serial/by-id/usb-FTDI_..._<serial-1>-if00-port0 \
+//!   BOTHWIRE_HIL_PORT_SERVER=/dev/serial/by-id/usb-FTDI_..._<serial-2>-if00-port0 \
+//!   BOTHWIRE_HIL_UHUB_LOCATION=1-1.4 BOTHWIRE_HIL_UHUB_PORT=1 \
 //!   BOTHWIRE_PYMODBUS_PYTHON=…/.venv-pymodbus/bin/python \
 //!   cargo test --test modbus_serial_hil_unplug -- --ignored --test-threads 1
 //!

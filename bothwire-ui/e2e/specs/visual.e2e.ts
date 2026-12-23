@@ -14,9 +14,9 @@
 // Updating baselines after an intentional UI change — THREE steps, all of them
 // required:
 //
-//   1. Capture, ON THE PINNED LINUX Xvfb RUNNER (linux-runner) — the same box
-//      CI renders on. Baselines captured on a dev Mac produce a font/AA
-//      rendering CI can never match at this file's 0% tolerance.
+//   1. Capture, ON THE LINUX MACHINE THE BASELINES COME FROM
+//      (docs/dev/VisualRegressionTesting.md). Baselines captured on a dev Mac produce a font/AA
+//      rendering that machine can never match at this file's 0% tolerance.
 //        UPDATE_VISUAL_BASELINE=1 npm run e2e -- --spec e2e/specs/visual.e2e.ts
 //   2. VERIFY, without the flag:
 //        npm run e2e -- --spec e2e/specs/visual.e2e.ts

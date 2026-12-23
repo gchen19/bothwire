@@ -25,7 +25,7 @@ const DUT_BY_ID = process.env.BOTHWIRE_HIL_PORT_DUT ?? "";
 const SERVER_BY_ID = process.env.BOTHWIRE_HIL_PORT_SERVER ?? "";
 const PY =
   process.env.BOTHWIRE_PYMODBUS_PYTHON ??
-  "/home/user/Binate/.venv-pymodbus/bin/python";
+  resolve(__dirname, "../../../.venv-pymodbus/bin/python");
 const BAUD = 19200;
 
 const shotsDir = resolve(__dirname, "..", "modbus-shots");

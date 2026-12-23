@@ -27,11 +27,11 @@ __pycache__/
 # bothwire-ui/src-tauri/tests/modbus_integration.rs)
 .venv-pymodbus/
 
-# Local screenshots (reference-only, not pushed)
-# Note: use per-file glob so the negation below can re-include tracked files
-screenshots/*
-# Exception: the main layout reference is tracked so doc references resolve
-!screenshots/legacy_swift.png
+# Local screenshots. The ones the README shows are in docs/images/.
+screenshots/
+
+# LLVM coverage output
+*.profraw
 
 # Dependency trees, wherever an agent worktree drops a symlink to the primary
 # checkout's copy (gh #283). Only bothwire-ui/.gitignore covered this, and only

@@ -1,0 +1,61 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove passwords, keys and serial numbers from logs and screenshots before you post them.
+        Is it a security problem? [Report it privately](https://github.com/gchen19/bothwire/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a serial session at 115200 baud
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      multiple: true
+      options:
+        - Desktop app
+        - Command line (bothwire)
+        - MCP server (bothwire-mcp)
+        - Python scripts
+        - Installation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `bothwire --version`, or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04, macOS 15.2, Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and adapter, if one is involved
+      placeholder: ESP32-S3 through a CP2102N, 921600 baud, no flow control
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or error messages
+      render: text

@@ -1,7 +1,7 @@
 //! Tier-3.5 Modbus **RTU fault-injection** HIL suite — Bothwire's `ModbusClient`
 //! against a hand-rolled pyserial fault server over a real two-adapter RS485 bus.
 //!
-//! Covers the fault rows of `docs/ModbusTestMatrix.md` §3/§4/§5/§12: CRC errors,
+//! Covers the fault rows of `docs/dev/ModbusTestMatrix.md` §3/§4/§5/§12: CRC errors,
 //! truncated frames, response timeouts, typed server exceptions, and recovery to
 //! a clean server. The faults are injected by `tests/fixtures/fault_serial_server.py`
 //! (NOT pymodbus, which only emits well-formed frames).

@@ -6,7 +6,7 @@
 // "Cmd+Shift+H", "Ctrl+1", "Cmd+]". The `default` column mirrors the Rust
 // `DEFAULT_KEYBINDINGS` in `src-tauri/src/settings.rs` — that is what gets
 // written to settings.json — and the design in
-// `docs/keyboard-shortcut-customization.md`.
+// `docs/design/keyboard-shortcut-customization.md`.
 //
 // Defaults are macOS-shaped in storage but **not** what a Linux or Windows user
 // gets (gh #233): `Cmd` is `metaKey`, i.e. Super/Windows, which the window

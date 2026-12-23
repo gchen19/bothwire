@@ -54,6 +54,13 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - Each session has its own terminal: switching shows its own output, including
   what arrived in the background and the first bytes after opening (#358).
 
+### Known limits
+- XMODEM works only with CRC. A device that knows only the older checksum mode does not
+  get the file.
+- Cancelling a file transfer does not tell the device, which may wait for more data until
+  it gives up.
+- In the app, the decoders see what a device sends, not what you send to it.
+
 ### Removed
 - The original SwiftUI macOS app and Swift CLI are retired to `legacy/swift/`
   and are not part of any release.

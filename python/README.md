@@ -11,10 +11,13 @@ pip install ./python        # from a checkout of the Bothwire repository
 ```python
 from bothwire import Bothwire
 
-with Bothwire() as ser:     # the app's active session
+with Bothwire() as ser:     # the session in BOTHWIRE_SOCKET
     ser.send("AT\r\n")
     print(ser.wait_for("OK", timeout=5))
 ```
+
+Run it with **Script** in the app's toolbar, or with `bothwire script run my_test.py`.
+Both set `BOTHWIRE_SOCKET` to the session's address.
 
 The full API and more examples are in
 [PythonScriptingBridge.md](https://github.com/gchen19/bothwire/blob/main/docs/PythonScriptingBridge.md)

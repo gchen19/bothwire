@@ -82,4 +82,4 @@ for (const [path, text] of edits) {
 }
 console.log(`\nNext: review the diff, commit "release: v${version}", merge it, then tag:
   git tag v${version} && git push origin v${version}
-See docs/RELEASING.md.`);
+See docs/dev/RELEASING.md.`);

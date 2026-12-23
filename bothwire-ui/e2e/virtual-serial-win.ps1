@@ -13,7 +13,7 @@
   writes (it never echoes).
 
   Provisioning the com0com pair itself is a one-time runner setup step (see
-  docs/WindowsRunnerSetup.md); this script only attaches to the B side and
+  docs/dev/Windows.md); this script only attaches to the B side and
   drains it, then exits cleanly when terminated by the orchestrator.
 
   Uses System.IO.Ports.SerialPort from the .NET BCL, so it runs under stock

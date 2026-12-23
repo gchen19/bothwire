@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests for the scripts release.yml and docs/RELEASING.md rely on (gh #364,
+# Tests for the scripts release.yml and docs/dev/RELEASING.md rely on (gh #364,
 # #367): the version bump, the glibc floor, macOS signing and the draft release.
 #
 # They otherwise run only on a `v*` tag, and signing not even then until there

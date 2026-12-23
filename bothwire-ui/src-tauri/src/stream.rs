@@ -6,8 +6,7 @@
 //! satisfy: write bytes, install a single background reader, query liveness,
 //! and close.
 //!
-//! Phase 7 of the multi-protocol-bus roadmap (see
-//! `docs/MultiProtocolBuses.md`). Modbus RTU keeps riding on this stream
+//! See `docs/design/MultiProtocolBuses.md`. Modbus RTU keeps riding on this stream
 //! model unchanged. SPI/I²C deliberately do **not** use `ByteStream` — they
 //! are master/transfer oriented and get the transactional
 //! [`BusMaster`](crate::bus::BusMaster) trait instead.

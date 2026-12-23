@@ -13,13 +13,13 @@
 //! MUST run single-threaded:
 //!
 //! ```bash
-//! # one-time: python venv with pymodbus + pyserial (see ModbusHIL-TwoFTDI.md)
+//! # one-time: python venv with pymodbus + pyserial (see docs/dev/ModbusHIL-TwoFTDI.md)
 //! python3 -m venv .venv-pymodbus
 //! .venv-pymodbus/bin/pip install 'pymodbus>=3.7,<3.8' pyserial
 //!
 //! cd bothwire-ui/src-tauri
-//! BOTHWIRE_HIL_PORT_DUT=/dev/serial/by-id/usb-FTDI_..._SERIAL1-if00-port0 \
-//! BOTHWIRE_HIL_PORT_SERVER=/dev/serial/by-id/usb-FTDI_..._SERIAL2-if00-port0 \
+//! BOTHWIRE_HIL_PORT_DUT=/dev/serial/by-id/usb-FTDI_..._<serial-1>-if00-port0 \
+//! BOTHWIRE_HIL_PORT_SERVER=/dev/serial/by-id/usb-FTDI_..._<serial-2>-if00-port0 \
 //!   cargo test --test 'modbus_serial_hil_*' -- --ignored --test-threads 1
 //! ```
 //!
@@ -184,7 +184,7 @@ pub fn fixture_path(name: &str) -> PathBuf {
 // fast (no hang) and the test surfaces a clear error.
 
 /// The DUT hub location + port for uhubctl, from `BOTHWIRE_HIL_UHUB_LOCATION`
-/// (e.g. `7-1.4`) and `BOTHWIRE_HIL_UHUB_PORT` (e.g. `1`). `None` (either unset)
+/// (e.g. `1-1.4`) and `BOTHWIRE_HIL_UHUB_PORT` (e.g. `1`). `None` (either unset)
 /// means the unplug test should skip — discover the values with `uhubctl`.
 pub fn uhub_target() -> Option<(String, u16)> {
     let loc = std::env::var("BOTHWIRE_HIL_UHUB_LOCATION")
@@ -377,7 +377,7 @@ pub fn open_dut_session(dut_port: &str, params: LineParams) -> Arc<SerialSession
 /// window past that worst-case latency (and scale it for very low baud, where
 /// 3.5 char times alone exceeds 16 ms) so the suite is reliable without needing
 /// root to lower `/sys/.../latency_timer`. The CI bench lowers the latency timer
-/// too (see ModbusHIL-TwoFTDI.md), but the tests do not depend on it.
+/// too (see docs/dev/ModbusHIL-TwoFTDI.md), but the tests do not depend on it.
 fn rtu_framing_delay(baud: u32) -> Duration {
     const FTDI_LATENCY_MARGIN_MS: u64 = 20; // > 16 ms worst-case FTDI latency
     let char_time_ms = 11_000u64 / baud.max(1) as u64; // 11 bits per char

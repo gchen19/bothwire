@@ -257,7 +257,7 @@ pub struct AppSettings {
 /// string format is modifiers in fixed order (Cmd, Ctrl, Alt, Shift) joined by
 /// "+" followed by the key, e.g. "Cmd+Shift+H", "Ctrl+1", "Cmd+]".
 ///
-/// Defaults are derived from `docs/keyboard-shortcut-customization.md`, which
+/// Defaults are derived from `docs/design/keyboard-shortcut-customization.md`, which
 /// favours the safest macOS modifier ranges (Cmd+Shift+letter) and reserves
 /// Ctrl+digit for macro slots. An empty string marks an action that ships
 /// unbound but is still remappable.

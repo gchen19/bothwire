@@ -1,15 +1,23 @@
-# Protocol Dictionary Decoder
+# Protocol dictionaries
 
-The Protocol Dictionary Decoder is a JSON schema-driven decoder that can describe **any** protocol: AT commands, NMEA GPS, HL7 health messages, Modbus ASCII, MQTT, protobuf, HDLC/PPP, custom sensor protocols, and more.
+A protocol dictionary is a JSON file that teaches Bothwire to decode a protocol.
+It says where messages begin and end, how to recognise each kind, and what its
+fields mean. No programming is needed. It works for text protocols, and for simple
+binary ones; [what it cannot do](#what-a-dictionary-cannot-do) is listed at the end.
 
-## Quick Start
+For AT commands, NMEA 0183, Modbus RTU and Modbus ASCII, Bothwire already has
+decoders built in.
 
-1. Create a JSON file with `"type": "protocol-dictionary"` (see examples below)
-2. In Bothwire, go to **Settings → Decoders → Import Protocol Dictionary...**
-3. Select your JSON file
-4. Enable the decoder in the per-session **Decoder Settings** popover
+## Quick start
 
-Sample dictionaries are provided in `docs/samples/`.
+1. Write a JSON file with `"type": "protocol-dictionary"`, or take one from
+   [`samples/`](samples).
+2. In Bothwire, open **Settings → Protocol Dictionaries** and click **Import…**.
+3. Open a serial session, show the **Decoder** pane, and turn your dictionary on in
+   its **Toggle...** menu.
+
+Imported dictionaries are available in every session, and stay until you remove
+them.
 
 ## JSON Schema
 
@@ -192,7 +200,7 @@ Ordered array — **first match wins**. Each entry defines how to recognize and 
 | `id` | string | Yes | Unique ID within dictionary |
 | `label` | string | Yes | Display label |
 | `pattern` | string | Yes | Regex to match the message |
-| `direction` | string | No | `"tx"`, `"rx"`, or null (both) |
+| `direction` | string | No | `"tx"`, `"rx"`, or null (both). See [what a dictionary cannot do](#what-a-dictionary-cannot-do) about `"tx"` |
 | `category` | string | No | References a key in `categories` |
 | `color` | string | No | Override color |
 | `summaryTemplate` | string | No | Template with `{fieldName}` and `{__raw__}` |
@@ -319,31 +327,31 @@ Optional error code lookup tables organized by family:
 
 ### AT Modem (text, newline-framed)
 
-See `docs/samples/at-modem.json` — Hayes AT commands with +CSQ/+CREG field extraction, OK/ERROR classification, CME/CMS error codes.
+See [`samples/at-modem.json`](samples/at-modem.json) — Hayes AT commands with +CSQ/+CREG field extraction, OK/ERROR classification, CME/CMS error codes.
 
 ### NMEA GPS (text, comma-delimited)
 
-See `docs/samples/nmea-gps.json` — GPGGA/GPRMC/GPVTG sentences with field names and summary templates.
+See [`samples/nmea-gps.json`](samples/nmea-gps.json) — GPGGA/GPRMC/GPVTG sentences with field names and summary templates.
 
 ### HL7 v2 (text, pipe-delimited)
 
-See `docs/samples/hl7v2.json` — MSH/PID/OBX segments with pipe delimiter.
+See [`samples/hl7v2.json`](samples/hl7v2.json) — MSH/PID/OBX segments with pipe delimiter.
 
 ### Digi XBee API (binary, byte-flag framed)
 
-See `docs/samples/digi-xbee-api.json` — 0x7E flag byte, 0x7D/0x20 byte stuffing, API frame types.
+See [`samples/digi-xbee-api.json`](samples/digi-xbee-api.json) — 0x7E flag byte, 0x7D/0x20 byte stuffing, API frame types.
 
 ### MQTT (binary, length-field framed)
 
-See `docs/samples/mqtt-iot.json` — Varint remaining length, packet type bitfields, utf8_prefixed topics.
+See [`samples/mqtt-iot.json`](samples/mqtt-iot.json) — Varint remaining length, packet type bitfields, utf8_prefixed topics.
 
 ### Protobuf Sensor (binary, sequential extraction)
 
-See `docs/samples/protobuf-sensor.json` — Varint/zigzag field encodings, sequential consumption.
+See [`samples/protobuf-sensor.json`](samples/protobuf-sensor.json) — Varint/zigzag field encodings, sequential consumption.
 
 ### Custom Sensor (text, regex extraction)
 
-See `docs/samples/custom-sensor.json` — Named capture groups for temperature/humidity readings.
+See [`samples/custom-sensor.json`](samples/custom-sensor.json) — Named capture groups for temperature/humidity readings.
 
 ---
 
@@ -360,19 +368,27 @@ No manual conversion needed — just import the old file.
 
 ---
 
-## Protocol Coverage
+## What a dictionary cannot do
 
-| Protocol | Framing | Extraction | Notes |
-|----------|---------|------------|-------|
-| AT commands | newline | delimiter | Full: named fields, value maps, error codes |
-| NMEA 0183 | newline | delimiter | Full: sentence parsing, field names |
-| HL7 v2 | newline | delimiter (pipe) | Full: MSH/PID/OBX segments |
-| Modbus ASCII | startEnd | index | Full: `:` to `\r\n` framing |
-| Modbus TCP | lengthField | index + bitfields | Full: MBAP header + PDU |
-| HDLC/PPP | byteFlag + stuffing | index + bitfields | Full: byte de-stuffing, CRC field |
-| Digi XBee API | byteFlag + stuffing | sequential | Full: API frame types |
-| MQTT | lengthField (varint) | bitfields + utf8_prefixed | Full: packet types, QoS, topics |
-| Protobuf | lengthField | sequential + varint | Known structures only |
-| FTP/POP3/SMTP | newline | delimiter | Full: commands + response codes |
-| Custom binary | byteFlag or lengthField | index + bitfields | Any fixed-structure binary |
-| Custom text | newline or startEnd | delimiter or regex | Any text protocol |
+- **Check checksums.** A corrupted frame is decoded like a good one. For NMEA and
+  Modbus, use the built-in decoders, which do check.
+- **Follow a structure that depends on the data.** Fields are read in a fixed
+  order. There are no loops, conditions or nested messages.
+- **Remember earlier messages.** Each message is decoded on its own.
+- **See what you send from the app.** The decoders of a session in the app get only
+  received data, so a rule with `"direction": "tx"` never matches there. It does in the
+  router, and when you type into `bothwire direct`.
+- **Use look-ahead, look-behind or back-references** in a pattern. A rule with a pattern
+  that Bothwire cannot read is left out without a message.
+
+What that means for some protocols:
+
+| Protocol | What works | What does not |
+|---|---|---|
+| AT commands, NMEA, FTP and SMTP replies | Message kinds, fields, value names | Checksums, answers that span several lines |
+| HL7 v2 | MSH, PID and OBX segments and their fields | Sub-fields separated by `^` |
+| MQTT 3.1.1 | Packet types; the fields of CONNECT and CONNACK | Topics and payload of PUBLISH and SUBSCRIBE |
+| Digi XBee API | Frame types, undoing the byte stuffing | Checksum, addresses, payload |
+| Protobuf | One message type whose fields always come in the same order | `.proto` files; repeated, nested, map, `oneof` and unknown fields |
+| ASN.1 BER (LDAP, SNMP) | The outermost tag, length and value | Nested values, tags longer than one byte, object identifiers |
+| TLS | Record type and version | Everything after that, which is encrypted |

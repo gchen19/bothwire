@@ -7,7 +7,7 @@ the same physical RS485 bus (A+/A+, B-/B- shorted).
 
 Unlike `pymodbus_serial_server.py`, this server is deliberately hand-rolled (no
 pymodbus): pymodbus only ever emits well-formed frames, but the fault rows of
-`docs/ModbusTestMatrix.md` §3/§4/§5/§12 (CRC errors, truncation, timeouts,
+`docs/dev/ModbusTestMatrix.md` §3/§4/§5/§12 (CRC errors, truncation, timeouts,
 recovery, wrong unit id, duplicate frames, exceptions) require emitting
 *broken* frames. So we build a known-good FC03 response and then corrupt it.
 

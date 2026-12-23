@@ -1181,7 +1181,7 @@ mod tests {
         assert_eq!(client.transport_kind(), TransportKind::Rtu);
     }
 
-    // ---- Request PDU encoding (gap #3 from ModbusClientTesting-Rust.md)
+    // ---- Request PDU encoding
     //
     // These inspect the bytes that the client actually hands to the
     // transport. Without these, a bug that corrupts wire-level encoding

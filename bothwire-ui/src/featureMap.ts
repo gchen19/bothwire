@@ -9,7 +9,7 @@
 // browser dev-mode mocks (`devMocks.ts`): once by pointer, once by keyboard
 // alone (Tab / Enter / Space / arrow keys / native select). It also checks the
 // way back (Escape, or a visible close/back control) and prints a depth report.
-// The review of what the map shows is `docs/FeatureMap.md`; every `F…` id below
+// The review of what the map shows is `docs/dev/FeatureMap.md`; every `F…` id below
 // is written up there.
 //
 // Pure data on purpose: no React, no Tauri, no Testing Library. A refactor that
@@ -1342,7 +1342,7 @@ export interface Finding {
   fixedBy?: string;
 }
 
-/** One-line index of the review. The write-up is in docs/FeatureMap.md. */
+/** One-line index of the review. The write-up is in docs/dev/FeatureMap.md. */
 export const FINDINGS: Record<FindingId, Finding> = {
   F01: { title: "Home screen renders no toolbar: the sessions-pane modes are shortcut-only there (Settings got a button in #342)", kind: "shortcut-only", followUp: true },
   F02: { title: "Modbus from home is three steps through a dialog tab that only points elsewhere", kind: "buried", followUp: false, fixedBy: "#342" },

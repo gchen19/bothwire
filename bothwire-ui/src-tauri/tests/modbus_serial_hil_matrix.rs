@@ -1,7 +1,7 @@
 //! Tier-3.5 Modbus **RTU baud/parity/stop-bit matrix + timing** HIL suite.
 //!
 //! Validates real UART line parameters and real inter-frame timing — the part
-//! PTY loopback cannot exercise (matrix §1.1, §5 of `docs/ModbusTestMatrix.md`).
+//! PTY loopback cannot exercise (matrix §1.1, §5 of `docs/dev/ModbusTestMatrix.md`).
 //! Each test drives Bothwire's `ModbusClient` over a real USB-RS485 adapter (the
 //! DUT) against a pymodbus serial RTU server on a second adapter sharing the
 //! same bus, with both ends configured to the same `LineParams` so framing

@@ -1,0 +1,48 @@
+name: Device, adapter or protocol
+description: A device behaves oddly, or a protocol is decoded wrongly or not at all
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is also the place to say that something works, on a system or with an adapter nobody has reported yet.
+        Please remove passwords, keys and serial numbers from what you paste.
+  - type: input
+    id: adapter
+    attributes:
+      label: USB adapter or port
+      placeholder: FTDI FT232R, built-in RS232, Zephyr USB CDC
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device or protocol
+      placeholder: u-blox GPS, NMEA 0183
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Serial settings
+      placeholder: 115200 baud, 8N1, no flow control
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should happen?
+    validations:
+      required: true
+  - type: textarea
+    id: bytes
+    attributes:
+      label: Example data
+      description: Text, or better the bytes from the hex view, with what they mean.
+      render: text
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and Bothwire version
+    validations:
+      required: true

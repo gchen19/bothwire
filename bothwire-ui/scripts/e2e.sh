@@ -64,10 +64,9 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 #     bytes (sun_path) and a session address spends 57 of them on
 #     "/bothwire-<uuid>.sock". Guard it rather than discover the limit as an
 #     opaque bind failure mid-run.
-#     Deliberately NOT under $E2E_STATE_DIR: that follows $TMPDIR, which on a
-#     self-hosted runner is the 46-character
-#     /home/user/actions-runner-binate/_work/_temp — a socket address there
-#     comes to ~127 bytes and cannot bind. Anchor at /tmp with a short name so
+#     Deliberately NOT under $E2E_STATE_DIR: that follows $TMPDIR, which can be
+#     46 characters on a CI runner — a socket address there comes to ~127 bytes
+#     and cannot bind. Anchor at /tmp with a short name so
 #     the budget holds wherever the run happens, and keep the guard for the
 #     case where even /tmp is remapped.
 BOTHWIRE_SOCKET_DIR="$(mktemp -d /tmp/bnt.XXXXXX)"

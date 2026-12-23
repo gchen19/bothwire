@@ -1,6 +1,6 @@
 //! Multi-protocol clocked-bus support (SPI / I²C) — **scaffolding only**.
 //!
-//! Phase 7 of the roadmap (see `docs/MultiProtocolBuses.md`). This module
+//! See `docs/design/MultiProtocolBuses.md`. This module
 //! defines the *transactional* bus-master abstraction that SPI and I²C need.
 //!
 //! It is deliberately **not** a [`ByteStream`](crate::stream::ByteStream):

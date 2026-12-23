@@ -1,7 +1,7 @@
 //! Tier-3.5 Modbus **RTU** HIL suite — Bothwire's `ModbusClient` against a
 //! pymodbus serial RTU server over a real two-adapter RS485 bus.
 //!
-//! Covers the M-priority function codes from `docs/ModbusTestMatrix.md` §2 plus
+//! Covers the M-priority function codes from `docs/dev/ModbusTestMatrix.md` §2 plus
 //! the illegal-address exception (§3) and recovery (§12). Mirrors the
 //! assertions in `tests/modbus_integration.rs` but over the real serial wire.
 //!

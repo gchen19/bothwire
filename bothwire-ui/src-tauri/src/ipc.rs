@@ -171,7 +171,7 @@ pub fn socket_available(addr: &str) -> bool {
 /// half of the hazard already documented on `bothwire_mcp::connect_socket` for
 /// the connect side (gh #208).
 ///
-/// Measured on windows-runner with the `diag_*` tests below — bind a pipe, then
+/// Measured on a Windows 11 machine with the `diag_*` tests below — bind a pipe, then
 /// immediately list for it:
 ///
 /// | namespace | 1 pass | 2 passes | 3 passes | 3 passes, 2 ms apart |

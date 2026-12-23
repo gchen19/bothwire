@@ -13,10 +13,6 @@
 //! of 50ms (much looser than serial RTU's 5ms) accounts for the added
 //! variability of TCP packetization without being so long that it slows
 //! normal back-to-back polling.
-//!
-//! Based on the `TCPTunnelTransport` design in
-//! `modbus-implementation-spec.md` §4. The Swift side never shipped this
-//! transport — the Rust implementation is the first concrete one.
 
 use crate::decoders::modbus_pdu;
 use crate::modbus::transport::{

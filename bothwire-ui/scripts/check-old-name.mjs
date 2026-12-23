@@ -21,27 +21,12 @@ export const PATHS = [
   ['bothwire-ui/src-tauri/src/upgrade.rs', 'copies the settings of an old install'],
   ['bothwire-ui/src-tauri/tests/upgrade.rs', 'tests of that copy'],
   ['scripts/find-old-install.sh', 'finds what an old install left behind'],
-  ['docs/BinateRename.md', 'the plan for an earlier rename; to be deleted'],
-  ['scripts/examples/example-plan.json', 'a worked example written against the frozen Swift sources'],
   ['bothwire-ui/scripts/check-old-name.mjs', 'this check'],
   ['bothwire-ui/src/__tests__/checkOldName.test.ts', "this check's tests"],
 ];
 
-const SWIFT_DOCS = [
-  'docs/CLI-Planning.md',
-  'docs/CrossPlatformDevOps.md',
-  'docs/CrossPlatformImplementation.md',
-  'docs/CrossPlatformPAL.md',
-  'docs/CrossPlatformRoadmap.md',
-  'docs/ModbusClientTesting.md',
-  'docs/WindowsBuildSetup.md',
-  'docs/app-store-guidance.md',
-];
 const CI_FILES = [
   '.github/workflows/',
-  'README.md',
-  'CLAUDE.md',
-  'docs/',
   'bothwire-ui/scripts/',
   'bothwire-ui/e2e/wdio.conf.ts',
   'scripts/set-runner-interactive.ps1',
@@ -65,48 +50,16 @@ export const LINES = [
     'names, service, task and directories on the runner machines, which are not being reconfigured',
   ],
   [['.github/workflows/'], /C:\\cargo-target\\binate\b/g, 'build directory on the Windows runners'],
-  [
-    ['bothwire-ui/e2e/specs/modbus-hardware.e2e.ts'],
-    /\/home\/user\/Binate\/\.venv-pymodbus\b/g,
-    'Python environment on the Linux runner',
-  ],
-  [['CLAUDE.md'], /\/Users\/georgechen\/Binate\b/g, "the owner's checkout"],
   [[''], /\bgchen19\/Binate(?:#|\/(?:issues|pull)\/)\d+/g, 'issue and pull request references'],
   [[''], /\blegacy\/swift\/[\w./-]+/g, 'paths into the frozen Swift code'],
   [
-    ['CLAUDE.md', '.github/workflows/build.yml', 'scripts/install-cli.sh'],
-    /\bBinateCLI\b|\bBINATE_GUI\b|Swift CLI binary \(`binate`\)|Swift CLI used `binate\b/g,
+    ['.github/workflows/build.yml', 'scripts/install-cli.sh'],
+    /\bBinateCLI\b/g,
     'the retired Swift CLI',
   ],
   [
-    SWIFT_DOCS,
-    /\bBinate(?:CLI|Core|Platform|App|Tests|CLITests)\b|\bBINATE_GUI\b|\bBinate\/(?:Models|Views)\b|\bBinate\.(?:xcodeproj|entitlements)\b|-scheme Binate\b|\bbinate-cli\.rb\b|\.build\/(?:debug|release)\/binate\b|\bbuild\/Release\/binate\b/g,
-    'targets, directories and build output of the Swift code',
-  ],
-  [
-    ['docs/CLI-Planning.md'],
-    /^Commit: .*|^Binate\/ .*App target|`Binate` app target/g,
-    'commit subjects and the Swift app target',
-  ],
-  [['docs/CrossPlatformPAL.md'], /^Binate\/ .*macOS GUI app/g, 'the Swift app target'],
-  [
-    ['docs/CrossPlatformImplementation.md'],
-    /name: "Binate",|name: "binate", targets: /g,
-    'a Package.swift for the Swift code',
-  ],
-  [
-    ['docs/CrossPlatformDevOps.md'],
-    /DerivedData\/Binate-\S*|\(Binate \+/g,
-    'Xcode schemes and build output of the Swift app',
-  ],
-  [
-    ['docs/app-store-guidance.md'],
-    /\bbuild\/Binate\.(?:xcarchive|app(?:\.zip)?)|-volname Binate\b|\bBinate\.dmg\b/g,
-    'packaging the Swift app',
-  ],
-  [
-    ['CHANGELOG.md', 'README.md', 'docs/Install.md'],
-    /\bUpgrading from Binate\b|^- Binate is now Bothwire\.|\bcopies your Binate settings\b|if a `binate` folder from an older version\b/g,
+    ['CHANGELOG.md', 'README.md', 'docs/README.md', 'docs/Install.md'],
+    /\bUpgrading from Binate\b|\bUsed the program as Binate\?|^- Binate is now Bothwire\.|\bcopies your Binate settings\b|If a `binate` folder from an older version\b/g,
     'upgrade notes',
   ],
   [
@@ -114,7 +67,6 @@ export const LINES = [
     /\bold binate\b|\bold binate-mcp\b|\/_?binate(?:\.1|\.fish|-mcp)?(?=[\\"$ ])|"binate-mcp"|\bCLAUDE_HAS=binate\b|\bmcp remove binate\b|"Binate"|Left over from Binate/g,
     'an old install, made for the test of the installers',
   ],
-  [['docs/TauriMigration.md'], /\bbinate-cli\b/g, 'the Swift CLI the first Tauri builds ran'],
 ];
 
 const OLD_NAME = /binate/i;

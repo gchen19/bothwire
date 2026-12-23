@@ -1,7 +1,7 @@
 //! Tier-3.5 Modbus register-interpretation HIL suite — write a known 32-bit bit
 //! pattern across two holding registers over the real RS485 wire, read it back,
 //! and confirm both the raw round-trip and the word-order-aware interpretation
-//! (`format_u32`). Covers `docs/ModbusTestMatrix.md` §8.2 end-to-end.
+//! (`format_u32`). Covers `docs/dev/ModbusTestMatrix.md` §8.2 end-to-end.
 //!
 //! The pure interpretation logic is unit-tested in `src/modbus/client.rs`; this
 //! suite proves the *wire path* (write → read across two registers) composes

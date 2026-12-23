@@ -51,7 +51,11 @@ if [ "$SKIP_BUILD" != "1" ]; then
     echo "Build complete."
 fi
 
-BINARY="$TAURI_DIR/target/release/bothwire-mcp"
+# Cargo builds elsewhere when CARGO_TARGET_DIR is set; a relative one starts where
+# cargo ran.
+TARGET_DIR="$(cd "$TAURI_DIR" && cd "${CARGO_TARGET_DIR:-target}" 2>/dev/null && pwd)" ||
+    TARGET_DIR="$TAURI_DIR/target"
+BINARY="$TARGET_DIR/release/bothwire-mcp"
 if [ ! -f "$BINARY" ]; then
     echo "Error: bothwire-mcp not found at $BINARY" >&2
     echo "       Build it first (omit SKIP_BUILD) or run:" >&2
@@ -131,8 +135,8 @@ echo ""
 echo "  Binary:  $DEST"
 echo "  Config:  Claude Code MCP server '$MCP_NAME' (user scope)"
 echo ""
-echo "The Bothwire app (or a 'bothwire direct' headless session) must be running"
-echo "for the serial tools to have something to talk to. Restart Claude Code to"
-echo "pick up the tools, then confirm with:  claude mcp list"
+echo "The Bothwire app does not have to be running: without it, the tools open ports"
+echo "with the bothwire command, so install that too (scripts/install-cli.sh)."
+echo "Restart Claude Code to pick up the tools, then confirm with:  claude mcp list"
 
 print_old_mcp
