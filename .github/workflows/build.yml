@@ -216,6 +216,11 @@ jobs:
       - name: Test binate + binate-mcp (unit + MCP stdio handshake)
         run: cargo test --bin binate --bin binate-mcp --test mcp_stdio
 
+      - name: Native menu (macOS only)
+        # Cmd+C, Cmd+V and Cmd+Q come from this menu on macOS (gh #362), and
+        # no other job can build it.
+        run: cargo test --test app_menu
+
       - name: Fake device self-test (macOS ptys)
         # Same suite as the Linux job; macOS ptys differ in how a hang-up and
         # termios surface, and the fake device has to behave on both (gh #314).

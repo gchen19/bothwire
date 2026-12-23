@@ -60,6 +60,10 @@ path = "src/bin/binate.rs"
 name = "binate-mcp"
 path = "src/bin/binate_mcp.rs"
 
+[[test]]
+name = "app_menu"
+harness = false  # AppKit menus need the main thread
+
 [dev-dependencies]
 insta = "1"
 mockall = "0.13"

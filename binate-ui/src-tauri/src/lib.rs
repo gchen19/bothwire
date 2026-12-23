@@ -4448,10 +4448,19 @@ fn modbus_profile_mark_used(id: String, state: State<AppState>) -> Result<bool, 
 /// `shortcut_number` matches the slot at fire time.
 const MACRO_MENU_ID_PREFIX: &str = "macro_run_";
 
-/// Build the native application menu. A single "Macros" submenu holds
-/// Ctrl/Cmd+1–9 accelerators. Macro names aren't shown here because the menu
-/// is built once at startup; users see live names in the Macros popover.
-fn build_app_menu<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+/// Build the native application menu. The "Macros" submenu holds Ctrl/Cmd+1–9
+/// accelerators. Macro names aren't shown here because the menu is built once
+/// at startup; users see live names in the Macros popover.
+///
+/// macOS gets the standard menus as well, since a custom menu replaces Tauri's
+/// default one and AppKit takes Cmd+C, Cmd+V, Cmd+A and Cmd+Q from it (gh #362).
+/// Not Close Window: its Cmd+W is Binate's Close Session.
+///
+/// Do not add them on Linux or Windows. Their shortcuts use Ctrl there, and a
+/// menu sees the key before the terminal does, so Ctrl+C would never reach the
+/// device.
+#[doc(hidden)] // public for tests/app_menu.rs
+pub fn build_app_menu<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let mut macro_submenu = SubmenuBuilder::new(handle, "Macros");
     for i in 1u32..=9 {
         let item = MenuItemBuilder::with_id(
@@ -4463,7 +4472,48 @@ fn build_app_menu<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         macro_submenu = macro_submenu.item(&item);
     }
     let macro_submenu = macro_submenu.build()?;
-    MenuBuilder::new(handle).item(&macro_submenu).build()
+
+    #[cfg(not(target_os = "macos"))]
+    return MenuBuilder::new(handle).item(&macro_submenu).build();
+
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::menu::{AboutMetadata, WINDOW_SUBMENU_ID};
+        let package = handle.package_info();
+        let app_submenu = SubmenuBuilder::new(handle, &package.name)
+            .about(Some(AboutMetadata {
+                name: Some(package.name.clone()),
+                version: Some(package.version.to_string()),
+                ..Default::default()
+            }))
+            .separator()
+            .services()
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
+            .separator()
+            .quit()
+            .build()?;
+        let edit_submenu = SubmenuBuilder::new(handle, "Edit")
+            .undo()
+            .redo()
+            .separator()
+            .cut()
+            .copy()
+            .paste()
+            .select_all()
+            .build()?;
+        // The ID makes AppKit list the open windows here.
+        let window_submenu = SubmenuBuilder::with_id(handle, WINDOW_SUBMENU_ID, "Window")
+            .minimize()
+            .maximize()
+            .fullscreen()
+            .build()?;
+        MenuBuilder::new(handle)
+            .items(&[&app_submenu, &edit_submenu, &macro_submenu, &window_submenu])
+            .build()
+    }
 }
 
 /// Dispatch native menu events. For `macro_run_N` IDs, look up the macro whose
