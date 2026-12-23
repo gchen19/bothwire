@@ -99,6 +99,7 @@ Run these if you touched what they cover:
 | `node scripts/check-invoke-args.mjs` | You changed a call from the interface to Rust |
 | `INSTA_UPDATE=always cargo test --test mcp_stdio` | You changed an MCP tool on purpose. Commit the new `.snap` files |
 | `../scripts/test-install.sh` | You changed an install script |
+| `cargo test --test transfer_lrzsz -- --ignored`, in `src-tauri/` (Linux) | You changed a file transfer. Needs the `lrzsz` package |
 | `npm run e2e` (Linux) | You want the whole app driven in a window. Needs `xvfb`, `webkit2gtk-driver` and `cargo install tauri-driver`. [Windows](docs/dev/Windows.md#end-to-end-tests) has its own command |
 
 Some things run only when a maintainer starts them: the

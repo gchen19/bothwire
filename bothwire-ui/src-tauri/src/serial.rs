@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
-use serialport::{self, DataBits, FlowControl, Parity, SerialPort, StopBits};
+use serialport::{self, ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 /// How long a write may wait, in all, for the port to take every byte.
@@ -109,6 +109,7 @@ impl From<WriteError> for String {
 pub struct SerialWriter {
     port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
     write_lock: Arc<Mutex<()>>,
+    in_transfer: Arc<AtomicBool>,
     bytes_sent: Arc<AtomicU64>,
     timeout: Duration,
     flow_control: String,
@@ -134,22 +135,86 @@ impl SerialWriter {
     /// recorded before what it answers (gh #390).
     ///
     /// `taken` runs without the port lock.
+    ///
+    /// During a file transfer this fails at once: the device would take the bytes for
+    /// part of the file. The transfer writes with [`write_until`](Self::write_until).
     pub fn write_all_with(
         &self,
         data: &[u8],
         taken: &mut dyn FnMut(&[u8]),
     ) -> Result<(), WriteError> {
-        let _one_writer = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.refuse_during_transfer(data.len())?;
+        // The time spent waiting for another sender is not this one's.
         let deadline = Instant::now() + self.timeout;
+        let turn = self.wait_for_turn(data.len(), &mut |_| {
+            self.in_transfer.load(Ordering::Relaxed) || Instant::now() >= deadline
+        });
+        self.refuse_during_transfer(data.len())?;
+        let turn = turn?;
+        let deadline = Instant::now() + self.timeout;
+        self.write_in_turn(&turn, data, taken, &mut |_| Instant::now() >= deadline)
+    }
+
+    /// Like [`write_all`](Self::write_all), but `give_up` decides how long to
+    /// wait. It is asked whenever the port holds the write back, with the
+    /// number of bytes that have not gone out yet, and must not block.
+    ///
+    /// Another sender may be holding the line for as long as it likes, so
+    /// waiting for one to finish counts as well.
+    pub fn write_until(
+        &self,
+        data: &[u8],
+        give_up: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<(), WriteError> {
+        let turn = self.wait_for_turn(data.len(), give_up)?;
+        self.write_in_turn(&turn, data, &mut |_| {}, give_up)
+    }
+
+    fn refuse_during_transfer(&self, waiting: usize) -> Result<(), WriteError> {
+        if self.in_transfer.load(Ordering::Relaxed) {
+            let reason = "a file transfer is running on this session";
+            return Err(self.error(0, waiting, reason.into()));
+        }
+        Ok(())
+    }
+
+    fn wait_for_turn(
+        &self,
+        waiting: usize,
+        give_up: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<MutexGuard<'_, ()>, WriteError> {
+        loop {
+            match self.write_lock.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    if give_up(waiting) {
+                        let reason = "another send is still waiting for the port";
+                        return Err(self.error(0, waiting, reason.into()));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    fn write_in_turn(
+        &self,
+        _turn: &MutexGuard<'_, ()>,
+        data: &[u8],
+        taken: &mut dyn FnMut(&[u8]),
+        give_up: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<(), WriteError> {
         let mut written = 0;
         while written < data.len() {
-            let attempt = {
+            let (attempt, queued) = {
                 let mut guard = self.port.lock().unwrap();
                 let Some(port) = guard.as_mut() else {
                     return Err(self.error(written, data.len(), "port closed".into()));
                 };
                 let end = data.len().min(written + WRITE_CHUNK);
-                port.write(&data[written..end])
+                let attempt = port.write(&data[written..end]);
+                (attempt, port.bytes_to_write().unwrap_or(0) as usize)
             };
             match attempt {
                 Ok(n) if n > 0 => {
@@ -171,18 +236,18 @@ impl SerialWriter {
                     return Err(self.error(written, data.len(), format!("Write error: {e}")));
                 }
             }
-            if Instant::now() >= deadline {
+            if give_up(data.len() - written + queued) {
                 return Err(self.error(written, data.len(), self.timeout_message()));
             }
         }
-        self.drain(deadline);
+        self.drain(give_up);
         Ok(())
     }
 
-    /// Wait, until `deadline`, for the driver's output queue to empty, then
-    /// let the port finish the last character. `flush` (tcdrain) alone has no
+    /// Wait, unless told to give up, for the driver's output queue to empty,
+    /// then let the port finish the last character. `flush` (tcdrain) alone has no
     /// timeout and would block for as long as the device withholds XON.
-    fn drain(&self, deadline: Instant) {
+    fn drain(&self, give_up: &mut dyn FnMut(usize) -> bool) {
         loop {
             let mut guard = self.port.lock().unwrap();
             let Some(port) = guard.as_mut() else { return };
@@ -193,11 +258,10 @@ impl SerialWriter {
                     }
                     return;
                 }
-                Ok(queued) if Instant::now() >= deadline => {
+                Ok(queued) if give_up(queued as usize) => {
                     log::warn!(
-                        "serial write: {queued} bytes still queued in the driver after {:?}; \
-                         they go out when the port resumes",
-                        self.timeout
+                        "serial write: {queued} bytes still queued in the driver; \
+                         they go out when the port resumes"
                     );
                     return;
                 }
@@ -205,6 +269,15 @@ impl SerialWriter {
             }
             drop(guard);
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Throw away what the driver has not sent yet.
+    pub fn discard_unsent(&self) {
+        if let Some(port) = self.port.lock().unwrap().as_ref() {
+            if let Err(e) = port.clear(ClearBuffer::Output) {
+                log::debug!("serial discard: {e}");
+            }
         }
     }
 
@@ -235,6 +308,8 @@ pub struct SerialSession {
     /// Serialises writers, separately from `port`, so a write waiting on flow
     /// control doesn't lock out the port's other operations.
     write_lock: Arc<Mutex<()>>,
+    /// Set while a file transfer has the line. Shared with the session's entry.
+    pub in_transfer: Arc<AtomicBool>,
     write_timeout: Mutex<Duration>,
     port_path: String,
     config: Mutex<SerialConfig>,
@@ -296,6 +371,7 @@ impl SerialSession {
         Ok(Self {
             port: Arc::new(Mutex::new(Some(port))),
             write_lock: Arc::new(Mutex::new(())),
+            in_transfer: Arc::new(AtomicBool::new(false)),
             write_timeout: Mutex::new(DEFAULT_WRITE_TIMEOUT),
             port_path: port_path.to_string(),
             config: Mutex::new(config.clone()),
@@ -330,6 +406,7 @@ impl SerialSession {
             running: Arc::new(AtomicBool::new(port.is_some())),
             port: Arc::new(Mutex::new(port)),
             write_lock: Arc::new(Mutex::new(())),
+            in_transfer: Arc::new(AtomicBool::new(false)),
             write_timeout: Mutex::new(DEFAULT_WRITE_TIMEOUT),
             port_path: port_path.to_string(),
             config: Mutex::new(config.clone()),
@@ -472,6 +549,7 @@ impl SerialSession {
         SerialWriter {
             port: self.port.clone(),
             write_lock: self.write_lock.clone(),
+            in_transfer: self.in_transfer.clone(),
             bytes_sent: self.bytes_sent.clone(),
             timeout: *self.write_timeout.lock().unwrap(),
             flow_control: self.config.lock().unwrap().flow_control.clone(),
@@ -712,6 +790,47 @@ mod tests {
         assert_eq!(ports[0].vendor_id.as_deref(), Some("2fe3"));
         assert_eq!(ports[0].product_id.as_deref(), Some("0004"));
         assert_eq!(ports[0].serial_number.as_deref(), Some("00C0FFEE"));
+    }
+
+    /// Typing, macros and scripts must not wait for a file transfer, nor get between its
+    /// blocks (gh #392).
+    #[test]
+    fn test_a_send_during_a_transfer_is_refused_at_once() {
+        let session = SerialSession::disconnected_for_test("p", &SerialConfig::default());
+        let message = |session: &SerialSession| {
+            let started = Instant::now();
+            let err = session.write_all(b"AT\r").unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            err.message
+        };
+        assert!(message(&session).contains("port closed"));
+
+        session.in_transfer.store(true, Ordering::Relaxed);
+        assert!(message(&session).contains("a file transfer is running"));
+        // While the transfer is writing as well.
+        let turn = session.write_lock.lock().unwrap();
+        assert!(message(&session).contains("a file transfer is running"));
+        drop(turn);
+
+        // The transfer itself is not refused.
+        let err = session.writer().write_until(b"x", &mut |_| true);
+        assert!(err.unwrap_err().message.contains("port closed"));
+        session.in_transfer.store(false, Ordering::Relaxed);
+        assert!(message(&session).contains("port closed"));
+    }
+
+    /// One that was already waiting for its turn as well.
+    #[test]
+    fn test_a_transfer_that_begins_refuses_the_sends_that_wait() {
+        let session = SerialSession::disconnected_for_test("p", &SerialConfig::default());
+        let turn = session.write_lock.lock().unwrap();
+        let writer = session.writer();
+        let waiting = std::thread::spawn(move || writer.write_all(b"AT\r").unwrap_err());
+        std::thread::sleep(Duration::from_millis(50));
+        session.in_transfer.store(true, Ordering::Relaxed);
+        let err = waiting.join().unwrap();
+        drop(turn);
+        assert!(err.message.contains("a file transfer is running"), "{err}");
     }
 
     #[test]
@@ -1046,6 +1165,76 @@ mod tests {
             assert_eq!(session.write(&data), Ok(data.len()));
             assert_eq!(reader.join().unwrap(), data);
             assert_eq!(session.status().bytes_sent, data.len() as u64);
+            session.close();
+        }
+
+        /// The caller decides how long a held-back write waits, and learns how
+        /// much is still waiting (gh #392).
+        #[test]
+        fn test_write_until_stops_when_told() {
+            let (mut master, slave_path) = create_pty_pair();
+            let session = SerialSession::open(&slave_path, &SerialConfig::default()).unwrap();
+            let data = vec![0x55; 4 * 1024 * 1024];
+            let mut waiting = usize::MAX;
+            let started = Instant::now();
+            let err = session
+                .writer()
+                .write_until(&data, &mut |left| {
+                    waiting = left;
+                    true
+                })
+                .unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(waiting >= data.len() - err.written);
+            assert_eq!(err.written, drain_master(&mut master).len());
+            session.close();
+        }
+
+        /// A transfer waits for flow control as long as it takes. Another send
+        /// must still fail in time, not wait for the transfer (gh #392).
+        #[test]
+        fn test_a_send_does_not_wait_forever_for_another() {
+            let (_master, slave_path) = create_pty_pair();
+            let session = SerialSession::open(&slave_path, &SerialConfig::default()).unwrap();
+            session.set_write_timeout(Duration::from_millis(300));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (writer, stopped) = (session.writer(), stop.clone());
+            let transfer = std::thread::spawn(move || {
+                let data = vec![0x55; 4 * 1024 * 1024];
+                writer.write_until(&data, &mut |_| stopped.load(Ordering::Relaxed))
+            });
+            std::thread::sleep(Duration::from_millis(200));
+
+            let started = Instant::now();
+            let err = session.write_all(b"AT\r").unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(err.message.contains("another send"), "{}", err.message);
+            stop.store(true, Ordering::Relaxed);
+            assert!(transfer.join().unwrap().is_err());
+            session.close();
+        }
+
+        /// But it is not to blame for the wait, and still has its own time after it.
+        #[test]
+        fn test_a_send_that_waited_its_turn_has_all_its_time() {
+            let (_master, slave_path) = create_pty_pair();
+            let session = SerialSession::open(&slave_path, &SerialConfig::default()).unwrap();
+            session.set_write_timeout(Duration::from_millis(500));
+            let (locked, is_locked) = std::sync::mpsc::channel();
+            let lock = session.writer().write_lock;
+            let other = std::thread::spawn(move || {
+                let _turn = lock.lock().unwrap();
+                locked.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            });
+            is_locked.recv().unwrap();
+
+            let started = Instant::now();
+            let err = session.write_all(&vec![0x55; 4 * 1024 * 1024]).unwrap_err();
+            assert!(err.message.contains("timed out"), "{}", err.message);
+            let took = started.elapsed();
+            assert!(took >= Duration::from_millis(750), "{took:?}");
+            other.join().unwrap();
             session.close();
         }
 

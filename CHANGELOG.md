@@ -78,12 +78,24 @@ desktop app, a command-line tool and an MCP server that share one engine.
   satellite system. It knew only GPS, and only GGA and RMC (#394).
 - The hex view has one bar on each side of the text, and shows all sixteen characters.
   It drew two on the left, which pushed the last characters out of sight (#393).
-
-### Known limits
-- XMODEM works only with CRC. A device that knows only the older checksum mode does not
-  get the file.
-- Cancelling a file transfer does not tell the device, which may wait for more data until
-  it gives up.
+- XMODEM works with devices that know only the older checksum, in both directions. The
+  CRC is still used when the device supports it (#391).
+- Cancelling a file transfer tells the device, so that its console works again at once.
+  So does a transfer that fails on our side. What the device was still sending no longer
+  fills the terminal (#392).
+- Receiving with YMODEM no longer leaves the device's `sb` waiting after the file is
+  complete. If the device offers more files, the app takes the first and ends the
+  transfer. A ZMODEM send no longer fails when `rz` has only just started (#392).
+- A byte lost or damaged on the line no longer ends an XMODEM or YMODEM transfer, or
+  leaves a cut-off file that counts as complete. The block is sent again. A YMODEM file
+  that is shorter than the device announced is an error (#391).
+- An XMODEM or YMODEM send is complete only when the device confirms the end of the file.
+  If it took every block but does not confirm the end, the message says so. Some devices
+  restart without an answer (#391).
+- A ZMODEM transfer stops at once when the device cancels it (#392).
+- While a file transfer runs, no other data can be sent on that session. Typing, macros,
+  scripts and Send File fail at once, where they waited and could end up between the
+  blocks of the file (#392).
 
 ### Removed
 - The original SwiftUI macOS app and Swift CLI. Their source is only in the Git

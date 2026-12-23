@@ -107,7 +107,7 @@ baud." The agent can send anything to your device, so read
 - **Hex view** of both directions, with colours you can choose.
 - **Decoders:** AT commands, NMEA 0183, Modbus RTU and ASCII, binary frames, and
   [your own protocols](docs/protocol-dictionary.md) described in JSON.
-- **File transfer:** XMODEM (with CRC), YMODEM and ZMODEM, and plain text files.
+- **File transfer:** XMODEM (CRC or checksum), YMODEM and ZMODEM, and plain text files.
 - **Automation:** macros, and [Python scripts](docs/PythonScriptingBridge.md) with an editor,
   pause, single step, and batch runs with a report.
 - **Modbus client** (RTU, ASCII, TCP, RTU over TCP) with polling, and a TCP simulator.

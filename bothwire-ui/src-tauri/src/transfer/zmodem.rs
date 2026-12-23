@@ -9,6 +9,8 @@
 //! - Binary (ZBIN/ZBIN32) and hex (ZHEX) header formats
 
 use super::crc::{crc16_xmodem, crc32};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 // Protocol constants
 pub const ZPAD: u8 = 0x2A; // '*'
@@ -583,20 +585,121 @@ where
     }
 }
 
+/// What the device sends, watched for a cancel: five CAN in a row. CAN is also ZDLE, but
+/// in a header or in data another byte always follows that.
+struct Incoming<R> {
+    recv_fn: R,
+    /// Received by [`look`](Self::look), and not read yet.
+    ahead: VecDeque<u8>,
+    cans: usize,
+}
+
+impl<R> Incoming<R>
+where
+    R: FnMut(usize, Duration) -> Option<Vec<u8>>,
+{
+    fn new(recv_fn: R) -> Self {
+        Self {
+            recv_fn,
+            ahead: VecDeque::new(),
+            cans: 0,
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cans >= 5
+    }
+
+    /// Take what is new from the line. Nothing more comes after a cancel.
+    fn take(&mut self, count: usize, timeout: Duration) -> Option<Vec<u8>> {
+        if self.is_cancelled() {
+            return None;
+        }
+        let bytes = (self.recv_fn)(count, timeout)?;
+        for &byte in &bytes {
+            if !self.is_cancelled() {
+                self.cans = if byte == ZDLE { self.cans + 1 } else { 0 };
+            }
+        }
+        Some(bytes)
+    }
+
+    fn receive(&mut self, count: usize, timeout: Duration) -> Option<Vec<u8>> {
+        let missing = count.saturating_sub(self.ahead.len());
+        if missing > 0 {
+            let bytes = self.take(missing, timeout)?;
+            self.ahead.extend(bytes);
+        }
+        Some(self.ahead.drain(..count).collect())
+    }
+
+    fn header(&mut self, timeout: Duration) -> Option<ZHeader> {
+        read_header(&mut |count, wait| self.receive(count, wait), timeout)
+    }
+
+    fn subpacket(&mut self, timeout: Duration) -> Option<(Vec<u8>, u8)> {
+        read_subpacket(&mut |count, wait| self.receive(count, wait), timeout)
+    }
+
+    /// See whether the device has cancelled, without waiting. Anything else it said is
+    /// kept.
+    fn look(&mut self) -> Result<(), ZmodemError> {
+        while let Some(bytes) = self.take(1, Duration::ZERO) {
+            self.ahead.extend(bytes);
+        }
+        if self.is_cancelled() {
+            Err(ZmodemError::CancelledByRemote)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// A transfer that failed because the device cancelled says so.
+    fn explain<T>(&self, result: Result<T, ZmodemError>) -> Result<T, ZmodemError> {
+        match result {
+            Err(_) if self.is_cancelled() => Err(ZmodemError::CancelledByRemote),
+            result => result,
+        }
+    }
+}
+
 // ---- Send ----
+
+/// How often a file is offered to a receiver that does not get the offer.
+const MAX_OFFERS: u32 = 5;
+/// How long it has to answer after it has announced itself. Offered at once, it
+/// would get the file twice and ask for the data twice.
+const OFFER_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Send a file via ZMODEM.
 pub fn send_zmodem<S, R, P>(
     data: &[u8],
     file_name: &str,
-    mut send_fn: S,
-    mut recv_fn: R,
-    mut progress_fn: P,
+    send_fn: S,
+    recv_fn: R,
+    progress_fn: P,
 ) -> Result<(), ZmodemError>
 where
     S: FnMut(&[u8]) -> Result<(), String>,
     R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
     P: FnMut(u64, u64), // (bytes_transferred, total_bytes)
+{
+    let mut incoming = Incoming::new(recv_fn);
+    let result = send_file(data, file_name, send_fn, &mut incoming, progress_fn);
+    incoming.explain(result)
+}
+
+fn send_file<S, R, P>(
+    data: &[u8],
+    file_name: &str,
+    mut send_fn: S,
+    incoming: &mut Incoming<R>,
+    mut progress_fn: P,
+) -> Result<(), ZmodemError>
+where
+    S: FnMut(&[u8]) -> Result<(), String>,
+    R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
+    P: FnMut(u64, u64),
 {
     // Step 1: Send "rz\r" + ZRQINIT
     send_fn(b"rz\r").map_err(ZmodemError::SendFailed)?;
@@ -604,25 +707,45 @@ where
     send_fn(&zrqinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 2: Wait for ZRINIT
-    let rinit = read_header(&mut recv_fn, std::time::Duration::from_secs(60))
+    let rinit = incoming
+        .header(std::time::Duration::from_secs(60))
         .ok_or_else(|| ZmodemError::Timeout("waiting for ZRINIT".into()))?;
     if rinit.frame_type != ZFrameType::ZRINIT {
         return Err(ZmodemError::ProtocolError("Expected ZRINIT".into()));
     }
 
     // Step 3: Send ZFILE + file info subpacket
-    let zfile = ZHeader::new(ZFrameType::ZFILE);
-    send_fn(&zfile.to_binary32()).map_err(ZmodemError::SendFailed)?;
-    let file_info = build_file_info(file_name, data.len());
-    let file_info_subpacket = build_subpacket(&file_info, ZCRCW);
-    send_fn(&file_info_subpacket).map_err(ZmodemError::SendFailed)?;
+    let mut offer = ZHeader::new(ZFrameType::ZFILE).to_binary32();
+    offer.extend(build_subpacket(
+        &build_file_info(file_name, data.len()),
+        ZCRCW,
+    ));
+    send_fn(&offer).map_err(ZmodemError::SendFailed)?;
 
-    // Step 4: Wait for ZRPOS
-    let rpos = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
-        .ok_or_else(|| ZmodemError::Timeout("waiting for ZRPOS".into()))?;
-    if rpos.frame_type != ZFrameType::ZRPOS {
-        return Err(ZmodemError::ProtocolError("Expected ZRPOS".into()));
-    }
+    // Step 4: Wait for ZRPOS. A receiver that announced itself before it saw our
+    // ZRQINIT answers that with a second ZRINIT, as lrzsz's `rz` does when it
+    // has just started; the ZFILE is already on its way (gh #392). If nothing
+    // else follows, it did not arrive. ZNAK says the same.
+    let mut offers = 1;
+    let mut offer_again_at = None;
+    let rpos = loop {
+        let wait = offer_again_at.map_or(Duration::from_secs(30), |at: Instant| {
+            at.saturating_duration_since(Instant::now())
+        });
+        match incoming.header(wait).map(|h| (h.frame_type, h)) {
+            Some((ZFrameType::ZRPOS, header)) => break header,
+            Some((ZFrameType::ZRINIT | ZFrameType::ZNAK, _)) => {
+                offer_again_at.get_or_insert_with(|| Instant::now() + OFFER_INTERVAL);
+            }
+            Some(_) => return Err(ZmodemError::ProtocolError("Expected ZRPOS".into())),
+            None if offer_again_at.is_some() && offers < MAX_OFFERS => {
+                offers += 1;
+                offer_again_at = None;
+                send_fn(&offer).map_err(ZmodemError::SendFailed)?;
+            }
+            None => return Err(ZmodemError::Timeout("waiting for ZRPOS".into())),
+        }
+    };
 
     let mut offset = rpos.position() as usize;
 
@@ -639,6 +762,7 @@ where
     }
 
     while offset < data.len() {
+        incoming.look()?;
         let chunk_end = std::cmp::min(offset + SUBPACKET_SIZE, data.len());
         let chunk = &data[offset..chunk_end];
         let is_last = chunk_end >= data.len();
@@ -656,7 +780,8 @@ where
     send_fn(&zeof.to_binary32()).map_err(ZmodemError::SendFailed)?;
 
     // Wait for ZRINIT
-    let rinit2 = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
+    let rinit2 = incoming
+        .header(std::time::Duration::from_secs(30))
         .ok_or_else(|| ZmodemError::Timeout("No ZRINIT after ZEOF".into()))?;
     if rinit2.frame_type != ZFrameType::ZRINIT {
         return Err(ZmodemError::ProtocolError(
@@ -669,7 +794,7 @@ where
     send_fn(&zfin.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Wait for ZFIN response
-    if let Some(fin_resp) = read_header(&mut recv_fn, std::time::Duration::from_secs(10)) {
+    if let Some(fin_resp) = incoming.header(std::time::Duration::from_secs(10)) {
         if fin_resp.frame_type == ZFrameType::ZFIN {
             let _ = send_fn(b"OO");
         }
@@ -682,8 +807,23 @@ where
 ///
 /// Returns (file_data, file_name, file_size).
 pub fn receive_zmodem<S, R, P>(
+    send_fn: S,
+    recv_fn: R,
+    progress_fn: P,
+) -> Result<(Vec<u8>, String, usize), ZmodemError>
+where
+    S: FnMut(&[u8]) -> Result<(), String>,
+    R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
+    P: FnMut(u64, u64),
+{
+    let mut incoming = Incoming::new(recv_fn);
+    let result = receive_file(send_fn, &mut incoming, progress_fn);
+    incoming.explain(result)
+}
+
+fn receive_file<S, R, P>(
     mut send_fn: S,
-    mut recv_fn: R,
+    incoming: &mut Incoming<R>,
     mut progress_fn: P,
 ) -> Result<(Vec<u8>, String, usize), ZmodemError>
 where
@@ -692,7 +832,8 @@ where
     P: FnMut(u64, u64),
 {
     // Step 1: Wait for ZRQINIT
-    let rqinit = read_header(&mut recv_fn, std::time::Duration::from_secs(60))
+    let rqinit = incoming
+        .header(std::time::Duration::from_secs(60))
         .ok_or_else(|| ZmodemError::Timeout("waiting for ZRQINIT".into()))?;
     if rqinit.frame_type != ZFrameType::ZRQINIT {
         return Err(ZmodemError::ProtocolError("Expected ZRQINIT".into()));
@@ -709,14 +850,16 @@ where
     send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 3: Wait for ZFILE
-    let zfile = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
+    let zfile = incoming
+        .header(std::time::Duration::from_secs(30))
         .ok_or_else(|| ZmodemError::Timeout("waiting for ZFILE".into()))?;
     if zfile.frame_type != ZFrameType::ZFILE {
         return Err(ZmodemError::ProtocolError("Expected ZFILE".into()));
     }
 
     // Read file info subpacket
-    let (file_info_data, _) = read_subpacket(&mut recv_fn, std::time::Duration::from_secs(10))
+    let (file_info_data, _) = incoming
+        .subpacket(std::time::Duration::from_secs(10))
         .ok_or_else(|| ZmodemError::ProtocolError("Failed to read file info".into()))?;
 
     let (file_name, file_size) = parse_file_info(&file_info_data)
@@ -727,7 +870,8 @@ where
     send_fn(&zrpos.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 5: Wait for ZDATA
-    let zdata = read_header(&mut recv_fn, std::time::Duration::from_secs(30))
+    let zdata = incoming
+        .header(std::time::Duration::from_secs(30))
         .ok_or_else(|| ZmodemError::Timeout("waiting for ZDATA".into()))?;
     if zdata.frame_type != ZFrameType::ZDATA {
         return Err(ZmodemError::ProtocolError("Expected ZDATA".into()));
@@ -739,7 +883,8 @@ where
 
     loop {
         let (subpacket_data, terminator) =
-            read_subpacket(&mut recv_fn, std::time::Duration::from_secs(30))
+            incoming
+                .subpacket(std::time::Duration::from_secs(30))
                 .ok_or_else(|| ZmodemError::ProtocolError("Error reading data subpacket".into()))?;
 
         file_data.extend_from_slice(&subpacket_data);
@@ -757,7 +902,8 @@ where
     }
 
     // Step 7: Wait for ZEOF
-    let zeof = read_header(&mut recv_fn, std::time::Duration::from_secs(10))
+    let zeof = incoming
+        .header(std::time::Duration::from_secs(10))
         .ok_or_else(|| ZmodemError::Timeout("Expected ZEOF".into()))?;
     if zeof.frame_type != ZFrameType::ZEOF {
         return Err(ZmodemError::ProtocolError("Expected ZEOF".into()));
@@ -777,7 +923,7 @@ where
     send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 8: Wait for ZFIN
-    if let Some(fin) = read_header(&mut recv_fn, std::time::Duration::from_secs(10)) {
+    if let Some(fin) = incoming.header(std::time::Duration::from_secs(10)) {
         if fin.frame_type == ZFrameType::ZFIN {
             let _ = send_fn(&ZHeader::new(ZFrameType::ZFIN).to_hex());
         }
@@ -1129,7 +1275,8 @@ mod prop_tests {
     use super::*;
     use crate::test_rng::{check, hex, Rng};
     use crate::transfer::prop_support::{payload, Script};
-    use std::time::Duration;
+    use crate::transfer::xmodem::CAN;
+    use std::collections::VecDeque;
 
     const T: Duration = Duration::from_secs(5);
     const TERMINATORS: [u8; 4] = [ZCRCW, ZCRCE, ZCRCG, ZCRCQ];
@@ -1312,6 +1459,149 @@ mod prop_tests {
         wire
     }
 
+    /// A receiver that announces itself and then says nothing more, or answers with
+    /// ZNAK, did not get the ZFILE. It is offered again, but not for ever.
+    #[test]
+    fn a_lost_zfile_is_sent_again() {
+        let rinit = ZHeader::new(ZFrameType::ZRINIT).to_hex();
+        let znak = ZHeader::new(ZFrameType::ZNAK).to_hex();
+        // `rz` can announce itself several times for one loss.
+        for (answer, arrives, offered) in [
+            (rinit.repeat(3), 3, 3),
+            (znak, 2, 2),
+            (rinit.clone(), 99, MAX_OFFERS),
+        ] {
+            let line = std::cell::RefCell::new(rinit.clone());
+            let mut offers = 0;
+            let result = send_zmodem(
+                b"hello",
+                "f.bin",
+                |b: &[u8]| {
+                    if b.windows(5).any(|w| w == b"f.bin") {
+                        offers += 1;
+                        line.borrow_mut().extend(match offers == arrives {
+                            true => happy_responses().split_off(rinit.len()),
+                            false => answer.clone(),
+                        });
+                    }
+                    Ok(())
+                },
+                |n, _| {
+                    let mut line = line.borrow_mut();
+                    (line.len() >= n).then(|| line.drain(..n).collect())
+                },
+                |_, _| {},
+            );
+            assert_eq!(result.is_ok(), offers == arrives, "{result:?}");
+            assert_eq!(offers, offered);
+        }
+    }
+
+    /// Out of space, or stopped by its user. Its console has the line now, and must not get
+    /// the rest of the file.
+    #[test]
+    fn a_cancel_by_the_device_stops_a_send() {
+        let cancel = crate::transfer::line::CANCEL_SEQUENCE;
+        let rinit = ZHeader::new(ZFrameType::ZRINIT).to_hex();
+        let rpos = ZHeader::new(ZFrameType::ZRPOS).to_hex();
+        let data = [0x37; 20 * SUBPACKET_SIZE];
+        // What it says, one after the other, to each thing it is sent, and how much of the
+        // file it is sent.
+        for (answers, blocks) in [
+            (vec![vec![], rinit.clone(), cancel.to_vec()], 0),
+            (
+                vec![vec![], rinit.clone(), rpos.clone(), cancel.to_vec()],
+                0,
+            ),
+            (
+                vec![vec![], rinit.clone(), rpos.clone(), vec![], cancel.to_vec()],
+                1,
+            ),
+            // In two parts.
+            (
+                vec![
+                    vec![],
+                    rinit.clone(),
+                    rpos.clone(),
+                    vec![],
+                    vec![CAN; 2],
+                    vec![CAN; 3],
+                ],
+                2,
+            ),
+        ] {
+            let line = std::cell::RefCell::new(VecDeque::new());
+            let mut answers = answers.into_iter();
+            let mut sent = 0;
+            let result = send_zmodem(
+                &data,
+                "f.bin",
+                |b: &[u8]| {
+                    line.borrow_mut().extend(answers.next().unwrap_or_default());
+                    sent += usize::from(b.len() > SUBPACKET_SIZE);
+                    Ok(())
+                },
+                |n, _| {
+                    let mut line = line.borrow_mut();
+                    (line.len() >= n).then(|| line.drain(..n).collect())
+                },
+                |_, _| {},
+            );
+            assert!(
+                matches!(result, Err(ZmodemError::CancelledByRemote)),
+                "{result:?}"
+            );
+            assert_eq!(sent, blocks);
+        }
+    }
+
+    /// Four in a row, or more that are not, are noise. And what the device says while the
+    /// file goes out is still there afterwards.
+    #[test]
+    fn fewer_than_five_can_do_not_stop_a_send() {
+        let mut answers = VecDeque::from(happy_responses());
+        let end = answers.split_off(2 * ZHeader::new(ZFrameType::ZRINIT).to_hex().len());
+        answers.extend([&[CAN; 4][..], b"x", &[CAN; 4], b"x"].concat());
+        answers.extend(end);
+        let result = send_zmodem(
+            &[0x37; 3000],
+            "f.bin",
+            |_: &[u8]| Ok(()),
+            |n, _| (answers.len() >= n).then(|| answers.drain(..n).collect()),
+            |_, _| {},
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// `sz` stopped by its user, between two pieces of the file.
+    #[test]
+    fn a_cancel_by_the_device_stops_a_receive() {
+        let mut wire = send(&[0x18; 3000], "f.bin");
+        wire.truncate(wire.len() / 2);
+        wire.extend(crate::transfer::line::CANCEL_SEQUENCE);
+        let result = receive(&mut Script::new(wire));
+        assert!(
+            matches!(result, Err(ZmodemError::CancelledByRemote)),
+            "{result:?}"
+        );
+    }
+
+    /// `rz` announces itself when it starts, and again when it is asked to.
+    #[test]
+    fn a_second_zrinit_does_not_stop_the_send() {
+        let mut wire = ZHeader::new(ZFrameType::ZRINIT).to_hex();
+        wire.extend(happy_responses());
+        let mut responses = Script::new(wire);
+        let result = send_zmodem(
+            b"hello",
+            "f.bin",
+            |_: &[u8]| Ok(()),
+            |n, t| responses.recv(n, t),
+            |_, _| {},
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
+
     fn receive(script: &mut Script) -> Result<(Vec<u8>, String, usize), ZmodemError> {
         receive_zmodem(|_: &[u8]| Ok(()), |n, t| script.recv(n, t), |_, _| {})
     }
@@ -1367,11 +1657,8 @@ mod prop_tests {
                 wire.extend(p);
             }
             // ZMODEM reads byte by byte, so timeouts must be rare to get anywhere.
-            let result = receive(&mut Script::with_timeouts(
-                wire,
-                Rng::new(rng.next_u64()),
-                20_000,
-            ));
+            let result =
+                receive(&mut Script::new(wire).with_timeouts(Rng::new(rng.next_u64()), 20_000));
             if let Ok((got, name, size)) = result {
                 assert_eq!((name.as_str(), size), ("f.bin", data.len()));
                 assert!(
@@ -1403,14 +1690,12 @@ mod prop_tests {
                     _ => stream.extend(noise(rng)),
                 }
             }
-            let _ = receive(&mut Script::with_timeouts(
-                stream.clone(),
-                Rng::new(rng.next_u64()),
-                2000,
-            ));
+            let _ = receive(
+                &mut Script::new(stream.clone()).with_timeouts(Rng::new(rng.next_u64()), 2000),
+            );
             let n = rng.len_upto(3000);
             let data = rng.bytes(n);
-            let mut responses = Script::with_timeouts(stream, Rng::new(rng.next_u64()), 2000);
+            let mut responses = Script::new(stream).with_timeouts(Rng::new(rng.next_u64()), 2000);
             let _ = send_zmodem(
                 &data,
                 "x",

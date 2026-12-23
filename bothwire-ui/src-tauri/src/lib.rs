@@ -73,7 +73,9 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
-use transfer::{TransferDirection, TransferProgress, TransferProtocol, TransferState};
+use transfer::{
+    line::Line, Outcome, Step, TransferDirection, TransferProgress, TransferProtocol, TransferState,
+};
 
 /// Line ending translation mode for RX data display
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1063,7 +1065,7 @@ impl SessionWatch {
         };
         // Someone may have opened a new session on it in the meantime.
         ensure_port_available(&target, &self.sessions, &self.modbus_clients)?;
-        let serial = SerialSession::open(&target, &config).map_err(|e| {
+        let mut serial = SerialSession::open(&target, &config).map_err(|e| {
             let owned = self.sessions.lock().unwrap().keys().cloned().collect();
             discovery::explain_open_failure(&target, &e, &owned)
         })?;
@@ -1089,6 +1091,7 @@ impl SessionWatch {
             let shared = entry
                 .serial_handle()
                 .ok_or("Only serial sessions can be reconnected")?;
+            serial.in_transfer = entry.transfer_active.clone();
             *shared.lock().unwrap() = Some(serial);
             entry.reconnect_attempt.store(0, Ordering::Relaxed);
             // The session's name *is* its port: the status bar shows it and
@@ -2469,8 +2472,9 @@ fn report_transfer_progress(
 }
 
 /// Abort an in-flight file transfer. Sets the shared cancel flag; the running
-/// protocol engine's send/recv callbacks observe it and bail out, after which
-/// the transfer thread emits a `Cancelled` progress event.
+/// protocol engine's send/recv callbacks observe it and bail out. The transfer
+/// thread then tells the device (see `transfer::line`), gives the port back to
+/// the terminal and emits a `Cancelled` progress event.
 #[tauri::command]
 fn transfer_cancel(state: State<AppState>) -> Result<(), String> {
     state.transfer_cancel.store(true, Ordering::Relaxed);
@@ -2479,10 +2483,9 @@ fn transfer_cancel(state: State<AppState>) -> Result<(), String> {
 
 /// The port of `entry`, to run a file transfer on. What arrives meanwhile goes to
 /// the protocol, so one mark covers everything the transfer sends (gh #408).
-fn transfer_port(entry: &SessionEntry) -> Result<Box<dyn serialport::SerialPort>, String> {
+fn transfer_port(entry: &SessionEntry) -> Result<serial::SerialWriter, String> {
     let port = entry
-        .with_serial(|s| s.try_clone_port())
-        .flatten()
+        .with_serial(|s| s.writer())
         .ok_or("Failed to acquire serial port for transfer")?;
     if let Some(buffer) = &entry.receive_buffer {
         buffer.note_send();
@@ -2524,9 +2527,9 @@ fn transfer_start(
 
     let sid = resolve_session_id(&state, session_id)?;
 
-    // Acquire the per-session transfer handles + a cloned writer port while
+    // Acquire the per-session transfer handles + a writer for the port while
     // briefly holding the lock, then run the (blocking) protocol off-thread.
-    let (mut writer, rx_buffer, transfer_active) = {
+    let (writer, rx_buffer, transfer_active) = {
         let sessions = state.sessions.lock().unwrap();
         let entry = sessions.get(&sid).ok_or("Session not found")?;
         if !matches!(entry.backend, SessionBackend::Serial(_)) {
@@ -2585,161 +2588,61 @@ fn transfer_start(
     );
 
     std::thread::spawn(move || {
-        use std::io::Write;
-        use std::time::{Duration, Instant};
-
-        // send_fn: write to the serial port, honoring the cancel flag.
-        let send_cancel = cancel.clone();
-        let send_fn = move |bytes: &[u8]| -> Result<(), String> {
-            if send_cancel.load(Ordering::Relaxed) {
-                return Err("Transfer cancelled".into());
-            }
-            writer.write_all(bytes).map_err(|e| e.to_string())?;
-            writer.flush().map_err(|e| e.to_string())?;
-            Ok(())
-        };
-
-        // recv_fn: drain `count` bytes from the diverted RX buffer (or time out).
-        let recv_cancel = cancel.clone();
-        let recv_buffer = rx_buffer.clone();
-        let recv_fn = move |count: usize, timeout: Duration| -> Option<Vec<u8>> {
-            let deadline = Instant::now() + timeout;
-            loop {
-                if recv_cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                {
-                    let mut buf = recv_buffer.lock().unwrap();
-                    if buf.len() >= count {
-                        return Some(buf.drain(..count).collect());
-                    }
-                }
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        };
-
-        // Progress reporters (cloned handles so the engine closure owns them).
-        let block_progress = {
-            let app = app_handle.clone();
-            let store = progress_store.clone();
-            let fname = file_name.clone();
-            move |block: u32, total: u32| {
-                let bytes = total_bytes_send
-                    .map(|t| t.saturating_mul(block as u64) / (total.max(1) as u64))
-                    .unwrap_or((block as u64) * 128);
-                report_transfer_progress(
-                    &app,
-                    &store,
-                    TransferProgress {
-                        protocol: proto,
-                        direction: dir,
-                        state: TransferState::InProgress,
-                        bytes_transferred: bytes,
-                        total_bytes: total_bytes_send,
-                        block_number: block,
-                        total_blocks: if total > 0 { Some(total) } else { None },
-                        file_name: fname.clone(),
-                    },
-                )
-            }
-        };
-        let byte_progress = {
-            let app = app_handle.clone();
-            let store = progress_store.clone();
-            let fname = file_name.clone();
-            move |bytes: u64, total: u64| {
-                report_transfer_progress(
-                    &app,
-                    &store,
-                    TransferProgress {
-                        protocol: proto,
-                        direction: dir,
-                        state: TransferState::InProgress,
-                        bytes_transferred: bytes,
-                        total_bytes: if total > 0 { Some(total) } else { None },
-                        block_number: 0,
-                        total_blocks: None,
-                        file_name: fname.clone(),
-                    },
-                )
-            }
-        };
-
-        // Write a received payload into the destination directory. Gives the
-        // name it was saved under, which may not be the one the sender chose.
-        let write_received = |name: &str, fallback: &str, data: &[u8]| {
-            transfer::received::save(std::path::Path::new(&dest_dir), name, fallback, data)
-                .map(Some)
-        };
-
-        let result: Result<Option<String>, String> = match (proto, dir) {
-            (TransferProtocol::Xmodem, TransferDirection::Send) => transfer::xmodem::send_xmodem(
-                &send_data,
-                transfer::xmodem::XmodemMode::Crc,
-                send_fn,
-                recv_fn,
-                block_progress,
+        let line = Line::new(Box::new(writer), rx_buffer.clone(), cancel);
+        let on_step = |step| {
+            let (bytes_transferred, total_bytes, block_number, total_blocks) = match step {
+                Step::Blocks(block, total) => (
+                    total_bytes_send
+                        .map(|t| t.saturating_mul(block as u64) / (total.max(1) as u64))
+                        .unwrap_or((block as u64) * 128),
+                    total_bytes_send,
+                    block,
+                    (total > 0).then_some(total),
+                ),
+                Step::Bytes(bytes, total) => (bytes, (total > 0).then_some(total), 0, None),
+            };
+            report_transfer_progress(
+                &app_handle,
+                &progress_store,
+                TransferProgress {
+                    protocol: proto,
+                    direction: dir,
+                    state: TransferState::InProgress,
+                    bytes_transferred,
+                    total_bytes,
+                    block_number,
+                    total_blocks,
+                    file_name: file_name.clone(),
+                },
             )
-            .map(|()| None)
-            .map_err(|e| e.to_string()),
-            (TransferProtocol::Xmodem, TransferDirection::Receive) => {
-                transfer::xmodem::receive_xmodem(
-                    transfer::xmodem::XmodemMode::Crc,
-                    send_fn,
-                    recv_fn,
-                    block_progress,
-                )
-                .map_err(|e| e.to_string())
-                .and_then(|data| write_received("", "xmodem-received.bin", &data))
-            }
-            (TransferProtocol::Ymodem, TransferDirection::Send) => transfer::ymodem::send_ymodem(
-                &send_data,
-                file_name.as_deref().unwrap_or("file.bin"),
-                send_fn,
-                recv_fn,
-                block_progress,
-            )
-            .map(|()| None)
-            .map_err(|e| e.to_string()),
-            (TransferProtocol::Ymodem, TransferDirection::Receive) => {
-                transfer::ymodem::receive_ymodem(send_fn, recv_fn, block_progress)
-                    .map_err(|e| e.to_string())
-                    .and_then(|(data, name, _size)| {
-                        write_received(&name, "ymodem-received.bin", &data)
-                    })
-            }
-            (TransferProtocol::Zmodem, TransferDirection::Send) => transfer::zmodem::send_zmodem(
-                &send_data,
-                file_name.as_deref().unwrap_or("file.bin"),
-                send_fn,
-                recv_fn,
-                byte_progress,
-            )
-            .map(|()| None)
-            .map_err(|e| e.to_string()),
-            (TransferProtocol::Zmodem, TransferDirection::Receive) => {
-                transfer::zmodem::receive_zmodem(send_fn, recv_fn, byte_progress)
-                    .map_err(|e| e.to_string())
-                    .and_then(|(data, name, _size)| {
-                        write_received(&name, "zmodem-received.bin", &data)
-                    })
-            }
         };
+        let outcome = transfer::run(
+            proto,
+            dir,
+            &send_data,
+            file_name.as_deref().unwrap_or("file.bin"),
+            &line,
+            on_step,
+        );
 
         // Release the session's RX stream back to the normal pipeline.
         transfer_active.store(false, Ordering::Relaxed);
         rx_buffer.lock().unwrap().clear();
 
-        let final_state = if cancel.load(Ordering::Relaxed) {
-            TransferState::Cancelled
-        } else {
-            match &result {
-                Ok(_) => TransferState::Complete,
-                Err(e) => TransferState::Failed(e.clone()),
+        // A received file is saved under the name the sender chose, if that can
+        // be used and is free.
+        let (final_state, saved_as) = match outcome {
+            Outcome::Sent => (TransferState::Complete, None),
+            Outcome::Received { name, data } => {
+                let fallback = format!("{}-received.bin", protocol.to_lowercase());
+                let folder = std::path::Path::new(&dest_dir);
+                match transfer::received::save(folder, &name, &fallback, &data) {
+                    Ok(saved_as) => (TransferState::Complete, Some(saved_as)),
+                    Err(e) => (TransferState::Failed(e), None),
+                }
             }
+            Outcome::Cancelled => (TransferState::Cancelled, None),
+            Outcome::Failed(e) => (TransferState::Failed(e), None),
         };
         report_transfer_progress(
             &app_handle,
@@ -2752,7 +2655,7 @@ fn transfer_start(
                 total_bytes: total_bytes_send,
                 block_number: 0,
                 total_blocks: None,
-                file_name: result.ok().flatten().or(file_name),
+                file_name: saved_as.or(file_name),
             },
         );
     });
@@ -5701,6 +5604,46 @@ mod tests {
                 .shutdown();
         }
 
+        /// The device would take the bytes for part of the file (gh #392).
+        #[test]
+        fn test_every_way_of_sending_is_refused_during_a_transfer() {
+            let (state, _tmp) = make_test_state();
+            let (mut master, entry) = pty_backed_entry();
+            let id = entry.id.clone();
+            let transfer_active = entry.transfer_active.clone();
+            let transfer = entry.with_serial(|s| s.writer()).unwrap();
+            state.sessions.lock().unwrap().insert(id.clone(), entry);
+            state.macro_store.lock().unwrap().add(macros::Macro {
+                id: "m1".into(),
+                name: "register".into(),
+                actions: vec![macros::MacroAction {
+                    action_type: "send".into(),
+                    text: Some("AT+CREG=1\\r".into()),
+                    delay_ms: None,
+                }],
+                shortcut_number: None,
+            });
+
+            transfer_active.store(true, Ordering::Relaxed);
+            let started = std::time::Instant::now();
+            for sent in [
+                send_to_session(&state.sessions, &id, b"x", "gone"),
+                run_macro_by_id(&state, "m1", Some(id.clone())).map(|_| ()),
+                send_lines(&state.sessions, &id, "a\nb\n", Duration::ZERO, |_, _, _| {})
+                    .map(|_| ()),
+            ] {
+                let err = sent.unwrap_err();
+                assert!(err.contains("a file transfer is running"), "{err}");
+            }
+            assert!(started.elapsed() < Duration::from_secs(1));
+            transfer.write_until(b"block", &mut |_| false).unwrap();
+            transfer_active.store(false, Ordering::Relaxed);
+            send_to_session(&state.sessions, &id, b"after", "gone").unwrap();
+
+            assert_eq!(drain(&mut master), b"blockafter");
+            assert_eq!(hex_counts(&state.sessions, &id).1, 5);
+        }
+
         /// A device that answers at once: the command is listed before its answer. It
         /// used to be recorded only after the port had drained, by when the answer was
         /// already in (gh #390).
@@ -6105,7 +6048,15 @@ mod tests {
                 "it must not reconnect by itself with the setting off"
             );
 
+            let transfer = s.watch.sessions.lock().unwrap()[&s.id]
+                .transfer_active
+                .clone();
             assert_eq!(s.watch.reopen(&s.id), Ok(port.clone()));
+            // The reopened port still knows about a transfer, as the entry does.
+            transfer.store(true, Ordering::Relaxed);
+            let err = send_to_session(&s.watch.sessions, &s.id, b"x", "gone").unwrap_err();
+            assert!(err.contains("a file transfer is running"), "{err}");
+            transfer.store(false, Ordering::Relaxed);
             let back = s.last_status().unwrap();
             assert_eq!(back["connected"], true);
             assert_eq!(back["lost_at"], lost["lost_at"]);

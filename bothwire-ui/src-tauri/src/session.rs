@@ -146,7 +146,8 @@ pub struct SessionEntry {
     /// Set while an XMODEM/YMODEM/ZMODEM file transfer is running on this
     /// session. When set, the background reader diverts all RX bytes into
     /// `transfer_rx_buffer` (so the protocol engine owns the byte stream) and
-    /// suppresses the normal terminal/hex/decoder feed.
+    /// suppresses the normal terminal/hex/decoder feed, and the port refuses what anyone
+    /// else sends.
     pub transfer_active: Arc<AtomicBool>,
     /// RX bytes captured for the in-flight transfer's protocol engine to drain.
     pub transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
@@ -176,6 +177,7 @@ impl SessionEntry {
 impl SessionEntry {
     /// Create a new session entry with a serial backend.
     pub fn new(id: String, port: String, baud: u32, serial: SerialSession) -> Self {
+        let transfer_active = serial.in_transfer.clone();
         Self {
             id,
             session_type: "serial".to_string(),
@@ -189,7 +191,7 @@ impl SessionEntry {
             script_deps: None,
             receive_buffer: None,
             rx_coalescer: None,
-            transfer_active: Arc::new(AtomicBool::new(false)),
+            transfer_active,
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
             auto_reconnect: Arc::new(AtomicBool::new(false)),
             reconnect_attempt: Arc::new(AtomicU32::new(0)),

@@ -9,9 +9,16 @@
 //! - Exact file size truncation (no SUB stripping ambiguity)
 
 use super::crc::crc16_xmodem;
-use super::xmodem::{ACK, BLOCK_SIZE, CAN, CRC_INIT, EOT, LARGE_BLOCK_SIZE, NAK, SOH, STX, SUB};
+use super::line::CANCEL_SEQUENCE;
+use super::xmodem::{
+    drop_answers, drop_rest, is_console, is_end, listen, read_after_eot, read_answer, read_block,
+    read_control, send_block, send_end, wait_for, wait_for_request, Check, Problems, XmodemError,
+    XmodemMode, ACK, BLOCK_SIZE, CRC_INIT, EOT, LARGE_BLOCK_SIZE, NAK, SILENCE_ANSWERED_AFTER, SOH,
+    STX, SUB,
+};
+use std::time::Duration;
 
-const MAX_RETRIES: usize = 10;
+pub type YmodemError = XmodemError;
 
 /// The longest prefix of `s` that is at most `max` bytes and ends on a char
 /// boundary.
@@ -130,32 +137,6 @@ pub fn build_packet(data: &[u8], seq: u8, is_large: bool) -> Vec<u8> {
     packet
 }
 
-/// Error type for YMODEM transfers.
-#[derive(Debug, Clone)]
-pub enum YmodemError {
-    Timeout(String),
-    CancelledByRemote,
-    TooManyRetries(u32),
-    SendFailed(String),
-    CrcError,
-    SequenceError,
-    MetadataError(String),
-}
-
-impl std::fmt::Display for YmodemError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Timeout(msg) => write!(f, "Timeout: {}", msg),
-            Self::CancelledByRemote => write!(f, "Transfer cancelled by remote"),
-            Self::TooManyRetries(block) => write!(f, "Too many retries on block {}", block),
-            Self::SendFailed(msg) => write!(f, "Send failed: {}", msg),
-            Self::CrcError => write!(f, "CRC error"),
-            Self::SequenceError => write!(f, "Sequence number error"),
-            Self::MetadataError(msg) => write!(f, "Metadata error: {}", msg),
-        }
-    }
-}
-
 /// Send a file via YMODEM.
 ///
 /// `progress_fn`: called with (block_number, total_blocks)
@@ -168,99 +149,128 @@ pub fn send_ymodem<S, R, P>(
 ) -> Result<(), YmodemError>
 where
     S: FnMut(&[u8]) -> Result<(), String>,
-    R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
+    R: FnMut(usize, Duration) -> Option<Vec<u8>>,
     P: FnMut(u32, u32),
 {
-    // Step 1: Wait for 'C' (CRC mode request)
-    let mut got_c = false;
-    for _ in 0..60 {
-        if let Some(bytes) = recv_fn(1, std::time::Duration::from_secs(1)) {
-            if !bytes.is_empty() {
-                if bytes[0] == CRC_INIT {
-                    got_c = true;
-                    break;
-                } else if bytes[0] == CAN {
-                    return Err(YmodemError::CancelledByRemote);
-                }
-            }
-        }
-    }
-    if !got_c {
-        return Err(YmodemError::Timeout("waiting for 'C'".into()));
-    }
+    // Step 1: Wait for the device to ask.
+    wait_for_request(XmodemMode::Crc, &mut recv_fn)?;
 
-    // Step 2: Send Block 0 (metadata)
-    let block0_data = build_block0(file_name, data.len());
-    let block0_packet = build_packet(&block0_data, 0x00, false);
-    send_fn(&block0_packet).map_err(YmodemError::SendFailed)?;
+    // Step 2: Send Block 0 (metadata). The device may still be asking for it.
+    let block0 = build_packet(&build_block0(file_name, data.len()), 0x00, false);
+    let mut quiet = send_block(&block0, 0, Duration::ZERO, &mut send_fn, &mut recv_fn)?;
 
-    // Wait for ACK
-    match recv_fn(1, std::time::Duration::from_secs(10)) {
-        Some(bytes) if !bytes.is_empty() && bytes[0] == ACK => {}
-        _ => return Err(YmodemError::Timeout("No ACK for Block 0".into())),
-    }
-
-    // Wait for 'C' to start data transfer
-    match recv_fn(1, std::time::Duration::from_secs(10)) {
-        Some(bytes) if !bytes.is_empty() && bytes[0] == CRC_INIT => {}
-        _ => return Err(YmodemError::Timeout("No 'C' after Block 0 ACK".into())),
-    }
+    // Wait for the 'C' that asks for the data. If it was lost, the block may as well be
+    // sent: a device that is not ready asks for it again.
+    wait_for(&mut recv_fn, &[CRC_INIT, NAK], Duration::from_secs(10))?;
 
     // Step 3: Send data blocks
     let blocks = split_into_blocks(data);
     let total = blocks.len() as u32;
-    let mut seq: u8 = 1;
-
     for (i, (block, is_large)) in blocks.iter().enumerate() {
-        let mut retries = 0;
-        while retries < MAX_RETRIES {
-            let packet = build_packet(block, seq, *is_large);
-            send_fn(&packet).map_err(YmodemError::SendFailed)?;
+        let number = i as u32 + 1;
+        let packet = build_packet(block, number as u8, *is_large);
+        quiet = send_block(&packet, number, quiet, &mut send_fn, &mut recv_fn)?;
+        progress_fn(number, total);
+    }
 
-            if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
-                if !resp.is_empty() {
-                    match resp[0] {
-                        ACK => break,
-                        NAK => {
-                            retries += 1;
-                            continue;
-                        }
-                        CAN => return Err(YmodemError::CancelledByRemote),
-                        _ => {
-                            retries += 1;
-                            continue;
-                        }
-                    }
-                }
+    // Step 4: The end of the file, and then of the batch: a null Block 0, once a 'C' asks
+    // for the next file. If the ACK of the end was lost, the 'C' still says that it was
+    // accepted, but then the null block has to be acknowledged.
+    let null_packet = build_packet(&[0x00; BLOCK_SIZE], 0x00, false);
+    let mut confirmed = false;
+    for _ in 0..3 {
+        if !confirmed {
+            confirmed = send_end(true, quiet, &mut send_fn, &mut recv_fn)? == ACK;
+            // Not every device asks. One whose 'C' was lost does so again after 10 s or
+            // more.
+            let asked = !confirmed
+                || wait_for(&mut recv_fn, &[CRC_INIT], Duration::from_secs(15))?.is_some();
+            if !asked {
+                return Ok(());
             }
-            retries += 1;
+            drop_answers(&mut recv_fn, Duration::ZERO)?;
         }
-        if retries >= MAX_RETRIES {
-            return Err(YmodemError::TooManyRetries(i as u32 + 1));
-        }
-        seq = seq.wrapping_add(1);
-        progress_fn(i as u32 + 1, total);
-    }
-
-    // Step 4: Dual-EOT handshake
-    send_fn(&[EOT]).map_err(YmodemError::SendFailed)?;
-    if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
-        if !resp.is_empty() && resp[0] == NAK {
-            send_fn(&[EOT]).map_err(YmodemError::SendFailed)?;
-            let _ = recv_fn(1, std::time::Duration::from_secs(10)); // wait for ACK
+        send_fn(&null_packet).map_err(YmodemError::SendFailed)?;
+        match read_answer(&mut recv_fn, Duration::from_secs(10))? {
+            Some(ACK) => return Ok(()),
+            // The device has the file and is gone.
+            None if confirmed => return Ok(()),
+            _ => {}
         }
     }
+    if confirmed {
+        Ok(())
+    } else {
+        Err(YmodemError::EndNotConfirmed)
+    }
+}
 
-    // Step 5: Wait for 'C', send null Block 0 (end of batch)
-    if let Some(resp) = recv_fn(1, std::time::Duration::from_secs(10)) {
-        if !resp.is_empty() && resp[0] == CRC_INIT {
-            let null_block0 = vec![0x00u8; BLOCK_SIZE];
-            let null_packet = build_packet(&null_block0, 0x00, false);
-            send_fn(&null_packet).map_err(YmodemError::SendFailed)?;
-            let _ = recv_fn(1, std::time::Duration::from_secs(10)); // wait for ACK
+/// How often a sender is asked to start, and how long it has to answer.
+const MAX_REQUESTS: u32 = 20;
+const REQUEST_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Ask for the file until its Block 0 has arrived whole, and return its data. The
+/// sender may not run yet: the shell can still be echoing the command, and our
+/// request with it.
+fn receive_block0<S, R>(send_fn: &mut S, recv_fn: &mut R) -> Result<Vec<u8>, YmodemError>
+where
+    S: FnMut(&[u8]) -> Result<(), String>,
+    R: FnMut(usize, Duration) -> Option<Vec<u8>>,
+{
+    let mut problem = YmodemError::Timeout("waiting for Block 0".into());
+    for _ in 0..MAX_REQUESTS {
+        send_fn(&[CRC_INIT]).map_err(YmodemError::SendFailed)?;
+        if wait_for(recv_fn, &[SOH], REQUEST_INTERVAL)?.is_none() {
+            continue;
+        }
+        match read_block(SOH, Check::Crc, recv_fn) {
+            Some(block) if block.number == 0 => return Ok(block.data),
+            Some(_) => problem = YmodemError::SequenceError,
+            None => problem = YmodemError::ChecksumError,
+        }
+        drop_rest(recv_fn, Vec::new())?;
+    }
+    Err(problem)
+}
+
+/// Ask for the next file and acknowledge the block that says there is none. lrzsz's `sb`
+/// prints a CR before it, and without the ACK leaves its console blocked until it gives
+/// up (gh #392). Whatever happens here, the file is complete.
+fn end_batch<S, R>(send_fn: &mut S, recv_fn: &mut R) -> Result<(), YmodemError>
+where
+    S: FnMut(&[u8]) -> Result<(), String>,
+    R: FnMut(usize, Duration) -> Option<Vec<u8>>,
+{
+    for _ in 0..4 {
+        send_fn(&[CRC_INIT]).map_err(YmodemError::SendFailed)?;
+        let mut heard = Vec::new();
+        let next = wait_for(
+            &mut listen(recv_fn, &mut heard),
+            &[SOH, EOT],
+            REQUEST_INTERVAL,
+        )?;
+        match next {
+            Some(SOH) => match read_block(SOH, Check::Crc, recv_fn) {
+                // The sender knows by now that the file arrived, so it does no harm if
+                // this one is lost.
+                Some(block) if parse_block0(&block.data).is_none() => {
+                    return send_fn(&[ACK]).map_err(YmodemError::SendFailed);
+                }
+                // Another file, which we do not take. The sender would wait for our answer.
+                Some(_) => {
+                    send_fn(&CANCEL_SEQUENCE).map_err(YmodemError::SendFailed)?;
+                    drop_rest(recv_fn, Vec::new())?;
+                    return Ok(());
+                }
+                None => drop(drop_rest(recv_fn, Vec::new())?),
+            },
+            // Our ACK was lost.
+            Some(_) => send_fn(&[ACK]).map_err(YmodemError::SendFailed)?,
+            // That sender knows no other files, and its shell gets what we send.
+            None if is_console(&heard) => break,
+            None => {}
         }
     }
-
     Ok(())
 }
 
@@ -274,55 +284,13 @@ pub fn receive_ymodem<S, R, P>(
 ) -> Result<(Vec<u8>, String, usize), YmodemError>
 where
     S: FnMut(&[u8]) -> Result<(), String>,
-    R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
+    R: FnMut(usize, Duration) -> Option<Vec<u8>>,
     P: FnMut(u32, u32),
 {
-    // Send 'C' to request CRC mode
-    send_fn(&[CRC_INIT]).map_err(YmodemError::SendFailed)?;
-
-    // Receive Block 0
-    let header0 = match recv_fn(1, std::time::Duration::from_secs(60)) {
-        Some(bytes) if !bytes.is_empty() => bytes[0],
-        _ => return Err(YmodemError::Timeout("waiting for Block 0".into())),
-    };
-
-    if header0 == CAN {
-        return Err(YmodemError::CancelledByRemote);
-    }
-    if header0 != SOH {
-        return Err(YmodemError::MetadataError(format!(
-            "Expected SOH for Block 0, got 0x{:02X}",
-            header0
-        )));
-    }
-
-    // Read Block 0: seq(1) + ~seq(1) + data(128) + CRC(2) = 132 bytes
-    let block0_raw = match recv_fn(132, std::time::Duration::from_secs(10)) {
-        Some(bytes) if bytes.len() == 132 => bytes,
-        _ => return Err(YmodemError::Timeout("Incomplete Block 0".into())),
-    };
-
-    let seq0 = block0_raw[0];
-    let seq_comp0 = block0_raw[1];
-    let block0_data = &block0_raw[2..130];
-    let crc_hi0 = block0_raw[130];
-    let crc_lo0 = block0_raw[131];
-
-    // Validate
-    if seq0 != 0x00 || seq0.wrapping_add(seq_comp0) != 0xFF {
-        send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
-        return Err(YmodemError::SequenceError);
-    }
-
-    let expected_crc0 = crc16_xmodem(block0_data);
-    let received_crc0 = ((crc_hi0 as u16) << 8) | (crc_lo0 as u16);
-    if expected_crc0 != received_crc0 {
-        send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
-        return Err(YmodemError::CrcError);
-    }
+    let block0 = receive_block0(&mut send_fn, &mut recv_fn)?;
 
     // Parse metadata
-    let (file_name, file_size) = match parse_block0(block0_data) {
+    let (file_name, file_size) = match parse_block0(&block0) {
         Some(meta) => meta,
         None => {
             // Null block = end of batch
@@ -338,103 +306,80 @@ where
     let mut file_data = Vec::new();
     let mut expected_seq: u8 = 1;
     let mut block_count: u32 = 0;
+    let mut problems = Problems::default();
+    let mut end_refused = false;
 
-    loop {
-        let header = match recv_fn(1, std::time::Duration::from_secs(10)) {
-            Some(bytes) if !bytes.is_empty() => bytes[0],
-            _ => return Err(YmodemError::Timeout("waiting for data block".into())),
-        };
-
-        if header == EOT {
-            // Dual-EOT: NAK the first, wait for second
-            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
-            match recv_fn(1, std::time::Duration::from_secs(10)) {
-                Some(bytes) if !bytes.is_empty() && bytes[0] == EOT => {
-                    send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
-                }
-                _ => {} // Accept anyway
-            }
-            break;
-        }
-
-        if header == CAN {
-            return Err(YmodemError::CancelledByRemote);
-        }
-
-        let is_large = header == STX;
-        let block_size = if is_large {
-            LARGE_BLOCK_SIZE
-        } else {
-            BLOCK_SIZE
-        };
-        if header != SOH && header != STX {
-            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
-            continue;
-        }
-
-        let read_size = 2 + block_size + 2; // seq + ~seq + data + CRC(2)
-        let block_raw = match recv_fn(read_size, std::time::Duration::from_secs(10)) {
-            Some(bytes) if bytes.len() == read_size => bytes,
-            _ => {
-                send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
+    let after_end = loop {
+        // 0 is also what a sender that does not know the size gives.
+        let cut_off = file_data.len() < file_size;
+        let mut after = Vec::new();
+        let block = match read_control(&mut recv_fn, SILENCE_ANSWERED_AFTER)? {
+            // The sender does not repeat its EOT.
+            None if end_refused && !cut_off => break after,
+            None => {
+                // Our answer was lost, or the block, or the end.
+                problems.silence()?;
+                let request = if block_count == 0 { CRC_INIT } else { NAK };
+                send_fn(&[request]).map_err(YmodemError::SendFailed)?;
                 continue;
             }
+            Some(header @ (SOH | STX)) => read_block(header, Check::Crc, &mut recv_fn),
+            Some(EOT) => {
+                after = read_after_eot(&mut recv_fn);
+                // With every byte here it is the end, whatever follows it.
+                let whole = file_size > 0 && !cut_off;
+                if whole || is_end(&after) {
+                    if end_refused || !(after.is_empty() || cut_off) {
+                        break after;
+                    }
+                    // Dual-EOT: NAK the first, wait for second
+                    end_refused = true;
+                    send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
+                    continue;
+                }
+                None
+            }
+            Some(_) => None,
         };
 
-        let seq = block_raw[0];
-        let seq_comp = block_raw[1];
-        let payload = &block_raw[2..2 + block_size];
-        let crc_hi = block_raw[2 + block_size];
-        let crc_lo = block_raw[2 + block_size + 1];
+        match block {
+            Some(block) if block.number == expected_seq => {
+                file_data.extend_from_slice(&block.data);
+                send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
 
-        // Validate the block number's complement here and the number itself
-        // after the CRC: a duplicate needs telling apart.
-        if seq.wrapping_add(seq_comp) != 0xFF {
-            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
-            continue;
-        }
-
-        // Validate CRC
-        let expected_crc = crc16_xmodem(payload);
-        let received_crc = ((crc_hi as u16) << 8) | (crc_lo as u16);
-        if expected_crc != received_crc {
-            send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
-            continue;
-        }
-
-        if seq != expected_seq {
-            // A resend of the block just accepted means our ACK was lost: ACK
-            // it again and drop the copy. NAKing it made the sender resend it
-            // until it gave up with TooManyRetries (gh #317).
-            let reply = if block_count > 0 && seq == expected_seq.wrapping_sub(1) {
-                ACK
-            } else {
-                NAK
-            };
-            send_fn(&[reply]).map_err(YmodemError::SendFailed)?;
-            continue;
-        }
-
-        file_data.extend_from_slice(payload);
-        send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
-
-        expected_seq = expected_seq.wrapping_add(1);
-        block_count += 1;
-        progress_fn(block_count, block_count);
-    }
-
-    // Send 'C' for next file, expect null Block 0
-    send_fn(&[CRC_INIT]).map_err(YmodemError::SendFailed)?;
-    if let Some(next_header) = recv_fn(1, std::time::Duration::from_secs(10)) {
-        if !next_header.is_empty() && next_header[0] == SOH {
-            if let Some(null_block) = recv_fn(132, std::time::Duration::from_secs(10)) {
-                if null_block.len() == 132 {
-                    let null_payload = &null_block[2..130];
-                    if parse_block0(null_payload).is_none() {
-                        let _ = send_fn(&[ACK]);
-                    }
-                }
+                expected_seq = expected_seq.wrapping_add(1);
+                block_count += 1;
+                problems = Problems::default();
+                end_refused = false;
+                progress_fn(block_count, block_count);
             }
+            // A resend of the block just accepted means our ACK was lost: ACK it
+            // again and drop the copy. NAKing it made the sender resend it until it
+            // gave up with TooManyRetries (gh #317).
+            Some(block) if block.number == expected_seq.wrapping_sub(1) => {
+                problems.repeated(block_count)?;
+                let reply: &[u8] = if block_count == 0 {
+                    &[ACK, CRC_INIT] // Block 0
+                } else {
+                    &[ACK]
+                };
+                send_fn(reply).map_err(YmodemError::SendFailed)?;
+            }
+            _ => {
+                problems.damaged(block_count + 1, after, &mut recv_fn)?;
+                send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
+            }
+        }
+    };
+
+    if file_data.len() < file_size {
+        return Err(YmodemError::CutOff(file_data.len(), file_size));
+    }
+    send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
+    // A sender whose console is back already knows of no batch.
+    if !is_console(&after_end) {
+        if let Err(e) = end_batch(&mut send_fn, &mut recv_fn) {
+            log::debug!("after the file: {e}");
         }
     }
 
@@ -619,7 +564,7 @@ mod tests {
                             if std::time::Instant::now() >= deadline {
                                 return None;
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            std::thread::sleep(Duration::from_millis(1));
                         }
                     },
                     |_, _| {},
@@ -646,7 +591,7 @@ mod tests {
                             if std::time::Instant::now() >= deadline {
                                 return None;
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            std::thread::sleep(Duration::from_millis(1));
                         }
                     },
                     |_, _| {},
@@ -721,8 +666,8 @@ mod tests {
 mod prop_tests {
     use super::*;
     use crate::test_rng::{check, hex, Rng};
-    use crate::transfer::prop_support::{payload, Script, Wire};
-    use std::time::Duration;
+    use crate::transfer::prop_support::{payload, Script};
+    use crate::transfer::xmodem::CAN;
 
     fn file_name(rng: &mut Rng) -> String {
         let pieces = [
@@ -805,14 +750,43 @@ mod prop_tests {
         let mut data = b"hello".to_vec();
         data.resize(BLOCK_SIZE, SUB);
 
-        let mut wire = packet(&block0, 0);
-        wire.extend(packet(&data, 1));
-        wire.extend([EOT, EOT]);
-        wire.extend(packet(&[0; BLOCK_SIZE], 0));
+        let turns = [
+            packet(&block0, 0),
+            packet(&data, 1),
+            vec![EOT],
+            vec![EOT],
+            packet(&[0; BLOCK_SIZE], 0),
+        ];
 
-        let (got, name, size) = receive(&mut Script::new(wire)).unwrap();
+        let (got, name, size) = receive(&mut Script::in_turns(&turns)).unwrap();
         assert_eq!((name.as_str(), size), ("hello.txt", 5));
         assert_eq!(got, b"hello");
+    }
+
+    /// `sb` prints a CR before the block that ends the batch, and waits for the
+    /// ACK of that block before it exits.
+    #[test]
+    fn the_end_of_the_batch_is_acknowledged_after_a_cr() {
+        let mut data = b"abc".to_vec();
+        data.resize(BLOCK_SIZE, SUB);
+        let mut script = Script::in_turns(&[
+            build_packet(&build_block0("f.bin", 3), 0, false),
+            build_packet(&data, 1, false),
+            vec![EOT],
+            vec![EOT, b'\r'],
+            build_packet(&[0; BLOCK_SIZE], 0, false),
+        ]);
+        let mut sent = Vec::new();
+        let result = receive_ymodem(
+            |b: &[u8]| {
+                sent.extend_from_slice(b);
+                Ok(())
+            },
+            |n, t| script.recv(n, t),
+            |_, _| {},
+        );
+        assert_eq!(result.unwrap().0, b"abc");
+        assert!(sent.ends_with(&[NAK, ACK, CRC_INIT, ACK]), "{sent:02x?}");
     }
 
     #[test]
@@ -855,19 +829,20 @@ mod prop_tests {
             let name = file_name(rng);
             let name = fitting_prefix(&name, 100);
             let mut responses = Script::new(happy_responses(split_into_blocks(&data).len()));
-            let mut wire = Vec::new();
+            let mut turns = Vec::new();
             send_ymodem(
                 &data,
                 name,
                 |b: &[u8]| {
-                    wire.extend_from_slice(b);
+                    turns.push(b.to_vec());
                     Ok(())
                 },
-                |n, t| responses.recv(n, t),
+                // A short wait is for late answers, and there are none.
+                |n, t| (t >= Duration::from_millis(100)).then(|| responses.recv(n, t))?,
                 |_, _| {},
             )
             .unwrap();
-            let (got, got_name, got_size) = receive(&mut Script::new(wire)).unwrap();
+            let (got, got_name, got_size) = receive(&mut Script::in_turns(&turns)).unwrap();
             assert_eq!(got_name, name);
             assert_eq!(got_size, data.len());
             assert!(got == data, "{} bytes in, {} out", data.len(), got.len());
@@ -882,25 +857,27 @@ mod prop_tests {
             let len = rng.len_upto(4000);
             let data = rng.bytes(len);
             let name = "f.bin";
-            let mut wire = build_packet(&build_block0(name, data.len()), 0, false);
+            let mut turns = vec![build_packet(&build_block0(name, data.len()), 0, false)];
             if rng.one_in(6) {
-                rng.mutate(&mut wire);
+                rng.mutate(&mut turns[0]);
             }
             for (i, (block, large)) in split_into_blocks(&data).iter().enumerate() {
                 let mut p = build_packet(block, (i + 1) as u8, *large);
                 if rng.one_in(3) {
                     rng.mutate(&mut p);
                 }
+                let mut turn = Vec::new();
                 if rng.one_in(6) {
                     let n = rng.len_upto(20);
-                    wire.extend(rng.bytes_biased(n, &[SOH, STX, EOT, CAN]));
+                    turn.extend(rng.bytes_biased(n, &[SOH, STX, EOT, CAN]));
                 }
-                wire.extend(p);
+                turn.extend(p);
+                turns.push(turn);
             }
-            wire.extend_from_slice(&[EOT, EOT]);
-            wire.extend(build_packet(&[0u8; BLOCK_SIZE], 0, false));
+            turns.extend([vec![EOT], vec![EOT]]);
+            turns.push(build_packet(&[0u8; BLOCK_SIZE], 0, false));
             let script_rng = Rng::new(rng.next_u64());
-            let result = receive(&mut Script::with_timeouts(wire, script_rng, 60));
+            let result = receive(&mut Script::in_turns(&turns).with_timeouts(script_rng, 60));
             if let Ok((got, got_name, size)) = result {
                 if got_name.is_empty() {
                     return; // read the (damaged) block 0 as end-of-batch
@@ -915,20 +892,68 @@ mod prop_tests {
         });
     }
 
+    /// The shell echoes the command and our first request, and the block that names the
+    /// file is damaged once. It is asked for again, and so is a file that never comes.
+    #[test]
+    fn the_first_block_is_asked_for_until_it_is_whole() {
+        let block0 = build_packet(&build_block0("f.bin", 200), 0, false);
+        let mut damaged = block0.clone();
+        damaged[20] ^= 0x40;
+        let turns = [
+            b"sb f.bin\r\nC".to_vec(),
+            damaged,
+            block0[1..].to_vec(),
+            // The second copy says that our answer to the first was lost.
+            block0.clone(),
+            block0,
+            build_packet(&[0x37; 128], 1, false),
+            build_packet(&[0x37; 128], 2, false),
+            vec![EOT],
+            vec![EOT],
+            build_packet(&[0; BLOCK_SIZE], 0, false),
+        ];
+        let (data, name, _) = receive(&mut Script::in_turns(&turns)).unwrap();
+        assert_eq!((data, name), (vec![0x37; 200], "f.bin".to_string()));
+
+        let mut requests = 0;
+        let result = receive_ymodem(
+            |_| {
+                requests += 1;
+                Ok(())
+            },
+            |_, _| None,
+            |_, _| {},
+        );
+        assert!(matches!(result, Err(YmodemError::Timeout(_))), "{result:?}");
+        assert_eq!(requests, MAX_REQUESTS);
+    }
+
+    /// Block 4 without its first byte starts with an EOT. That is not the end.
+    #[test]
+    fn a_block_number_is_not_the_end_of_the_file() {
+        let data = [0x37; 5000];
+        let mut turns = vec![build_packet(&build_block0("f.bin", 5000), 0, false)];
+        for (i, (block, large)) in split_into_blocks(&data).iter().enumerate() {
+            turns.push(build_packet(block, (i + 1) as u8, *large));
+        }
+        turns.insert(4, turns[4][1..].to_vec());
+        turns.extend([vec![EOT], vec![EOT]]);
+        turns.push(build_packet(&[0; BLOCK_SIZE], 0, false));
+        assert!(receive(&mut Script::in_turns(&turns)).unwrap().0 == data);
+    }
+
     #[test]
     fn prop_ymodem_arbitrary_bytes_never_panic() {
         check("prop_ymodem_arbitrary_bytes_never_panic", 200, |rng| {
             let len = rng.len_upto(2000);
             let stream =
                 rng.bytes_biased(len, &[SOH, STX, EOT, ACK, NAK, CAN, CRC_INIT, 0x00, 0xFF]);
-            let _ = receive(&mut Script::with_timeouts(
-                stream.clone(),
-                Rng::new(rng.next_u64()),
-                30,
-            ));
+            let _ = receive(
+                &mut Script::new(stream.clone()).with_timeouts(Rng::new(rng.next_u64()), 30),
+            );
             let n = rng.len_upto(1500);
             let data = rng.bytes(n);
-            let mut responses = Script::with_timeouts(stream, Rng::new(rng.next_u64()), 30);
+            let mut responses = Script::new(stream).with_timeouts(Rng::new(rng.next_u64()), 30);
             let _ = send_ymodem(
                 &data,
                 "x",
@@ -936,55 +961,6 @@ mod prop_tests {
                 |n, t| responses.recv(n, t),
                 |_, _| {},
             );
-        });
-    }
-
-    /// Two live engines; one data-block ACK is lost on the line. The receiver
-    /// must ACK the resent duplicate and the transfer must succeed.
-    #[test]
-    fn prop_ymodem_lost_ack_recovers() {
-        check("prop_ymodem_lost_ack_recovers", 12, |rng| {
-            let len = rng.range(1, 4000);
-            let data = rng.bytes(len);
-            let blocks = split_into_blocks(&data).len();
-            let drop_ack = rng.range(1, blocks);
-            let (to_rx, to_tx) = (Wire::default(), Wire::default());
-            let sender = {
-                let (to_rx, to_tx, data) = (to_rx.clone(), to_tx.clone(), data.clone());
-                std::thread::spawn(move || {
-                    send_ymodem(
-                        &data,
-                        "f.bin",
-                        |b: &[u8]| {
-                            to_rx.send(b);
-                            Ok(())
-                        },
-                        |n, _| to_tx.recv(n, Duration::from_millis(30)),
-                        |_, _| {},
-                    )
-                })
-            };
-            let mut acks = 0;
-            let received = receive_ymodem(
-                |b: &[u8]| {
-                    if b == [ACK] {
-                        acks += 1;
-                        if acks == drop_ack {
-                            return Ok(()); // lost on the line
-                        }
-                    }
-                    to_tx.send(b);
-                    Ok(())
-                },
-                |n, _| to_rx.recv(n, Duration::from_secs(1)),
-                |_, _| {},
-            );
-            let sent = sender.join().unwrap();
-            assert!(
-                sent.is_ok(),
-                "ACK {drop_ack} of {blocks} lost: sender {sent:?}"
-            );
-            assert!(received.unwrap().0 == data);
         });
     }
 }

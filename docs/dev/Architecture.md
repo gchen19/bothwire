@@ -46,7 +46,10 @@ Unix sockets directly.
    writes it to that session's terminal. The hex and decoder panes ask for their rows.
 
 A file transfer is the exception. While one runs, the received bytes go to the transfer
-only, and what it sends is not recorded.
+only, what it sends is not recorded, and the port refuses what anyone else sends
+(`in_transfer` in `serial.rs`). One that is cancelled or fails tells the device
+first, unless the device has ended its side, and drops what the device was still sending,
+before the terminal gets the line back (`transfer/line.rs`).
 
 A decoder keeps the two directions apart (`PerDirection` in `decoders/mod.rs`), because a
 command can go out while a line is still coming in.

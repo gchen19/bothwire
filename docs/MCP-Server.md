@@ -116,7 +116,8 @@ the call fails and lists them; the server never picks one for you.
 Ports are always opened with 8 data bits, no parity, 1 stop bit and no flow
 control. For anything else, open the port in the app or with `bothwire direct`,
 and the tools can then use that session. There are no MCP tools for file transfer
-or for the Modbus client.
+or for the Modbus client. While the app transfers a file on a session, sends to that
+session fail.
 
 ### Sessions and modem lines
 
