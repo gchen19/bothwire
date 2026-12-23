@@ -1,8 +1,11 @@
-use super::{now_millis, DecodedField, DecodedMessage, Direction, MessageColor, ProtocolDecoder};
+use super::{
+    now_millis, DecodedField, DecodedMessage, Direction, MessageColor, PerDirection,
+    ProtocolDecoder,
+};
 
 /// AT Command decoder — detects AT commands, responses (OK/ERROR), and URCs (+...)
 pub struct ATCommandDecoder {
-    buffer: Vec<u8>,
+    buffers: PerDirection<Vec<u8>>,
 }
 
 impl Default for ATCommandDecoder {
@@ -13,7 +16,9 @@ impl Default for ATCommandDecoder {
 
 impl ATCommandDecoder {
     pub fn new() -> Self {
-        Self { buffer: Vec::new() }
+        Self {
+            buffers: PerDirection::default(),
+        }
     }
 
     fn classify_line(&self, line: &str, direction: Direction) -> DecodedMessage {
@@ -83,38 +88,41 @@ impl ProtocolDecoder for ATCommandDecoder {
     }
 
     fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
-        self.buffer.extend_from_slice(data);
-        let mut messages = Vec::new();
+        let buffer = self.buffers.get_mut(direction);
+        buffer.extend_from_slice(data);
+        let mut lines = Vec::new();
 
         loop {
             // Find line ending (CR, LF, or CRLF)
-            let pos = self.buffer.iter().position(|&b| b == b'\n' || b == b'\r');
+            let pos = buffer.iter().position(|&b| b == b'\n' || b == b'\r');
             match pos {
                 Some(p) => {
-                    let line_bytes: Vec<u8> = self.buffer.drain(..p).collect();
+                    let line_bytes: Vec<u8> = buffer.drain(..p).collect();
                     // Skip the line ending character(s)
-                    if !self.buffer.is_empty() {
-                        let ch = self.buffer.remove(0);
+                    if !buffer.is_empty() {
+                        let ch = buffer.remove(0);
                         // If CR followed by LF, also consume the LF
-                        if ch == b'\r' && self.buffer.first() == Some(&b'\n') {
-                            self.buffer.remove(0);
+                        if ch == b'\r' && buffer.first() == Some(&b'\n') {
+                            buffer.remove(0);
                         }
                     }
                     let line = String::from_utf8_lossy(&line_bytes).to_string();
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        messages.push(self.classify_line(&line, direction));
+                    if !line.trim().is_empty() {
+                        lines.push(line);
                     }
                 }
                 None => break,
             }
         }
 
-        messages
+        lines
+            .iter()
+            .map(|line| self.classify_line(line, direction))
+            .collect()
     }
 
     fn reset(&mut self) {
-        self.buffer.clear();
+        self.buffers = PerDirection::default();
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
+use crate::decoders::{DecoderEngine, Direction, NumberedMessage};
 use crate::hex_store::{HexDumpResponse, HexEntryJson, HexStore};
 use crate::serial::{SerialConfig, SerialSession};
 use serde::{Deserialize, Serialize};
@@ -295,6 +295,9 @@ impl RouterEngine {
         // Clear traffic store
         self.traffic.lock().unwrap().clear();
 
+        // The ports may be other ones, or swapped.
+        self.decoder_engine.lock().unwrap().reset_all();
+
         // Set up forwarding: A -> B
         let port_b_for_a = { session_b.try_clone_port() };
         let traffic_a = self.traffic.clone();
@@ -478,14 +481,19 @@ impl RouterEngine {
         }
     }
 
-    /// Get decoded messages from router traffic.
+    /// Get decoded messages from router traffic, from number `since` on.
     pub fn decoder_messages(
         &self,
         since: Option<u64>,
         limit: Option<usize>,
-    ) -> Vec<DecodedMessage> {
+    ) -> Vec<NumberedMessage> {
         let engine = self.decoder_engine.lock().unwrap();
-        engine.messages(since, limit)
+        engine.messages_from(since.unwrap_or(0), limit.unwrap_or(usize::MAX))
+    }
+
+    /// Clear the decoded messages; the traffic log and the hex store stay.
+    pub fn decoder_clear(&self) {
+        self.decoder_engine.lock().unwrap().clear();
     }
 
     /// List available decoders.
@@ -714,6 +722,27 @@ mod tests {
         assert_eq!(status.entry_count, 0);
     }
 
+    /// The decoder pane's Clear. The bytes belong to the traffic log, which has its own.
+    #[test]
+    fn test_decoder_clear_leaves_the_traffic() {
+        let engine = RouterEngine::new();
+        engine.decoder_enable("at-commands");
+        let traffic = |data: &[u8]| {
+            engine.traffic.lock().unwrap().append("A\u{2192}B", data);
+            engine.hex_store.lock().unwrap().append_rx(data);
+            let mut decoders = engine.decoder_engine.lock().unwrap();
+            decoders.process(data, Direction::Rx);
+        };
+        traffic(b"OK\r\n");
+        engine.decoder_clear();
+        assert!(engine.decoder_messages(None, None).is_empty());
+        assert_eq!(engine.traffic().len(), 1);
+        assert_eq!(engine.hex_dump(None).rx_bytes, 4);
+
+        traffic(b"OK\r\n");
+        assert_eq!(engine.decoder_messages(None, None)[0].index, 1);
+    }
+
     #[test]
     fn test_router_same_port_error() {
         let engine = RouterEngine::new();
@@ -839,6 +868,48 @@ mod tests {
             // Stop
             engine.stop();
             assert_eq!(engine.status().state, RouterState::Stopped);
+        }
+
+        /// The device that asks was on port A, and is on port B after a restart. Who
+        /// asked before the restart no longer counts.
+        #[test]
+        fn test_pty_start_resets_the_decoders() {
+            let (mut asks, port_asks) = create_pty_pair();
+            let (mut answers, port_answers) = create_pty_pair();
+            let config = |a: &str, b: &str| RouterConfig {
+                port_a: a.to_string(),
+                port_b: b.to_string(),
+                config_a: SerialConfig::default(),
+                config_b: SerialConfig::default(),
+                auto_start: false,
+            };
+            let engine = RouterEngine::new();
+            engine.decoder_enable("modbus-ascii");
+            // Send one line, wait until it is decoded, and return what it is.
+            let say = |device: &mut std::fs::File, line: &[u8]| {
+                let before = engine.decoder_messages(None, None).len();
+                device.write_all(line).unwrap();
+                let started = std::time::Instant::now();
+                while started.elapsed() < std::time::Duration::from_secs(5) {
+                    if let Some(m) = engine.decoder_messages(None, None).get(before) {
+                        return m.message.summary.clone();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                panic!("not decoded");
+            };
+            let read = b":0103006B00038E\r\n";
+            let write = b":010600010003F5\r\n";
+
+            engine.start(config(&port_asks, &port_answers)).unwrap();
+            assert!(say(&mut asks, read).ends_with("Request"));
+            engine.stop();
+
+            engine.start(config(&port_answers, &port_asks)).unwrap();
+            assert!(say(&mut asks, read).ends_with("Request"));
+            assert!(say(&mut asks, write).ends_with("Request"));
+            assert!(say(&mut answers, write).ends_with("Response"));
+            engine.stop();
         }
 
         #[test]

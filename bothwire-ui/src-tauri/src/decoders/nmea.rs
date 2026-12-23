@@ -1,52 +1,147 @@
-use super::{now_millis, DecodedField, DecodedMessage, Direction, MessageColor, ProtocolDecoder};
+use super::{
+    now_millis, DecodedField, DecodedMessage, Direction, MessageColor, PerDirection,
+    ProtocolDecoder,
+};
 
 /// NMEA 0183 decoder — parses GPS/GNSS sentences with checksum validation
 pub struct NMEADecoder {
-    buffer: Vec<u8>,
+    buffers: PerDirection<Vec<u8>>,
 }
 
-/// Known field names for common NMEA sentence types
-fn gpgga_field_names() -> &'static [&'static str] {
-    &[
-        "Time",
-        "Latitude",
-        "N/S",
-        "Longitude",
-        "E/W",
-        "Fix Quality",
-        "Satellites",
-        "HDOP",
-        "Altitude",
-        "Alt Unit",
-        "Geoid Sep",
-        "Geoid Unit",
-        "DGPS Age",
-        "DGPS Station",
-    ]
-}
+const GGA: &[&str] = &[
+    "Time",
+    "Latitude",
+    "N/S",
+    "Longitude",
+    "E/W",
+    "Fix Quality",
+    "Satellites",
+    "HDOP",
+    "Altitude",
+    "Alt Unit",
+    "Geoid Sep",
+    "Geoid Unit",
+    "DGPS Age",
+    "DGPS Station",
+];
 
-fn gprmc_field_names() -> &'static [&'static str] {
-    &[
-        "Time",
-        "Status",
-        "Latitude",
-        "N/S",
-        "Longitude",
-        "E/W",
-        "Speed",
-        "Course",
-        "Date",
-        "Mag Var",
-        "Var Dir",
-    ]
-}
+const RMC: &[&str] = &[
+    "Time",
+    "Status",
+    "Latitude",
+    "N/S",
+    "Longitude",
+    "E/W",
+    "Speed",
+    "Course",
+    "Date",
+    "Mag Var",
+    "Var Dir",
+    "Mode",       // NMEA 2.3
+    "Nav Status", // NMEA 4.1
+];
 
-fn field_names_for_sentence(sentence_type: &str) -> Option<&'static [&'static str]> {
-    match sentence_type {
-        "GPGGA" => Some(gpgga_field_names()),
-        "GPRMC" => Some(gprmc_field_names()),
-        _ => None,
+const GLL: &[&str] = &[
+    "Latitude",
+    "N/S",
+    "Longitude",
+    "E/W",
+    "Time",
+    "Status",
+    "Mode", // NMEA 2.3
+];
+
+const VTG: &[&str] = &[
+    "Course (true)",
+    "True Mark",
+    "Course (magnetic)",
+    "Magnetic Mark",
+    "Speed (knots)",
+    "Knots Unit",
+    "Speed (km/h)",
+    "km/h Unit",
+    "Mode", // NMEA 2.3
+];
+
+/// Before NMEA 3, without a letter after each value.
+const VTG_OLD: &[&str] = &[
+    "Course (true)",
+    "Course (magnetic)",
+    "Speed (knots)",
+    "Speed (km/h)",
+];
+
+const GSA: &[&str] = &[
+    "Selection Mode",
+    "Fix Type",
+    "Satellite 1",
+    "Satellite 2",
+    "Satellite 3",
+    "Satellite 4",
+    "Satellite 5",
+    "Satellite 6",
+    "Satellite 7",
+    "Satellite 8",
+    "Satellite 9",
+    "Satellite 10",
+    "Satellite 11",
+    "Satellite 12",
+    "PDOP",
+    "HDOP",
+    "VDOP",
+    "System ID", // NMEA 4.1
+];
+
+const GSV: &[&str] = &["Messages", "Message Number", "Satellites in View"];
+const GSV_SATELLITE: &[&str] = &["ID", "Elevation", "Azimuth", "SNR"];
+
+/// The kind of sentence in an address such as `GNGGA`: what follows the two letters of
+/// the talker, which say who sent it (`GP` GPS, `GL` GLONASS, `GA` Galileo, `GB` or `BD`
+/// BeiDou, `GN` several at once).
+///
+/// `None` for an address of another form, and for one that starts with `P`: those are
+/// the makers' own. Garmin's `PGRMC` is not an RMC.
+fn sentence_kind(address: &str) -> Option<&str> {
+    if address.len() == 5 && !address.starts_with('P') {
+        address.get(2..)
+    } else {
+        None
     }
+}
+
+/// The name of the value at `index` of a sentence, if it is known. The layouts are those
+/// in "NMEA Revealed", <https://gpsd.gitlab.io/gpsd/NMEA.html>.
+fn field_name(address: &str, values: &[&str], index: usize) -> Option<String> {
+    let names = match sentence_kind(address)? {
+        "GGA" => GGA,
+        "RMC" => RMC,
+        "GLL" => GLL,
+        "GSA" => GSA,
+        "VTG" if values.len() == VTG_OLD.len() && values[1] != "T" => VTG_OLD,
+        "VTG" => VTG,
+        "GSV" => return gsv_field_name(values.len(), index),
+        _ => return None,
+    };
+    names.get(index).map(|name| name.to_string())
+}
+
+/// GSV has one to four satellites of four values each, and since NMEA 4.1 the signal
+/// after them. So a single value left over is the signal.
+fn gsv_field_name(count: usize, index: usize) -> Option<String> {
+    let Some(at) = index.checked_sub(GSV.len()) else {
+        return Some(GSV[index].to_string());
+    };
+    let per_satellite = GSV_SATELLITE.len();
+    if index + 1 == count && at % per_satellite == 0 {
+        return Some("Signal ID".to_string());
+    }
+    let satellite = at / per_satellite + 1;
+    (satellite <= 4).then(|| {
+        format!(
+            "Satellite {satellite} {}",
+            GSV_SATELLITE[at % per_satellite]
+        )
+    })
 }
 
 impl Default for NMEADecoder {
@@ -57,7 +152,9 @@ impl Default for NMEADecoder {
 
 impl NMEADecoder {
     pub fn new() -> Self {
-        Self { buffer: Vec::new() }
+        Self {
+            buffers: PerDirection::default(),
+        }
     }
 
     /// Validate XOR checksum of an NMEA sentence string (including $ and *XX)
@@ -131,21 +228,12 @@ impl NMEADecoder {
             },
         });
 
-        // Named fields for known sentence types
-        let known_names = field_names_for_sentence(sentence_type);
-        for (i, field_val) in csv_fields.iter().enumerate().skip(1) {
-            let name = if let Some(names) = known_names {
-                if i - 1 < names.len() {
-                    names[i - 1].to_string()
-                } else {
-                    format!("Field {}", i)
-                }
-            } else {
-                format!("Field {}", i)
-            };
+        let values = csv_fields.get(1..).unwrap_or_default();
+        for (i, value) in values.iter().enumerate() {
             fields.push(DecodedField {
-                name,
-                value: field_val.to_string(),
+                name: field_name(sentence_type, values, i)
+                    .unwrap_or_else(|| format!("Field {}", i + 1)),
+                value: value.to_string(),
             });
         }
 
@@ -171,45 +259,50 @@ impl ProtocolDecoder for NMEADecoder {
     }
 
     fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
-        self.buffer.extend_from_slice(data);
-        let mut messages = Vec::new();
+        let buffer = self.buffers.get_mut(direction);
+        buffer.extend_from_slice(data);
+        let mut sentences = Vec::new();
 
         loop {
             // Find a complete sentence: $ ... * XX \r\n
-            let dollar_pos = match self.buffer.iter().position(|&b| b == b'$') {
+            let dollar_pos = match buffer.iter().position(|&b| b == b'$') {
                 Some(p) => p,
                 None => {
                     // No $ found, discard buffer (it's garbage)
-                    self.buffer.clear();
+                    buffer.clear();
                     break;
                 }
             };
 
             // Discard any garbage before $
             if dollar_pos > 0 {
-                self.buffer.drain(..dollar_pos);
+                buffer.drain(..dollar_pos);
             }
 
-            // Find \n after $
-            let newline_pos = match self.buffer.iter().position(|&b| b == b'\n') {
+            // It ends at the CR, not the LF: Enter in the terminal sends CR alone. The
+            // LF is then garbage before the next $.
+            let end = match buffer.iter().position(|&b| b == b'\r' || b == b'\n') {
                 Some(p) => p,
                 None => break, // Incomplete, wait for more data
             };
 
-            let sentence_bytes: Vec<u8> = self.buffer.drain(..=newline_pos).collect();
+            let sentence_bytes: Vec<u8> = buffer.drain(..=end).collect();
             let sentence = String::from_utf8_lossy(&sentence_bytes).to_string();
 
             // Only process if it looks like an NMEA sentence (has * for checksum)
             if sentence.contains('*') {
-                messages.push(self.parse_sentence(&sentence, direction));
+                sentences.push(sentence);
             }
         }
 
-        messages
+        sentences
+            .iter()
+            .map(|sentence| self.parse_sentence(sentence, direction))
+            .collect()
     }
 
     fn reset(&mut self) {
-        self.buffer.clear();
+        self.buffers = PerDirection::default();
     }
 }
 
@@ -306,6 +399,161 @@ mod tests {
         assert_eq!(fields[2].value, "123519");
         assert_eq!(fields[3].name, "Latitude");
         assert_eq!(fields[3].value, "4807.038");
+    }
+
+    /// The fields of `body` (the text between `$` and `*`) as `name=value`, without the
+    /// two that every sentence has.
+    fn fields_of(body: &str) -> Vec<String> {
+        let checksum = body.bytes().fold(0, |sum, b| sum ^ b);
+        let wire = format!("${body}*{checksum:02X}\r\n");
+        let msgs = NMEADecoder::new().process(wire.as_bytes(), Direction::Rx);
+        assert_eq!(msgs.len(), 1, "{body}");
+        assert_eq!(msgs[0].fields[1].value, "Valid", "{body}");
+        msgs[0].fields[2..]
+            .iter()
+            .map(|f| format!("{}={}", f.name, f.value))
+            .collect()
+    }
+
+    #[test]
+    fn names_depend_on_the_sentence_not_the_talker() {
+        let gga = "001043.00,4404.14036,N,12118.85961,W,1,12,0.98,1113.0,M,-21.3,M,,";
+        let want = fields_of(&format!("GPGGA,{gga}"));
+        assert_eq!(want[0], "Time=001043.00");
+        assert_eq!(want[13], "DGPS Station=");
+        for talker in ["GN", "GL", "GA", "GB", "BD", "GQ", "GI", "QZ"] {
+            assert_eq!(fields_of(&format!("{talker}GGA,{gga}")), want, "{talker}");
+        }
+    }
+
+    /// A maker's own sentence can end like a standard one.
+    #[test]
+    fn proprietary_sentences_get_no_standard_names() {
+        for address in ["PGRMC", "PXGGA", "GGA", "GPRMCX", "GPZDA"] {
+            assert_eq!(
+                fields_of(&format!("{address},A,218.8")),
+                ["Field 1=A", "Field 2=218.8"]
+            );
+        }
+    }
+
+    #[test]
+    fn rmc_with_the_fields_of_newer_versions() {
+        // NMEA 2.3 added the mode, 4.1 the navigational status.
+        let got = fields_of("GNRMC,001031.00,A,4404.13993,N,12118.86023,W,0.146,,100117,,,A,V");
+        assert_eq!(got[7], "Course=");
+        assert_eq!(
+            got[8..],
+            [
+                "Date=100117",
+                "Mag Var=",
+                "Var Dir=",
+                "Mode=A",
+                "Nav Status=V"
+            ]
+        );
+    }
+
+    #[test]
+    fn gll_fields() {
+        assert_eq!(
+            fields_of("GNGLL,4404.14012,N,12118.85993,W,001037.00,A,A"),
+            [
+                "Latitude=4404.14012",
+                "N/S=N",
+                "Longitude=12118.85993",
+                "E/W=W",
+                "Time=001037.00",
+                "Status=A",
+                "Mode=A"
+            ]
+        );
+    }
+
+    #[test]
+    fn vtg_fields_in_the_present_and_the_old_form() {
+        assert_eq!(
+            fields_of("GPVTG,220.86,T,,M,2.550,N,4.724,K,A"),
+            [
+                "Course (true)=220.86",
+                "True Mark=T",
+                "Course (magnetic)=",
+                "Magnetic Mark=M",
+                "Speed (knots)=2.550",
+                "Knots Unit=N",
+                "Speed (km/h)=4.724",
+                "km/h Unit=K",
+                "Mode=A"
+            ]
+        );
+        assert_eq!(
+            fields_of("GPVTG,054.7,034.4,005.5,010.2"),
+            [
+                "Course (true)=054.7",
+                "Course (magnetic)=034.4",
+                "Speed (knots)=005.5",
+                "Speed (km/h)=010.2"
+            ]
+        );
+    }
+
+    #[test]
+    fn gsa_fields_with_and_without_the_system() {
+        let old = fields_of("GNGSA,A,3,80,71,73,79,69,,,,,,,,1.83,1.09,1.47");
+        assert_eq!(
+            old[..4],
+            [
+                "Selection Mode=A",
+                "Fix Type=3",
+                "Satellite 1=80",
+                "Satellite 2=71"
+            ]
+        );
+        assert_eq!(
+            old[13..],
+            ["Satellite 12=", "PDOP=1.83", "HDOP=1.09", "VDOP=1.47"]
+        );
+        let new = fields_of("GNGSA,A,3,80,71,73,79,69,,,,,,,,1.83,1.09,1.47,1");
+        assert_eq!(new[..17], old);
+        assert_eq!(new[17..], ["System ID=1"]);
+    }
+
+    /// No sentence has more than four satellites. A fifth is not given a name.
+    #[test]
+    fn gsv_with_too_many_satellites() {
+        let got = fields_of(&format!("GPGSV,1,1,05{}", ",01,02,003,04".repeat(5)));
+        assert_eq!(got[18], "Satellite 4 SNR=04");
+        assert_eq!(got[19], "Field 20=01");
+    }
+
+    #[test]
+    fn gsv_fields_for_any_number_of_satellites() {
+        let four = "3,1,11,03,03,111,00,04,15,270,00,06,01,010,00,13,06,292,07";
+        let got = fields_of(&format!("GPGSV,{four}"));
+        assert_eq!(
+            got[..7],
+            [
+                "Messages=3",
+                "Message Number=1",
+                "Satellites in View=11",
+                "Satellite 1 ID=03",
+                "Satellite 1 Elevation=03",
+                "Satellite 1 Azimuth=111",
+                "Satellite 1 SNR=00"
+            ]
+        );
+        assert_eq!(got[18], "Satellite 4 SNR=07");
+        // NMEA 4.1 adds the signal at the end, however many satellites there are.
+        let signal = fields_of(&format!("GAGSV,{four},7"));
+        assert_eq!(signal[..19], got);
+        assert_eq!(signal[19..], ["Signal ID=7"]);
+        let one = fields_of("GPGSV,3,3,09,22,42,067,42,1");
+        assert_eq!(one[6..], ["Satellite 1 SNR=42", "Signal ID=1"]);
+        assert_eq!(fields_of("GBGSV,1,1,00,1")[3..], ["Signal ID=1"]);
+        assert_eq!(fields_of("GPGSV,1,1,00").len(), 3);
+        // Some receivers leave out the strength of a satellite they do not track.
+        let short = fields_of("GLGSV,3,3,09,88,07,028");
+        assert_eq!(short[5..], ["Satellite 1 Azimuth=028"]);
     }
 
     #[test]

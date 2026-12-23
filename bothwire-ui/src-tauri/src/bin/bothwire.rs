@@ -10,6 +10,7 @@ use app_lib::hex_store::HexStore;
 use app_lib::logger::SessionLogger;
 use app_lib::script_server::{ReceiveBuffer, RxObservers, ScriptServer};
 use app_lib::serial::{self, SerialConfig, SerialSession};
+use app_lib::session::SessionWriter;
 
 use app_lib::ipc::{self, LocalStream, LocalWriter};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -2140,21 +2141,19 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
                     Ok(n) => {
                         let data = &buf[..n];
                         answers.note_typed(data);
-                        let write_result = {
-                            let guard = session_write.lock().unwrap();
-                            if let Some(ref session) = *guard {
-                                session.write(data)
-                            } else {
-                                Err("Session closed".into())
-                            }
+                        let writer = session_write
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|s| SessionWriter::Serial(s.writer()));
+                        let write_result = match writer {
+                            Some(w) => w.write_and_record_tx(&hex_tx, &dec_tx, data),
+                            None => Err("Session closed".into()),
                         };
                         if let Err(e) = write_result {
                             status!("\r\nWrite error: {}\r\n", e);
                             break;
                         }
-                        // Track TX in hex store and decoders
-                        hex_tx.lock().unwrap().append_tx(data);
-                        dec_tx.lock().unwrap().process(data, Direction::Tx);
 
                         if echo_enabled {
                             let _ = io::stdout().write_all(data);

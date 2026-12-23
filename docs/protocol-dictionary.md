@@ -375,9 +375,6 @@ No manual conversion needed — just import the old file.
 - **Follow a structure that depends on the data.** Fields are read in a fixed
   order. There are no loops, conditions or nested messages.
 - **Remember earlier messages.** Each message is decoded on its own.
-- **See what you send from the app.** The decoders of a session in the app get only
-  received data, so a rule with `"direction": "tx"` never matches there. It does in the
-  router, and when you type into `bothwire direct`.
 - **Use look-ahead, look-behind or back-references** in a pattern. A rule with a pattern
   that Bothwire cannot read is left out without a message.
 

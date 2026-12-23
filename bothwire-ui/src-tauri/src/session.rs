@@ -3,7 +3,7 @@
 
 use crate::decoders::{
     json_plugin::JSONDecoderDefinition, protocol_dictionary::ProtocolDictionaryDefinition,
-    DecoderEngine,
+    DecoderEngine, Direction,
 };
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
@@ -38,14 +38,21 @@ pub enum SessionWriter {
 impl SessionWriter {
     /// Write every byte of `data`, or fail saying how many went out.
     pub fn write_all(&self, data: &[u8]) -> Result<(), WriteError> {
+        self.write_all_with(data, &mut |_| {})
+    }
+
+    /// Like [`write_all`](Self::write_all), and hands each piece to `taken` as soon as
+    /// it is out.
+    fn write_all_with(&self, data: &[u8], taken: &mut dyn FnMut(&[u8])) -> Result<(), WriteError> {
         match self {
-            SessionWriter::Serial(w) => w.write_all(data),
+            SessionWriter::Serial(w) => w.write_all_with(data, taken),
             SessionWriter::Pty(w) => {
                 let mut written = 0;
                 while written < data.len() {
                     let reason = match w.write(&data[written..]) {
                         Ok(0) => "PTY write error: the PTY took no bytes".to_string(),
                         Ok(n) => {
+                            taken(&data[written..written + n]);
                             written += n;
                             continue;
                         }
@@ -61,25 +68,27 @@ impl SessionWriter {
         }
     }
 
-    /// Write `data`, then record in `hex_store` exactly the bytes that went
-    /// out: all of them, or on a failure part-way the ones the port did take,
-    /// since those reached the device. The error says how many.
+    /// Write `data`, and put in the hex store and through the decoders exactly the
+    /// bytes that go out: all of them, or on a failure part-way the ones the port did
+    /// take, since those reached the device. The error says how many.
+    ///
+    /// Everything a session sends goes through here, except a file transfer: its
+    /// bytes belong to the protocol, in both directions.
     pub fn write_and_record_tx(
         &self,
         hex_store: &Mutex<HexStore>,
+        decoder_engine: &Mutex<DecoderEngine>,
         data: &[u8],
     ) -> Result<(), String> {
-        let result = self.write_all(data);
-        let written = match &result {
-            Ok(()) => data.len(),
-            Err(e) => e.written,
-        };
-        if written > 0 {
+        self.write_all_with(data, &mut |sent| {
             if let Ok(mut hex) = hex_store.lock() {
-                hex.append_tx(&data[..written]);
+                hex.append_tx(sent);
             }
-        }
-        result.map_err(String::from)
+            if let Ok(mut decoders) = decoder_engine.lock() {
+                decoders.process(sent, Direction::Tx);
+            }
+        })
+        .map_err(String::from)
     }
 }
 
@@ -456,6 +465,30 @@ mod tests {
         let result = entry.write(b"echo test\n");
         assert!(result.is_ok());
         assert!(result.unwrap() > 0);
+    }
+
+    /// Bytes sent to a shell go through the hex store and the decoders too.
+    #[test]
+    fn test_pty_session_sends_are_recorded_and_decoded() {
+        let pty = PtySession::open_shell().expect("Failed to open shell");
+        let entry = SessionEntry::new_pty(
+            "test-decode".to_string(),
+            "shell".to_string(),
+            "Local Shell".to_string(),
+            pty,
+        );
+        entry.decoder_engine.lock().unwrap().enable("at-commands");
+
+        entry
+            .writer()
+            .unwrap()
+            .write_and_record_tx(&entry.hex_store, &entry.decoder_engine, b"AT\n")
+            .unwrap();
+
+        assert_eq!(entry.hex_store.lock().unwrap().tx_bytes(), 3);
+        let messages = entry.decoder_engine.lock().unwrap().messages(None, None);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].direction, Direction::Tx);
     }
 
     #[test]

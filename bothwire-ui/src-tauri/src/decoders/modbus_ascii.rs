@@ -1,9 +1,10 @@
-use super::modbus_pdu;
-use super::{now_millis, DecodedMessage, Direction, MessageColor, ProtocolDecoder};
+use super::modbus_pdu::{self, Roles};
+use super::{now_millis, DecodedMessage, Direction, MessageColor, PerDirection, ProtocolDecoder};
 
 /// Modbus ASCII decoder — detects :XX...XX\r\n frames with LRC validation
 pub struct ModbusASCIIDecoder {
-    buffer: Vec<u8>,
+    buffers: PerDirection<Vec<u8>>,
+    roles: Roles,
 }
 
 impl Default for ModbusASCIIDecoder {
@@ -14,10 +15,13 @@ impl Default for ModbusASCIIDecoder {
 
 impl ModbusASCIIDecoder {
     pub fn new() -> Self {
-        Self { buffer: Vec::new() }
+        Self {
+            buffers: PerDirection::default(),
+            roles: Roles::default(),
+        }
     }
 
-    fn decode_frame(&self, line: &str, direction: Direction) -> Option<DecodedMessage> {
+    fn decode_frame(&mut self, line: &str, direction: Direction) -> Option<DecodedMessage> {
         let trimmed = line.trim_end_matches(['\r', '\n']);
 
         // Must start with ':'
@@ -62,7 +66,11 @@ impl ModbusASCIIDecoder {
         };
 
         let is_exception = function_code & 0x80 != 0;
-        let is_response = modbus_pdu::is_likely_response(function_code, pdu_data);
+        let is_response = if lrc_valid {
+            self.roles.is_response(function_code, pdu_data, direction)
+        } else {
+            modbus_pdu::is_likely_response(function_code, pdu_data)
+        };
 
         let fc_name = modbus_pdu::function_code_name(function_code);
         let role = if is_exception {
@@ -113,24 +121,25 @@ impl ProtocolDecoder for ModbusASCIIDecoder {
     }
 
     fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
-        self.buffer.extend_from_slice(data);
-        let mut messages = Vec::new();
+        let buffer = self.buffers.get_mut(direction);
+        buffer.extend_from_slice(data);
+        let mut lines = Vec::new();
 
-        // Find line ending
-        while let Some(newline_pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = self.buffer.drain(..=newline_pos).collect();
-            let line = String::from_utf8_lossy(&line_bytes).to_string();
-
-            if let Some(msg) = self.decode_frame(&line, direction) {
-                messages.push(msg);
-            }
+        // A line ends at the CR, not the LF: Enter in the terminal sends CR alone. The
+        // LF is then an empty line, which is not a frame.
+        while let Some(end) = buffer.iter().position(|&b| b == b'\r' || b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            lines.push(String::from_utf8_lossy(&line).to_string());
         }
 
-        messages
+        lines
+            .iter()
+            .filter_map(|line| self.decode_frame(line, direction))
+            .collect()
     }
 
     fn reset(&mut self) {
-        self.buffer.clear();
+        *self = Self::new();
     }
 }
 
@@ -151,6 +160,23 @@ mod tests {
         assert!(msgs[0].summary.contains("Request"));
         assert!(!msgs[0].summary.contains("LRC ERROR"));
         assert_eq!(msgs[0].color, MessageColor::Cyan);
+    }
+
+    /// As in the RTU decoder: a write comes back unchanged as its response. A damaged
+    /// frame does not say who asks.
+    #[test]
+    fn test_ascii_the_echo_of_a_write_is_its_response() {
+        let mut decoder = ModbusASCIIDecoder::new();
+        decoder.process(b":0103006B00038F\r\n", Direction::Rx);
+        decoder.process(b":0103006B00038E\r\n", Direction::Tx);
+        let write = b":010600010003F5\r\n";
+        let sent = decoder.process(write, Direction::Tx);
+        let received = decoder.process(write, Direction::Rx);
+        assert_eq!(sent[0].summary, "[ASCII] Write Single Register Request");
+        assert_eq!(
+            received[0].summary,
+            "[ASCII] Write Single Register Response"
+        );
     }
 
     #[test]

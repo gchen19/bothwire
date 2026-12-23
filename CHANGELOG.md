@@ -65,13 +65,25 @@ desktop app, a command-line tool and an MCP server that share one engine.
   `--whole-buffer` also searches what came before (#408).
 - `\xNN` above 7F in `bothwire send`, `serial_send` and `serial_probe` goes out as that
   one byte. It was sent as the two bytes of a UTF-8 character (#409).
+- The decoders of a session in the app see what you send, not only what the device
+  sends: typing, macros, scripts, AI agents and Send File. Data that crosses in the two
+  directions no longer ends up in one message. Send File shows in the hex view too.
+  A decoder that is on also shows a password you type, as the hex view always did
+  (#390).
+- The decoder pane lists every message when many arrive at once, and marks what you sent
+  as TX. **Clear** deletes the messages, so they don't come back, and the CLI and AI
+  agents no longer see them either (#390).
+- A decoder starts afresh when you turn it on, without half a line from before (#390).
+- The NMEA decoder names the fields of GGA, RMC, GSV, GSA, VTG and GLL from any
+  satellite system. It knew only GPS, and only GGA and RMC (#394).
+- The hex view has one bar on each side of the text, and shows all sixteen characters.
+  It drew two on the left, which pushed the last characters out of sight (#393).
 
 ### Known limits
 - XMODEM works only with CRC. A device that knows only the older checksum mode does not
   get the file.
 - Cancelling a file transfer does not tell the device, which may wait for more data until
   it gives up.
-- In the app, the decoders see what a device sends, not what you send to it.
 
 ### Removed
 - The original SwiftUI macOS app and Swift CLI. Their source is only in the Git

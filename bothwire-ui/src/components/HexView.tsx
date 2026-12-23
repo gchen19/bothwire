@@ -11,6 +11,7 @@ interface HexEntryJson {
   direction: string;
   offset: number;
   hex: string;
+  /** Sixteen characters, padded with spaces, between two bars, as the CLI prints it. */
   ascii: string;
   timestamp: number;
 }
@@ -286,8 +287,6 @@ export default function HexView({ visible, routerMode, sessionId }: HexViewProps
             {visibleEntries.map((entry, i) => {
               const idx = startIdx + i;
               const hexPairs = entry.hex.split(" ").filter(Boolean);
-              // Pad ASCII to 16 chars
-              const asciiPadded = entry.ascii.padEnd(16);
               // Build hex with padding to 16 bytes
               const padCount = 16 - hexPairs.length;
               return (
@@ -310,7 +309,9 @@ export default function HexView({ visible, routerMode, sessionId }: HexViewProps
                     {padCount > 0 && <span style={{ visibility: "hidden" }}>{"   ".repeat(padCount)}</span>}
                   </span>
                   <span className="hex-ascii" data-testid="hex-ascii">
-                    <span className="hex-ascii-separator">|</span>{asciiPadded}
+                    <span className="hex-ascii-separator">|</span>
+                    {entry.ascii.slice(1, -1)}
+                    <span className="hex-ascii-separator">|</span>
                   </span>
                 </div>
               );

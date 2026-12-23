@@ -1,4 +1,7 @@
-use super::{now_millis, DecodedField, DecodedMessage, Direction, MessageColor, ProtocolDecoder};
+use super::{
+    now_millis, DecodedField, DecodedMessage, Direction, MessageColor, PerDirection,
+    ProtocolDecoder,
+};
 
 /// Checksum type for frame validation
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,7 +52,7 @@ enum Parse {
 /// Configurable binary frame decoder
 pub struct FrameDecoder {
     format: FrameFormat,
-    buffer: Vec<u8>,
+    buffers: PerDirection<Vec<u8>>,
 }
 
 impl Default for FrameDecoder {
@@ -62,14 +65,14 @@ impl FrameDecoder {
     pub fn new() -> Self {
         Self {
             format: FrameFormat::default(),
-            buffer: Vec::new(),
+            buffers: PerDirection::default(),
         }
     }
 
     pub fn with_format(format: FrameFormat) -> Self {
         Self {
             format,
-            buffer: Vec::new(),
+            buffers: PerDirection::default(),
         }
     }
 
@@ -247,7 +250,9 @@ impl ProtocolDecoder for FrameDecoder {
     }
 
     fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
-        self.buffer.extend_from_slice(data);
+        // Taken out while the frames in it are parsed.
+        let mut buffer = std::mem::take(self.buffers.get_mut(direction));
+        buffer.extend_from_slice(data);
         let mut messages = Vec::new();
 
         // Trim only what can never be part of a frame (gh #337): the garbage
@@ -259,29 +264,30 @@ impl ProtocolDecoder for FrameDecoder {
         // fixed trim (last `start_bytes.len() + 256` bytes once past 1 KiB)
         // cut the start off any longer frame that was still arriving.
         loop {
-            match self.try_parse_frame(&self.buffer, direction) {
+            match self.try_parse_frame(&buffer, direction) {
                 Parse::Frame(msg, consumed) => {
-                    self.buffer.drain(..consumed);
+                    buffer.drain(..consumed);
                     messages.push(msg);
                 }
                 Parse::Pending(start) => {
-                    self.buffer.drain(..start);
+                    buffer.drain(..start);
                     break;
                 }
                 Parse::NoStart => {
                     let keep = self.format.start_bytes.len().saturating_sub(1);
-                    let drop = self.buffer.len().saturating_sub(keep);
-                    self.buffer.drain(..drop);
+                    let drop = buffer.len().saturating_sub(keep);
+                    buffer.drain(..drop);
                     break;
                 }
             }
         }
 
+        *self.buffers.get_mut(direction) = buffer;
         messages
     }
 
     fn reset(&mut self) {
-        self.buffer.clear();
+        self.buffers = PerDirection::default();
     }
 }
 
@@ -767,19 +773,19 @@ mod prop_tests {
             decoder.process(&[0x00; 1000], Direction::Rx);
         }
         // Only the tail a start sequence could still be completing in.
-        assert_eq!(decoder.buffer, [0x00]);
+        assert_eq!(decoder.buffers.rx, [0x00]);
 
         // A trailing `AA` might be the first half of the next start sequence.
         decoder.process(&[0x01, 0xAA], Direction::Rx);
-        assert_eq!(decoder.buffer, [0xAA]);
+        assert_eq!(decoder.buffers.rx, [0xAA]);
 
         // A frame declaring 255 payload bytes keeps garbage out but itself in.
         decoder.process(&[0x55, 0xFF], Direction::Rx);
         decoder.process(&[0x11; 200], Direction::Rx);
-        assert_eq!(decoder.buffer.len(), 3 + 200); // AA 55 FF + payload so far
+        assert_eq!(decoder.buffers.rx.len(), 3 + 200); // AA 55 FF + payload so far
         let msgs = decoder.process(&[0x00; 1000], Direction::Rx); // completes it, then garbage
         assert_eq!(msgs.len(), 1);
-        assert_eq!(decoder.buffer, [0x00]);
+        assert_eq!(decoder.buffers.rx, [0x00]);
 
         // A format whose length field cannot be read decodes nothing and
         // keeps nothing.
@@ -791,7 +797,7 @@ mod prop_tests {
         for _ in 0..10 {
             assert!(decoder.process(&[0xAA; 1000], Direction::Rx).is_empty());
         }
-        assert!(decoder.buffer.is_empty());
+        assert!(decoder.buffers.rx.is_empty());
     }
 
     #[test]

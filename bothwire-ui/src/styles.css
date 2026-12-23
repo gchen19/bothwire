@@ -1834,7 +1834,7 @@ html, body, #root {
 .hex-ascii {
   color: var(--fg-muted);
   flex-shrink: 0;
-  width: 16ch;
+  width: 18ch; /* 16 characters and the bar on each side */
   overflow: hidden;
 }
 

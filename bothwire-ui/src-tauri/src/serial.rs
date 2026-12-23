@@ -125,6 +125,20 @@ impl SerialWriter {
     /// drain; if the deadline passes first the bytes stay queued in the driver
     /// (they go out on XON) and the write still succeeds, since nothing is lost.
     pub fn write_all(&self, data: &[u8]) -> Result<(), WriteError> {
+        self.write_all_with(data, &mut |_| {})
+    }
+
+    /// Like [`write_all`](Self::write_all), and hands each piece to `taken` as soon as
+    /// the driver has it. That is before the wait for the output queue to drain: a
+    /// quick device answers while that is still going on, and the answer must not be
+    /// recorded before what it answers (gh #390).
+    ///
+    /// `taken` runs without the port lock.
+    pub fn write_all_with(
+        &self,
+        data: &[u8],
+        taken: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), WriteError> {
         let _one_writer = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let deadline = Instant::now() + self.timeout;
         let mut written = 0;
@@ -139,6 +153,7 @@ impl SerialWriter {
             };
             match attempt {
                 Ok(n) if n > 0 => {
+                    taken(&data[written..written + n]);
                     written += n;
                     self.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
                     continue;

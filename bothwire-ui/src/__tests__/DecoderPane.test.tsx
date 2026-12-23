@@ -21,11 +21,12 @@ function restoreViewportHeight() {
 /** 1000 decoded messages ("MSG 0".."MSG 999"), each with one parsed field. */
 function makeMessages(count = 1000) {
   return Array.from({ length: count }, (_, i) => ({
+    index: i,
     decoder_name: "AT",
     summary: `MSG ${i}`,
     raw: `msg-${i}`,
     fields: [{ name: "F", value: `val ${i}` }],
-    direction: i % 2 === 0 ? "TX" : "RX",
+    direction: i % 2 === 0 ? "tx" : "rx",
     timestamp: 1700000000000 + i,
     color: "cyan",
   }));
@@ -37,7 +38,7 @@ function mockMessages(all: ReturnType<typeof makeMessages>) {
     if (cmd === "decoder_list") return [];
     if (cmd === "decoder_messages") {
       const since = (args as { since?: number })?.since ?? 0;
-      return all.filter((m) => m.timestamp >= since);
+      return all.filter((m) => m.index >= since);
     }
     return undefined;
   });
@@ -108,11 +109,12 @@ describe("DecoderPane", () => {
       if (cmd === "decoder_messages")
         return [
           {
+            index: 0,
             decoder_name: "AT",
             summary: "AT+GMR",
             raw: "AT+GMR\r\n",
             fields: [{ name: "Command", value: "AT+GMR" }],
-            direction: "TX",
+            direction: "tx",
             timestamp: 1700000000000,
             color: "cyan",
           },
@@ -131,26 +133,58 @@ describe("DecoderPane", () => {
     expect(screen.getByTestId("decoder-summary")).toHaveTextContent("AT+GMR");
   });
 
+  it("tells sent messages from received ones", async () => {
+    // The directions as the backend writes them.
+    const message = (direction: string, raw: string, index: number) => ({
+      index,
+      decoder_name: "AT Commands",
+      summary: raw,
+      raw,
+      fields: [],
+      direction,
+      timestamp: 1700000000000,
+      color: "cyan",
+    });
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "decoder_list") return [];
+      if (cmd === "decoder_messages") return [message("tx", "AT", 0), message("rx", "OK", 1)];
+      return undefined;
+    });
+
+    render(<DecoderPane />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    const [sent, received] = screen.getAllByTestId("decoder-direction");
+    expect(sent).toHaveTextContent("TX");
+    expect(sent).toHaveClass("hex-dir-tx");
+    expect(received).toHaveTextContent("RX");
+    expect(received).toHaveClass("hex-dir-rx");
+  });
+
   it("keeps the right message expanded after a search re-filters the list", async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "decoder_list") return [];
       if (cmd === "decoder_messages")
         return [
           {
+            index: 0,
             decoder_name: "AT",
             summary: "AAA",
             raw: "aaa",
             fields: [{ name: "F", value: "valA" }],
-            direction: "TX",
+            direction: "tx",
             timestamp: 1700000000000,
             color: "cyan",
           },
           {
+            index: 1,
             decoder_name: "AT",
             summary: "BBB",
             raw: "bbb",
             fields: [{ name: "F", value: "valB" }],
-            direction: "RX",
+            direction: "rx",
             timestamp: 1700000000001,
             color: "green",
           },
@@ -205,8 +239,139 @@ describe("DecoderPane", () => {
       await vi.advanceTimersByTimeAsync(600);
     });
     // Polling resumes, from the advanced cursor, and the message appears once.
-    expect(polls.at(-1)).toEqual({ since: 1700000000001, limit: 200 });
+    expect(polls.at(-1)).toEqual({ since: 1, limit: 200 });
     expect(screen.getAllByText("MSG 0")).toHaveLength(1);
+  });
+
+  it("shows every message of a millisecond, across polls", async () => {
+    // Two that differ only in their number, as when the same line is sent twice.
+    const [first] = makeMessages(1);
+    const all = [first];
+    mockMessages(all);
+    render(<DecoderPane />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    all.push({ ...first, index: 1 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const rows = screen.getAllByTestId("decoder-message");
+    expect(rows).toHaveLength(2);
+    // They open one at a time.
+    fireEvent.click(screen.getAllByText("MSG 0")[1]);
+    expect(screen.getAllByText("val 0")).toHaveLength(1);
+  });
+
+  describe("Clear", () => {
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const rows = () => screen.queryAllByTestId("decoder-message").map((r) => r.textContent);
+    const clear = () => fireEvent.click(screen.getAllByTestId("decoder-clear-btn")[0]);
+
+    /** A backend that pages, numbers and clears as the real one does. */
+    function mockBackend(count: number) {
+      let kept = makeMessages(count);
+      const next = { index: count };
+      const backend = {
+        /** Awaited between reading a page and answering with it. */
+        delay: undefined as Promise<void> | undefined,
+        /** Awaited between clearing and answering. */
+        clearDelay: undefined as Promise<void> | undefined,
+        decode: () => kept.push({ ...makeMessages(1)[0], index: next.index, summary: `MSG ${next.index++}` }),
+      };
+      mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === "decoder_list" || cmd === "router_decoder_list") return [];
+        if (cmd === "decoder_messages" || cmd === "router_decoder_messages") {
+          const { since, limit } = args as { since: number; limit: number };
+          const page = kept.filter((m) => m.index >= since).slice(0, limit);
+          await backend.delay;
+          return page;
+        }
+        if (cmd === "decoder_clear" || cmd === "router_decoder_clear") {
+          kept = [];
+          await backend.clearDelay;
+        }
+        return undefined;
+      });
+      return backend;
+    }
+
+    it("empties the pane, a backlog it had not shown yet too", async () => {
+      const backend = mockBackend(1000);
+      render(<DecoderPane sessionId="a" />);
+      await wait(10);
+      expect(rows()).toHaveLength(200);
+      clear();
+      await wait(3000);
+      expect(rows()).toHaveLength(0);
+      expect(mockInvoke).toHaveBeenCalledWith("decoder_clear", { sessionId: "a" });
+
+      backend.decode();
+      await wait(600);
+      expect(rows()).toEqual([expect.stringContaining("MSG 1000")]);
+    });
+
+    it("drops what a poll under way brings back", async () => {
+      const backend = mockBackend(3);
+      let answer = () => {};
+      backend.delay = new Promise((resolve) => (answer = resolve));
+      render(<DecoderPane sessionId="a" />);
+      await wait(10);
+      clear();
+      await wait(10);
+      backend.decode();
+      answer();
+      await wait(10);
+      expect(rows()).toHaveLength(0);
+      // The next poll goes on with what came after Clear.
+      await wait(600);
+      expect(rows()).toEqual([expect.stringContaining("MSG 3")]);
+    });
+
+    it("keeps a message that comes while Clear is under way", async () => {
+      const backend = mockBackend(3);
+      let answer = () => {};
+      backend.clearDelay = new Promise((resolve) => (answer = resolve));
+      render(<DecoderPane sessionId="a" />);
+      await wait(10);
+      clear();
+      backend.decode();
+      await wait(600);
+      answer();
+      await wait(600);
+      expect(rows()).toEqual([expect.stringContaining("MSG 3")]);
+    });
+
+    it("holds when the pane is shown again, and in a second one", async () => {
+      mockBackend(3);
+      const first = render(<DecoderPane sessionId="a" />);
+      await wait(10);
+      expect(rows()).toHaveLength(3);
+      clear();
+      await wait(10);
+      render(<DecoderPane sessionId="a" />);
+      await wait(600);
+      expect(rows()).toHaveLength(0);
+      first.unmount();
+      render(<DecoderPane sessionId="a" />);
+      await wait(600);
+      expect(rows()).toHaveLength(0);
+    });
+
+    it("clears the router's messages in the router's pane", async () => {
+      mockBackend(1000);
+      render(<DecoderPane routerMode />);
+      await wait(10);
+      clear();
+      await wait(3000);
+      expect(rows()).toHaveLength(0);
+      const commands = mockInvoke.mock.calls.map((c) => c[0]);
+      expect(commands).toContain("router_decoder_clear");
+      expect(commands).not.toContain("decoder_clear");
+    });
   });
 
   describe("virtualization", () => {

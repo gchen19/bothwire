@@ -1,4 +1,4 @@
-use super::DecodedField;
+use super::{DecodedField, Direction, PerDirection};
 
 /// Modbus CRC16: polynomial 0xA001, init 0xFFFF, reflected, little-endian result.
 pub fn crc16(data: &[u8]) -> u16 {
@@ -90,9 +90,66 @@ pub fn is_likely_response(function_code: u8, pdu_data: &[u8]) -> bool {
             pdu_data.len() != 4
         }
         0x05 | 0x06 => false, // Request and response are identical echoes
-        0x07 => true,         // Response only
+        0x07 => !pdu_data.is_empty(), // The request is the function code alone
         0x0F | 0x10 => pdu_data.len() == 4, // Response is exactly 4 bytes
         _ => false,
+    }
+}
+
+/// How many answers to the other direction take back that a direction asks.
+const FORGET_AFTER: u8 = 8;
+
+/// Which directions requests come in, learned from the frames that can only be one.
+///
+/// A direction asks from its first such frame until it has answered the other direction
+/// [`FORGET_AFTER`] times without another. So a misread frame, or roles that change, need
+/// not matter for the rest of the session. A response that follows a frame of its own
+/// direction does not count: on a tap, or with an adapter that hears itself, that
+/// direction carries the requests too.
+///
+/// Some frames fit both: the answer to a single write repeats it, and three bytes of
+/// coils after their count look like an address and a quantity. Those are responses if
+/// only the other direction has asked for anything. Otherwise they count as requests:
+/// when nothing has told the two ends apart yet, on a tap, where both arrive in the same
+/// direction, and with an adapter that hears itself.
+///
+/// While only the wrong direction counts as asking, after a misread frame or a change of
+/// roles, such frames are labelled the wrong way round. A clear request ends that.
+#[derive(Default)]
+pub struct Roles {
+    /// How many more responses until the direction no longer asks; 0 if it does not.
+    asks: PerDirection<u8>,
+    /// Where the last undamaged frame came from.
+    last: Option<Direction>,
+}
+
+impl Roles {
+    /// Whether an undamaged frame is a response.
+    pub fn is_response(&mut self, function_code: u8, pdu_data: &[u8], from: Direction) -> bool {
+        let to = match from {
+            Direction::Tx => Direction::Rx,
+            Direction::Rx => Direction::Tx,
+        };
+        let answers_other_side = self.last.replace(from) == Some(to);
+        let fits_both = match function_code {
+            0x05 | 0x06 | 0x16 => true,
+            0x01 | 0x02 => pdu_data.len() == 4 && pdu_data[0] == 3,
+            _ => false,
+        };
+        if fits_both {
+            return *self.asks.get_mut(to) > 0 && *self.asks.get_mut(from) == 0;
+        }
+        let response = is_likely_response(function_code, pdu_data);
+        let asks = self.asks.get_mut(from);
+        if response {
+            if answers_other_side {
+                *asks = asks.saturating_sub(1);
+            }
+        } else if matches!(function_code, 0x01..=0x04 | 0x07 | 0x0F | 0x10) {
+            // Of other codes nothing is known.
+            *asks = FORGET_AFTER;
+        }
+        response
     }
 }
 

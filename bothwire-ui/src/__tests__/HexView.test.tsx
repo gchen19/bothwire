@@ -86,7 +86,8 @@ describe("HexView", () => {
           direction: "TX",
           offset: 0,
           hex: "41 54 0D 0A",
-          ascii: "|AT..|",
+          // As hex_store.rs formats it.
+          ascii: "|AT..            |",
           timestamp: 1234567890.0,
         },
       ],
@@ -105,7 +106,7 @@ describe("HexView", () => {
     expect(hexBytes[0].textContent).toContain("41 54 0D 0A");
 
     const asciiCols = screen.getAllByTestId("hex-ascii");
-    expect(asciiCols[0].textContent).toContain("AT");
+    expect(asciiCols[0].textContent).toBe("|AT..            |"); // one bar on each side
   });
 
   it("clear button calls hex_clear and empties entries", async () => {
@@ -179,14 +180,14 @@ describe("HexView", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10);
     });
-    expect(screen.getByText("|OK|")).toBeInTheDocument();
+    expect(screen.getByText("OK")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("hex-clear-btn"));
     // Still empty after the next polls: the old rows are not fetched again.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
-    expect(screen.queryByText("|OK|")).not.toBeInTheDocument();
+    expect(screen.queryByText("OK")).not.toBeInTheDocument();
     const commands = new Set(mockInvoke.mock.calls.map((c) => c[0]));
     expect(commands).not.toContain("hex_clear");
   });

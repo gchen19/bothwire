@@ -25,7 +25,9 @@ Knowing this helps to tell a vulnerability from how it is meant to work.
 - **Any program you run can use your sessions.** The app, the CLI, scripts and the MCP
   server talk over local sockets in `/tmp` (macOS and Linux) or named pipes (Windows).
   There is no password. A program running as you can read a session and send to its
-  device, just as it could open the port itself.
+  device, just as it could open the port itself. That includes what you type, passwords
+  too: the hex view keeps it, and so does a decoder that you turned on, until you clear
+  them or close the session.
 - **The MCP server gives an AI agent control of your devices.** It can send any data and
   change the control lines. Whether it has to ask you first is up to your MCP client.
   Text from a device can try to instruct the agent. The server warns the agent about

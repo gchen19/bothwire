@@ -21,11 +21,13 @@ interface DecodedField {
 }
 
 interface DecodedMessage {
+  /** The message's number in its session, never used twice. */
+  index: number;
   decoder_name: string;
   summary: string;
   raw: string;
   fields: DecodedField[];
-  direction: string;
+  direction: "tx" | "rx";
   timestamp: number;
   color: string;
 }
@@ -79,7 +81,8 @@ export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps)
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const fetchTimestampRef = useRef<number>(0);
+  const nextIndexRef = useRef(0);
+  const clearsRef = useRef(0);
   // Measured pixel heights of expanded rows (keyed by messageKey). Expanded
   // rows have variable height (field count, wrapped values), so the estimate
   // from field count is replaced by the real DOM height once rendered.
@@ -123,11 +126,14 @@ export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps)
     const poll = async () => {
       if (inFlight) return;
       inFlight = true;
+      const clears = clearsRef.current;
       try {
-        const page = { since: fetchTimestampRef.current, limit: 200 };
+        const page = { since: nextIndexRef.current, limit: 200 };
         const msgs = await (routerMode
           ? invoke<DecodedMessage[]>("router_decoder_messages", page)
           : invoke<DecodedMessage[]>("decoder_messages", { ...page, sessionId }));
+        // Read before a Clear: it may hold what was cleared.
+        if (clears !== clearsRef.current) return;
         if (msgs.length > 0) {
           setMessages((prev) => {
             const next = [...prev, ...msgs];
@@ -135,7 +141,7 @@ export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps)
               ? next.slice(next.length - MAX_DECODER_MESSAGES)
               : next;
           });
-          fetchTimestampRef.current = msgs[msgs.length - 1].timestamp + 1;
+          nextIndexRef.current = msgs[msgs.length - 1].index + 1;
         }
       } catch {
         // not connected
@@ -167,10 +173,18 @@ export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps)
     }
   }, [messages, autoScroll]);
 
-  const handleClear = useCallback(() => {
-    setMessages([]);
-    fetchTimestampRef.current = 0;
-  }, []);
+  const handleClear = useCallback(async () => {
+    try {
+      await (routerMode
+        ? invoke("router_decoder_clear")
+        : invoke("decoder_clear", { sessionId }));
+      clearsRef.current += 1;
+      nextIndexRef.current = 0; // the backend has only newer ones
+      setMessages([]);
+    } catch {
+      // ignore
+    }
+  }, [routerMode, sessionId]);
 
   const handleToggleDecoder = useCallback(async (decoder: DecoderInfo) => {
     try {
@@ -190,11 +204,10 @@ export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps)
     }
   }, [routerMode, sessionId]);
 
-  // Identify a message by stable content, not its position in the filtered/
-  // capped array — a search filter or the MAX_DECODER_MESSAGES front-trim shifts
-  // indices, so index-keyed expand state would mark the wrong rows expanded.
-  const messageKey = (m: DecodedMessage): string =>
-    `${m.timestamp}-${m.direction}-${m.raw}`;
+  // Identify a message by its number, not its position in the filtered/capped
+  // array — a search filter or the MAX_DECODER_MESSAGES front-trim shifts
+  // positions, so expand state keyed by them would mark the wrong rows expanded.
+  const messageKey = (m: DecodedMessage): string => String(m.index);
 
   const toggleExpand = useCallback((key: string) => {
     setExpandedMessages((prev) => {
@@ -396,10 +409,10 @@ export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps)
                     </span>
                   )}
                   <span
-                    className={`decoder-dir ${msg.direction === "TX" ? "hex-dir-tx" : "hex-dir-rx"}`}
+                    className={`decoder-dir ${msg.direction === "tx" ? "hex-dir-tx" : "hex-dir-rx"}`}
                     data-testid="decoder-direction"
                   >
-                    {msg.direction}
+                    {msg.direction.toUpperCase()}
                   </span>
                   <span className="decoder-timestamp">
                     {formatTime(msg.timestamp)}

@@ -1026,7 +1026,7 @@ fn handle_send(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
     write_and_record(data.as_bytes(), false, deps)
 }
 
-/// Write `bytes` to the session's port and record in the hex store exactly
+/// Write `bytes` to the session's port, and record in the hex store and decode exactly
 /// the bytes that went out.
 ///
 /// The session lock is held only long enough to take a writer: a write can
@@ -1049,7 +1049,7 @@ fn write_and_record(bytes: &[u8], typed: bool, deps: &ScriptDeps) -> String {
     } else {
         deps.receive_buffer.note_send()
     };
-    match writer.write_and_record_tx(&deps.hex_store, bytes) {
+    match writer.write_and_record_tx(&deps.hex_store, &deps.decoder_engine, bytes) {
         Ok(()) => serde_json::json!({"ok": true, "cursor": cursor}).to_string(),
         Err(e) => error_response(&e),
     }

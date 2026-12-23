@@ -59,13 +59,10 @@ function hexDump(start) {
   return { entries, total_entries: entries.length, rx_bytes: offsets.RX, tx_bytes: offsets.TX };
 }
 
-/**
- * One message to a line, classified as in src-tauri/src/decoders/at.rs. Only received
- * data: a session does not pass what it sends to its decoders (src-tauri/src/lib.rs).
- */
+/** One message to a line, classified as in src-tauri/src/decoders/at.rs. */
 function decoded(start) {
   return TRAFFIC.flatMap(([direction, text], i) =>
-    (direction === 'RX' ? text : '')
+    text
       .split('\r\n')
       .filter(Boolean)
       .map((raw) => {
@@ -90,12 +87,12 @@ function decoded(start) {
           summary,
           raw,
           fields,
-          direction,
+          direction: direction.toLowerCase(),
           timestamp: Math.round((start + i * 0.42) * 1000),
           color,
         };
       })
-  );
+  ).map((message, index) => ({ index, ...message }));
 }
 
 const start = new Date('2026-01-15T10:24:07').getTime() / 1000;

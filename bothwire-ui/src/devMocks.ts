@@ -453,6 +453,8 @@ const HANDLERS: Record<string, Handler> = {
   set_rts: () => null,
   send_break: () => null,
   hex_clear: () => null,
+  decoder_clear: () => null,
+  router_decoder_clear: () => null,
   resize_terminal: () => null,
   modem_status: () => ({ cts: true, dsr: true, dcd: false, ri: false }),
 

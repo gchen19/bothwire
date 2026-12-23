@@ -1,5 +1,8 @@
-use super::modbus_pdu;
-use super::{now_millis, DecodedField, DecodedMessage, Direction, MessageColor, ProtocolDecoder};
+use super::modbus_pdu::{self, Roles};
+use super::{
+    now_millis, DecodedField, DecodedMessage, Direction, MessageColor, PerDirection,
+    ProtocolDecoder,
+};
 
 /// The largest RTU frame: address + 253-byte PDU + CRC.
 const MAX_FRAME: usize = 256;
@@ -35,7 +38,17 @@ const RESYNC_WINDOW: usize = 2 * MAX_FRAME;
 /// of having no timing: a frame is reported only once it is complete, a CRC
 /// can (rarely, ~1 in 65 536 per candidate) check at a wrong length, and an
 /// unknown function code is recognised only in step.
+///
+/// Sent and received bytes are framed apart, each with its own buffer and step.
+/// They share only what tells requests from responses, see [`Roles`].
+#[derive(Default)]
 pub struct ModbusRTUDecoder {
+    framers: PerDirection<Framer>,
+    roles: Roles,
+}
+
+/// Finds the frames in the bytes of one direction.
+struct Framer {
     buffer: Vec<u8>,
     /// `buffer[0]` is believed to start a frame.
     in_step: bool,
@@ -119,21 +132,17 @@ fn crc_ok(frame: &[u8]) -> bool {
     frame.len() >= 4 && modbus_pdu::crc16(frame) == 0
 }
 
-impl Default for ModbusRTUDecoder {
+impl Default for Framer {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ModbusRTUDecoder {
-    pub fn new() -> Self {
         Self {
             buffer: Vec::new(),
             in_step: true,
             checked_end: 0,
         }
     }
+}
 
+impl Framer {
     fn scan(&mut self) -> Scan {
         if self.in_step {
             self.scan_in_step()
@@ -200,6 +209,12 @@ impl ModbusRTUDecoder {
         }
         None
     }
+}
+
+impl ModbusRTUDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// A message for bytes that are not part of any frame: a damaged frame,
     /// line noise, or the tail of a frame the capture started in the middle
@@ -235,12 +250,23 @@ impl ModbusRTUDecoder {
     }
 
     /// Decode a complete frame immediately (no buffering/timeout).
-    /// Used for testing and when frame boundaries are known.
+    /// Used for testing and when frame boundaries are known. Looks at this frame alone,
+    /// not at who has asked before.
     pub fn decode_immediate(&self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
         if data.len() < 4 {
             return Vec::new(); // Minimum: unit(1) + FC(1) + CRC(2)
         }
+        let is_response = modbus_pdu::is_likely_response(data[1], &data[2..data.len() - 2]);
+        vec![self.describe_frame(data, is_response, direction)]
+    }
 
+    /// The message for a frame of at least four bytes.
+    fn describe_frame(
+        &self,
+        data: &[u8],
+        is_response: bool,
+        direction: Direction,
+    ) -> DecodedMessage {
         let unit_id = data[0];
         let function_code = data[1];
         let frame_without_crc = &data[..data.len() - 2];
@@ -251,7 +277,6 @@ impl ModbusRTUDecoder {
         let pdu_data = &data[2..data.len() - 2];
 
         let is_exception = function_code & 0x80 != 0;
-        let is_response = modbus_pdu::is_likely_response(function_code, pdu_data);
 
         let fc_name = modbus_pdu::function_code_name(function_code);
         let role = if is_exception {
@@ -276,7 +301,7 @@ impl ModbusRTUDecoder {
 
         let raw = spaced_hex(data);
 
-        vec![DecodedMessage {
+        DecodedMessage {
             decoder_name: "Modbus RTU".to_string(),
             summary,
             raw,
@@ -284,7 +309,7 @@ impl ModbusRTUDecoder {
             direction,
             timestamp: now_millis(),
             color,
-        }]
+        }
     }
 }
 
@@ -298,39 +323,44 @@ impl ProtocolDecoder for ModbusRTUDecoder {
     }
 
     fn process(&mut self, data: &[u8], direction: Direction) -> Vec<DecodedMessage> {
-        self.buffer.extend_from_slice(data);
+        // Taken out while its frames are described, and put back below.
+        let mut framer = std::mem::take(self.framers.get_mut(direction));
+        framer.buffer.extend_from_slice(data);
         let mut messages = Vec::new();
         loop {
-            match self.scan() {
+            match framer.scan() {
                 Scan::Frame { start, len } => {
                     if start > 0 {
-                        messages.push(self.unframed_message(&self.buffer[..start], direction));
+                        messages.push(self.unframed_message(&framer.buffer[..start], direction));
                     }
                     let end = start + len;
-                    messages.extend(self.decode_immediate(&self.buffer[start..end], direction));
-                    self.buffer.drain(..end);
-                    self.in_step = true;
-                    self.checked_end = 0;
+                    let frame = &framer.buffer[start..end];
+                    let is_response =
+                        self.roles
+                            .is_response(frame[1], &frame[2..len - 2], direction);
+                    messages.push(self.describe_frame(frame, is_response, direction));
+                    framer.buffer.drain(..end);
+                    framer.in_step = true;
+                    framer.checked_end = 0;
                 }
                 Scan::Unframed(n) => {
-                    messages.push(self.unframed_message(&self.buffer[..n], direction));
-                    self.buffer.drain(..n);
-                    self.checked_end = self.checked_end.saturating_sub(n);
+                    messages.push(self.unframed_message(&framer.buffer[..n], direction));
+                    framer.buffer.drain(..n);
+                    framer.checked_end = framer.checked_end.saturating_sub(n);
                 }
                 Scan::LostStep => {
-                    self.in_step = false;
-                    self.checked_end = 0;
+                    framer.in_step = false;
+                    framer.checked_end = 0;
                 }
                 Scan::NeedMore => break,
             }
         }
+        *self.framers.get_mut(direction) = framer;
         messages
     }
 
     fn reset(&mut self) {
-        self.buffer.clear();
-        self.in_step = true;
-        self.checked_end = 0;
+        *self = Self::new();
     }
 }
 
@@ -537,6 +567,213 @@ mod tests {
         assert_eq!(msgs[0].summary, "[RTU] Write Multiple Registers Request");
     }
 
+    /// Decode `(data, direction)` frames in order; returns the summaries.
+    fn exchange(frames: &[(&[u8], Direction)]) -> Vec<String> {
+        let mut decoder = ModbusRTUDecoder::new();
+        frames
+            .iter()
+            .flat_map(|(data, direction)| decoder.process(&make_rtu_frame(data), *direction))
+            .map(|m| m.summary)
+            .collect()
+    }
+
+    /// The answer to a single write is a copy of it. Which is which follows from who
+    /// asks for everything else.
+    #[test]
+    fn test_rtu_the_echo_of_a_write_is_its_response() {
+        let (tx, rx) = (Direction::Tx, Direction::Rx);
+        let read: &[u8] = &[0x01, 0x03, 0x00, 0x6B, 0x00, 0x03];
+        let request = "[RTU] Write Single Register Request";
+        let response = "[RTU] Write Single Register Response";
+        let write: &[u8] = &[0x01, 0x06, 0x00, 0x01, 0x00, 0x03];
+        // The answer first: the decoder was turned on just before it. The same write
+        // again and again must not turn the two around.
+        for (us, them) in [(tx, rx), (rx, tx)] {
+            let got = exchange(&[
+                (read, us),
+                (write, them),
+                (write, us),
+                (write, them),
+                (write, us),
+                (write, them),
+            ]);
+            assert_eq!(got[1..], [response, request, response, request, response]);
+        }
+        for function_code in [0x05, 0x16] {
+            let write = [0x01, function_code, 0x00, 0x04, 0x00, 0x00, 0x00, 0x25];
+            let write = &write[..if function_code == 0x05 { 6 } else { 8 }];
+            let got = exchange(&[(read, tx), (write, tx), (write, rx)]);
+            assert!(got[1].ends_with("Request"), "{got:?}");
+            assert!(got[2].ends_with("Response"), "{got:?}");
+        }
+    }
+
+    /// Nothing but single writes, a tap that sees both ends in one direction, and an
+    /// adapter that hears itself: the frames do not say who asks, so neither do we.
+    #[test]
+    fn test_rtu_a_write_counts_as_a_request_when_the_ends_are_not_known() {
+        let (tx, rx) = (Direction::Tx, Direction::Rx);
+        let read: &[u8] = &[0x01, 0x03, 0x00, 0x6B, 0x00, 0x03];
+        let answer: &[u8] = &[0x01, 0x03, 0x02, 0x00, 0x2A];
+        let write: &[u8] = &[0x01, 0x06, 0x00, 0x01, 0x00, 0x03];
+        for before in [
+            &[][..],
+            &[(read, rx), (answer, rx)],
+            &[(answer, rx)],
+            &[(read, tx), (read, rx), (answer, rx)],
+        ] {
+            let frames = [before, &[(write, rx), (write, tx), (write, rx)]].concat();
+            let got = exchange(&frames);
+            let written = &got[before.len()..];
+            assert_eq!(written[0], "[RTU] Write Single Register Request");
+            assert_eq!(written[2], "[RTU] Write Single Register Request");
+        }
+    }
+
+    /// Every kind of request that cannot be a response tells who asks. A code the
+    /// decoder does not know, here the echo of a diagnostics frame, does not.
+    #[test]
+    fn test_rtu_which_frames_tell_who_asks() {
+        let (tx, rx) = (Direction::Tx, Direction::Rx);
+        let write: &[u8] = &[0x01, 0x06, 0x00, 0x01, 0x00, 0x03];
+        let request = "[RTU] Write Single Register Request";
+        let response = "[RTU] Write Single Register Response";
+        let requests: [&[u8]; 7] = [
+            &[0x01, 0x01, 0x00, 0x13, 0x00, 0x13],
+            &[0x01, 0x02, 0x00, 0x13, 0x00, 0x13],
+            &[0x01, 0x03, 0x00, 0x6B, 0x00, 0x03],
+            &[0x01, 0x04, 0x00, 0x6B, 0x00, 0x03],
+            &[0x01, 0x07],
+            &[0x01, 0x0F, 0x00, 0x13, 0x00, 0x0A, 0x02, 0xCD, 0x01],
+            &[0x01, 0x10, 0x00, 0x01, 0x00, 0x01, 0x02, 0x00, 0x0A],
+        ];
+        let diagnostics: &[u8] = &[0x01, 0x08, 0x00, 0x00, 0xA5, 0x37];
+        for ask in requests {
+            let got = exchange(&[(diagnostics, rx), (ask, tx), (write, tx), (write, rx)]);
+            assert_eq!(got[2..], [request, response], "{got:?}");
+        }
+    }
+
+    /// Two frames that say the wrong side asks: a response whose first eight bytes
+    /// happen to be a whole request, and a real one from before the roles changed. A
+    /// few exchanges later a write and its answer are told apart again. Until then both
+    /// are requests, because the side that really asks has sent a clear request.
+    #[test]
+    fn test_rtu_who_asks_can_change() {
+        let (tx, rx) = (Direction::Tx, Direction::Rx);
+        let read: &[u8] = &[0x01, 0x03, 0x00, 0x6B, 0x00, 0x03];
+        let answer: &[u8] = &[0x01, 0x03, 0x02, 0x00, 0x2A];
+        let write: &[u8] = &[0x01, 0x06, 0x00, 0x01, 0x00, 0x03];
+        let misread: &[u8] = &[
+            0x01, 0x03, 0x08, 0x01, 0x02, 0x03, 0x57, 0x0B, 0x11, 0x22, 0x33,
+        ];
+        let request = "[RTU] Write Single Register Request";
+        let response = "[RTU] Write Single Register Response";
+        for (before, us, them) in [
+            (&[(read, tx), (misread, rx)][..], tx, rx),
+            (&[(read, tx), (answer, rx)], rx, tx),
+        ] {
+            let mut decoder = ModbusRTUDecoder::new();
+            let mut say = |data: &[u8], direction| -> String {
+                let msgs = decoder.process(&make_rtu_frame(data), direction);
+                msgs[0].summary.clone()
+            };
+            let first: Vec<_> = before.iter().map(|&(data, d)| say(data, d)).collect();
+            if before[1].0 == misread {
+                assert_eq!(first[1], "[RTU] Read Holding Registers Request");
+            }
+            let answers: Vec<_> = (0..12)
+                .map(|_| {
+                    say(read, us);
+                    say(answer, them);
+                    assert_eq!(say(write, us), request);
+                    say(write, them)
+                })
+                .collect();
+            assert_eq!(answers[0], request);
+            assert_eq!(answers[11], response);
+        }
+    }
+
+    /// Where one direction carries both ends, that does not wear off, even when some of
+    /// the requests are lost.
+    #[test]
+    fn test_rtu_a_tap_stays_a_tap() {
+        let (tx, rx) = (Direction::Tx, Direction::Rx);
+        let read: &[u8] = &[0x01, 0x03, 0x00, 0x6B, 0x00, 0x03];
+        let answer: &[u8] = &[0x01, 0x03, 0x02, 0x00, 0x2A];
+        let write: &[u8] = &[0x01, 0x06, 0x00, 0x01, 0x00, 0x03];
+        let mut frames = vec![(read, tx)];
+        for _ in 0..20 {
+            frames.extend([(read, rx), (answer, rx), (answer, rx), (answer, rx)]);
+        }
+        frames.extend([(write, rx), (write, rx)]);
+        let got = exchange(&frames);
+        for written in &got[frames.len() - 2..] {
+            assert_eq!(written, "[RTU] Write Single Register Request");
+        }
+    }
+
+    /// Nor when the requests do not tell who asks and only their answers are clear: writes
+    /// the device refuses, coils read from 0x0300, and another master's diagnostics.
+    #[test]
+    fn test_rtu_answers_on_the_side_of_their_requests_do_not_count() {
+        let (tx, rx) = (Direction::Tx, Direction::Rx);
+        let read: &[u8] = &[0x01, 0x03, 0x00, 0x6B, 0x00, 0x03];
+        let answer: &[u8] = &[0x01, 0x03, 0x02, 0x00, 0x2A];
+        let write: &[u8] = &[0x01, 0x06, 0x00, 0x01, 0x00, 0x03];
+        let refused: &[u8] = &[0x01, 0x86, 0x02];
+        let coils: &[u8] = &[0x01, 0x01, 0x03, 0x00, 0x00, 0x64];
+        let coils_answer: &[u8] = &[0x01, 0x01, 0x0D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let diagnostics: &[u8] = &[0x01, 0x08, 0x00, 0x00, 0xA5, 0x37];
+        let diagnostics_refused: &[u8] = &[0x01, 0x88, 0x01];
+        for round in [
+            &[(write, tx), (write, rx), (refused, rx)][..],
+            &[(coils, tx), (coils, rx), (coils_answer, rx)],
+            &[(diagnostics, rx), (diagnostics_refused, rx)],
+        ] {
+            let mut frames = vec![(read, tx), (read, rx), (answer, rx)];
+            for _ in 0..12 {
+                frames.extend(round);
+            }
+            frames.extend([(write, rx), (write, rx)]);
+            let got = exchange(&frames);
+            assert_eq!(got.len(), frames.len());
+            for (&(data, _), summary) in frames.iter().zip(&got) {
+                if data == write || data == coils {
+                    assert!(summary.ends_with("Request"), "{got:#?}");
+                }
+            }
+        }
+    }
+
+    /// Seventeen to twenty-four coils come back as three bytes, which look like a
+    /// request. After the request they are what they are.
+    #[test]
+    fn test_rtu_three_bytes_of_coils_are_a_response() {
+        let ask: &[u8] = &[0x01, 0x01, 0x00, 0x13, 0x00, 0x13];
+        let answer: &[u8] = &[0x01, 0x01, 0x03, 0xCD, 0x6B, 0x05];
+        assert_eq!(
+            exchange(&[(ask, Direction::Tx), (answer, Direction::Rx)]),
+            ["[RTU] Read Coils Request", "[RTU] Read Coils Response"]
+        );
+    }
+
+    /// Read Exception Status has no data in its request, one byte in its response.
+    #[test]
+    fn test_rtu_read_exception_status_request() {
+        assert_eq!(
+            exchange(&[
+                (&[0x01, 0x07], Direction::Tx),
+                (&[0x01, 0x07, 0x6D], Direction::Rx)
+            ]),
+            [
+                "[RTU] Read Exception Status Request",
+                "[RTU] Read Exception Status Response"
+            ]
+        );
+    }
+
     #[test]
     fn test_rtu_reset_drops_a_partial_frame() {
         let frame = make_rtu_frame(&[0x01, 0x05, 0x00, 0x0A, 0xFF, 0x00]);
@@ -560,9 +797,9 @@ mod tests {
                 assert_eq!(m.color, MessageColor::Red, "{}", m.summary);
                 total += m.raw.split(' ').count();
             }
-            assert!(decoder.buffer.len() < RESYNC_WINDOW);
+            assert!(decoder.framers.rx.buffer.len() < RESYNC_WINDOW);
         }
-        assert_eq!(total + decoder.buffer.len(), text.len());
+        assert_eq!(total + decoder.framers.rx.buffer.len(), text.len());
     }
 }
 
@@ -733,7 +970,7 @@ mod prop_tests {
         check("prop_rtu_one_frame_per_read", 300, |rng| {
             let mut decoder = ModbusRTUDecoder::new();
             for f in &spec_frames(rng) {
-                assert!(decoder.buffer.is_empty());
+                assert!(decoder.framers.rx.buffer.is_empty());
                 let got = keys(&decoder.process(f, Direction::Rx));
                 let want = keys(&decoder.decode_immediate(f, Direction::Rx));
                 assert_eq!(got, want, "frame: {}", hex(f));
@@ -802,13 +1039,13 @@ mod prop_tests {
                     emitted += m.raw.split(' ').count();
                 }
                 assert!(
-                    decoder.buffer.len() < RESYNC_WINDOW,
+                    decoder.framers.rx.buffer.len() < RESYNC_WINDOW,
                     "{} buffered",
-                    decoder.buffer.len()
+                    decoder.framers.rx.buffer.len()
                 );
             }
             assert_eq!(
-                emitted + decoder.buffer.len(),
+                emitted + decoder.framers.rx.buffer.len(),
                 input.len(),
                 "input: {}",
                 hex(&input)

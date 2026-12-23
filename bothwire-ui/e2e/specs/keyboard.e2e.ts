@@ -146,6 +146,20 @@ suite("Bothwire UI keyboard-only (gh #322)", () => {
     // jsdom suite asserts, walked here by the real engine.
     await tabTo("terminal", 80);
 
+    // Through IPC: which decoder is on is not what this checks, and the pane is
+    // reached by shortcut elsewhere.
+    const enabled = (await browser.executeAsync(
+      `var done = arguments[arguments.length - 1];
+       var invoke = window.__TAURI_INTERNALS__.invoke;
+       invoke("list_sessions")
+         .then(function (all) {
+           window.__decodedBy = all.filter(function (s) { return s.port === ${JSON.stringify(port)}; })[0].id;
+           return invoke("decoder_enable", { id: "at-commands", sessionId: window.__decodedBy });
+         })
+         .then(function () { done("ok"); }, function (e) { done(String(e)); });`,
+    )) as string;
+    assert.strictEqual(enabled, "ok");
+
     const tx = await $('[data-testid="tx-counter"]');
     const before = await tx.getText();
     await browser.keys("AT");
@@ -154,6 +168,22 @@ suite("Bothwire UI keyboard-only (gh #322)", () => {
       timeout: 10_000,
       timeoutMsg: `TX counter never moved from "${before}" after typing a line`,
     });
+
+    // The line is decoded as sent, in one message, not one for each key (gh #390).
+    const sent = async () =>
+      (await browser.executeAsync(
+        `var done = arguments[arguments.length - 1];
+         window.__TAURI_INTERNALS__.invoke("decoder_messages", { sessionId: window.__decodedBy })
+           .then(function (all) {
+             done(all.filter(function (m) { return m.direction === "tx"; })
+                     .map(function (m) { return m.raw; }));
+           }, function (e) { done([String(e)]); });`,
+      )) as string[];
+    await browser.waitUntil(async () => (await sent()).length > 0, {
+      timeout: 5_000,
+      timeoutMsg: "the typed line was never decoded",
+    });
+    assert.deepStrictEqual(await sent(), ["AT"]);
   });
 
   it("did all of that without a single pointer event", async () => {

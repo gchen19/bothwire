@@ -809,6 +809,36 @@ fn session_info_reports_the_baud_in_use() {
 
 // ── Software flow control ────────────────────────────────────────────────────
 
+/// What a script or an agent sends is decoded too, marked as sent, and listed before
+/// the answer. Sent a key at a time it is still one message (gh #390).
+#[test]
+fn what_a_client_sends_is_decoded_as_sent() {
+    let dev = device(&["--seed", "9", "--no-echo"]);
+    let mut s = Session::start(&dev.link, &[]);
+    let on = s.call(json!({"cmd": "decoder_enable", "id": "at-commands"}));
+    assert_eq!(on["ok"], true, "{on}");
+
+    for key in "echo answer\r".chars() {
+        s.send_ok(&key.to_string());
+    }
+    s.wait_for(&format!("answer\r\n{PROMPT}"), 3.0);
+
+    let decoded = s.call(json!({"cmd": "decoder_messages"}));
+    let got: Vec<(&str, &str)> = decoded["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["direction"].as_str().unwrap(),
+                m["summary"].as_str().unwrap(),
+            )
+        })
+        .filter(|(_, summary)| summary.ends_with("answer"))
+        .collect();
+    assert_eq!(got, [("tx", "echo answer"), ("rx", "answer")], "{decoded}");
+}
+
 /// With `--flow-control software`, an XOFF from the device must hold the
 /// session's TX until XON, and then deliver what was sent in the meantime.
 /// The XON/XOFF bytes themselves are flow control, not data.

@@ -38,14 +38,18 @@ Unix sockets directly.
 1. A reader thread for each session reads bytes (`serial.rs`, or `pty_session.rs` for SSH
    and local shells). `stream.rs` is the interface both share.
 2. The same bytes go to the session's hex store, decoders, log file and receive buffer, and
-   to anyone subscribed to its socket.
+   to anyone subscribed to its socket. What the session sends goes to the hex store and
+   the decoders as well (`write_and_record_tx` in `session.rs`), whoever sends it.
 3. `rx_coalescer.rs` groups them, so that a fast device does not flood the interface with
    events.
 4. The interface gets a `serial-rx` event with the session's id, and `useTerminals.ts`
    writes it to that session's terminal. The hex and decoder panes ask for their rows.
 
 A file transfer is the exception. While one runs, the received bytes go to the transfer
-only.
+only, and what it sends is not recorded.
+
+A decoder keeps the two directions apart (`PerDirection` in `decoders/mod.rs`), because a
+command can go out while a line is still coming in.
 
 ## Rust modules
 

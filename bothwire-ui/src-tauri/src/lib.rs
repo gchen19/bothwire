@@ -38,7 +38,7 @@ use app_control_server::{AppControlDeps, AppControlServer};
 use config_file::Problem;
 use decoders::{
     json_plugin::JSONDecoderDefinition, protocol_dictionary::ProtocolDictionaryDefinition,
-    DecodedMessage, DecoderInfo, Direction,
+    DecoderInfo, Direction, NumberedMessage,
 };
 use hex_store::{HexDumpResponse, HexEntryJson};
 use logger::LogFormat;
@@ -1289,22 +1289,21 @@ fn disconnect(
     Ok(())
 }
 
-/// Take the session's writer and hex store under the sessions-map lock, then
+/// Take the session's writer, hex store and decoders under the sessions-map lock, then
 /// write after releasing it.
 ///
 /// A serial write can wait up to its write timeout (5 s) for flow control
 /// (gh #330), and every session's RX callback takes the sessions-map lock for
 /// each chunk it receives; writing under the lock would stall RX on all of
-/// them for that long. With `record_tx`, the hex store gets exactly the bytes
-/// that went out, the partial ones included when the write fails part-way.
+/// them for that long. The hex store and the decoders get exactly the bytes that
+/// went out, the partial ones included when the write fails part-way.
 fn send_to_session(
     sessions: &Mutex<HashMap<String, SessionEntry>>,
     sid: &str,
     bytes: &[u8],
     not_found: &str,
-    record_tx: bool,
 ) -> Result<(), String> {
-    write_to_session(sessions, sid, bytes, not_found, record_tx, false)
+    write_to_session(sessions, sid, bytes, not_found, false)
 }
 
 /// [`send_to_session`] for what the terminal sends: typing, but also its own
@@ -1314,7 +1313,7 @@ fn send_typed(
     sid: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
-    write_to_session(sessions, sid, bytes, "Session not found", true, true)
+    write_to_session(sessions, sid, bytes, "Session not found", true)
 }
 
 fn write_to_session(
@@ -1322,10 +1321,9 @@ fn write_to_session(
     sid: &str,
     bytes: &[u8],
     not_found: &str,
-    record_tx: bool,
     typed: bool,
 ) -> Result<(), String> {
-    let (writer, hex_store) = {
+    let (writer, hex_store, decoder_engine) = {
         let sessions = sessions.lock().unwrap();
         let entry = sessions.get(sid).ok_or(not_found)?;
         let writer = entry.writer()?;
@@ -1337,13 +1335,13 @@ fn write_to_session(
                 buffer.note_send();
             }
         }
-        (writer, entry.hex_store.clone())
+        (
+            writer,
+            entry.hex_store.clone(),
+            entry.decoder_engine.clone(),
+        )
     };
-    if record_tx {
-        writer.write_and_record_tx(&hex_store, bytes)
-    } else {
-        writer.write_all(bytes).map_err(String::from)
-    }
+    writer.write_and_record_tx(&hex_store, &decoder_engine, bytes)
 }
 
 #[tauri::command]
@@ -1367,7 +1365,7 @@ fn send_hex(hex: String, session_id: Option<String>, state: State<AppState>) -> 
 
     let bytes = bytes.map_err(|e| format!("Invalid hex: {}", e))?;
 
-    send_to_session(&state.sessions, &sid, &bytes, "Session not found", true)
+    send_to_session(&state.sessions, &sid, &bytes, "Session not found")
 }
 
 #[tauri::command]
@@ -2007,18 +2005,28 @@ fn decoder_disable(
     }
 }
 
+/// The decoded messages of a session, from number `since` on.
 #[tauri::command]
 fn decoder_messages(
     since: Option<u64>,
     limit: Option<usize>,
     session_id: Option<String>,
     state: State<AppState>,
-) -> Result<Vec<DecodedMessage>, String> {
+) -> Result<Vec<NumberedMessage>, String> {
     let sid = resolve_session_id(&state, session_id)?;
     let sessions = state.sessions.lock().unwrap();
     let entry = sessions.get(&sid).ok_or("Session not found")?;
     let engine = entry.decoder_engine.lock().unwrap();
-    Ok(engine.messages(since, limit))
+    Ok(engine.messages_from(since.unwrap_or(0), limit.unwrap_or(usize::MAX)))
+}
+
+#[tauri::command]
+fn decoder_clear(session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+    let sid = resolve_session_id(&state, session_id)?;
+    let sessions = state.sessions.lock().unwrap();
+    let entry = sessions.get(&sid).ok_or("Session not found")?;
+    entry.decoder_engine.lock().unwrap().clear();
+    Ok(())
 }
 
 #[tauri::command]
@@ -2080,32 +2088,44 @@ fn send_file(
 
     let content = std::fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read file {}: {}", path, e))?;
-
-    let lines: Vec<&str> = content.lines().collect();
-    let total = lines.len() as u64;
     let delay = Duration::from_millis(delay_ms.unwrap_or(50));
+
+    send_lines(
+        &state.sessions,
+        &sid,
+        &content,
+        delay,
+        |sent, total, bytes| {
+            let _ = app.emit(
+                "send-file-progress",
+                serde_json::json!({
+                    "sessionId": sid,
+                    "sent": sent,
+                    "total": total,
+                    "bytes": bytes,
+                }),
+            );
+        },
+    )
+}
+
+/// Send `content` a line at a time, `delay` apart, and return the bytes sent.
+/// `progress` gets the lines sent, the lines in all, and the bytes sent.
+fn send_lines(
+    sessions: &Mutex<HashMap<String, SessionEntry>>,
+    sid: &str,
+    content: &str,
+    delay: Duration,
+    progress: impl Fn(usize, usize, u64),
+) -> Result<u64, String> {
+    let lines: Vec<&str> = content.lines().collect();
     let mut bytes_sent: u64 = 0;
 
     for (i, line) in lines.iter().enumerate() {
         let data = format!("{}\n", line);
-        send_to_session(
-            &state.sessions,
-            &sid,
-            data.as_bytes(),
-            "Session not found",
-            false,
-        )?;
+        send_to_session(sessions, sid, data.as_bytes(), "Session not found")?;
         bytes_sent += data.len() as u64;
-
-        let _ = app.emit(
-            "send-file-progress",
-            serde_json::json!({
-                "sessionId": sid,
-                "sent": i + 1,
-                "total": total,
-                "bytes": bytes_sent,
-            }),
-        );
+        progress(i + 1, lines.len(), bytes_sent);
 
         if i < lines.len() - 1 {
             std::thread::sleep(delay);
@@ -2392,7 +2412,7 @@ fn run_macro_by_id(
                 if let Some(ref text) = action.text {
                     let bytes = macros::process_escapes(text);
                     if !bytes.is_empty() {
-                        send_to_session(&sessions_arc, &sid, &bytes, "Not connected", true)?;
+                        send_to_session(&sessions_arc, &sid, &bytes, "Not connected")?;
                     }
                 }
             }
@@ -2409,7 +2429,7 @@ fn run_macro_by_id(
                         .collect();
                     let bytes = bytes.map_err(|e| format!("Invalid hex: {}", e))?;
                     if !bytes.is_empty() {
-                        send_to_session(&sessions_arc, &sid, &bytes, "Not connected", true)?;
+                        send_to_session(&sessions_arc, &sid, &bytes, "Not connected")?;
                     }
                 }
             }
@@ -3754,9 +3774,15 @@ fn router_decoder_messages(
     since: Option<u64>,
     limit: Option<usize>,
     state: State<AppState>,
-) -> Result<Vec<DecodedMessage>, String> {
+) -> Result<Vec<NumberedMessage>, String> {
     let engine = state.router_engine.lock().unwrap();
     Ok(engine.decoder_messages(since, limit))
+}
+
+#[tauri::command]
+fn router_decoder_clear(state: State<AppState>) -> Result<(), String> {
+    state.router_engine.lock().unwrap().decoder_clear();
+    Ok(())
 }
 
 // ===========================================================================
@@ -4747,6 +4773,7 @@ pub fn run() {
             decoder_enable,
             decoder_disable,
             decoder_messages,
+            decoder_clear,
             log_start,
             log_stop,
             log_status,
@@ -4785,6 +4812,7 @@ pub fn run() {
             router_decoder_enable,
             router_decoder_disable,
             router_decoder_messages,
+            router_decoder_clear,
             modbus_connect,
             modbus_disconnect,
             modbus_sessions_list,
@@ -5000,7 +5028,7 @@ mod tests {
 
         buffer.feed(b"OK");
         assert!(answered(&buffer), "nothing was sent yet");
-        send_to_session(&state.sessions, "a", b"AT\r", "gone", true).unwrap();
+        send_to_session(&state.sessions, "a", b"AT\r", "gone").unwrap();
         assert!(!answered(&buffer));
 
         buffer.feed(b"OK");
@@ -5431,7 +5459,7 @@ mod tests {
                 let sessions = sessions.clone();
                 let id_a = id_a.clone();
                 std::thread::spawn(move || {
-                    send_to_session(&sessions, &id_a, b"held\r\n", "Session not found", true)
+                    send_to_session(&sessions, &id_a, b"held\r\n", "Session not found")
                 })
             };
             std::thread::sleep(Duration::from_millis(300));
@@ -5477,7 +5505,7 @@ mod tests {
 
             // Nobody reads the master, so the pty fills and the write times out.
             let data = vec![b'A'; 1024 * 1024];
-            let err = send_to_session(&sessions, &id, &data, "Session not found", true)
+            let err = send_to_session(&sessions, &id, &data, "Session not found")
                 .expect_err("a full pty should time the send out");
             assert!(
                 err.contains(&format!("of {} bytes sent", data.len())),
@@ -5592,12 +5620,150 @@ mod tests {
             }
         }
 
+        /// The summaries of a session's decoded messages, with their direction.
+        fn decoded(sessions: &SessionsMap, id: &str) -> Vec<(Direction, String)> {
+            let engine = sessions.lock().unwrap()[id].decoder_engine.clone();
+            let messages = engine.lock().unwrap().messages(None, None);
+            messages
+                .into_iter()
+                .map(|m| (m.direction, m.summary))
+                .collect()
+        }
+
+        /// What goes out is decoded, marked as sent, whichever way it is sent: typed a
+        /// key at a time, by a macro, or as a file. The rules for sent data in the
+        /// sample dictionary match (gh #390).
+        #[test]
+        fn test_every_way_of_sending_is_decoded_as_sent() {
+            let (state, _tmp) = make_test_state();
+            let (mut master, mut entry) = pty_backed_entry();
+            let id = entry.id.clone();
+            let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/samples/at-modem.json");
+            entry.apply_protocol_dictionaries(&[ProtocolDictionaryDefinition::load_from_path(
+                &sample,
+            )
+            .unwrap()]);
+            {
+                let mut engine = entry.decoder_engine.lock().unwrap();
+                let decoder = engine.list().last().unwrap().id.clone();
+                assert!(engine.enable(&decoder));
+            }
+            state.sessions.lock().unwrap().insert(id.clone(), entry);
+
+            for key in "AT+CMGF=1\r".chars() {
+                let key = key.to_string();
+                send_to_session(&state.sessions, &id, key.as_bytes(), "gone").unwrap();
+            }
+            assert_eq!(
+                decoded(&state.sessions, &id),
+                [(Direction::Tx, "SMS Format".to_string())],
+                "one message for the line, not one for each key"
+            );
+
+            state.macro_store.lock().unwrap().add(macros::Macro {
+                id: "m1".into(),
+                name: "register".into(),
+                actions: vec![macros::MacroAction {
+                    action_type: "send".into(),
+                    text: Some("AT+CREG=1\\r".into()),
+                    delay_ms: None,
+                }],
+                shortcut_number: None,
+            });
+            run_macro_by_id(&state, "m1", Some(id.clone())).unwrap();
+            let sent = send_lines(
+                &state.sessions,
+                &id,
+                "ATI\nAT+GMR\n",
+                Duration::ZERO,
+                |_, _, _| {},
+            );
+            assert_eq!(sent, Ok(11));
+
+            let got = decoded(&state.sessions, &id);
+            assert!(got.iter().all(|(d, _)| *d == Direction::Tx), "{got:?}");
+            let labels: Vec<_> = got.iter().map(|(_, s)| s.as_str()).collect();
+            assert_eq!(
+                labels,
+                ["SMS Format", "Set CREG", "AT Command", "AT Command"]
+            );
+
+            let wire = drain(&mut master);
+            assert_eq!(wire, b"AT+CMGF=1\rAT+CREG=1\rATI\nAT+GMR\n");
+            assert_eq!(hex_counts(&state.sessions, &id).1, wire.len() as u64);
+            state
+                .sessions
+                .lock()
+                .unwrap()
+                .get_mut(&id)
+                .unwrap()
+                .shutdown();
+        }
+
+        /// A device that answers at once: the command is listed before its answer. It
+        /// used to be recorded only after the port had drained, by when the answer was
+        /// already in (gh #390).
+        #[test]
+        fn test_a_command_is_listed_before_its_answer() {
+            use std::io::{Read, Write};
+            let (master, entry) = pty_backed_entry();
+            let id = entry.id.clone();
+            entry.decoder_engine.lock().unwrap().enable("at-commands");
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let coalescer = rx_coalescer::RxCoalescer::start(Duration::from_millis(5), |_| {});
+            let reader = make_reader_callback(
+                sessions.clone(),
+                &id,
+                Arc::new(Mutex::new(LineEnding::Raw)),
+                Arc::new(ReceiveBuffer::new()),
+                coalescer.pusher(),
+            );
+            register_and_start_reader(&sessions, entry, reader);
+
+            // The modem answers the first of two commands while the second, with a long
+            // tail, is still being taken in.
+            let mut modem = master;
+            let device = std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 64];
+                let mut answered = false;
+                while !seen.ends_with(b"\rEND\r") {
+                    let n = modem.read(&mut buf).unwrap();
+                    seen.extend_from_slice(&buf[..n]);
+                    if !answered && seen.contains(&b'\r') {
+                        answered = true;
+                        modem.write_all(b"OK\r\n").unwrap();
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                }
+                modem
+            });
+            let mut data = b"AT+CSQ\r".to_vec();
+            data.extend(vec![b'x'; 64 * 1024]);
+            data.extend(b"\rEND\r");
+            send_to_session(&sessions, &id, &data, "gone").unwrap();
+            let _modem = device.join().unwrap();
+
+            let started = std::time::Instant::now();
+            while decoded(&sessions, &id).len() < 4 && started.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let got = decoded(&sessions, &id);
+            assert_eq!(got.len(), 4, "{} messages", got.len());
+            assert_eq!(got[0], (Direction::Tx, "Command: AT+CSQ".to_string()));
+            assert_eq!(got[1], (Direction::Rx, "OK".to_string()));
+
+            coalescer.stop();
+            sessions.lock().unwrap().get_mut(&id).unwrap().shutdown();
+        }
+
         /// A session that has gone away is an error, and nothing is recorded.
         #[test]
         fn test_a_gui_send_to_an_unknown_session_is_an_error() {
             let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
             assert_eq!(
-                send_to_session(&sessions, "nope", b"x", "Not connected", true),
+                send_to_session(&sessions, "nope", b"x", "Not connected"),
                 Err("Not connected".to_string())
             );
         }
@@ -6157,6 +6323,8 @@ mod tests {
                         super::super::update_settings,
                         super::super::reset_settings,
                         super::super::update_batch_config,
+                        super::super::decoder_messages,
+                        super::super::decoder_clear,
                     ])
                     .build(mock_context(noop_assets()))
                     .unwrap();
@@ -6198,6 +6366,43 @@ mod tests {
 
             fn state(&self) -> State<'_, AppState> {
                 self.window.state()
+            }
+        }
+
+        /// The decoder pane's Clear, as the page sends it (gh #390).
+        #[test]
+        fn decoder_clear_empties_the_session_it_names() {
+            let page = Page::open();
+            let decode = |id: &str, data: &[u8]| {
+                let sessions = page.state().sessions.clone();
+                let sessions = sessions.lock().unwrap();
+                let mut engine = sessions[id].decoder_engine.lock().unwrap();
+                engine.enable("at-commands");
+                engine.process(data, decoders::Direction::Tx);
+            };
+            let numbers = |id: &str| -> Vec<u64> {
+                let args = json!({ "sessionId": id, "since": 0, "limit": 200 });
+                let page = page.invoke("decoder_messages", args).unwrap();
+                let page = page.as_array().unwrap().iter();
+                page.map(|m| m["index"].as_u64().unwrap()).collect()
+            };
+            for id in ["a", "b"] {
+                let shell = PtySession::open_shell().unwrap();
+                let entry = SessionEntry::new_pty(id.into(), "shell".into(), id.into(), shell);
+                let sessions = page.state().sessions.clone();
+                sessions.lock().unwrap().insert(id.into(), entry);
+                decode(id, b"AT\rATI\r");
+            }
+
+            page.invoke("decoder_clear", json!({ "sessionId": "a" }))
+                .unwrap();
+            assert!(numbers("a").is_empty());
+            assert_eq!(numbers("b"), [0, 1]);
+            decode("a", b"AT\r");
+            assert_eq!(numbers("a"), [2]);
+
+            for entry in page.state().sessions.lock().unwrap().values_mut() {
+                entry.shutdown();
             }
         }
 
