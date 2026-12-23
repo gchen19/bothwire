@@ -78,6 +78,10 @@ pub struct HexStore {
     /// `entries[..start]` is reclaimed in bulk by `evict_if_needed` only once it
     /// exceeds `max_entries`, so the O(n) shift amortizes to O(1) per append.
     start: usize,
+    /// Rows produced before the last clear. `total_seen` restarts at a clear,
+    /// so a client that only holds an index can't tell one happened; see
+    /// [`HexStore::next_row`].
+    rows_before_clear: u64,
     /// Observers called with newly-emitted HexEntry lines. Multi-subscriber
     /// dictionary (keyed by UUID) mirrors Swift's `linesFlushedObservers`.
     pub lines_flushed_observers: HashMap<Uuid, LinesFlushedObserver>,
@@ -102,6 +106,7 @@ impl HexStore {
             max_entries: 50_000,
             dropped: 0,
             start: 0,
+            rows_before_clear: 0,
             lines_flushed_observers: HashMap::new(),
         }
     }
@@ -276,8 +281,16 @@ impl HexStore {
         self.dropped + (self.entries.len() - self.start)
     }
 
+    /// Index of the next row over the store's whole life. Unlike
+    /// [`Self::total_seen`] it never goes back, so an index kept across a clear
+    /// still means the same row (gh #363).
+    pub fn next_row(&self) -> u64 {
+        self.rows_before_clear + self.total_seen() as u64
+    }
+
     /// Clear all entries and reset offsets/counters.
     pub fn clear(&mut self) {
+        self.rows_before_clear = self.next_row();
         self.entries.clear();
         self.rx_offset = 0;
         self.tx_offset = 0;

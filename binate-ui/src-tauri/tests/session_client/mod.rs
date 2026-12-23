@@ -33,11 +33,21 @@ pub struct Session {
 impl Session {
     /// `binate direct <port> --baud 115200 --background --standalone <extra>`.
     pub fn start(port: &str, extra: &[&str]) -> Session {
-        Session::start_with_env(port, extra, &[])
+        Self::start_with_env(port, extra, &[])
     }
 
-    /// [`start`](Self::start) with extra environment variables.
+    /// [`Self::start`] with extra environment variables.
     pub fn start_with_env(port: &str, extra: &[&str], env: &[(&str, &str)]) -> Session {
+        Self::spawn(port, extra, env, Stdio::inherit())
+    }
+
+    /// [`Self::start`], with nobody reading the session's stderr: the pipe is
+    /// closed, as it is once the MCP that spawned a session exits.
+    pub fn start_with_closed_stderr(port: &str, extra: &[&str]) -> Session {
+        Self::spawn(port, extra, &[], Stdio::piped())
+    }
+
+    fn spawn(port: &str, extra: &[&str], env: &[(&str, &str)], stderr: Stdio) -> Session {
         // Short: `{dir}/binate-{uuid}.sock` must fit in sun_path (~108 bytes).
         let sock_dir = tempfile::Builder::new()
             .prefix("bsk.")
@@ -57,9 +67,10 @@ impl Session {
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .expect("spawn binate direct");
+        drop(child.stderr.take());
 
         let stdout = child.stdout.take().expect("stdout");
         let (tx, rx) = mpsc::channel();
@@ -111,6 +122,18 @@ impl Session {
     /// `binate` commands against it.
     pub fn socket_dir(&self) -> &std::path::Path {
         self.sock_dir.path()
+    }
+
+    /// How the process exited, waiting up to `timeout` for it to.
+    pub fn exit_status(&mut self, timeout: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let status = self.child.try_wait().expect("try_wait");
+            if status.is_some() || Instant::now() >= deadline {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// One request, one JSON answer.

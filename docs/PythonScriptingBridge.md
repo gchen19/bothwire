@@ -159,6 +159,8 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 {"cmd": "modem_status"}
 {"cmd": "log", "message": "...", "level": "info"}
 {"cmd": "get_buffer", "clear": true}
+{"cmd": "read", "cursor": 0, "max_bytes": 4096}
+{"cmd": "hex_dump", "cursor": 0, "max_bytes": 2048}
 {"cmd": "sleep", "seconds": 0.5}
 {"cmd": "session_info"}
 {"cmd": "ping"}
@@ -174,6 +176,28 @@ match counts: a prompt left over from the previous command can't end the wait, w
 that arrived before the wait was issued still does. Either way the answer's `buffer` is the
 whole buffer. The MCP's `serial_receive` and `serial_probe` always send it.
 
+#### Reading exact bytes
+
+The receive buffer keeps the last 4 MiB received (gh #363). `get_buffer` and the waits return it
+as text, with replacement characters where the bytes aren't valid UTF-8; `get_buffer` adds
+`bytes_lost` when older data has been dropped. For exact bytes, or a piece at a time, use
+`read`:
+
+- `cursor` is a position in everything the session has received, in bytes; omit it to start at
+  the oldest held. `max_bytes` defaults to 4096 and is at most 16384; 0 just reports positions.
+- The answer has `data_hex`, the `cursor` it starts at, `next_cursor` to continue from,
+  `end_cursor`, and `bytes_lost` if the start asked for is no longer held.
+- `"text": true` keeps the cut at `max_bytes` from splitting a UTF-8 character.
+- Reading removes nothing. After a `clear`, cursors stay valid but the cleared data counts as
+  lost.
+
+`send` and `send_hex` answer with a `cursor`: where the reply starts. `wait_for` and
+`wait_for_regex` take a `cursor` to match from there on, and `"buffer": false` to leave the
+buffer out of the answer.
+
+`hex_dump` returns the whole hex view. With a `cursor` or `max_bytes` it returns a bounded piece
+of it in the same way, but its cursors count rows, not bytes, and it reports `rows_lost`.
+
 `client_hello` names the connection in Binate's activity log (gh #221) — the Python
 client sends it automatically on connect (pass `Binate(name="…")` to override).
 It is optional: a client that never says hello shows up as `client <n>` and works
@@ -187,7 +211,7 @@ graceful alternative to signalling the process by pid, and the only one availabl
 a GUI-owned session. Unlike the read-only commands it is **not** pause-exempt — a
 paused run is holding the session deliberately, so resume (or abort) first (gh #220).
 
-`ping` returns the same snapshot as `session_info` (port, connection state, byte
+`ping` returns the same snapshot as `session_info` (port, `baud`, connection state, byte
 counters, `host`/`pid`, client count) but does **not** count the connection as a
 client driving the session (gh #186). Use it for liveness probes and discovery
 polling; anything that polls with `session_info` will leave the app's "driven by
@@ -199,6 +223,7 @@ gate, so they answer even while a script is paused or blocked in `wait_for`.
 ```json
 {"ok": true}
 {"ok": true, "match": "OK", "buffer": "AT\r\nOK\r\n"}
+{"ok": true, "data_hex": "4F4B0D0A", "cursor": 4, "next_cursor": 8, "end_cursor": 8, "bytes_lost": 0}
 {"ok": false, "error": "timeout", "buffer": "partial data..."}
 {"ok": true, "cts": true, "dsr": false, "dcd": false, "ri": false}
 ```

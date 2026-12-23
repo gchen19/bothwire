@@ -16,7 +16,7 @@ use clap_complete::{generate, Shell};
 use crossterm::terminal;
 use serde_json::json;
 use std::collections::HashSet;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -96,6 +96,29 @@ fn send_socket_command(
     socket_path: &str,
     cmd: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    send_socket_command_within(socket_path, cmd, SOCKET_REQUEST_TIMEOUT)
+}
+
+/// How long a command that answers at once may take.
+const SOCKET_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Deadline for a command the session itself waits up to `wait` seconds on
+/// (`wait_for`): past the session's own timeout, so the session gets to answer.
+/// A fixed 10 s here cut every longer `binate receive --timeout` short (gh #363).
+fn wait_deadline(wait: f64) -> Duration {
+    const GRACE: Duration = Duration::from_secs(5);
+    Duration::try_from_secs_f64(wait)
+        .ok()
+        .and_then(|w| w.checked_add(GRACE))
+        .unwrap_or(SOCKET_REQUEST_TIMEOUT)
+        .max(SOCKET_REQUEST_TIMEOUT)
+}
+
+fn send_socket_command_within(
+    socket_path: &str,
+    cmd: &serde_json::Value,
+    deadline: Duration,
+) -> Result<serde_json::Value, String> {
     let mut stream = LocalStream::connect(socket_path).map_err(|e| {
         // A lingering socket file with no listener yields ECONNREFUSED, not
         // ENOENT — map both to a clear "not running" message instead of a raw
@@ -111,7 +134,6 @@ fn send_socket_command(
             format!("Socket connect error: {}", e)
         }
     })?;
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
 
     // Introduce ourselves first on a *session* socket — nothing else keeps an
     // activity log, and anything else would just answer "Unknown command". The
@@ -129,37 +151,28 @@ fn send_socket_command(
         .write_all(msg.as_bytes())
         .map_err(|e| format!("Socket write error: {}", e))?;
 
-    let mut response = String::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                response.push_str(&String::from_utf8_lossy(&buf[..n]));
-                // Two lines are expected when we said hello: its ack, then the
-                // answer we actually asked for. Count *terminators*, not what
-                // `lines()` yields — that counts a half-read final line too, so
-                // any response bigger than `buf` (a `hex_dump` of a busy
-                // session, easily) would break the loop mid-line and fail to
-                // parse.
-                let wanted = if says_hello { 2 } else { 1 };
-                if response.matches('\n').count() >= wanted {
-                    break;
-                }
-            }
-            Err(ref e) if e.kind() == io::ErrorKind::TimedOut => {
-                return Err("Socket read timeout".into());
-            }
-            Err(e) => return Err(format!("Socket read error: {}", e)),
+    // Read on a thread and wait for it here, rather than with a socket read
+    // timeout: that has no effect on Windows pipes, and on Unix it bounds each
+    // read, not the answer. A read abandoned at the deadline ends with the
+    // process.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = io::BufReader::new(stream)
+            .lines()
+            .filter(|l| !matches!(l, Ok(l) if l.trim().is_empty()));
+        if says_hello {
+            // The hello's ack; a failure shows up again on the next line.
+            lines.next();
         }
-    }
-
-    let mut lines = response.lines().filter(|l| !l.trim().is_empty());
-    if says_hello {
-        lines.next(); // the hello ack
-    }
-    let line = lines.next().unwrap_or("");
-    serde_json::from_str(line).map_err(|e| format!("JSON parse error: {}", e))
+        let _ = tx.send(lines.next());
+    });
+    let line = match rx.recv_timeout(deadline) {
+        Ok(Some(Ok(line))) => line,
+        Ok(Some(Err(e))) => return Err(format!("Socket read error: {}", e)),
+        Ok(None) => return Err("Connection closed without a response".into()),
+        Err(_) => return Err("Socket read timeout".into()),
+    };
+    serde_json::from_str(&line).map_err(|e| format!("JSON parse error: {}", e))
 }
 
 /// Address of the app-level control socket (Unix domain socket on Unix, named
@@ -1705,6 +1718,19 @@ fn hex_for_send(data: &[u8]) -> String {
         .join(" ")
 }
 
+/// `eprintln!` for `binate direct`: a line about the session's state that must
+/// not end the session.
+///
+/// `eprintln!` panics when stderr is closed, and a background session outlives
+/// whoever started it: the MCP server reads its stderr through a pipe that
+/// closes when the server restarts, so the next port drop killed the session
+/// and everything it had captured (gh #363).
+macro_rules! status {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(io::stderr(), $($arg)*);
+    }};
+}
+
 fn run_direct(args: &DirectArgs) {
     // Trap termination signals *before* anything is announced on stdout. A
     // supervisor (the MCP's `direct_connect`, a service manager) can stop the
@@ -1740,7 +1766,7 @@ fn run_direct(args: &DirectArgs) {
 /// the delegation exists to avoid.
 fn run_direct_delegated(args: &DirectArgs, app_socket: &str, running: &Arc<AtomicBool>) {
     if args.reconnect {
-        eprintln!(
+        status!(
             "Note: --reconnect is the app's auto-reconnect setting in delegated mode. \
              Pass --standalone for CLI-managed reconnection."
         );
@@ -1752,8 +1778,8 @@ fn run_direct_delegated(args: &DirectArgs, app_socket: &str, running: &Arc<Atomi
             // Deliberately neutral about *why* the app refused — it may be a
             // port conflict, a missing device, or a permissions problem, and
             // guessing produced "the app owns that port" for a plain typo.
-            eprintln!("Error: {}", e);
-            eprintln!(
+            status!("Error: {}", e);
+            status!(
                 "The app declined to open {}. Pass --standalone to try opening \
                  it in this process instead.",
                 args.port
@@ -1778,18 +1804,20 @@ fn run_direct_delegated(args: &DirectArgs, app_socket: &str, running: &Arc<Atomi
         let _ = out.flush();
         run_delegated_background(&socket_path, running);
     } else {
-        eprintln!(
+        status!(
             "Connected to {} @ {} baud via the running Binate app (session {}). \
              Press Ctrl+C to exit.",
-            args.port, args.baud, session_id
+            args.port,
+            args.baud,
+            session_id
         );
         run_delegated_interactive(&socket_path, args.echo, running);
     }
 
     if args.keep {
-        eprintln!("Session {} left running in the app.", session_id);
+        status!("Session {} left running in the app.", session_id);
     } else if let Err(e) = close_delegated_session(app_socket, &session_id) {
-        eprintln!("Note: could not close session {}: {}", session_id, e);
+        status!("Note: could not close session {}: {}", session_id, e);
     }
 }
 
@@ -1815,7 +1843,7 @@ fn run_delegated_background(socket_path: &str, running: &Arc<AtomicBool>) {
     });
 
     if let Err(e) = client.connect(on_event, on_response, on_disconnect) {
-        eprintln!("Error: {}", e);
+        status!("Error: {}", e);
         std::process::exit(1);
     }
 
@@ -1828,7 +1856,7 @@ fn run_delegated_background(socket_path: &str, running: &Arc<AtomicBool>) {
                 break;
             }
             if !*connected.lock().unwrap() {
-                eprintln!("Disconnected.");
+                status!("Disconnected.");
                 break;
             }
         }
@@ -1853,7 +1881,7 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
     let on_response: EventCb = Box::new(|response| {
         if response.get("ok").and_then(|v| v.as_bool()) == Some(false) {
             if let Some(err) = response.get("error").and_then(|v| v.as_str()) {
-                eprintln!("\r\nError: {}\r\n", err);
+                status!("\r\nError: {}\r\n", err);
             }
         }
     });
@@ -1863,16 +1891,16 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
     });
 
     if let Err(e) = client.connect(on_event, on_response, on_disconnect) {
-        eprintln!("Error: {}", e);
+        status!("Error: {}", e);
         std::process::exit(1);
     }
     if let Err(e) = client.subscribe(&["rx"]) {
-        eprintln!("Error: {}", e);
+        status!("Error: {}", e);
         std::process::exit(1);
     }
 
     if let Err(e) = terminal::enable_raw_mode() {
-        eprintln!("Warning: could not enable raw mode: {}", e);
+        status!("Warning: could not enable raw mode: {}", e);
     }
 
     // Stdin pump. Shares the client's writer through an Arc so the main thread
@@ -1894,7 +1922,7 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
                     if let Err(e) =
                         stdin_client.send(&json!({"cmd": "send_hex", "data": hex_for_send(data)}))
                     {
-                        eprintln!("\r\nWrite error: {}\r\n", e);
+                        status!("\r\nWrite error: {}\r\n", e);
                         break;
                     }
                     if echo_enabled {
@@ -1913,7 +1941,7 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
     }
 
     let _ = terminal::disable_raw_mode();
-    eprintln!("\r\nDisconnected.");
+    status!("\r\nDisconnected.");
     let _ = client_tx.unsubscribe();
 
     // The stdin thread may be parked in a blocking read; it exits with the
@@ -1937,7 +1965,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         Err(e) => {
             // A bare "Device or resource busy" leaves the user to guess which
             // process has the port; ask the live sessions and name it (gh #219).
-            eprintln!(
+            status!(
                 "Error: {}",
                 app_lib::discovery::explain_open_failure(
                     &args.port,
@@ -2079,7 +2107,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
                 .unwrap_or(false);
             if !connected {
                 if args.reconnect {
-                    eprintln!("Disconnected. Attempting reconnect...");
+                    status!("Disconnected. Attempting reconnect...");
                     if reconnect_serial(
                         &args.port,
                         port_identity.as_ref(),
@@ -2089,27 +2117,28 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
                         &session_holder,
                         &make_reader,
                     ) {
-                        eprintln!("Reconnected.");
+                        status!("Reconnected.");
                     } else {
-                        eprintln!("Reconnect timed out.");
+                        status!("Reconnect timed out.");
                         break;
                     }
                 } else {
-                    eprintln!("Disconnected.");
+                    status!("Disconnected.");
                     break;
                 }
             }
         }
     } else {
         // Foreground (interactive) mode
-        eprintln!(
+        status!(
             "Connected to {} @ {} baud. Press Ctrl+C to exit.",
-            args.port, args.baud
+            args.port,
+            args.baud
         );
 
         // Enable raw mode for stdin
         if let Err(e) = terminal::enable_raw_mode() {
-            eprintln!("Warning: could not enable raw mode: {}", e);
+            status!("Warning: could not enable raw mode: {}", e);
         }
 
         let session_write = session_holder.clone();
@@ -2138,7 +2167,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
                             }
                         };
                         if let Err(e) = write_result {
-                            eprintln!("\r\nWrite error: {}\r\n", e);
+                            status!("\r\nWrite error: {}\r\n", e);
                             break;
                         }
                         // Track TX in hex store and decoders
@@ -2174,7 +2203,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
 
         // Restore terminal
         let _ = terminal::disable_raw_mode();
-        eprintln!("\r\nDisconnected.");
+        status!("\r\nDisconnected.");
 
         // Don't join stdin thread — it may be blocked on read; it will exit when process exits
         drop(stdin_handle);
@@ -3712,7 +3741,12 @@ fn run_receive(args: &ReceiveArgs) {
         json!({ "cmd": "get_buffer", "clear": false })
     };
 
-    let resp = match send_socket_command(&socket_path, &cmd) {
+    let deadline = if args.wait_for.is_some() || args.wait_for_regex.is_some() {
+        wait_deadline(args.timeout)
+    } else {
+        SOCKET_REQUEST_TIMEOUT
+    };
+    let resp = match send_socket_command_within(&socket_path, &cmd, deadline) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -6121,6 +6155,37 @@ mod tests {
         let client = StreamingSocketClient::new("/nonexistent/path.sock");
         let result = client.send(&json!({"cmd":"subscribe","channels":["hex"]}));
         assert!(result.is_err());
+    }
+
+    /// `binate receive --timeout N` waits N seconds for the session, not 10
+    /// (gh #363).
+    #[test]
+    fn test_wait_deadline_outlasts_the_sessions_own_wait() {
+        assert_eq!(wait_deadline(30.0), Duration::from_secs(35));
+        assert_eq!(wait_deadline(0.5), SOCKET_REQUEST_TIMEOUT);
+        for unusable in [-1.0, f64::INFINITY, 1e300] {
+            assert_eq!(wait_deadline(unusable), SOCKET_REQUEST_TIMEOUT);
+        }
+    }
+
+    /// The deadline ends a command nothing answers, on every platform.
+    #[test]
+    fn test_send_socket_command_gives_up_at_its_deadline() {
+        let path = ipc::socket_path(&format!("binate-silent-{}", std::process::id()));
+        let listener = ipc::LocalListener::bind(&path).unwrap();
+        let held = std::thread::spawn(move || {
+            let stream = listener.accept();
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
+        let err =
+            send_socket_command_within(&path, &json!({"cmd": "ping"}), Duration::from_millis(200))
+                .unwrap_err();
+        assert_eq!(err, "Socket read timeout");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        held.join().unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Regression: a session-socket response larger than the 4 KiB read buffer

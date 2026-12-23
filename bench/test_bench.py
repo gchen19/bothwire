@@ -297,6 +297,11 @@ class Registry(unittest.TestCase):
         if not ok:
             self.assertIn("binate", reason)
 
+    def test_reference_mcp_skips_without_binate_mcp(self):
+        ok, reason = solvers.load("reference-mcp", binate="/nonexistent/binate").available()
+        if not ok:
+            self.assertIn("binate-mcp", reason)
+
 
 class EndToEnd(unittest.TestCase):
     """reference-raw on two seeds of every task, against real fake devices."""

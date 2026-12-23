@@ -26,7 +26,7 @@ baud rate only on Linux ptys, so `find-baud` reports `skipped` elsewhere. Gating
 | `quirks.py` | the per-trial quirk profile (the fake device's own `--randomize`) and what a prompt may state |
 | `device.py` | spawn/teardown of fake devices, `READY` wait, control-socket client |
 | `run.py` | runs trials in parallel, writes JSONL, prints a per-task table |
-| `solvers/` | the solver interface, the shared reference playbook, two reference solvers |
+| `solvers/` | the solver interface, the shared reference playbook, three reference solvers |
 | `test_bench.py` | oracle negative tests + reference-raw end-to-end on two seeds |
 
 ## How a trial runs
@@ -107,7 +107,7 @@ One JSON object per line (`--out`), `schema: 1`:
 | `partial` | per-task partial-credit flags (see the oracles in `tasks.py`) |
 | `oracle_detail` | one human-readable line from the oracle |
 | `wall_time_s` | time inside `solve()` |
-| `tool_calls`, `tokens_in`, `tokens_out`, `cost_usd` | from the solver; null for reference solvers (reference-cli counts CLI calls as `tool_calls`) |
+| `tool_calls`, `tokens_in`, `tokens_out`, `cost_usd` | from the solver; null for reference solvers (reference-cli and reference-mcp count their calls as `tool_calls`) |
 | `retries` | recoveries the solver made (reference: Ctrl-Cs sent) |
 | `final_answer` | the JSON object the solver returned |
 | `error` | exception text if the solver or harness failed, else null |
@@ -116,7 +116,7 @@ One JSON object per line (`--out`), `schema: 1`:
 
 ## Reference solvers
 
-Both must pass every task on 20 seeds before any agent runs: that proves the oracle and the
+All must pass every task on 20 seeds before any agent runs: that proves the oracle and the
 device, not an agent. They share one playbook (`solvers/playbook.py`) over `solvers/shell.py`,
 a shell client that discovers the prompt and echo from empty lines, reads the output line
 ending from the echo or the first response, ends input lines in CRLF (falling back to CR, LF
@@ -133,6 +133,10 @@ bytes with the `BEGIN n` … `END` check.
   `BINATE_SOCKET_DIR` pointed at a private temp dir. Pass `--binate PATH` or put `binate` on
   `PATH`; without one every trial is `skipped`. CI runs it on 5 seeds against the debug build
   that `cargo test` makes.
+- **`reference-mcp`**: the same playbook through `binate-mcp` over stdio: `direct_connect`,
+  `serial_send` in hex, `serial_receive` following `next_cursor`, `send_break`. It covers what
+  an agent in arm A depends on, exact bytes and nothing missed between reads (gh #363). It
+  finds `binate-mcp` beside `binate`, and is run in CI the same way.
 
 ## Adding agent arms (#321)
 

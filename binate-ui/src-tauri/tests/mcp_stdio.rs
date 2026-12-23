@@ -205,10 +205,23 @@ impl McpChild {
         Self::spawn_with_profile(None)
     }
 
+    /// Replace the server process with a new one in the same environment, as an
+    /// MCP client does. Headless sessions outlive the old one.
+    #[cfg(target_os = "linux")]
+    fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let env = std::mem::replace(&mut self.env, McpEnv::new());
+        *self = Self::handshake(Self::spawn_in(env, None));
+    }
+
     /// `profile` is the `BINATE_MCP_TOOLS` value, or `None` to leave it unset
     /// and exercise the default (gh #261).
     fn spawn_with_profile(profile: Option<&str>) -> Self {
-        let env = McpEnv::new();
+        Self::spawn_in(McpEnv::new(), profile)
+    }
+
+    fn spawn_in(env: McpEnv, profile: Option<&str>) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_binate-mcp"));
         env.apply(&mut cmd);
         // Explicitly cleared when unset, so a `BINATE_MCP_TOOLS` in the
@@ -237,7 +250,10 @@ impl McpChild {
 
     /// Spawn and complete the handshake, ready for `tools/*` requests.
     fn start(profile: Option<&str>) -> Self {
-        let mut mcp = Self::spawn_with_profile(profile);
+        Self::handshake(Self::spawn_with_profile(profile))
+    }
+
+    fn handshake(mut mcp: Self) -> Self {
         mcp.send(json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -690,7 +706,12 @@ fn full_profile_tool_schemas_match_the_snapshot() {
 /// this was written (gh #316) — #261 quoted the same surface as ~11,100 by a
 /// whitespace-padded measure. The ceiling leaves room for a small fix, not a
 /// new tool: adding one should be a decision, made here.
-const CORE_SCHEMA_BUDGET_CHARS: usize = 11_000;
+///
+/// Raised from 11,000 for gh #363, at 12,850: annotations on all 23 tools
+/// (about 870), and the caps, cursors and how-to-continue text that let a read
+/// return 4 KB rather than everything the session ever received. One uncapped
+/// reply cost more than the whole schema.
+const CORE_SCHEMA_BUDGET_CHARS: usize = 13_000;
 
 #[test]
 fn core_profile_schema_stays_within_its_budget() {
@@ -707,6 +728,35 @@ fn core_profile_schema_stays_within_its_budget() {
          new surface to the `full` profile, shorten descriptions, or raise the budget \
          deliberately."
     );
+}
+
+/// The hints a client decides on (gh #363): the spec has it treat a tool
+/// without any as possibly destructive, which made `ports_list` look as risky
+/// as `send_break`. The snapshots pin every tool's; this pins the point.
+#[test]
+fn tools_say_whether_they_only_read() {
+    let tools = McpChild::start(Some("full")).list_tools();
+    let hint = |name: &str, hint: &str| {
+        let tool = tools.iter().find(|t| t["name"] == name);
+        tool.unwrap_or_else(|| panic!("no tool {name}"))["annotations"][hint].clone()
+    };
+    for name in ["ports_list", "serial_receive", "hex_dump", "session_info"] {
+        assert_eq!(hint(name, "readOnlyHint"), json!(true), "{name}");
+    }
+    for name in ["serial_send", "serial_probe", "modem_set", "send_break"] {
+        assert_eq!(hint(name, "destructiveHint"), json!(true), "{name}");
+        assert_eq!(hint(name, "readOnlyHint"), Value::Null, "{name}");
+    }
+}
+
+/// Text from a device reaches the agent verbatim, so the server says up front
+/// that it is data (gh #363).
+#[test]
+fn instructions_say_device_output_is_untrusted() {
+    for profile in [None, Some("full")] {
+        let text = instructions_for(profile);
+        assert!(text.contains("untrusted data"), "{profile:?}: {text}");
+    }
 }
 
 /// A value of the type a JSON-schema property asks for. Only needs to
@@ -1141,11 +1191,13 @@ mod workflows {
             reading.is_some_and(|r| (r - expected).abs() < 1e-9),
             "sensor 2 should read {expected}, got {reading:?} in {buffer:?}"
         );
-        let plain = mcp.call("serial_receive", json!({"session_id": sid})).ok();
-        assert!(plain["buffer"]
-            .as_str()
-            .unwrap()
-            .contains("sensor 2: temp="));
+        // Everything the session received is still there to read again.
+        let plain = mcp
+            .call("serial_receive", json!({"session_id": sid, "cursor": 0}))
+            .ok();
+        let plain = plain["buffer"].as_str().unwrap();
+        assert!(plain.contains(&fw), "{plain:?}");
+        assert!(plain.contains("sensor 2: temp="), "{plain:?}");
 
         let dump = mcp.call("hex_dump", json!({"session_id": sid})).ok();
         let tx = hex_stream(&dump, "TX");
@@ -1548,6 +1600,277 @@ mod workflows {
             "wait_for returned on the previous prompt, before the answer: {buffer:?}"
         );
         mcp.call("session_disconnect", json!({"session_id": sid}))
+            .ok();
+    }
+
+    // ── Bounded, exact reads (gh #363) ──────────────────────────────────────
+
+    /// The default and largest `max_bytes`, as the tool descriptions state it.
+    const DEFAULT_BYTES: usize = 4096;
+    const MAX_BYTES: usize = 16384;
+
+    /// A bare port that answers whatever it is first sent with `reply`.
+    fn port_answering(reply: Vec<u8>) -> String {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        let (mut master, mut slave): (libc::c_int, libc::c_int) = (0, 0);
+        let mut name = [0 as libc::c_char; 256];
+        // SAFETY: valid out-pointers, and a name buffer longer than any path
+        // under /dev/pts.
+        let (mut master, path) = unsafe {
+            let rc = libc::openpty(
+                &mut master,
+                &mut slave,
+                name.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(rc, 0, "openpty failed");
+            let path = std::ffi::CStr::from_ptr(name.as_ptr());
+            let path = path.to_str().unwrap().to_string();
+            (std::fs::File::from_raw_fd(master), path)
+        };
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            if master.read(&mut buf).is_ok() {
+                let _ = master.write_all(&reply);
+            }
+            // Hold both ends: the port must not drop while the test reads.
+            std::thread::sleep(Duration::from_secs(30));
+            // SAFETY: the slave end opened above, closed once.
+            unsafe { libc::close(slave) };
+        });
+        path
+    }
+
+    /// The exact bytes of a `serial_receive` answer.
+    fn received(v: &Value) -> Vec<u8> {
+        match v["data_hex"].as_str() {
+            Some(hex) => hex_bytes(hex),
+            None => v["buffer"].as_str().expect("buffer").as_bytes().to_vec(),
+        }
+    }
+
+    fn sha256_of(dev: &FakeDevice) -> String {
+        let events = dev.events_of("cmd");
+        let hash = events.iter().rev().find_map(|e| e["sha256"].as_str());
+        hash.expect("a hexdump event").to_string()
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        let mut child = Command::new("sha256sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("sha256sum");
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&out.stdout)[..64].to_string()
+    }
+
+    /// `data_hex` used to be the hex of the lossily decoded text: every byte
+    /// from 0x80 up came back as EF BF BD.
+    #[test]
+    fn all_256_byte_values_round_trip_through_serial_probe() {
+        let all: Vec<u8> = (0..=255).collect();
+        let port = port_answering(all.clone());
+        let mut mcp = McpChild::start(None);
+        let probe = mcp
+            .call(
+                "serial_probe",
+                json!({"port": port, "send": "go", "read_ms": 500}),
+            )
+            .ok();
+        assert_eq!(hex_bytes(probe["data_hex"].as_str().unwrap()), all);
+        assert_eq!(probe["bytes_received"], json!(256), "{probe}");
+        assert_eq!(probe["truncated"], json!(false), "{probe}");
+    }
+
+    /// A probe on an open session returns this call's data, not what the
+    /// session had already received, and says which rate the port runs at.
+    #[test]
+    fn a_probe_on_an_open_session_returns_only_new_data_at_the_real_baud() {
+        let dev = FakeDevice::spawn(&["--seed", "7", "--baud", "115200"]);
+        let mut mcp = McpChild::start(None);
+        let sid = direct_connect(&mut mcp, &dev);
+        send(&mut mcp, &sid, "version\r\n");
+        wait_for(&mut mcp, &sid, "Zephyr version");
+
+        let probe = mcp
+            .call(
+                "serial_probe",
+                json!({"port": dev.link, "send": "token\\r\\n", "wait_for": dev.prompt()}),
+            )
+            .ok();
+        assert_eq!(probe["reused_existing_session"], json!(true), "{probe}");
+        assert_eq!(probe["baud"], json!(115200), "{probe}");
+        let data = probe["data"].as_str().unwrap();
+        assert!(data.contains("token: "), "{probe}");
+        assert!(!data.contains("Zephyr version"), "old data: {probe}");
+        assert_eq!(
+            hex_bytes(probe["data_hex"].as_str().unwrap()),
+            data.as_bytes()
+        );
+
+        // Asking for another rate is refused before anything is sent.
+        let err = mcp
+            .call(
+                "serial_probe",
+                json!({"port": dev.link, "baud": 9600, "send": "version\\r\\n"}),
+            )
+            .err();
+        assert!(
+            err.contains("115200") && err.contains("9600"),
+            "the error should name both rates: {err}"
+        );
+        assert_eq!(device_cmds(&dev), vec!["version", "token"]);
+
+        let info = mcp.call("session_info", json!({"session_id": sid})).ok();
+        assert_eq!(info["baud"], json!(115200), "{info}");
+        mcp.call("direct_disconnect", json!({"session_id": sid}))
+            .ok();
+    }
+
+    /// A reply larger than the cap arrives in pieces that join up exactly, and
+    /// no piece is over the cap.
+    #[test]
+    fn a_large_reply_is_capped_and_read_on_to_the_end() {
+        const N: usize = 20_000;
+        let dev = FakeDevice::spawn(&["--seed", "7", "--no-echo"]);
+        let mut mcp = McpChild::start(None);
+        let probe = mcp
+            .call(
+                "serial_probe",
+                json!({
+                    "port": dev.link,
+                    "send": format!("hexdump {N}\\r\\n"),
+                    "wait_for": "END",
+                    "timeout_sec": 10,
+                    "keep_open": true,
+                }),
+            )
+            .ok();
+        assert_eq!(probe["matched"], json!(true), "{probe}");
+        assert_eq!(probe["truncated"], json!(true), "{probe}");
+        assert!(probe["bytes_received"].as_u64().unwrap() > N as u64);
+        assert!(
+            probe["note"].as_str().unwrap().contains("serial_receive"),
+            "{probe}"
+        );
+        let mut got = hex_bytes(probe["data_hex"].as_str().unwrap());
+        // A cut may stop up to three bytes early to keep a character whole.
+        assert!((DEFAULT_BYTES - 3..=DEFAULT_BYTES).contains(&got.len()));
+
+        // Continue without naming a cursor, then with an oversized request.
+        let sid = probe["session_id"].as_str().unwrap().to_string();
+        let mut args = json!({"session_id": sid});
+        let mut cap = DEFAULT_BYTES;
+        loop {
+            let next = mcp.call("serial_receive", args.clone()).ok();
+            let piece = received(&next);
+            assert!(piece.len() <= cap, "{} bytes", piece.len());
+            assert_eq!(next["cursor"].as_u64(), probe_end(&probe, got.len()));
+            got.extend(piece);
+            if next["truncated"] == json!(false) {
+                break;
+            }
+            args = json!({
+                "session_id": sid, "cursor": next["next_cursor"], "max_bytes": 1_000_000,
+            });
+            cap = MAX_BYTES;
+        }
+        let start = format!("BEGIN {N}\r\n").len();
+        assert_eq!(sha256(&got[start..start + N]), sha256_of(&dev));
+
+        // Nothing new since: an empty read, not the buffer again.
+        let again = mcp.call("serial_receive", json!({"session_id": sid})).ok();
+        assert_eq!(again["buffer"], json!(""), "{again}");
+        mcp.call("direct_disconnect", json!({"session_id": sid}))
+            .ok();
+    }
+
+    /// Where byte `n` of a probe's reply sits in the session.
+    fn probe_end(probe: &Value, n: usize) -> Option<u64> {
+        Some(probe["cursor"].as_u64()? + n as u64)
+    }
+
+    /// `hex_dump` returned every row the session had, about 100 characters
+    /// each, on every call.
+    #[test]
+    fn hex_dump_is_capped_and_continues_where_it_stopped() {
+        const N: usize = 5_000;
+        let dev = FakeDevice::spawn(&["--seed", "3", "--no-echo"]);
+        let mut mcp = McpChild::start(None);
+        let sid = direct_connect(&mut mcp, &dev);
+        send(&mut mcp, &sid, &format!("hexdump {N}\r\n"));
+        wait_for(&mut mcp, &sid, "END");
+
+        let mut rx = Vec::new();
+        let mut calls = 0;
+        loop {
+            let reply = mcp.call("hex_dump", json!({"session_id": sid}));
+            let dump = reply.ok();
+            calls += 1;
+            let mut bytes = 0;
+            for e in dump["entries"].as_array().unwrap() {
+                let row = hex_bytes(e["hex"].as_str().unwrap());
+                bytes += row.len();
+                if e["direction"] == "RX" {
+                    assert_eq!(e["offset"].as_u64(), Some(rx.len() as u64));
+                    rx.extend(row);
+                }
+            }
+            assert!(bytes <= 2048, "{bytes} bytes in one dump");
+            assert!(reply.text().len() < 24_000, "{} chars", reply.text().len());
+            if dump["truncated"] == json!(false) {
+                break;
+            }
+        }
+        assert!(calls > 1, "a {N}-byte dump should not fit one call");
+        let start = format!("BEGIN {N}\r\n").len();
+        assert_eq!(sha256(&rx[start..start + N]), sha256_of(&dev));
+        mcp.call("direct_disconnect", json!({"session_id": sid}))
+            .ok();
+    }
+
+    /// A client starts a new MCP process per session, and the headless session
+    /// lives on. Its stderr pipe went with the old process, and the first line
+    /// it printed there, at the next port drop, used to kill it.
+    #[test]
+    fn a_headless_session_survives_a_port_drop_after_an_mcp_restart() {
+        let dev = FakeDevice::spawn(&["--seed", "4", "--no-echo"]);
+        let mut mcp = McpChild::start(None);
+        let opened = mcp
+            .call(
+                "direct_connect",
+                json!({"port": dev.link, "reconnect": true}),
+            )
+            .ok();
+        let sid = opened["session_id"].as_str().unwrap().to_string();
+        let pid = opened["pid"].as_u64().unwrap() as u32;
+        send(&mut mcp, &sid, "version\r\n");
+        wait_for(&mut mcp, &sid, "Zephyr version");
+
+        mcp.restart();
+        for cmd in ["unplug", "replug"] {
+            assert_eq!(dev.control(cmd)["ok"], json!(true));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let reconnected = eventually(Duration::from_secs(8), || {
+            let info = mcp.call("session_info", json!({"session_id": sid})).json();
+            info["connected"] == json!(true)
+        });
+        assert!(pid_alive(pid), "the session died with the port");
+        assert!(reconnected, "the session never came back");
+
+        send(&mut mcp, &sid, "token\r\n");
+        wait_for(&mut mcp, &sid, "token: ");
+        // What was captured before the drop is still there.
+        let all = mcp
+            .call("serial_receive", json!({"session_id": sid, "cursor": 0}))
+            .ok();
+        assert!(all["buffer"].as_str().unwrap().contains("Zephyr version"));
+        mcp.call("direct_disconnect", json!({"session_id": sid}))
             .ok();
     }
 }

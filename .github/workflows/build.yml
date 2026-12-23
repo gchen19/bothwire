@@ -144,14 +144,15 @@ jobs:
         working-directory: binate-ui/src-tauri
         run: cargo test
 
-      - name: Benchmark CLI reference solver (gating)
-        # The same tasks, driven through the `binate` CLI that `cargo test` just
-        # built (gh #320): if the CLI can't do what a raw pyserial script can,
-        # the benchmark's MCP arm is measuring a broken tool.
+      - name: Benchmark CLI and MCP reference solvers (gating)
+        # The same tasks, driven through the `binate` CLI and `binate-mcp` that
+        # `cargo test` just built (gh #320, #363): if they can't do what a raw
+        # pyserial script can, the benchmark's MCP arm is measuring a broken tool.
         working-directory: binate-ui/src-tauri
         run: |
           target="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           python3 ../../bench/run.py --solver reference-cli --binate "$target/debug/binate" --seeds 5 --require-pass --jobs 4
+          python3 ../../bench/run.py --solver reference-mcp --binate "$target/debug/binate" --seeds 5 --require-pass --jobs 4
 
       - name: Lint (gating — ESLint errors + Stylelint)
         # Errors gate; warnings (jsx-a11y debt, exhaustive-deps) are reported and

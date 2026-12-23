@@ -13,6 +13,7 @@ pub mod macros;
 pub mod modbus;
 pub mod profiles;
 pub mod pty_session;
+pub mod receive_buffer;
 pub mod reconnect;
 pub mod router;
 pub mod rx_coalescer;

@@ -684,6 +684,79 @@ fn three_concurrent_sessions_on_separate_devices_have_no_cross_talk() {
     }
 }
 
+// ── Nobody reading stderr (gh #363) ──────────────────────────────────────────
+
+/// Every line a background session prints about its state goes to a stderr that
+/// may be long gone. The port drops, fails to come back in time or comes back,
+/// and the session must end or carry on by its own rules, not by a panic.
+#[test]
+fn a_port_drop_with_stderr_closed_does_not_kill_the_session() {
+    let dev = device(&["--seed", "4", "--no-echo"]);
+    let mut s =
+        Session::start_with_closed_stderr(&dev.link, &["--reconnect", "--reconnect-timeout", "10"]);
+    s.send_ok("token\r\n");
+    s.wait_for("token: ", 3.0);
+
+    assert_eq!(dev.control("unplug")["ok"], true);
+    assert!(s.wait_connected(false, Duration::from_secs(3)));
+    // Past the "Disconnected" line, which the main loop prints within 100 ms.
+    assert_eq!(s.exit_status(Duration::from_millis(400)), None);
+    assert_eq!(dev.control("replug")["ok"], true);
+    assert!(s.wait_connected(true, Duration::from_secs(5)));
+    assert_eq!(s.exit_status(Duration::from_millis(400)), None);
+    assert!(
+        s.get_buffer(false).contains("token: "),
+        "what was captured before the drop is gone"
+    );
+}
+
+#[test]
+fn a_session_that_ends_with_stderr_closed_exits_cleanly() {
+    for args in [&[][..], &["--reconnect", "--reconnect-timeout", "1"]] {
+        let dev = device(&["--seed", "4"]);
+        let mut s = Session::start_with_closed_stderr(&dev.link, args);
+        assert_eq!(dev.control("unplug")["ok"], true);
+        let status = s.exit_status(Duration::from_secs(8));
+        assert!(
+            status.is_some_and(|c| c.success()),
+            "{args:?}: exited with {status:?}"
+        );
+    }
+}
+
+// ── binate receive ───────────────────────────────────────────────────────────
+
+/// `--timeout` is the wait asked for. The CLI gave up on the session after
+/// 10 s whatever it said (gh #363).
+#[test]
+fn receive_waits_past_ten_seconds_when_asked_to() {
+    let dev = device(&["--seed", "4", "--no-echo"]);
+    let mut s = Session::start(&dev.link, &[]);
+    let waiter = std::process::Command::new(env!("CARGO_BIN_EXE_binate"))
+        .args(["receive", "--session", &s.id])
+        .args(["--wait-for", "token: ", "--timeout", "30"])
+        .env("BINATE_SOCKET_DIR", s.socket_dir())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run binate receive");
+    std::thread::sleep(Duration::from_secs(11));
+    s.send_ok("token\r\n");
+    let out = waiter.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// `session_info` gives the rate in use, also after a change.
+#[test]
+fn session_info_reports_the_baud_in_use() {
+    let dev = device(&["--seed", "4"]);
+    let mut s = Session::start(&dev.link, &[]);
+    assert_eq!(s.session_info()["baud"], 115200);
+    let resp = s.call(json!({"cmd": "config_update", "baud_rate": 9600}));
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert_eq!(s.session_info()["baud"], 9600);
+}
+
 // ── Software flow control ────────────────────────────────────────────────────
 
 /// With `--flow-control software`, an XOFF from the device must hold the

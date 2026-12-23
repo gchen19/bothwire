@@ -163,7 +163,7 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=min(8, (os.cpu_count() or 2) * 2))
     ap.add_argument("--require-pass", action="store_true",
                     help="exit non-zero unless every trial passed (skipped counts as not passed)")
-    ap.add_argument("--binate", help="path to the binate CLI (reference-cli)")
+    ap.add_argument("--binate", help="path to the binate CLI (reference-cli, reference-mcp)")
     ap.add_argument("--verbose", "-v", action="store_true", help="print each trial as it finishes")
     ap.add_argument("--list", action="store_true", help="list the tasks and exit")
     ap.add_argument("--show-prompt", metavar="TASK", help="print a task's prompt for --seed-start and exit")

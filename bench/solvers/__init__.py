@@ -63,6 +63,7 @@ ALIASES = {
     # the harness (stdlib only), and reference-raw is that solver on termios.
     "reference-pyserial": "reference_raw:ReferenceRaw",
     "reference-cli": "reference_cli:ReferenceCli",
+    "reference-mcp": "reference_mcp:ReferenceMcp",
 }
 
 

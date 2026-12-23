@@ -15,6 +15,8 @@
 use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
 use crate::hex_store::{HexEntry, HexStore};
 use crate::logger::{LogFormat, SessionLogger};
+pub use crate::receive_buffer::ReceiveBuffer;
+use crate::receive_buffer::{WaitFrom, Waited};
 use crate::serial::{SerialConfig, SerialSession};
 use crate::session::SessionWriter;
 
@@ -24,7 +26,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// RX observer callback type.
@@ -79,67 +81,12 @@ impl RxObservers {
     }
 }
 
-/// Accumulates RX data for pattern matching and buffer inspection.
-///
-/// Besides the text, the buffer keeps a *cursor*: where data nobody has waited
-/// past yet begins. A send moves it to the end of the buffer (what came before
-/// a command is not its reply), and a match moves it to the end of the match.
-/// A `wait_for` with `new_only` matches only from the cursor, so the previous
-/// command's prompt can't satisfy the wait for this one's (gh #328) — while a
-/// reply that arrived before the wait was issued still counts, because it is
-/// past the send. Positions are absolute byte counts that a clear never
-/// rewinds, so the cursor survives another client clearing the buffer.
-pub struct ReceiveBuffer {
-    inner: Arc<Mutex<BufferInner>>,
-    /// The start of a UTF-8 character whose remaining bytes haven't arrived
-    /// yet. A serial read can end anywhere, and decoding each read on its own
-    /// turned a `°` split across two reads into two U+FFFD, so a `wait_for`
-    /// on text containing it never matched (gh #315).
-    partial: Mutex<Vec<u8>>,
-}
-
-#[derive(Default)]
-struct BufferInner {
-    text: String,
-    /// Absolute position of `text[0]`: bytes dropped by earlier clears.
-    base: u64,
-    /// Absolute position where unconsumed data starts.
-    cursor: u64,
-}
-
-impl BufferInner {
-    /// Absolute position of the end of the buffer.
-    fn end(&self) -> u64 {
-        self.base + self.text.len() as u64
-    }
-
-    /// Byte offset into `text` where a search starts: the cursor for a
-    /// `new_only` wait, else the start. A cursor from before the last clear
-    /// points at the start of what is left.
-    fn search_from(&self, new_only: bool) -> usize {
-        if !new_only {
-            return 0;
-        }
-        let mut at = (self.cursor.saturating_sub(self.base) as usize).min(self.text.len());
-        // The cursor only ever lands on a boundary, but never slice mid-char.
-        while !self.text.is_char_boundary(at) {
-            at += 1;
-        }
-        at
-    }
-
-    /// Record a match ending at byte offset `end` of `text`.
-    fn consume_to(&mut self, end: usize) {
-        self.cursor = self.cursor.max(self.base + end as u64);
-    }
-}
-
 /// How many trailing bytes of `bytes` are an incomplete — but so far valid —
 /// UTF-8 sequence, to hold back until the next read completes it. Only the
 /// last three bytes can be one (a sequence is at most four long), and std's own
 /// validation decides, so a byte that can never start a valid sequence is not
 /// held.
-fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
+pub(crate) fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
     let lo = bytes.len().saturating_sub(3);
     for i in (lo..bytes.len()).rev() {
         if bytes[i] & 0xC0 != 0x80 {
@@ -167,136 +114,6 @@ pub(crate) fn decode_utf8_carrying(partial: &mut Vec<u8>, data: &[u8]) -> String
     let text = String::from_utf8_lossy(done).into_owned();
     *partial = rest.to_vec();
     text
-}
-
-impl Default for ReceiveBuffer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ReceiveBuffer {
-    pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(BufferInner::default())),
-            partial: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Feed received data (called from the serial reader callback).
-    ///
-    /// Bytes that aren't UTF-8 still become U+FFFD, as before; what changed is
-    /// that a character split across two reads is decoded whole.
-    pub fn feed(&self, data: &[u8]) {
-        let mut partial = self.partial.lock().unwrap();
-        let text = decode_utf8_carrying(&mut partial, data);
-        self.inner.lock().unwrap().text.push_str(&text);
-    }
-
-    /// Get buffer contents, optionally clearing.
-    pub fn get(&self, clear: bool) -> String {
-        let mut buf = self.inner.lock().unwrap();
-        let contents = buf.text.clone();
-        if clear {
-            Self::clear_locked(&mut buf);
-        }
-        contents
-    }
-
-    /// Clear the buffer.
-    pub fn clear(&self) {
-        Self::clear_locked(&mut self.inner.lock().unwrap());
-    }
-
-    fn clear_locked(buf: &mut BufferInner) {
-        buf.base = buf.end();
-        buf.text.clear();
-    }
-
-    /// Mark everything received so far as not being the reply to what is
-    /// about to be sent: a `new_only` wait after this sees only later data.
-    pub fn note_send(&self) {
-        let mut buf = self.inner.lock().unwrap();
-        buf.cursor = buf.cursor.max(buf.end());
-    }
-
-    /// Wait for a literal pattern to appear in the buffer.
-    /// Returns `Ok(buffer_snapshot)` on match or `Err(buffer_snapshot)` on timeout.
-    pub fn wait_for(&self, pattern: &str, timeout: Duration) -> Result<String, String> {
-        self.wait_for_new(pattern, timeout, false)
-    }
-
-    /// `wait_for`, but with `new_only` the pattern must lie wholly after the
-    /// cursor: past the last send and the last match (gh #328). Either way
-    /// the snapshot returned is the whole buffer, older data included.
-    pub fn wait_for_new(
-        &self,
-        pattern: &str,
-        timeout: Duration,
-        new_only: bool,
-    ) -> Result<String, String> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            {
-                let mut buf = self.inner.lock().unwrap();
-                let from = buf.search_from(new_only);
-                if let Some(at) = buf.text[from..].find(pattern) {
-                    buf.consume_to(from + at + pattern.len());
-                    return Ok(buf.text.clone());
-                }
-            }
-            if Instant::now() >= deadline {
-                let buf = self.inner.lock().unwrap();
-                return Err(buf.text.clone());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    /// Wait for a regex pattern to match in the buffer.
-    /// Returns `Ok((matched_text, buffer_snapshot))` on match or `Err(buffer_snapshot)` on timeout.
-    pub fn wait_for_regex(
-        &self,
-        pattern: &str,
-        timeout: Duration,
-    ) -> Result<(String, String), String> {
-        self.wait_for_regex_new(pattern, timeout, false)
-    }
-
-    /// `wait_for_regex` with `wait_for_new`'s `new_only` rule: the match must
-    /// start at or after the cursor. The search still sees older data as
-    /// context, so `^`, `\b` and the like mean what they do over the whole
-    /// buffer.
-    pub fn wait_for_regex_new(
-        &self,
-        pattern: &str,
-        timeout: Duration,
-        new_only: bool,
-    ) -> Result<(String, String), String> {
-        let re = match regex::Regex::new(pattern) {
-            Ok(r) => r,
-            Err(e) => return Err(format!("Invalid regex: {}", e)),
-        };
-        let deadline = Instant::now() + timeout;
-        loop {
-            {
-                let mut buf = self.inner.lock().unwrap();
-                let from = buf.search_from(new_only);
-                if let Some((matched, end)) = re
-                    .find_at(&buf.text, from)
-                    .map(|m| (m.as_str().to_string(), m.end()))
-                {
-                    buf.consume_to(end);
-                    return Ok((matched, buf.text.clone()));
-                }
-            }
-            if Instant::now() >= deadline {
-                let buf = self.inner.lock().unwrap();
-                return Err(buf.text.clone());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
 }
 
 /// Shared references the ScriptServer needs for command dispatch.
@@ -951,6 +768,7 @@ fn is_pause_exempt(cmd: &str) -> bool {
             | "activity_log"
             | "session_info"
             | "modem_status"
+            | "read"
             | "hex_dump"
             | "decoder_list"
             | "config_get"
@@ -991,12 +809,13 @@ fn dispatch_command(json_str: &str, deps: &ScriptDeps) -> String {
         "wait_for" => handle_wait_for(&parsed, deps),
         "wait_for_regex" => handle_wait_for_regex(&parsed, deps),
         "get_buffer" => handle_get_buffer(&parsed, deps),
+        "read" => handle_read(&parsed, deps),
         "session_info" => handle_session_info(deps),
         "shutdown" => handle_shutdown(deps),
         "modem_status" => handle_modem_status(deps),
         "set_dtr" => handle_set_dtr(&parsed, deps),
         "set_rts" => handle_set_rts(&parsed, deps),
-        "hex_dump" => handle_hex_dump(deps),
+        "hex_dump" => handle_hex_dump(&parsed, deps),
         "hex_clear" => handle_hex_clear(deps),
         "decoder_list" => handle_decoder_list(deps),
         "decoder_enable" => handle_decoder_enable(&parsed, deps),
@@ -1220,10 +1039,11 @@ fn write_and_record(bytes: &[u8], deps: &ScriptDeps) -> String {
         Some(s) => SessionWriter::Serial(s.writer()),
         None => return error_response("No serial connection"),
     };
-    // What is buffered now can't be the reply to this send (gh #328).
-    deps.receive_buffer.note_send();
+    // What is buffered now can't be the reply to this send (gh #328). `cursor`
+    // is where that reply starts, for `read` and `wait_for`.
+    let cursor = deps.receive_buffer.note_send();
     match writer.write_and_record_tx(&deps.hex_store, bytes) {
-        Ok(()) => ok_response(),
+        Ok(()) => serde_json::json!({"ok": true, "cursor": cursor}).to_string(),
         Err(e) => error_response(&e),
     }
 }
@@ -1288,67 +1108,95 @@ fn handle_send_break(deps: &ScriptDeps) -> String {
     }
 }
 
-/// `wait_for`/`wait_for_regex`'s optional `new_only`: match only data past the
-/// session's last send and last match, not a stale prompt already in the
-/// buffer (gh #328). Off by default, so a match anywhere in the buffer counts,
-/// as it always has — the CLI and the Python client rely on that.
-fn new_only(parsed: &serde_json::Value) -> bool {
-    parsed
-        .get("new_only")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+/// Longest a single command may wait. Only a bound that keeps the deadline
+/// arithmetic from overflowing; callers set their own.
+const MAX_WAIT_SECS: f64 = 86_400.0 * 365.0;
+
+/// A `wait_for`/`wait_for_regex` command's options.
+struct WaitRequest<'a> {
+    pattern: &'a str,
+    timeout: Duration,
+    /// Where a match may start. By default anywhere in the buffer, as always;
+    /// the CLI and the Python client rely on that. `new_only` limits it to
+    /// data past the session's last send and last match, so a stale prompt
+    /// can't end the wait (gh #328); `cursor` to data from that position on.
+    from: WaitFrom,
+    /// `"buffer": false` leaves the buffer snapshot out of the answer, for a
+    /// caller that reads what it wants with `read` (gh #363).
+    snapshot: bool,
 }
 
-fn handle_wait_for(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
-    let pattern = match parsed.get("pattern").and_then(|v| v.as_str()) {
-        Some(p) => p,
-        None => return error_response("Missing 'pattern' field"),
-    };
+fn wait_request(parsed: &serde_json::Value) -> Result<WaitRequest<'_>, String> {
+    let pattern = parsed
+        .get("pattern")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing 'pattern' field")?;
     let timeout = parsed
         .get("timeout")
         .and_then(|v| v.as_f64())
         .unwrap_or(10.0);
-    let duration = Duration::from_secs_f64(timeout);
+    // `from_secs_f64` panics on a negative value, which took the client's
+    // connection down with it.
+    let timeout = Duration::try_from_secs_f64(timeout.min(MAX_WAIT_SECS))
+        .map_err(|_| format!("Invalid timeout: {timeout}"))?;
+    let flag = |name: &str| parsed.get(name).and_then(|v| v.as_bool());
+    let from = match optional_u64(parsed, "cursor")? {
+        Some(cursor) => WaitFrom::At(cursor),
+        None if flag("new_only").unwrap_or(false) => WaitFrom::Unconsumed,
+        None => WaitFrom::Start,
+    };
+    Ok(WaitRequest {
+        pattern,
+        timeout,
+        from,
+        snapshot: flag("buffer").unwrap_or(true),
+    })
+}
 
-    match deps
-        .receive_buffer
-        .wait_for_new(pattern, duration, new_only(parsed))
-    {
-        Ok(buffer) => {
-            serde_json::json!({"ok": true, "match": pattern, "buffer": buffer}).to_string()
-        }
-        Err(buffer) => {
-            serde_json::json!({"ok": false, "error": "timeout", "buffer": buffer}).to_string()
-        }
+/// An optional non-negative integer field; present with another type is an
+/// error, so a mistyped cursor can't silently read as "from the start".
+fn optional_u64(parsed: &serde_json::Value, name: &str) -> Result<Option<u64>, String> {
+    match parsed.get(name) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("'{name}' must be a non-negative integer")),
+    }
+}
+
+/// The answer to a wait. `cursor` is where the match was allowed to start:
+/// pass it to `read` for the data the wait covered.
+fn wait_response(waited: Waited) -> String {
+    let mut resp = match waited.matched {
+        Some(matched) => serde_json::json!({"ok": true, "match": matched}),
+        None => serde_json::json!({"ok": false, "error": "timeout"}),
+    };
+    resp["cursor"] = waited.from.into();
+    if let Some(text) = waited.text {
+        resp["buffer"] = text.into();
+    }
+    resp.to_string()
+}
+
+fn handle_wait_for(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    match wait_request(parsed) {
+        Ok(w) => wait_response(
+            deps.receive_buffer
+                .wait_literal(w.pattern, w.from, w.timeout, w.snapshot),
+        ),
+        Err(e) => error_response(&e),
     }
 }
 
 fn handle_wait_for_regex(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
-    let pattern = match parsed.get("pattern").and_then(|v| v.as_str()) {
-        Some(p) => p,
-        None => return error_response("Missing 'pattern' field"),
-    };
-    let timeout = parsed
-        .get("timeout")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(10.0);
-    let duration = Duration::from_secs_f64(timeout);
-
-    match deps
-        .receive_buffer
-        .wait_for_regex_new(pattern, duration, new_only(parsed))
-    {
-        Ok((matched, buffer)) => {
-            serde_json::json!({"ok": true, "match": matched, "buffer": buffer}).to_string()
-        }
-        Err(buffer) => {
-            // Could be a regex parse error (no "timeout" prefix) or actual timeout
-            if buffer.starts_with("Invalid regex:") {
-                error_response(&buffer)
-            } else {
-                serde_json::json!({"ok": false, "error": "timeout", "buffer": buffer}).to_string()
-            }
-        }
+    let waited = wait_request(parsed).and_then(|w| {
+        deps.receive_buffer
+            .wait_regex(w.pattern, w.from, w.timeout, w.snapshot)
+    });
+    match waited {
+        Ok(waited) => wait_response(waited),
+        Err(e) => error_response(&e),
     }
 }
 
@@ -1357,8 +1205,55 @@ fn handle_get_buffer(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
         .get("clear")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let contents = deps.receive_buffer.get(clear);
-    serde_json::json!({"ok": true, "buffer": contents}).to_string()
+    let (contents, lost) = deps.receive_buffer.get_with_lost(clear);
+    serde_json::json!({"ok": true, "buffer": contents, "bytes_lost": lost}).to_string()
+}
+
+/// Bytes `read` returns when the caller doesn't say, and at most.
+pub const READ_DEFAULT_BYTES: usize = 4 * 1024;
+pub const READ_MAX_BYTES: usize = 16 * 1024;
+
+/// `read` — a bounded piece of the received bytes, exactly as they arrived
+/// (gh #363).
+///
+/// JSON: `{"cmd":"read","cursor":<u64>,"max_bytes":<n>,"text":<bool>}`, all
+/// optional. `cursor` is an absolute position from an earlier answer; without
+/// it the read starts at the oldest byte held. The answer's `next_cursor`
+/// continues where this one stopped, and `end_cursor` skips to live data. More
+/// is waiting while the two differ. `bytes_lost` counts bytes the ring no
+/// longer held. `text` keeps a cut from splitting a UTF-8 character.
+/// `max_bytes: 0` just asks where the end is.
+fn handle_read(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let read = || -> Result<_, String> {
+        let cursor = optional_u64(parsed, "cursor")?;
+        let max = optional_u64(parsed, "max_bytes")?.map_or(READ_DEFAULT_BYTES, |m| {
+            m.min(READ_MAX_BYTES as u64) as usize
+        });
+        let text = parsed
+            .get("text")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        deps.receive_buffer.read(cursor, max, text)
+    };
+    match read() {
+        Ok(chunk) => {
+            use std::fmt::Write as _;
+            let mut hex = String::with_capacity(chunk.bytes.len() * 2);
+            for b in &chunk.bytes {
+                let _ = write!(hex, "{b:02X}");
+            }
+            serde_json::json!({
+                "ok": true,
+                "data_hex": hex,
+                "cursor": chunk.start,
+                "next_cursor": chunk.next(),
+                "end_cursor": chunk.end,
+                "bytes_lost": chunk.lost,
+            })
+            .to_string()
+        }
+        Err(e) => error_response(&e),
+    }
 }
 
 fn handle_session_info(deps: &ScriptDeps) -> String {
@@ -1465,22 +1360,25 @@ fn session_snapshot(deps: &ScriptDeps, self_clients: usize) -> String {
     // information existed but never left the process.
     let run_active = deps.current_run_id.lock().unwrap().is_some();
     let guard = deps.session.lock().unwrap();
-    let (connected, port, bytes_sent, bytes_received) = match guard.as_ref() {
+    let (connected, port, baud, bytes_sent, bytes_received) = match guard.as_ref() {
         Some(session) => {
             let status = session.status();
             (
                 status.connected,
                 status.port,
+                Some(session.config().baud_rate),
                 status.bytes_sent,
                 status.bytes_received,
             )
         }
-        None => (false, String::new(), 0, 0),
+        None => (false, String::new(), None, 0, 0),
     };
     serde_json::json!({
         "ok": true,
         "connected": connected,
         "port": port,
+        // The rate in use, which `config_update` can change (gh #363).
+        "baud": baud,
         "bytes_sent": bytes_sent,
         "bytes_received": bytes_received,
         "host": host,
@@ -1557,9 +1455,33 @@ fn handle_set_rts(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
     }
 }
 
-fn handle_hex_dump(deps: &ScriptDeps) -> String {
+/// Bytes per hex row; a bounded `hex_dump` counts every row as this many.
+const HEX_ROW_BYTES: usize = 16;
+
+/// Rows of one direction this close in time are one entry in a bounded
+/// `hex_dump`.
+const HEX_MERGE_SECS: f64 = 0.1;
+
+/// `hex_dump` — the hex view's rows, both directions.
+///
+/// Plain, it returns all of them, formatted as the view shows them. With
+/// `cursor` or `max_bytes` it returns a bounded piece (gh #363): rows from
+/// `cursor` on, at most `max_bytes` worth, with consecutive rows of one
+/// direction joined and no column padding. `cursor` counts rows, so it is not
+/// interchangeable with `read`'s.
+fn handle_hex_dump(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    let (cursor, max_bytes) = match (
+        optional_u64(parsed, "cursor"),
+        optional_u64(parsed, "max_bytes"),
+    ) {
+        (Ok(c), Ok(m)) => (c, m),
+        (Err(e), _) | (_, Err(e)) => return error_response(&e),
+    };
     let mut hs = deps.hex_store.lock().unwrap();
     hs.flush_pending();
+    if cursor.is_some() || max_bytes.is_some() {
+        return hex_dump_piece(&hs, cursor, max_bytes);
+    }
 
     let entries: Vec<serde_json::Value> = hs
         .entries()
@@ -1578,6 +1500,73 @@ fn handle_hex_dump(deps: &ScriptDeps) -> String {
     serde_json::json!({
         "ok": true,
         "entries": entries,
+        "rx_bytes": hs.rx_bytes(),
+        "tx_bytes": hs.tx_bytes(),
+    })
+    .to_string()
+}
+
+fn hex_dump_piece(hs: &HexStore, cursor: Option<u64>, max_bytes: Option<u64>) -> String {
+    let max = max_bytes
+        .map_or(READ_DEFAULT_BYTES, |m| {
+            m.min(READ_MAX_BYTES as u64) as usize
+        })
+        .max(HEX_ROW_BYTES);
+    let end = hs.next_row();
+    let oldest = end - hs.entry_count() as u64;
+    if let Some(c) = cursor.filter(|c| *c > end) {
+        return error_response(&format!(
+            "cursor {c} is past the end of this session's hex rows ({end}); \
+             it belongs to another session or tool"
+        ));
+    }
+    let start = cursor.unwrap_or(oldest).max(oldest);
+    let rows = hs.entries().iter().skip((start - oldest) as usize);
+
+    // One entry per run of rows: same direction, contiguous, close in time.
+    let mut runs: Vec<HexEntry> = Vec::new();
+    let mut taken = 0;
+    for row in rows.take(max / HEX_ROW_BYTES) {
+        taken += 1;
+        match runs.last_mut() {
+            Some(run)
+                if run.direction == row.direction
+                    && run.offset + run.bytes.len() == row.offset
+                    && row.timestamp - run.timestamp < HEX_MERGE_SECS =>
+            {
+                run.bytes.extend_from_slice(&row.bytes)
+            }
+            _ => runs.push(row.clone()),
+        }
+    }
+    let entries: Vec<serde_json::Value> = runs
+        .iter()
+        .map(|e| {
+            let hex: Vec<String> = e.bytes.iter().map(|b| format!("{b:02X}")).collect();
+            let ascii: String = e
+                .bytes
+                .iter()
+                .map(|&b| match b {
+                    0x20..=0x7E => b as char,
+                    _ => '.',
+                })
+                .collect();
+            serde_json::json!({
+                "direction": e.direction,
+                "offset": e.offset,
+                "timestamp": e.timestamp,
+                "hex": hex.join(" "),
+                "ascii": ascii,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "ok": true,
+        "entries": entries,
+        "cursor": start,
+        "next_cursor": start + taken,
+        "end_cursor": end,
+        "rows_lost": cursor.map_or(0, |c| start - c),
         "rx_bytes": hs.rx_bytes(),
         "tx_bytes": hs.tx_bytes(),
     })
@@ -1639,8 +1628,17 @@ fn handle_decoder_messages(parsed: &serde_json::Value, deps: &ScriptDeps) -> Str
         .and_then(|v| v.as_u64())
         .map(|l| l as usize);
 
+    // `limit` keeps the oldest; `newest` keeps that many from the other end.
+    let newest = parsed
+        .get("newest")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+
     let engine = deps.decoder_engine.lock().unwrap();
-    let msgs = engine.messages(since, limit);
+    let mut msgs = engine.messages(since, limit);
+    if let Some(n) = newest {
+        msgs.drain(..msgs.len().saturating_sub(n));
+    }
     let total = engine.messages(None, None).len();
 
     let messages: Vec<serde_json::Value> = msgs
@@ -1936,6 +1934,7 @@ fn error_response(message: &str) -> String {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+    use std::time::Instant;
 
     // ── ReceiveBuffer Tests ───────────────────────────────────────────
 
@@ -2915,6 +2914,158 @@ mod tests {
         assert_eq!(v["buffer"], "no match");
     }
 
+    /// Dispatch a command built from JSON and parse the answer.
+    fn ask(deps: &ScriptDeps, req: serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(&dispatch_command(&req.to_string(), deps)).unwrap()
+    }
+
+    #[test]
+    fn test_read_command_returns_exact_bytes_in_capped_pieces() {
+        let deps = make_deps();
+        let all: Vec<u8> = (0..=255).collect();
+        deps.receive_buffer.feed(&all);
+        let first = ask(&deps, serde_json::json!({"cmd": "read", "max_bytes": 200}));
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(first["cursor"], 0);
+        assert_eq!(first["next_cursor"], 200);
+        assert_eq!(first["end_cursor"], 256);
+        assert_eq!(first["bytes_lost"], 0);
+        let rest = ask(&deps, serde_json::json!({"cmd": "read", "cursor": 200}));
+        let hex = format!(
+            "{}{}",
+            first["data_hex"].as_str().unwrap(),
+            rest["data_hex"].as_str().unwrap()
+        );
+        let want: String = all.iter().map(|b| format!("{b:02X}")).collect();
+        assert_eq!(hex, want);
+        assert_eq!(rest["next_cursor"], rest["end_cursor"]);
+
+        // The cap holds whatever is asked for, and by default.
+        deps.receive_buffer.feed(&vec![b'x'; 3 * READ_MAX_BYTES]);
+        for (req, cap) in [
+            (serde_json::json!({"cmd": "read"}), READ_DEFAULT_BYTES),
+            (
+                serde_json::json!({"cmd": "read", "max_bytes": u64::MAX}),
+                READ_MAX_BYTES,
+            ),
+        ] {
+            let v = ask(&deps, req);
+            assert_eq!(v["data_hex"].as_str().unwrap().len(), 2 * cap);
+        }
+        // Where the end is, without any data.
+        let end = ask(&deps, serde_json::json!({"cmd": "read", "max_bytes": 0}));
+        assert_eq!(end["data_hex"], "");
+        assert_eq!(end["end_cursor"], 256 + 3 * READ_MAX_BYTES as u64);
+
+        for bad in [serde_json::json!("12"), serde_json::json!(-1)] {
+            let v = ask(&deps, serde_json::json!({"cmd": "read", "cursor": bad}));
+            assert!(v["error"].as_str().unwrap().contains("'cursor'"), "{v}");
+        }
+        let v = ask(
+            &deps,
+            serde_json::json!({"cmd": "read", "cursor": 1u64 << 40}),
+        );
+        assert!(v["error"].as_str().unwrap().contains("past the end"), "{v}");
+    }
+
+    #[test]
+    fn test_wait_for_from_a_cursor_without_the_snapshot() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"OK\r\nOK\r\n");
+        for cmd in ["wait_for", "wait_for_regex"] {
+            let wait = |cursor: u64| {
+                ask(
+                    &deps,
+                    serde_json::json!({
+                        "cmd": cmd, "pattern": "OK", "timeout": 0,
+                        "cursor": cursor, "buffer": false,
+                    }),
+                )
+            };
+            let v = wait(4);
+            assert_eq!(v["ok"], true, "{cmd}: {v}");
+            assert_eq!(v["cursor"], 4, "{cmd}: {v}");
+            assert!(v.get("buffer").is_none(), "{cmd}: {v}");
+            let v = wait(5);
+            assert_eq!(v["error"], "timeout", "{cmd}: {v}");
+            assert!(v.get("buffer").is_none(), "{cmd}: {v}");
+        }
+    }
+
+    /// Both used to panic in `Duration`, which dropped the client.
+    #[test]
+    fn test_wait_for_answers_an_unusable_timeout() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"OK");
+        let wait = |timeout: f64| {
+            ask(
+                &deps,
+                serde_json::json!({"cmd": "wait_for", "pattern": "OK", "timeout": timeout}),
+            )
+        };
+        assert!(wait(-1.0)["error"].as_str().unwrap().contains("-1"));
+        assert_eq!(wait(1e300)["ok"], true);
+    }
+
+    #[test]
+    fn test_hex_dump_in_bounded_pieces() {
+        let deps = make_deps();
+        let sent = b"hexdump 64\r\n";
+        let received: Vec<u8> = (0..=255).collect();
+        {
+            let mut hs = deps.hex_store.lock().unwrap();
+            hs.append_tx(sent);
+            hs.flush_pending();
+            hs.append_rx(&received);
+        }
+        let mut cursor = 0;
+        let mut rx: Vec<String> = Vec::new();
+        let mut tx: Vec<String> = Vec::new();
+        loop {
+            let v = ask(
+                &deps,
+                serde_json::json!({"cmd": "hex_dump", "cursor": cursor, "max_bytes": 64}),
+            );
+            assert_eq!(v["ok"], true, "{v}");
+            let mut bytes = 0;
+            for e in v["entries"].as_array().unwrap() {
+                let row = e["hex"].as_str().unwrap().split(' ').map(String::from);
+                let side = if e["direction"] == "RX" {
+                    &mut rx
+                } else {
+                    &mut tx
+                };
+                assert_eq!(e["offset"], side.len(), "{v}");
+                let before = side.len();
+                side.extend(row);
+                bytes += side.len() - before;
+                assert_eq!(e["ascii"].as_str().unwrap().len(), side.len() - before);
+            }
+            assert!(bytes <= 64, "{bytes} bytes: {v}");
+            cursor = v["next_cursor"].as_u64().unwrap();
+            if v["next_cursor"] == v["end_cursor"] {
+                break;
+            }
+        }
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>();
+        assert_eq!(rx, hex(&received));
+        assert_eq!(tx, hex(sent));
+
+        // A cursor outlives a clear: only what came after it is new.
+        ask(&deps, serde_json::json!({"cmd": "hex_clear"}));
+        deps.hex_store.lock().unwrap().append_rx(b"after");
+        let v = ask(
+            &deps,
+            serde_json::json!({"cmd": "hex_dump", "cursor": cursor}),
+        );
+        assert_eq!(v["entries"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["entries"][0]["ascii"], "after", "{v}");
+        assert_eq!(v["rows_lost"], 0, "{v}");
+        // The old form is unchanged: the CLI and scripts parse it.
+        let v = ask(&deps, serde_json::json!({"cmd": "hex_dump"}));
+        assert_eq!(v["entries"][0]["ascii"], "|after           |", "{v}");
+    }
+
     // ── Config Command Tests ──────────────────────────────────────────
 
     #[test]
@@ -3213,6 +3364,7 @@ mod tests {
             "log",
             "session_info",
             "modem_status",
+            "read",
             "hex_dump",
             "decoder_list",
             "config_get",
