@@ -351,6 +351,19 @@ mod tests {
         session.close();
     }
 
+    /// Wait until `done`, for up to 20 s: a busy machine can take seconds to
+    /// start a shell (gh #402).
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
     /// Close on another thread, so a hang fails the test instead of the run.
     fn closes_in_time(session: PtySession) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -370,8 +383,11 @@ mod tests {
             let session = PtySession::open_shell().expect("Failed to open shell");
             session.start_reader(|_| {});
             session.write(b"yes\n").unwrap();
+            assert!(
+                wait_until(|| session.bytes_received() > 0),
+                "the shell printed nothing"
+            );
             std::thread::sleep(Duration::from_millis(300));
-            assert!(session.bytes_received() > 0, "the shell printed nothing");
             closes_in_time(session);
         }
     }
@@ -436,28 +452,21 @@ mod tests {
             received_clone.lock().unwrap().extend_from_slice(data);
         });
 
-        // Wait for shell prompt to appear
-        std::thread::sleep(Duration::from_millis(500));
-
-        // Write a command
+        // Type only once the shell has printed its prompt. Before that, the
+        // terminal itself would echo the text back.
+        assert!(
+            wait_until(|| session.bytes_received() > 0),
+            "the shell printed nothing"
+        );
         session.write(b"echo hello_pty_test\n").unwrap();
 
-        // Wait for output
-        std::thread::sleep(Duration::from_millis(1000));
-
-        // Copy the buffer into an owned String and drop the lock *before*
-        // close(): close() joins the reader thread, whose on_data callback
-        // also locks `received`. Holding this lock across close() deadlocks if
-        // a late output chunk arrives while the reader is mid-callback — which
-        // happens under load when the shell's echo lands after the sleep above.
-        let output = {
-            let rx = received.lock().unwrap();
-            String::from_utf8_lossy(&rx).into_owned()
-        };
+        // Look at a copy, so the lock is never held across close(): close()
+        // waits for the reader thread, whose callback also locks `received`.
+        let output = || String::from_utf8_lossy(&received.lock().unwrap()).into_owned();
         assert!(
-            output.contains("hello_pty_test"),
+            wait_until(|| output().contains("hello_pty_test")),
             "Expected 'hello_pty_test' in output, got: {}",
-            output
+            output()
         );
 
         session.close();
@@ -516,18 +525,14 @@ mod tests {
 
         session.start_reader(|_data| {});
 
-        // Wait for shell to start
-        std::thread::sleep(Duration::from_millis(300));
-
         session.write(b"echo test\n").unwrap();
-        std::thread::sleep(Duration::from_millis(500));
 
         assert!(
             session.bytes_sent() >= 10,
             "Should have sent at least 10 bytes"
         );
         assert!(
-            session.bytes_received() > 0,
+            wait_until(|| session.bytes_received() > 0),
             "Should have received some output"
         );
 
