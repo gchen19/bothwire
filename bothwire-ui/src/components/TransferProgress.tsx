@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
-import { ArrowUp, ArrowDown, X, Check, Warning, Prohibit } from "@phosphor-icons/react";
+import { ArrowUp, ArrowDown, X, Check, Warning, Prohibit, Question } from "@phosphor-icons/react";
 
 interface TransferProgressData {
   protocol: string;
@@ -13,6 +13,7 @@ interface TransferProgressData {
   block_number: number;
   total_blocks: number | null;
   file_name: string | null;
+  more_files: boolean;
 }
 
 interface TransferProgressProps {
@@ -57,11 +58,11 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
     };
   }, []);
 
-  // Auto-dismiss after completion/failure
+  // Auto-dismiss, unless there is something to read.
   useEffect(() => {
     if (
       progress &&
-      (progress.state.status === "Complete" ||
+      ((progress.state.status === "Complete" && !progress.more_files) ||
         progress.state.status === "Cancelled")
     ) {
       const timer = setTimeout(() => {
@@ -69,7 +70,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
       }, 3000);
       return () => clearTimeout(timer);
     }
-  }, [progress?.state.status]);
+  }, [progress?.state.status, progress?.more_files]);
 
   const handleCancel = async () => {
     try {
@@ -89,12 +90,14 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
   const isActive = progress.state.status === "InProgress";
   const isComplete = progress.state.status === "Complete";
   const isFailed = progress.state.status === "Failed";
+  // The device has every block, but did not confirm the end (gh #412).
+  const isUnconfirmed = progress.state.status === "Unconfirmed";
   // Cancelled is its own outcome, not a variant of failed (gh #279). The check
   // was written here and never wired up, so cancelling a transfer left the
   // dialog showing whatever the not-active / not-complete / not-failed branch
   // happened to be — a stalled progress bar with no explanation.
   const isCancelled = progress.state.status === "Cancelled";
-  const isFinished = isComplete || isFailed || isCancelled;
+  const isFinished = isComplete || isUnconfirmed || isFailed || isCancelled;
 
   const percent =
     progress.total_bytes && progress.total_bytes > 0
@@ -109,17 +112,28 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
           )
         : 0;
 
-  const directionIcon =
-    progress.direction === "send" ? (
-      <ArrowUp size={16} weight="bold" />
-    ) : (
-      <ArrowDown size={16} weight="bold" />
-    );
+  const isSend = progress.direction === "send";
+  const title = `${protocolLabel(progress.protocol)} ${
+    isSend ? t("transferProgress.send") : t("transferProgress.receive")
+  }`;
+
+  const directionIcon = isSend ? (
+    <ArrowUp size={16} weight="bold" />
+  ) : (
+    <ArrowDown size={16} weight="bold" />
+  );
 
   // Cancelled reads as "you stopped this", not "this went wrong": a neutral
   // prohibition mark in muted grey rather than the error warning triangle.
   const statusIcon = isComplete ? (
     <Check size={16} weight="bold" style={{ color: "var(--xfer-ok)" }} />
+  ) : isUnconfirmed ? (
+    <Question
+      size={16}
+      weight="bold"
+      style={{ color: "var(--warn)" }}
+      data-testid="transfer-unconfirmed-icon"
+    />
   ) : isFailed ? (
     <Warning size={16} weight="bold" style={{ color: "var(--xfer-err)" }} />
   ) : isCancelled ? (
@@ -163,10 +177,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           {directionIcon}
-          <span style={{ fontWeight: 600 }}>
-            {protocolLabel(progress.protocol)}{" "}
-            {progress.direction === "send" ? t("transferProgress.send") : t("transferProgress.receive")}
-          </span>
+          <span style={{ fontWeight: 600 }}>{title}</span>
           {statusIcon}
         </div>
         {isFinished && (
@@ -211,6 +222,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
           overflow: "hidden",
         }}
         role="progressbar"
+        aria-label={title}
         aria-valuenow={Math.round(percent)}
         aria-valuemin={0}
         aria-valuemax={100}
@@ -219,11 +231,13 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
           style={{
             background: isComplete
               ? "var(--xfer-ok)"
-              : isFailed
-                ? "var(--xfer-err)"
-                : isCancelled
-                  ? "var(--fg-disabled)"
-                  : "var(--xfer-info)",
+              : isUnconfirmed
+                ? "var(--warn)"
+                : isFailed
+                  ? "var(--xfer-err)"
+                  : isCancelled
+                    ? "var(--fg-disabled)"
+                    : "var(--xfer-info)",
             height: "100%",
             width: `${percent}%`,
             transition: "width 0.2s ease",
@@ -253,33 +267,65 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
       </div>
 
       {/* Why it ended. A cancelled transfer says so in its own words — the
-          backend has no message for it, because nothing went wrong. */}
-      {isFailed && progress.state.message && (
-        <div
-          style={{
-            color: "var(--xfer-err)",
-            fontSize: "12px",
-            marginTop: "8px",
-          }}
-          data-testid="transfer-error-message"
-        >
-          {progress.state.message}
-        </div>
-      )}
-      {isCancelled && (
-        <div
-          style={{
-            color: "var(--fg-muted)",
-            fontSize: "12px",
-            marginTop: "8px",
-          }}
-          data-testid="transfer-cancelled-message"
-        >
-          {t("transferProgress.cancelled", {
-            bytes: formatBytes(progress.bytes_transferred),
-          })}
-        </div>
-      )}
+          backend has no message for it, because nothing went wrong. Always there, so
+          that a screen reader announces what appears in it. */}
+      <div role="status">
+        {isFailed && progress.state.message && (
+          <div
+            style={{
+              color: "var(--xfer-err)",
+              fontSize: "12px",
+              marginTop: "8px",
+            }}
+            data-testid="transfer-error-message"
+          >
+            {progress.state.message}
+          </div>
+        )}
+        {isUnconfirmed && (
+          <div
+            style={{
+              color: "var(--warn)",
+              fontSize: "12px",
+              marginTop: "8px",
+            }}
+            data-testid="transfer-unconfirmed-message"
+          >
+            <div style={{ fontWeight: 600 }}>{t("transferProgress.unconfirmed")}</div>
+            <div style={{ color: "var(--fg-muted)", marginTop: "4px" }}>
+              {t("transferProgress.unconfirmedHint")}
+            </div>
+          </div>
+        )}
+        {isComplete && progress.more_files && (
+          <div
+            style={{
+              color: "var(--fg)",
+              fontSize: "12px",
+              marginTop: "8px",
+            }}
+            data-testid="transfer-more-files"
+          >
+            {t("transferProgress.moreFiles")}
+          </div>
+        )}
+        {isCancelled && (
+          <div
+            style={{
+              color: "var(--fg-muted)",
+              fontSize: "12px",
+              marginTop: "8px",
+            }}
+            data-testid="transfer-cancelled-message"
+          >
+            {isSend
+              ? t("transferProgress.cancelled", {
+                  bytes: formatBytes(progress.bytes_transferred),
+                })
+              : t("transferProgress.cancelledReceive")}
+          </div>
+        )}
+      </div>
 
       {/* Cancel button */}
       {isActive && (

@@ -10,8 +10,8 @@
 //! * a **roster** of attached clients — each connection may introduce itself
 //!   with `client_hello`; those that don't stay anonymous rather than being
 //!   rejected, because third-party scripts must keep working, and
-//! * a bounded **activity ring**, one per session, recording attach/detach and
-//!   every command that changes something.
+//! * a bounded **activity ring**, one per session, recording attach/detach,
+//!   every command that changes something, and how each file transfer ended.
 //!
 //! Reads are deliberately absent from the log. `session_info`, `hex_dump` and
 //! `ping` happen constantly (a discovery sweep every 5 s); recording them would
@@ -66,7 +66,8 @@ impl ClientInfo {
 pub struct ActivityEntry {
     /// Milliseconds since the Unix epoch — the frontend formats it.
     pub timestamp: u64,
-    /// `attach`, `detach`, or the socket command name (`send`, `shutdown`, …).
+    /// `attach`, `detach`, `transfer`, or the socket command name (`send`,
+    /// `shutdown`, …).
     pub action: String,
     /// Who did it, already rendered (see [`ClientInfo::label`]).
     pub client: String,
@@ -145,6 +146,11 @@ impl ActivityLog {
             .map(|c| c.label())
             .unwrap_or_else(|| format!("client {}", id));
         self.record(now_ms, action, &label, detail, ok);
+    }
+
+    /// Record something the user did in the app, which is not a client.
+    pub fn record_app(&self, now_ms: u64, action: &str, detail: Option<String>, ok: bool) {
+        self.record(now_ms, action, "Bothwire app", detail, ok);
     }
 
     fn record(&self, now_ms: u64, action: &str, client: &str, detail: Option<String>, ok: bool) {

@@ -391,14 +391,12 @@ fn file(size: usize) -> Vec<u8> {
 /// `rx` discards its unsent output when it exits, and with it, now and then, its last
 /// ACK. Then we must say so, and not log its shell out.
 fn assert_sent(bench: &Bench, outcome: &Outcome, protocol: TransferProtocol, blocks: usize) {
-    if let (Outcome::Failed(e), Xmodem) = (outcome, protocol) {
-        if e.contains("did not confirm the end") {
-            let seen = bench.from_device.lock().unwrap();
-            let acks = seen.iter().filter(|&&b| b == 0x06).count();
-            assert!(acks <= blocks, "the end was acknowledged: {acks} ACKs");
-            eprintln!("rx lost its last ACK");
-            return;
-        }
+    if let (Outcome::Unconfirmed, Xmodem) = (outcome, protocol) {
+        let seen = bench.from_device.lock().unwrap();
+        let acks = seen.iter().filter(|&&b| b == 0x06).count();
+        assert!(acks <= blocks, "the end was acknowledged: {acks} ACKs");
+        eprintln!("rx lost its last ACK");
+        return;
     }
     let last = bench.last_from_device();
     assert!(matches!(outcome, Outcome::Sent), "{outcome:?}, {last:?}");
@@ -468,10 +466,15 @@ fn ymodem_and_zmodem_complete_in_both_directions() {
         let bench = Bench::new();
         bench.put("file.bin", &data);
         let outcome = bench.transfer(command, protocol, Receive, &[], NOW, |_, _| {});
-        let Outcome::Received { name, data: got } = outcome else {
+        let Outcome::Received {
+            name,
+            data: got,
+            more_files,
+        } = outcome
+        else {
             panic!("{command}: {outcome:?}");
         };
-        assert_eq!(name, "file.bin");
+        assert_eq!((name.as_str(), more_files), ("file.bin", false));
         assert!(got == data, "{command}: the file differs");
         bench.assert_console_answers(command);
     }
@@ -487,10 +490,15 @@ fn ymodem_takes_the_first_of_several_files() {
     bench.put("next.bin", &data);
     let command = "sb file.bin next.bin";
     let outcome = bench.transfer(command, Ymodem, Receive, &[], NOW, |_, _| {});
-    let Outcome::Received { name, data: got } = outcome else {
+    let Outcome::Received {
+        name,
+        data: got,
+        more_files,
+    } = outcome
+    else {
         panic!("{outcome:?}");
     };
-    assert_eq!(name, "file.bin");
+    assert_eq!((name.as_str(), more_files), ("file.bin", true));
     assert!(got == data, "the file differs");
     bench.assert_console_answers(command);
 }

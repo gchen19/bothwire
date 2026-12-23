@@ -282,8 +282,11 @@ fn ends_at_a_console(heard: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transfer::xmodem::{XmodemError, ACK, NAK, SOH};
-    use crate::transfer::{let_go, run, Outcome, TransferDirection, TransferProtocol};
+    use crate::transfer::xmodem::{XmodemError, ACK, EOT, NAK, SOH};
+    use crate::transfer::{
+        let_go, run, Outcome, Step, TransferDirection, TransferProgress, TransferProtocol,
+        TransferState,
+    };
     use std::sync::Weak;
 
     type Reply = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
@@ -551,8 +554,122 @@ mod tests {
         let device = Device::default();
         let line = device.line(b"\r\nHit any key to stop autoboot: 2");
         let outcome = let_go(&line, Err(XmodemError::EndNotConfirmed.into()));
-        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+        assert!(matches!(outcome, Outcome::Unconfirmed), "{outcome:?}");
         assert!(device.heard().is_empty());
+    }
+
+    /// A device with USB of its own takes the port with it when it restarts (gh #412).
+    #[test]
+    fn a_port_that_is_gone_at_the_end_is_not_a_failed_send() {
+        use TransferProtocol::{Xmodem, Ymodem};
+        // A file of 300 bytes is three blocks, or the offer and one block. After so many
+        // pieces the port is gone; `answer` is to the end of the file.
+        for (protocol, pieces, answer, expected) in [
+            (Xmodem, 2, &[][..], "Failed"),
+            (Xmodem, 3, &[], "Unconfirmed"),
+            (Xmodem, 4, &[NAK], "Unconfirmed"),
+            (Ymodem, 1, &[], "Failed"),
+            (Ymodem, 2, &[], "Unconfirmed"),
+            (Ymodem, 3, &[NAK], "Unconfirmed"),
+            (Ymodem, 3, &[CRC_INIT], "Unconfirmed"),
+            (Ymodem, 3, &[ACK, CRC_INIT], "Sent"),
+        ] {
+            let device = Device::replying(move |data| match data {
+                [EOT] => answer.to_vec(),
+                [SOH, 0, ..] => vec![ACK, CRC_INIT],
+                _ => vec![ACK],
+            });
+            let mut left = pieces;
+            device.0.lock().unwrap().hold = Some(Box::new(move |_| {
+                left -= 1;
+                match left {
+                    0.. => Hold::Open,
+                    _ => Hold::Gone,
+                }
+            }));
+            let line = device.line(&[CRC_INIT]);
+            let send = TransferDirection::Send;
+            let outcome = run(protocol, send, &[0x37; 300], "f.bin", &line, |_| {});
+            assert!(
+                format!("{outcome:?}").starts_with(expected),
+                "{protocol:?}, {pieces} pieces, {answer:02x?}: {outcome:?}"
+            );
+        }
+    }
+
+    /// The bytes in the blocks that the device accepted, and not the whole file (gh
+    /// #412).
+    #[test]
+    fn a_cancelled_send_counts_what_the_device_accepted() {
+        for (protocol, accepted) in [
+            (TransferProtocol::Xmodem, 3 * 128),
+            (TransferProtocol::Ymodem, 3 * 1024),
+        ] {
+            let device = Device::replying(|data| match data {
+                // YMODEM's offer of the file.
+                [SOH, 0, ..] => vec![ACK, CRC_INIT],
+                [CAN, ..] => CANCEL_SEQUENCE.to_vec(),
+                _ => vec![ACK],
+            });
+            let line = device.line(&[CRC_INIT]);
+            let file = [0x37; 5000];
+            let mut progress = TransferProgress {
+                total_bytes: Some(5000),
+                ..TransferProgress::idle()
+            };
+            let send = TransferDirection::Send;
+            let outcome = run(protocol, send, &file, "f.bin", &line, |step| {
+                progress.advance(step);
+                if matches!(step, Step::Blocks { done: 3, .. }) {
+                    line.cancel.store(true, Ordering::Relaxed);
+                }
+            });
+            progress.finish(outcome, |_, _| unreachable!());
+            assert_eq!(progress.state, TransferState::Cancelled);
+            assert_eq!(progress.bytes_transferred, accepted, "{protocol:?}");
+            assert_eq!(progress.total_bytes, Some(5000));
+        }
+    }
+
+    /// `sb` with one file, and with two. It answers our refusal of the second with a
+    /// cancel of its own.
+    #[test]
+    fn further_files_are_noticed_and_the_first_is_kept() {
+        use crate::transfer::ymodem::{build_block0, build_packet};
+        for (next, more_files) in [(build_block0("b.bin", 3), true), (vec![0; 128], false)] {
+            let mut data = b"abc".to_vec();
+            data.resize(128, 0x1A);
+            let mut turns = [
+                build_packet(&build_block0("a.bin", 3), 0, false),
+                build_packet(&data, 1, false),
+                vec![EOT],
+                vec![EOT],
+                Vec::new(),
+                build_packet(&next, 0, false),
+                CANCEL_SEQUENCE.to_vec(),
+            ]
+            .into_iter();
+            let device = Device::replying(move |_| turns.next().unwrap_or_default());
+            let outcome = run(
+                TransferProtocol::Ymodem,
+                TransferDirection::Receive,
+                &[],
+                "",
+                &device.line(b""),
+                |_| {},
+            );
+            let Outcome::Received {
+                name,
+                data,
+                more_files: noticed,
+            } = outcome
+            else {
+                panic!("{outcome:?}");
+            };
+            assert_eq!((name.as_str(), &data[..]), ("a.bin", &b"abc"[..]));
+            assert_eq!(noticed, more_files);
+            assert_eq!(device.times_cancelled(), usize::from(more_files));
+        }
     }
 
     /// Flow control that never lets go: the cancel does not wait for it. What

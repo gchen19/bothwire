@@ -49,7 +49,10 @@ A file transfer is the exception. While one runs, the received bytes go to the t
 only, what it sends is not recorded, and the port refuses what anyone else sends
 (`in_transfer` in `serial.rs`). One that is cancelled or fails tells the device
 first, unless the device has ended its side, and drops what the device was still sending,
-before the terminal gets the line back (`transfer/line.rs`).
+before the terminal gets the line back (`transfer/line.rs`). `transfer::run` answers with
+an `Outcome`. A send whose blocks were all accepted but whose end was not confirmed is
+`Unconfirmed`, not `Failed`. The end goes to the interface with the last
+`transfer-progress` event, and to the session's activity log.
 
 A decoder keeps the two directions apart (`PerDirection` in `decoders/mod.rs`), because a
 command can go out while a line is still coming in.
@@ -67,7 +70,7 @@ command can go out while a line is still coming in.
 | `transfer/` | XMODEM, YMODEM and ZMODEM |
 | `router.rs` | The bridge between two ports |
 | `scripts.rs`, `script_server.rs` | Running Python scripts, and the session socket |
-| `activity.rs` | Who connected to a session, and what they changed |
+| `activity.rs` | Who connected to a session, what they changed, and how file transfers ended |
 | `discovery.rs`, `external_follow.rs`, `external_control.rs` | Sessions owned by another Bothwire process |
 | `settings.rs`, `profiles.rs`, `macros.rs` | Saved settings, connections and macros |
 | `config_dir.rs`, `upgrade.rs` | Where files are kept, and copying them from an install under the old name |

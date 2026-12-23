@@ -589,7 +589,11 @@
     "receive": "Recibir",
     "blockOf": "Bloque {{n}} / {{m}}",
     "block": "Bloque {{n}}",
-    "cancelled": "Cancelado tras {{bytes}}"
+    "cancelled": "Cancelado tras {{bytes}}",
+    "cancelledReceive": "Cancelado. No se guardó nada.",
+    "unconfirmed": "Enviado, sin confirmación del dispositivo",
+    "unconfirmedHint": "El dispositivo aceptó todos los bloques, pero no confirmó el final. Algunos dispositivos se reinician sin responder.",
+    "moreFiles": "El dispositivo ofreció más archivos. Solo se guardó el primero."
   },
   "app": {
     "connectionFailed": "Error de conexión: {{error}}",

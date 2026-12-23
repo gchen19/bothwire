@@ -73,9 +73,7 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
-use transfer::{
-    line::Line, Outcome, Step, TransferDirection, TransferProgress, TransferProtocol, TransferState,
-};
+use transfer::{line::Line, TransferDirection, TransferProgress, TransferProtocol, TransferState};
 
 /// Line ending translation mode for RX data display
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2471,6 +2469,70 @@ fn report_transfer_progress(
     let _ = app.emit("transfer-progress", progress);
 }
 
+/// Put the end of a transfer in the session's activity log, unless the session has
+/// been closed.
+fn note_transfer_end(sessions: &SessionsMap, session_id: &str, progress: &TransferProgress) {
+    let deps = sessions
+        .lock()
+        .unwrap()
+        .get(session_id)
+        .and_then(|e| e.script_deps.clone());
+    if let Some(deps) = deps {
+        deps.activity.record_app(
+            activity::now_ms(),
+            "transfer",
+            Some(progress.summary()),
+            !matches!(progress.state, TransferState::Failed(_)),
+        );
+        script_server::emit_activity(&deps, session_id);
+    }
+}
+
+/// A file transfer that has the session's port.
+struct RunningTransfer {
+    progress: TransferProgress,
+    /// What to send. Empty for a receive.
+    file: Vec<u8>,
+    /// The file that is sent, or the folder for a received one.
+    path: std::path::PathBuf,
+    session_id: String,
+    sessions: SessionsMap,
+    rx_buffer: Arc<Mutex<Vec<u8>>>,
+    transfer_active: Arc<AtomicBool>,
+}
+
+impl RunningTransfer {
+    /// Run it to its end. `report` gets every step, and how it ended.
+    fn run(self, line: &Line, mut report: impl FnMut(TransferProgress)) {
+        let mut progress = self.progress;
+        let name = progress.file_name.clone();
+        let outcome = transfer::run(
+            progress.protocol,
+            progress.direction,
+            &self.file,
+            name.as_deref().unwrap_or("file.bin"),
+            line,
+            |step| {
+                progress.advance(step);
+                report(progress.clone());
+            },
+        );
+
+        // Release the session's RX stream back to the normal pipeline.
+        self.transfer_active.store(false, Ordering::Relaxed);
+        self.rx_buffer.lock().unwrap().clear();
+
+        // A received file is saved under the name the sender chose, if that can
+        // be used and is free.
+        let fallback = format!("{:?}-received.bin", progress.protocol).to_lowercase();
+        progress.finish(outcome, |name, data| {
+            transfer::received::save(&self.path, name, &fallback, data)
+        });
+        note_transfer_end(&self.sessions, &self.session_id, &progress);
+        report(progress);
+    }
+}
+
 /// Abort an in-flight file transfer. Sets the shared cancel flag; the running
 /// protocol engine's send/recv callbacks observe it and bail out. The transfer
 /// thread then tells the device (see `transfer::line`), gives the port back to
@@ -2568,96 +2630,31 @@ fn transfer_start(
 
     let cancel = state.transfer_cancel.clone();
     let progress_store = state.transfer_progress.clone();
-    let app_handle = app.clone();
-    let dest_dir = path.clone();
 
-    // Initial snapshot.
-    report_transfer_progress(
-        &app_handle,
-        &progress_store,
-        TransferProgress {
-            protocol: proto,
-            direction: dir,
-            state: TransferState::InProgress,
-            bytes_transferred: 0,
-            total_bytes: total_bytes_send,
-            block_number: 0,
-            total_blocks: None,
-            file_name: file_name.clone(),
-        },
-    );
+    let progress = TransferProgress {
+        protocol: proto,
+        direction: dir,
+        state: TransferState::InProgress,
+        total_bytes: total_bytes_send,
+        file_name,
+        ..TransferProgress::idle()
+    };
+    report_transfer_progress(&app, &progress_store, progress.clone());
 
+    let line = Line::new(Box::new(writer), rx_buffer.clone(), cancel);
+    let transfer = RunningTransfer {
+        progress,
+        file: send_data,
+        path: path.into(),
+        session_id: sid,
+        sessions: state.sessions.clone(),
+        rx_buffer,
+        transfer_active,
+    };
     std::thread::spawn(move || {
-        let line = Line::new(Box::new(writer), rx_buffer.clone(), cancel);
-        let on_step = |step| {
-            let (bytes_transferred, total_bytes, block_number, total_blocks) = match step {
-                Step::Blocks(block, total) => (
-                    total_bytes_send
-                        .map(|t| t.saturating_mul(block as u64) / (total.max(1) as u64))
-                        .unwrap_or((block as u64) * 128),
-                    total_bytes_send,
-                    block,
-                    (total > 0).then_some(total),
-                ),
-                Step::Bytes(bytes, total) => (bytes, (total > 0).then_some(total), 0, None),
-            };
-            report_transfer_progress(
-                &app_handle,
-                &progress_store,
-                TransferProgress {
-                    protocol: proto,
-                    direction: dir,
-                    state: TransferState::InProgress,
-                    bytes_transferred,
-                    total_bytes,
-                    block_number,
-                    total_blocks,
-                    file_name: file_name.clone(),
-                },
-            )
-        };
-        let outcome = transfer::run(
-            proto,
-            dir,
-            &send_data,
-            file_name.as_deref().unwrap_or("file.bin"),
-            &line,
-            on_step,
-        );
-
-        // Release the session's RX stream back to the normal pipeline.
-        transfer_active.store(false, Ordering::Relaxed);
-        rx_buffer.lock().unwrap().clear();
-
-        // A received file is saved under the name the sender chose, if that can
-        // be used and is free.
-        let (final_state, saved_as) = match outcome {
-            Outcome::Sent => (TransferState::Complete, None),
-            Outcome::Received { name, data } => {
-                let fallback = format!("{}-received.bin", protocol.to_lowercase());
-                let folder = std::path::Path::new(&dest_dir);
-                match transfer::received::save(folder, &name, &fallback, &data) {
-                    Ok(saved_as) => (TransferState::Complete, Some(saved_as)),
-                    Err(e) => (TransferState::Failed(e), None),
-                }
-            }
-            Outcome::Cancelled => (TransferState::Cancelled, None),
-            Outcome::Failed(e) => (TransferState::Failed(e), None),
-        };
-        report_transfer_progress(
-            &app_handle,
-            &progress_store,
-            TransferProgress {
-                protocol: proto,
-                direction: dir,
-                state: final_state,
-                bytes_transferred: total_bytes_send.unwrap_or(0),
-                total_bytes: total_bytes_send,
-                block_number: 0,
-                total_blocks: None,
-                file_name: saved_as.or(file_name),
-            },
-        );
+        transfer.run(&line, |progress| {
+            report_transfer_progress(&app, &progress_store, progress)
+        })
     });
 
     Ok(())
@@ -4945,6 +4942,135 @@ mod tests {
         buffer.feed(b"OK");
         transfer_port(&state.sessions.lock().unwrap()["a"]).unwrap();
         assert!(!answered(&buffer));
+    }
+
+    /// Accepts blocks, up to the one that ends the transfer.
+    struct TransferDevice {
+        received: Arc<Mutex<Vec<u8>>>,
+        cancel: Arc<AtomicBool>,
+        /// What happens to a piece that begins with this byte and number.
+        ends_at: ([u8; 2], TransferEnd),
+    }
+
+    #[derive(Clone, Copy)]
+    enum TransferEnd {
+        PortGone,
+        Cancelled,
+    }
+
+    impl transfer::line::Outgoing for TransferDevice {
+        fn send(&self, data: &[u8], _: &mut dyn FnMut(usize) -> bool) -> Result<(), String> {
+            let (at, end) = &self.ends_at;
+            if at.starts_with(&data[..data.len().min(2)]) {
+                match end {
+                    TransferEnd::PortGone => return Err("port closed".into()),
+                    TransferEnd::Cancelled => self.cancel.store(true, Ordering::Relaxed),
+                }
+            }
+            self.received.lock().unwrap().push(transfer::xmodem::ACK);
+            Ok(())
+        }
+        fn discard(&self) {}
+    }
+
+    /// gh #412
+    #[test]
+    fn a_transfer_reports_its_steps_and_its_end_goes_in_the_activity_log() {
+        use transfer::xmodem::{CRC_INIT, EOT, SOH};
+        let (serial, _) = test_port::session(|_| {});
+        let mut entry = SessionEntry::new("a".into(), "/dev/fake".into(), 115200, serial);
+        let events: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let events_cb = events.clone();
+        let deps = build_script_deps(
+            &entry,
+            Arc::new(ReceiveBuffer::new()),
+            Arc::new(move |name, payload| {
+                events_cb.lock().unwrap().push((name.into(), payload));
+            }),
+            script_server::no_shutdown(),
+        );
+        entry.script_deps = Some(deps.clone());
+        let sessions: SessionsMap = Arc::default();
+        sessions.lock().unwrap().insert("a".into(), entry);
+
+        let send = |session_id: &str, ends_at| {
+            let rx_buffer = Arc::new(Mutex::new(vec![CRC_INIT]));
+            let transfer_active = Arc::new(AtomicBool::new(true));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let device = TransferDevice {
+                received: rx_buffer.clone(),
+                cancel: cancel.clone(),
+                ends_at,
+            };
+            let line = Line::new(Box::new(device), rx_buffer.clone(), cancel);
+            let transfer = RunningTransfer {
+                progress: TransferProgress {
+                    state: TransferState::InProgress,
+                    file_name: Some("fw.bin".into()),
+                    total_bytes: Some(300),
+                    ..TransferProgress::idle()
+                },
+                file: vec![0x37; 300],
+                path: "fw.bin".into(),
+                session_id: session_id.into(),
+                sessions: sessions.clone(),
+                rx_buffer: rx_buffer.clone(),
+                transfer_active: transfer_active.clone(),
+            };
+            let mut reported = Vec::new();
+            transfer.run(&line, |p| reported.push((p.bytes_transferred, p.state)));
+            assert!(!transfer_active.load(Ordering::Relaxed));
+            assert!(rx_buffer.lock().unwrap().is_empty());
+            reported
+        };
+        let step = |bytes| (bytes, TransferState::InProgress);
+
+        for (ends_at, reported, ok, detail) in [
+            (
+                ([EOT, 0], TransferEnd::PortGone),
+                vec![
+                    step(128),
+                    step(256),
+                    step(300),
+                    (300, TransferState::Unconfirmed),
+                ],
+                true,
+                "XMODEM: sent fw.bin, not confirmed by the device",
+            ),
+            (
+                ([SOH, 2], TransferEnd::Cancelled),
+                vec![step(128), (128, TransferState::Cancelled)],
+                true,
+                "XMODEM: sending fw.bin cancelled after 128 of 300 B",
+            ),
+            (
+                ([SOH, 2], TransferEnd::PortGone),
+                vec![
+                    step(128),
+                    (
+                        128,
+                        TransferState::Failed("Send failed: port closed".into()),
+                    ),
+                ],
+                false,
+                "XMODEM: sending fw.bin failed: Send failed: port closed",
+            ),
+        ] {
+            assert_eq!(send("a", ends_at), reported);
+            let noted = deps.activity.entries(1).pop().unwrap();
+            assert_eq!(noted.action, "transfer");
+            assert_eq!(noted.detail.as_deref(), Some(detail));
+            assert_eq!(noted.ok, ok, "{detail}");
+            let (event, payload) = events.lock().unwrap().pop().unwrap();
+            assert_eq!(event, "session-activity");
+            assert_eq!(payload["sessionId"], "a");
+            let shown = payload["entries"].as_array().unwrap().last().unwrap();
+            assert_eq!(shown["detail"], detail);
+        }
+
+        // The session was closed meanwhile.
+        send("gone", ([EOT, 0], TransferEnd::PortGone));
+        assert!(events.lock().unwrap().is_empty());
     }
 
     #[test]

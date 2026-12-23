@@ -589,7 +589,11 @@
     "receive": "Receive",
     "blockOf": "Block {{n}} / {{m}}",
     "block": "Block {{n}}",
-    "cancelled": "Cancelled after {{bytes}}"
+    "cancelled": "Cancelled after {{bytes}}",
+    "cancelledReceive": "Cancelled. Nothing was saved.",
+    "unconfirmed": "Sent, not confirmed by the device",
+    "unconfirmedHint": "The device accepted every block but did not confirm the end. Some devices restart without an answer.",
+    "moreFiles": "The device offered more files. Only the first was saved."
   },
   "app": {
     "connectionFailed": "Connection failed: {{error}}",

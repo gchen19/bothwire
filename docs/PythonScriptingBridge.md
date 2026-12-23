@@ -239,7 +239,7 @@ of it in the same way, but its cursors count rows, not bytes, and it reports `ro
 `client_hello` names the connection in Bothwire's activity log. The Python
 client sends it automatically on connect (pass `Bothwire(name="…")` to override).
 It is optional: a client that never says hello shows up as `client <n>`. `activity_log` returns recent attach/detach and write commands
-with their attribution; like `ping`, it is a *probe* — polling it does not mark you
+with their attribution, and how file transfers in the app ended; like `ping`, it is a *probe* — polling it does not mark you
 as a client driving the session.
 
 `shutdown` asks the session's owner to end it: a headless `bothwire direct` takes its

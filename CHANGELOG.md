@@ -84,14 +84,20 @@ desktop app, a command-line tool and an MCP server that share one engine.
   So does a transfer that fails on our side. What the device was still sending no longer
   fills the terminal (#392).
 - Receiving with YMODEM no longer leaves the device's `sb` waiting after the file is
-  complete. If the device offers more files, the app takes the first and ends the
-  transfer. A ZMODEM send no longer fails when `rz` has only just started (#392).
+  complete. If the device offers more files, the app takes the first, ends the transfer
+  and says that there were more (#412). A ZMODEM send no longer fails when `rz` has only
+  just started (#392).
 - A byte lost or damaged on the line no longer ends an XMODEM or YMODEM transfer, or
   leaves a cut-off file that counts as complete. The block is sent again. A YMODEM file
   that is shorter than the device announced is an error (#391).
 - An XMODEM or YMODEM send is complete only when the device confirms the end of the file.
-  If it took every block but does not confirm the end, the message says so. Some devices
-  restart without an answer (#391).
+  If it took every block but does not confirm the end, the app says "Sent, not confirmed
+  by the device" and not that the transfer failed. Some devices restart without an
+  answer, and the port of some is gone by then (#391, #412).
+- A cancelled or failed send shows how much was sent, not the size of the whole file. A
+  received file shows its size, and a cancelled receive says that nothing was saved
+  (#412).
+- The activity panel shows how each file transfer ended (#412).
 - A ZMODEM transfer stops at once when the device cancels it (#392).
 - While a file transfer runs, no other data can be sent on that session. Typing, macros,
   scripts and Send File fail at once, where they waited and could end up between the

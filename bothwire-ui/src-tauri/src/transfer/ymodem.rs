@@ -16,6 +16,7 @@ use super::xmodem::{
     XmodemMode, ACK, BLOCK_SIZE, CRC_INIT, EOT, LARGE_BLOCK_SIZE, NAK, SILENCE_ANSWERED_AFTER, SOH,
     STX, SUB,
 };
+use super::ReceivedFile;
 use std::time::Duration;
 
 pub type YmodemError = XmodemError;
@@ -190,7 +191,9 @@ where
             }
             drop_answers(&mut recv_fn, Duration::ZERO)?;
         }
-        send_fn(&null_packet).map_err(YmodemError::SendFailed)?;
+        if send_fn(&null_packet).is_err() {
+            break;
+        }
         match read_answer(&mut recv_fn, Duration::from_secs(10))? {
             Some(ACK) => return Ok(()),
             // The device has the file and is gone.
@@ -235,8 +238,13 @@ where
 
 /// Ask for the next file and acknowledge the block that says there is none. lrzsz's `sb`
 /// prints a CR before it, and without the ACK leaves its console blocked until it gives
-/// up (gh #392). Whatever happens here, the file is complete.
-fn end_batch<S, R>(send_fn: &mut S, recv_fn: &mut R) -> Result<(), YmodemError>
+/// up (gh #392). Whatever happens here, the file is complete. `more_files` is set if the
+/// sender offers another.
+fn end_batch<S, R>(
+    send_fn: &mut S,
+    recv_fn: &mut R,
+    more_files: &mut bool,
+) -> Result<(), YmodemError>
 where
     S: FnMut(&[u8]) -> Result<(), String>,
     R: FnMut(usize, Duration) -> Option<Vec<u8>>,
@@ -257,7 +265,8 @@ where
                     return send_fn(&[ACK]).map_err(YmodemError::SendFailed);
                 }
                 // Another file, which we do not take. The sender would wait for our answer.
-                Some(_) => {
+                Some(block) => {
+                    *more_files = block.number == 0;
                     send_fn(&CANCEL_SEQUENCE).map_err(YmodemError::SendFailed)?;
                     drop_rest(recv_fn, Vec::new())?;
                     return Ok(());
@@ -275,13 +284,11 @@ where
 }
 
 /// Receive a file via YMODEM.
-///
-/// Returns (file_data, file_name, file_size).
 pub fn receive_ymodem<S, R, P>(
     mut send_fn: S,
     mut recv_fn: R,
     mut progress_fn: P,
-) -> Result<(Vec<u8>, String, usize), YmodemError>
+) -> Result<ReceivedFile, YmodemError>
 where
     S: FnMut(&[u8]) -> Result<(), String>,
     R: FnMut(usize, Duration) -> Option<Vec<u8>>,
@@ -295,7 +302,12 @@ where
         None => {
             // Null block = end of batch
             send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
-            return Ok((Vec::new(), String::new(), 0));
+            return Ok(ReceivedFile {
+                name: String::new(),
+                size: 0,
+                data: Vec::new(),
+                more_files: false,
+            });
         }
     };
 
@@ -377,8 +389,9 @@ where
     }
     send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
     // A sender whose console is back already knows of no batch.
+    let mut more_files = false;
     if !is_console(&after_end) {
-        if let Err(e) = end_batch(&mut send_fn, &mut recv_fn) {
+        if let Err(e) = end_batch(&mut send_fn, &mut recv_fn, &mut more_files) {
             log::debug!("after the file: {e}");
         }
     }
@@ -388,7 +401,12 @@ where
         file_data.truncate(file_size);
     }
 
-    Ok((file_data, file_name, file_size))
+    Ok(ReceivedFile {
+        name: file_name,
+        size: file_size,
+        data: file_data,
+        more_files,
+    })
 }
 
 #[cfg(test)]
@@ -603,7 +621,9 @@ mod tests {
         let recv_result = receiver_handle.join().unwrap();
 
         send_result.map_err(|e| format!("Send error: {}", e))?;
-        recv_result.map_err(|e| format!("Receive error: {}", e))
+        recv_result
+            .map(|f| (f.data, f.name, f.size))
+            .map_err(|e| format!("Receive error: {}", e))
     }
 
     #[test]
@@ -785,7 +805,9 @@ mod prop_tests {
             |n, t| script.recv(n, t),
             |_, _| {},
         );
-        assert_eq!(result.unwrap().0, b"abc");
+        let file = result.unwrap();
+        assert_eq!(file.data, b"abc");
+        assert!(!file.more_files);
         assert!(sent.ends_with(&[NAK, ACK, CRC_INIT, ACK]), "{sent:02x?}");
     }
 
@@ -818,6 +840,7 @@ mod prop_tests {
 
     fn receive(script: &mut Script) -> Result<(Vec<u8>, String, usize), YmodemError> {
         receive_ymodem(|_: &[u8]| Ok(()), |n, t| script.recv(n, t), |_, _| {})
+            .map(|f| (f.data, f.name, f.size))
     }
 
     /// send → receive: what `send_ymodem` writes decodes to the exact file,

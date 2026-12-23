@@ -9,6 +9,7 @@
 //! - Binary (ZBIN/ZBIN32) and hex (ZHEX) header formats
 
 use super::crc::{crc16_xmodem, crc32};
+use super::ReceivedFile;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -791,7 +792,10 @@ where
 
     // Step 7: Send ZFIN
     let zfin = ZHeader::new(ZFrameType::ZFIN);
-    send_fn(&zfin.to_hex()).map_err(ZmodemError::SendFailed)?;
+    if send_fn(&zfin.to_hex()).is_err() {
+        // The device has the file and is gone.
+        return Ok(());
+    }
 
     // Wait for ZFIN response
     if let Some(fin_resp) = incoming.header(std::time::Duration::from_secs(10)) {
@@ -804,13 +808,11 @@ where
 }
 
 /// Receive a file via ZMODEM.
-///
-/// Returns (file_data, file_name, file_size).
 pub fn receive_zmodem<S, R, P>(
     send_fn: S,
     recv_fn: R,
     progress_fn: P,
-) -> Result<(Vec<u8>, String, usize), ZmodemError>
+) -> Result<ReceivedFile, ZmodemError>
 where
     S: FnMut(&[u8]) -> Result<(), String>,
     R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
@@ -825,7 +827,7 @@ fn receive_file<S, R, P>(
     mut send_fn: S,
     incoming: &mut Incoming<R>,
     mut progress_fn: P,
-) -> Result<(Vec<u8>, String, usize), ZmodemError>
+) -> Result<ReceivedFile, ZmodemError>
 where
     S: FnMut(&[u8]) -> Result<(), String>,
     R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
@@ -923,10 +925,12 @@ where
     send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
     // Step 8: Wait for ZFIN
+    let mut more_files = false;
     if let Some(fin) = incoming.header(std::time::Duration::from_secs(10)) {
         if fin.frame_type == ZFrameType::ZFIN {
             let _ = send_fn(&ZHeader::new(ZFrameType::ZFIN).to_hex());
         }
+        more_files = fin.frame_type == ZFrameType::ZFILE;
     }
 
     // Truncate to declared file size
@@ -934,7 +938,12 @@ where
         file_data.truncate(file_size);
     }
 
-    Ok((file_data, file_name, file_size))
+    Ok(ReceivedFile {
+        name: file_name,
+        size: file_size,
+        data: file_data,
+        more_files,
+    })
 }
 
 // ---- Hex helpers ----
@@ -1229,7 +1238,9 @@ mod tests {
         let recv_result = receiver_handle.join().unwrap();
 
         send_result.map_err(|e| format!("Send error: {}", e))?;
-        recv_result.map_err(|e| format!("Receive error: {}", e))
+        recv_result
+            .map(|f| (f.data, f.name, f.size))
+            .map_err(|e| format!("Receive error: {}", e))
     }
 
     #[test]
@@ -1602,8 +1613,58 @@ mod prop_tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
+    /// It has confirmed the file by then (gh #412).
+    #[test]
+    fn a_port_that_is_gone_after_the_file_is_not_a_failed_send() {
+        let eof = ZHeader::with_position(ZFrameType::ZEOF, 5).to_binary32();
+        let fin = ZHeader::new(ZFrameType::ZFIN).to_hex();
+        for (lost, sent) in [(eof, false), (fin, true)] {
+            let mut responses = Script::new(happy_responses());
+            let result = send_zmodem(
+                b"hello",
+                "f.bin",
+                |b: &[u8]| match b == lost {
+                    true => Err("port closed".into()),
+                    false => Ok(()),
+                },
+                |n, t| responses.recv(n, t),
+                |_, _| {},
+            );
+            assert_eq!(result.is_ok(), sent, "{result:?}");
+        }
+    }
+
     fn receive(script: &mut Script) -> Result<(Vec<u8>, String, usize), ZmodemError> {
         receive_zmodem(|_: &[u8]| Ok(()), |n, t| script.recv(n, t), |_, _| {})
+            .map(|f| (f.data, f.name, f.size))
+    }
+
+    /// `sz` goes on with the next file where the last one ends the session.
+    #[test]
+    fn a_second_file_is_noticed() {
+        let wire = |next: Vec<u8>| {
+            [
+                ZHeader::new(ZFrameType::ZRQINIT).to_hex(),
+                ZHeader::new(ZFrameType::ZFILE).to_binary32(),
+                build_subpacket(&build_file_info("a.bin", 3), ZCRCW),
+                ZHeader::new(ZFrameType::ZDATA).to_binary32(),
+                build_subpacket(b"abc", ZCRCE),
+                ZHeader::with_position(ZFrameType::ZEOF, 3).to_binary32(),
+                next,
+            ]
+            .concat()
+        };
+        for (next, more_files) in [
+            (ZHeader::new(ZFrameType::ZFILE).to_binary32(), true),
+            (ZHeader::new(ZFrameType::ZFIN).to_hex(), false),
+            (Vec::new(), false),
+        ] {
+            let mut script = Script::new(wire(next));
+            let file =
+                receive_zmodem(|_: &[u8]| Ok(()), |n, t| script.recv(n, t), |_, _| {}).unwrap();
+            assert_eq!((file.name.as_str(), &file.data[..]), ("a.bin", &b"abc"[..]));
+            assert_eq!(file.more_files, more_files);
+        }
     }
 
     /// send → receive: what `send_zmodem` writes decodes to the exact file,

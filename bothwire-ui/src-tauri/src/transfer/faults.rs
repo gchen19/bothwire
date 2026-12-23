@@ -463,9 +463,9 @@ fn app_receives(port: Port, kind: Kind) -> Result<Vec<u8>, String> {
     let receive = |count, timeout| port.receive(count, timeout);
     match kind {
         Kind::Ymodem => receive_ymodem(send, receive, |_, _| {})
-            .map(|(data, name, _)| {
-                assert_eq!(name, "f.bin");
-                data
+            .map(|file| {
+                assert_eq!(file.name, "f.bin");
+                file.data
             })
             .map_err(|e| e.to_string()),
         _ => receive_xmodem(XmodemMode::Crc, send, receive, |_, _| {}).map_err(|e| e.to_string()),

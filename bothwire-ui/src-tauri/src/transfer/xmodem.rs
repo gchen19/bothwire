@@ -559,7 +559,10 @@ where
         if left.is_zero() {
             break;
         }
-        send_fn(&[EOT]).map_err(XmodemError::SendFailed)?;
+        if send_fn(&[EOT]).is_err() {
+            // The port is gone, as when the device restarts. It has every block.
+            break;
+        }
         let until = now() + left.min(ANSWER);
         let mut heard = Vec::new();
         let mut answer = read_answer(&mut listen(recv_fn, &mut heard), left.min(ANSWER))?;

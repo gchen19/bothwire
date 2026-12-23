@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import TransferProgress from "../components/TransferProgress";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -216,6 +216,103 @@ describe("TransferProgress", () => {
         expect(screen.getByTestId("transfer-error-message")).toBeDefined()
       );
       expect(screen.queryByTestId("transfer-cancelled-message")).toBeNull();
+    });
+  });
+
+  // ── What the app says at the end (gh #412) ────────────────────────────────
+
+  describe("endings that need a word", () => {
+    const emit = (payload: Record<string, unknown>) =>
+      act(() =>
+        transferProgressCallback?.({
+          payload: {
+            protocol: "ymodem",
+            direction: "send",
+            bytes_transferred: 5000,
+            total_bytes: 5000,
+            block_number: 0,
+            total_blocks: null,
+            file_name: "firmware.bin",
+            more_files: false,
+            ...payload,
+          },
+        }),
+      );
+    const received = { direction: "receive", state: { status: "Complete" }, file_name: "a.log" };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("tells a send that was not confirmed from a failed one, and keeps it on screen", () => {
+      render(<TransferProgress />);
+      emit({ state: { status: "Unconfirmed" } });
+      const message = screen.getByTestId("transfer-unconfirmed-message");
+      expect(message).toHaveTextContent("Sent, not confirmed by the device");
+      expect(message).toHaveTextContent("The device accepted every block but did not confirm the end.");
+      expect(message.style.color).toBe("var(--warn)");
+      const bar = screen.getByRole("progressbar").firstElementChild as HTMLElement;
+      expect(bar.style.background).toBe("var(--warn)");
+      expect(screen.getByTestId("transfer-unconfirmed-icon")).toBeInTheDocument();
+      expect(screen.queryByTestId("transfer-error-message")).toBeNull();
+      expect(screen.queryByTestId("transfer-cancel")).toBeNull();
+
+      act(() => vi.advanceTimersByTime(60_000));
+      fireEvent.click(screen.getByLabelText("Close"));
+      expect(screen.queryByTestId("transfer-progress")).toBeNull();
+    });
+
+    it("says that the device had more files, and keeps it on screen", () => {
+      render(<TransferProgress />);
+      emit({ ...received, more_files: true });
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(screen.getByTestId("transfer-more-files")).toHaveTextContent(
+        "The device offered more files. Only the first was saved.",
+      );
+    });
+
+    it("says nothing of other files after one, and goes away", () => {
+      render(<TransferProgress />);
+      emit(received);
+      expect(screen.getByTestId("transfer-progress")).toBeInTheDocument();
+      expect(screen.queryByTestId("transfer-more-files")).toBeNull();
+      act(() => vi.advanceTimersByTime(3000));
+      expect(screen.queryByTestId("transfer-progress")).toBeNull();
+    });
+
+    it("tells a screen reader how it ended", () => {
+      render(<TransferProgress />);
+      emit({ state: { status: "InProgress" } });
+      expect(screen.getByRole("progressbar", { name: "YMODEM Send" })).toBeInTheDocument();
+      // A reader announces only what changes in an element that is there already.
+      const status = screen.getByRole("status");
+      expect(status).toBeEmptyDOMElement();
+      emit({ state: { status: "Unconfirmed" } });
+      expect(status).toHaveTextContent("Sent, not confirmed by the device");
+      emit({ state: { status: "Failed", message: "Timeout" } });
+      expect(status).toHaveTextContent("Timeout");
+      emit({ ...received, more_files: true });
+      expect(status).toHaveTextContent("Only the first was saved.");
+      emit({ state: { status: "Cancelled" } });
+      expect(status).toHaveTextContent("Cancelled after");
+    });
+
+    it("does not count the bytes of a cancelled receive", () => {
+      render(<TransferProgress />);
+      emit({ ...received, state: { status: "Cancelled" }, bytes_transferred: 0, total_bytes: null });
+      expect(screen.getByTestId("transfer-cancelled-message")).toHaveTextContent(
+        /^Cancelled\. Nothing was saved\.$/,
+      );
+    });
+
+    it("shows how far a cancelled send got", () => {
+      render(<TransferProgress />);
+      emit({ state: { status: "Cancelled" }, bytes_transferred: 1280 });
+      expect(screen.getByText("Cancelled after 1.3 KB")).toBeInTheDocument();
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "26");
     });
   });
 });

@@ -1331,7 +1331,7 @@ fn handle_activity_log(parsed: &serde_json::Value, deps: &ScriptDeps) -> String 
 }
 
 /// Tell the owner's UI that this session's activity log moved.
-fn emit_activity(deps: &ScriptDeps, session_id: &str) {
+pub(crate) fn emit_activity(deps: &ScriptDeps, session_id: &str) {
     (deps.event_sink)(
         "session-activity",
         serde_json::json!({
