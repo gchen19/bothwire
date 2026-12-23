@@ -835,6 +835,37 @@ describe("App", () => {
       expect(listened).toContain("settings-changed");
     });
 
+    // gh #384: settings were reset without a word.
+    it("says which config files were damaged, and where the copies are", async () => {
+      const mock = (problems: unknown) =>
+        vi.mocked(invoke).mockImplementation((cmd: string) =>
+          Promise.resolve(
+            (cmd === "get_config_problems"
+              ? problems
+              : cmd === "get_settings"
+                ? { ...PERSISTED_SETTINGS }
+                : []) as any
+          )
+        );
+      const none = { unreadable: null, lost: [], copy: null, copyError: null };
+      mock([
+        { ...none, file: "/c/settings.json", lost: ["font_size", "layout"], copy: "/c/copy-1" },
+        { ...none, file: "/c/macros.json", unreadable: "EOF", copyError: "disk full" },
+      ]);
+      render(<App />);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        /\/c\/settings\.json .*font_size, layout\..*kept in \/c\/copy-1/
+      );
+      expect(alert).toHaveTextContent(/\/c\/macros\.json .*\(EOF\).*disk full/);
+
+      fireEvent.click(within(alert).getAllByRole("button", { name: "Dismiss" })[0]);
+      expect(alert).not.toHaveTextContent("settings.json");
+      expect(alert).toHaveTextContent("macros.json");
+      fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
     describe("settings writes (gh #356)", () => {
       const settingsChanged = (payload: object) =>
         act(() =>

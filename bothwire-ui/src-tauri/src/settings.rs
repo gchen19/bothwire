@@ -1,3 +1,4 @@
+use crate::config_file::{ConfigFile, Problem};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -441,6 +442,14 @@ impl AppSettings {
         self.recent_connections.truncate(MAX_RECENT_CONNECTIONS);
     }
 
+    /// These settings as they are saved and applied.
+    pub fn normalized(mut self) -> Self {
+        self.normalize_sidebar();
+        self.normalize_recents();
+        mirror_legacy_theme(&mut self);
+        self
+    }
+
     /// Migrate a settings file written before `sidebar_mode` existed: the old
     /// boolean `show_sidebar: false` becomes "hidden", true (or absent) stays
     /// "expanded". Only applies when `sidebar_mode` itself is absent, so a file
@@ -456,18 +465,12 @@ impl AppSettings {
 }
 
 /// Manages loading, saving, and updating persistent settings.
+///
+/// It holds what is in the file, which after a failed save is not what the app
+/// runs with.
 pub struct SettingsStore {
     settings: AppSettings,
-    file_path: PathBuf,
-}
-
-impl Default for SettingsStore {
-    fn default() -> Self {
-        SettingsStore {
-            settings: AppSettings::default(),
-            file_path: PathBuf::from("/tmp/bothwire-settings-test.json"),
-        }
-    }
+    file: ConfigFile,
 }
 
 /// Bring a settings file written before the theme split forward (gh #181).
@@ -498,41 +501,27 @@ fn mirror_legacy_theme(settings: &mut AppSettings) {
 }
 
 impl SettingsStore {
-    /// Load settings from the given path. Missing or corrupted files fall back to defaults.
+    /// Load settings from the given path. A missing file gives the defaults, and
+    /// so does a field that can't be read: see [`Self::problem`].
     pub fn load(path: PathBuf) -> Self {
-        let settings = if path.exists() {
-            match std::fs::read_to_string(&path) {
-                Ok(json) => {
-                    let mut settings: AppSettings = serde_json::from_str(&json).unwrap_or_default();
-                    if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&json) {
-                        migrate_theme_fields(&raw, &mut settings);
-                        settings.migrate_legacy_sidebar(&raw);
-                    }
-                    settings.normalize_sidebar();
-                    settings.normalize_recents();
-                    settings
-                }
-                Err(_) => AppSettings::default(),
-            }
-        } else {
-            AppSettings::default()
-        };
-        Self {
-            settings,
-            file_path: path,
-        }
+        let (mut settings, file) = ConfigFile::read::<AppSettings>(path);
+        // A field that could not be read counts as absent here, so a bad `mode`
+        // is still taken from the `theme` that mirrors it.
+        migrate_theme_fields(file.contents(), &mut settings);
+        settings.migrate_legacy_sidebar(file.contents());
+        settings.normalize_sidebar();
+        settings.normalize_recents();
+        Self { settings, file }
+    }
+
+    /// What was wrong with the file when it was loaded.
+    pub fn problem(&self) -> Option<&Problem> {
+        self.file.problem()
     }
 
     /// Persist current settings to disk as JSON.
     pub fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.file_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config directory: {}", e))?;
-        }
-        let json = serde_json::to_string_pretty(&self.settings)
-            .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-        std::fs::write(&self.file_path, json)
-            .map_err(|e| format!("Failed to write settings: {}", e))
+        self.file.write(&self.settings).map_err(write_error)
     }
 
     /// Return a clone of the current settings.
@@ -540,20 +529,26 @@ impl SettingsStore {
         self.settings.clone()
     }
 
-    /// Replace settings and persist to disk.
-    pub fn update(&mut self, mut settings: AppSettings) -> Result<(), String> {
-        settings.normalize_sidebar();
-        settings.normalize_recents();
+    /// Replace settings and persist to disk. If that fails, the settings stay
+    /// what they were, as the file does.
+    pub fn update(&mut self, settings: AppSettings) -> Result<(), String> {
+        let settings = settings.normalized();
+        self.file.write(&settings).map_err(write_error)?;
         self.settings = settings;
-        mirror_legacy_theme(&mut self.settings);
-        self.save()
+        Ok(())
     }
 
-    /// Reset to defaults and persist.
+    /// Reset to defaults and persist, or change nothing if that fails.
     pub fn reset(&mut self) -> Result<(), String> {
-        self.settings = AppSettings::default();
-        self.save()
+        let settings = AppSettings::default();
+        self.file.write(&settings).map_err(write_error)?;
+        self.settings = settings;
+        Ok(())
     }
+}
+
+fn write_error(e: String) -> String {
+    format!("Failed to write settings: {}", e)
 }
 
 #[cfg(test)]
@@ -1218,19 +1213,136 @@ mod tests {
         cleanup(&path);
     }
 
+    // ── Damaged files and failed writes (gh #384) ────────────────────────
+
+    /// `settings.json` with `json` in it, in a directory of its own.
+    fn file_with(json: &str) -> (PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, json).unwrap();
+        (path, dir)
+    }
+
+    /// The contents of everything beside `path`.
+    fn copies(path: &std::path::Path) -> Vec<String> {
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p != path)
+            .map(|p| fs::read_to_string(p).unwrap())
+            .collect()
+    }
+
     #[test]
-    fn test_corrupted_json() {
-        let path = temp_path("corrupted");
-        cleanup(&path);
+    fn a_damaged_file_gives_the_defaults_and_is_kept() {
+        for damaged in [
+            "this is not json!!!{{{",
+            // What a crash in the middle of an in-place write leaves.
+            r#"{"font_size": 20, "mode": "li"#,
+            "",
+            // JSON, but not settings.
+            "[]",
+            "null",
+        ] {
+            let (path, _dir) = file_with(damaged);
+            for _ in 0..3 {
+                let store = SettingsStore::load(path.clone());
+                assert_eq!(store.get(), AppSettings::default(), "{damaged}");
+            }
+            let mut store = SettingsStore::load(path.clone());
+            store.update(AppSettings::default()).unwrap();
+            assert_eq!(copies(&path), [damaged]);
+        }
+    }
 
-        fs::write(&path, "this is not json!!!{{{").unwrap();
+    #[test]
+    fn a_bad_field_does_not_reset_the_others() {
+        let json = r##"{
+            "font_size": -3,
+            "font_family": "Fira Code",
+            "local_echo": "yes",
+            "scrollback": 500,
+            "default_data_bits": 300,
+            "layout": "tabs",
+            "sidebar_mode": "rail",
+            "hex_color_rules": [
+                {"start": 2, "end": 2, "color": "#FF8800"},
+                {"start": 999, "end": 2, "color": "#FF8800", "label": "STX"}
+            ],
+            "recent_connections": [
+                {"kind": "serial", "label": "GPS", "port": "/dev/ttyUSB0", "baud_rate": "fast"},
+                {"kind": "shell", "label": "Local Shell"}
+            ],
+            "keybindings": {"toggle_hex": "Cmd+J", "send_break": 5}
+        }"##;
+        let (path, _dir) = file_with(json);
+        let s = SettingsStore::load(path.clone()).get();
+        assert_eq!(s.font_size, default_font_size());
+        assert_eq!(s.font_family, "Fira Code");
+        assert!(!s.local_echo);
+        assert_eq!(s.scrollback, 500);
+        assert_eq!(s.default_data_bits, default_data_bits());
+        assert_eq!(s.layout, "tabs");
+        assert_eq!(s.sidebar_mode, "rail");
+        // A list or a table loses the bad entries, not the good ones.
+        assert_eq!(s.hex_color_rules, [rule(2, 2, "#FF8800")]);
+        assert_eq!(s.recent_connections.len(), 1);
+        assert_eq!(s.recent_connections[0].kind, "shell");
+        assert_eq!(s.keybindings["toggle_hex"], "Cmd+J");
+        assert!(!s.keybindings.contains_key("send_break"));
+        assert_eq!(copies(&path), [json]);
+    }
 
+    #[test]
+    fn the_bad_fields_are_named() {
+        let (path, _dir) =
+            file_with(r#"{"font_size": -3, "layout": "tabs", "keybindings": {"send_break": 5}}"#);
         let store = SettingsStore::load(path.clone());
-        let s = store.get();
-        // Should fall back to all defaults
-        assert_eq!(s, AppSettings::default());
+        let problem = store.problem().unwrap();
+        assert_eq!(problem.file, path.display().to_string());
+        assert_eq!(problem.unreadable, None);
+        assert_eq!(problem.lost, ["font_size", "keybindings.send_break"]);
 
-        cleanup(&path);
+        let (path, _dir) = file_with(r#"{"layout": "tabs"}"#);
+        assert_eq!(SettingsStore::load(path).problem(), None);
+    }
+
+    #[test]
+    fn a_bad_mode_is_taken_from_the_theme_that_mirrors_it() {
+        let (path, _dir) = file_with(r#"{"mode": 1, "theme": "light"}"#);
+        assert_eq!(SettingsStore::load(path).get().mode, "light");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_memory_and_file_as_they_were() {
+        let (path, _dir) = file_with(r#"{"font_size": 20}"#);
+        let mut store = SettingsStore::load(path.clone());
+        let before = store.get();
+        // A directory where the file goes: no write can succeed.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+
+        let mut changed = before.clone();
+        changed.font_size = 30;
+        assert!(store.update(changed).is_err());
+        assert_eq!(store.get(), before);
+        assert!(store.reset().is_err());
+        assert_eq!(store.get(), before);
+    }
+
+    #[test]
+    fn a_save_never_changes_the_old_file() {
+        // A second name for the old file shows what happens to it: written in
+        // place, it would have been empty for a moment.
+        let old = r#"{"font_size": 20}"#;
+        let (path, dir) = file_with(old);
+        let other_name = dir.path().join("old");
+        fs::hard_link(&path, &other_name).unwrap();
+
+        let mut store = SettingsStore::load(path.clone());
+        store.update(AppSettings::default()).unwrap();
+        assert_eq!(fs::read_to_string(&other_name).unwrap(), old);
+        assert_eq!(SettingsStore::load(path).get(), AppSettings::default());
     }
 
     #[test]

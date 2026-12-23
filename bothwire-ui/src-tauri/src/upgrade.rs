@@ -7,12 +7,13 @@
 //! The copy is made beside its destination and renamed into place, so the new
 //! directory is either absent or complete, whoever else starts at that moment.
 
+use crate::config_file::rename;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 const OLD_DIR: &str = "binate";
 const OLD_SOCKET_PREFIX: &str = "binate-";
@@ -226,7 +227,7 @@ fn copy_into_place(old: &Path, new: &Path, copy_file: CopyFile) -> Result<Option
     let temp = temp_beside(new);
     let result = copy_tree(old, &canonical_old, new, &temp, &listing, copy_file).and_then(|()| {
         let set_aside = set_aside_pending(new)?;
-        move_dir(&temp, new).map_err(|e| format!("{}: {e}", new.display()))?;
+        rename(&temp, new).map_err(|e| format!("{}: {e}", new.display()))?;
         Ok(Some(Done {
             left_out: listing.left_out,
             set_aside,
@@ -246,21 +247,6 @@ fn copy_into_place(old: &Path, new: &Path, copy_file: CopyFile) -> Result<Option
     result
 }
 
-/// Windows does not move a directory while something has a file in it open, and
-/// a virus scanner opens every new file.
-fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
-    let tries = if cfg!(windows) { 20 } else { 0 };
-    for _ in 0..tries {
-        match fs::rename(from, to) {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            done => return done,
-        }
-    }
-    fs::rename(from, to)
-}
-
 /// Clear `new` for the rename: nothing or an empty directory goes, and what was
 /// saved after a failed import is kept beside it. Anything else is another
 /// process's copy, and an error.
@@ -277,10 +263,10 @@ fn set_aside_pending(new: &Path) -> Result<Option<PathBuf>, String> {
         "bothwire-before-import-{}",
         chrono::Local::now().format("%Y%m%d-%H%M%S%.3f")
     ));
-    move_dir(new, &kept).map_err(|e| format!("{}: {e}", new.display()))?;
+    rename(new, &kept).map_err(|e| format!("{}: {e}", new.display()))?;
     if fs::remove_file(kept.join(PENDING)).is_err() {
         // Without a lock: another start retried too, and this is its copy.
-        let _ = move_dir(&kept, new);
+        let _ = rename(&kept, new);
         return Err(exists());
     }
     // Only the mark was in it.

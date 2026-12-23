@@ -121,6 +121,17 @@ import ProfileManager, {
 } from "./components/ProfileManager";
 import { recentFromConfig, withRecent, type RecentConnection } from "./recents";
 
+/** A config file the backend could not read, or not all of it (gh #384). */
+interface ConfigProblem {
+  file: string;
+  /** Why nothing in it could be used; null when only `lost` could not. */
+  unreadable: string | null;
+  lost: string[];
+  copy: string | null;
+  /** Why there is no copy. */
+  copyError: string | null;
+}
+
 const LINE_ENDING_CYCLE = ["raw", "cr_to_crlf", "cr_to_lf", "lf_to_crlf"];
 
 // ---------------------------------------------------------------------------
@@ -323,6 +334,14 @@ function App() {
   const [routerShowDecoder, setRouterShowDecoder] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const settingsSaveError = useSettingsSaveError();
+  const [configProblems, setConfigProblems] = useState<ConfigProblem[]>([]);
+  useEffect(() => {
+    invoke<ConfigProblem[]>("get_config_problems")
+      .then((list) => {
+        if (Array.isArray(list)) setConfigProblems(list);
+      })
+      .catch(() => {});
+  }, []);
   // The session a transfer is being set up for. Held from when the dialog
   // opens: it must not move to another device if this one closes meanwhile.
   const [transferSession, setTransferSession] = useState<string | null>(null);
@@ -1663,6 +1682,26 @@ function App() {
               severity="error"
               onDismiss={dismissSettingsSaveError}
             />
+          </div>
+        )}
+
+        {configProblems.length > 0 && (
+          <div role="alert">
+            {configProblems.map((p) => (
+              <AlertBanner
+                key={p.file}
+                message={[
+                  p.unreadable !== null
+                    ? t("configProblem.unreadable", { file: p.file, error: p.unreadable })
+                    : t("configProblem.partlyLost", { file: p.file, parts: p.lost.join(", ") }),
+                  p.copy !== null
+                    ? t("configProblem.copy", { copy: p.copy })
+                    : t("configProblem.noCopy", { error: p.copyError }),
+                ].join(" ")}
+                severity="warning"
+                onDismiss={() => setConfigProblems((list) => list.filter((q) => q !== p))}
+              />
+            ))}
           </div>
         )}
 

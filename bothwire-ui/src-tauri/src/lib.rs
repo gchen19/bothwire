@@ -2,6 +2,7 @@ pub mod activity;
 pub mod app_control_server;
 pub mod bus;
 pub mod config_dir;
+pub mod config_file;
 pub mod decoders;
 pub mod discovery;
 pub mod escapes;
@@ -32,6 +33,7 @@ pub mod transfer;
 pub mod upgrade;
 
 use app_control_server::{AppControlDeps, AppControlServer};
+use config_file::Problem;
 use decoders::{
     json_plugin::JSONDecoderDefinition, protocol_dictionary::ProtocolDictionaryDefinition,
     DecodedMessage, DecoderInfo, Direction,
@@ -167,7 +169,14 @@ struct AppState {
     scrollback: Arc<AtomicU32>,
     macro_store: Arc<Mutex<MacroStore>>,
     profile_store: Arc<Mutex<ProfileStore>>,
+    /// The saved settings.
     settings_store: Arc<Mutex<SettingsStore>>,
+    /// The settings the app runs with. They differ from the saved ones only
+    /// after a save failed: the change still holds until the app closes, as the
+    /// error says (gh #356), while the store stays what the file is (gh #384).
+    settings: Arc<Mutex<settings::AppSettings>>,
+    /// Config files that could not be read, or not all of them, at startup.
+    config_problems: Vec<Problem>,
     /// JSON plugin decoder definitions loaded from disk at startup. Copied
     /// into each new session's DecoderEngine via `SessionEntry::apply_json_plugins`.
     json_plugin_defs: Arc<Mutex<Vec<JSONDecoderDefinition>>>,
@@ -194,6 +203,47 @@ struct AppState {
     /// Unlike a discovery `ping`, a subscriber counts as a driving client on
     /// the far side, so this is scoped to what the user is actually looking at.
     external_follows: Arc<external_follow::FollowRegistry>,
+}
+
+impl AppState {
+    /// The state at startup: nothing open yet, and what is in the config files.
+    /// `path` gives the place of each by its name.
+    fn load(path: impl Fn(&str) -> std::path::PathBuf, settings_path: std::path::PathBuf) -> Self {
+        let settings_store = SettingsStore::load(settings_path);
+        let profile_store = ProfileStore::load(path("profiles.json"));
+        let macro_store = MacroStore::load(path("macros.json"));
+        let modbus_profile_store = ModbusProfileStore::load(path("modbus-clients.json"));
+        let config_problems = [
+            settings_store.problem(),
+            profile_store.problem(),
+            macro_store.problem(),
+            modbus_profile_store.problem(),
+        ];
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            active_session_id: Arc::new(Mutex::new(None)),
+            window_session_id: Arc::new(Mutex::new(None)),
+            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
+            local_echo: Arc::new(AtomicBool::new(false)),
+            font_size: Arc::new(AtomicU32::new(14)),
+            scrollback: Arc::new(AtomicU32::new(10000)),
+            config_problems: config_problems.into_iter().flatten().cloned().collect(),
+            macro_store: Arc::new(Mutex::new(macro_store)),
+            profile_store: Arc::new(Mutex::new(profile_store)),
+            settings: Arc::new(Mutex::new(settings_store.get())),
+            settings_store: Arc::new(Mutex::new(settings_store)),
+            json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
+            protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
+            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
+            transfer_cancel: Arc::new(AtomicBool::new(false)),
+            router_engine: Arc::new(Mutex::new(RouterEngine::new())),
+            modbus_clients: Arc::new(Mutex::new(HashMap::new())),
+            modbus_servers: Arc::new(Mutex::new(HashMap::new())),
+            modbus_profile_store: Arc::new(Mutex::new(modbus_profile_store)),
+            active_scripts: Arc::new(Mutex::new(HashMap::new())),
+            external_follows: Arc::new(external_follow::FollowRegistry::new()),
+        }
+    }
 }
 
 /// Tracks one active Python script or batch so `script_stop` can reach it.
@@ -1111,7 +1161,7 @@ fn connect(
         parity: parity.unwrap_or_else(|| "none".into()),
         flow_control: flow_control.unwrap_or_else(|| "none".into()),
     };
-    let auto_reconnect_default = state.settings_store.lock().unwrap().get().auto_reconnect;
+    let auto_reconnect_default = state.settings.lock().unwrap().auto_reconnect;
     create_serial_session_impl(
         params,
         &state.sessions,
@@ -2691,7 +2741,14 @@ fn profile_connect(id: String, state: State<AppState>) -> Result<ConnectionProfi
 
 #[tauri::command]
 fn get_settings(state: State<AppState>) -> settings::AppSettings {
-    state.settings_store.lock().unwrap().get().clone()
+    state.settings.lock().unwrap().clone()
+}
+
+/// What to tell the user about config files that were damaged when the app
+/// started, and what became of them (gh #384).
+#[tauri::command]
+fn get_config_problems(state: State<AppState>) -> Vec<Problem> {
+    state.config_problems.clone()
 }
 
 /// What `settings-changed` carries: the whole settings struct, plus who wrote it.
@@ -2722,6 +2779,7 @@ fn broadcast_settings<R: Runtime>(
 /// defaults, so without the startup call a saved line ending showed in the
 /// toolbar but was not applied to the data (gh #356).
 fn apply_live_settings(state: &AppState, settings: &settings::AppSettings) {
+    *state.settings.lock().unwrap() = settings.clone();
     *state.line_ending.lock().unwrap() =
         parse_line_ending(&settings.line_ending).unwrap_or(LineEnding::CrToLfCr);
     state
@@ -2741,11 +2799,12 @@ fn update_settings<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), String> {
     // SettingsStore::update already persists to disk; no extra save() needed.
-    let (settings, saved) = {
-        let mut store = state.settings_store.lock().unwrap();
-        let saved = store.update(new_settings);
-        (store.get(), saved)
-    };
+    let settings = new_settings.normalized();
+    let saved = state
+        .settings_store
+        .lock()
+        .unwrap()
+        .update(settings.clone());
     // Even when the write failed: the settings hold for this run, and the
     // caller gets the error to show (gh #356).
     apply_live_settings(&state, &settings);
@@ -2783,15 +2842,17 @@ fn update_batch_config<R: Runtime>(
     state: State<AppState>,
     app: AppHandle<R>,
 ) -> Result<(), String> {
-    let (settings, saved) = {
-        let mut store = state.settings_store.lock().unwrap();
-        let mut s = store.get();
-        s.batch_folder_path = folder_path;
-        s.batch_stop_on_failure = stop_on_failure;
-        s.batch_delay_sec = delay_sec;
-        let saved = store.update(s);
-        (store.get(), saved)
-    };
+    let mut settings = state.settings.lock().unwrap().clone();
+    settings.batch_folder_path = folder_path;
+    settings.batch_stop_on_failure = stop_on_failure;
+    settings.batch_delay_sec = delay_sec;
+    let settings = settings.normalized();
+    let saved = state
+        .settings_store
+        .lock()
+        .unwrap()
+        .update(settings.clone());
+    apply_live_settings(&state, &settings);
     broadcast_settings(&app, settings, None);
     saved
 }
@@ -4569,21 +4630,13 @@ pub fn run() {
     // Before anything reads or writes a config file (gh #368).
     let import = upgrade::import_old_config_and_say_so();
 
-    // Initialize MacroStore from ~/.config/bothwire/macros.json
-    let macros_path = config_dir::config_path("macros.json");
-    let macro_store = MacroStore::load(macros_path);
-
-    let profiles_path = config_dir::config_path("profiles.json");
-    let profile_store = ProfileStore::load(profiles_path);
-
     // The e2e suite sets this, so that each spec starts from defaults and no
     // run touches the settings of the person running it.
     let settings_path = std::env::var_os("BOTHWIRE_SETTINGS_FILE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| config_dir::config_path("settings.json"));
-    let settings_store = SettingsStore::load(settings_path);
-
-    let modbus_profile_store = ModbusProfileStore::load(modbus::config::default_profile_path());
+    let state = AppState::load(config_dir::config_path, settings_path);
+    state.config_problems.iter().for_each(Problem::say);
 
     let plugins_dir = decoder_plugins_dir();
     let json_plugin_defs = decoders::json_plugin::scan_plugins_dir(&plugins_dir);
@@ -4608,26 +4661,9 @@ pub fn run() {
         .menu(build_app_menu)
         .on_menu_event(handle_menu_event)
         .manage(AppState {
-            sessions: Arc::new(Mutex::new(HashMap::new())),
-            active_session_id: Arc::new(Mutex::new(None)),
-            window_session_id: Arc::new(Mutex::new(None)),
-            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
-            local_echo: Arc::new(AtomicBool::new(false)),
-            font_size: Arc::new(AtomicU32::new(14)),
-            scrollback: Arc::new(AtomicU32::new(10000)),
-            macro_store: Arc::new(Mutex::new(macro_store)),
-            profile_store: Arc::new(Mutex::new(profile_store)),
-            settings_store: Arc::new(Mutex::new(settings_store)),
             json_plugin_defs: Arc::new(Mutex::new(json_plugin_defs)),
             protocol_dict_defs: Arc::new(Mutex::new(protocol_dict_defs)),
-            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
-            transfer_cancel: Arc::new(AtomicBool::new(false)),
-            router_engine: Arc::new(Mutex::new(RouterEngine::new())),
-            modbus_clients: Arc::new(Mutex::new(HashMap::new())),
-            modbus_servers: Arc::new(Mutex::new(HashMap::new())),
-            modbus_profile_store: Arc::new(Mutex::new(modbus_profile_store)),
-            active_scripts: Arc::new(Mutex::new(HashMap::new())),
-            external_follows: Arc::new(external_follow::FollowRegistry::new()),
+            ..state
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -4697,6 +4733,7 @@ pub fn run() {
             profile_delete,
             profile_connect,
             get_settings,
+            get_config_problems,
             update_settings,
             reset_settings,
             update_batch_config,
@@ -4793,11 +4830,11 @@ pub fn run() {
             let create_serial_json = json_plugin_defs.clone();
             let create_serial_dicts = protocol_dict_defs.clone();
             let create_serial_modbus = state.modbus_clients.clone();
-            let create_serial_settings = state.settings_store.clone();
+            let create_serial_settings = state.settings.clone();
             let create_serial: app_control_server::CreateSerialFn =
                 Arc::new(move |params: app_control_server::CreateSerialParams| {
                     let auto_reconnect_default =
-                        create_serial_settings.lock().unwrap().get().auto_reconnect;
+                        create_serial_settings.lock().unwrap().auto_reconnect;
                     create_serial_session_impl(
                         params,
                         &create_serial_sessions,
@@ -4870,40 +4907,54 @@ mod tests {
     use tempfile::TempDir;
 
     /// Returns the state together with the temp dir backing its on-disk stores.
-    /// Bind the guard for the whole test: `ModbusProfileStore::save` writes into
-    /// this dir, and dropping the guard removes it even if an assert unwinds.
+    /// Bind the guard for the whole test: the stores write into this dir, and
+    /// dropping the guard removes it even if an assert unwinds.
     fn make_test_state() -> (AppState, TempDir) {
         let tmp = tempfile::Builder::new()
             .prefix("bothwire-test-state-")
             .tempdir()
             .unwrap();
-        let state = AppState {
-            sessions: Arc::new(Mutex::new(HashMap::new())),
-            active_session_id: Arc::new(Mutex::new(None)),
-            window_session_id: Arc::new(Mutex::new(None)),
-            line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
-            local_echo: Arc::new(AtomicBool::new(false)),
-            font_size: Arc::new(AtomicU32::new(14)),
-            scrollback: Arc::new(AtomicU32::new(10000)),
-            macro_store: Arc::new(Mutex::new(MacroStore::load(
-                std::env::temp_dir().join("bothwire-test-macros.json"),
-            ))),
-            profile_store: Arc::new(Mutex::new(ProfileStore::new())),
-            settings_store: Arc::new(Mutex::new(SettingsStore::default())),
-            transfer_progress: Arc::new(Mutex::new(TransferProgress::default())),
-            transfer_cancel: Arc::new(AtomicBool::new(false)),
-            router_engine: Arc::new(Mutex::new(RouterEngine::new())),
-            json_plugin_defs: Arc::new(Mutex::new(Vec::new())),
-            protocol_dict_defs: Arc::new(Mutex::new(Vec::new())),
-            modbus_clients: Arc::new(Mutex::new(HashMap::new())),
-            modbus_servers: Arc::new(Mutex::new(HashMap::new())),
-            modbus_profile_store: Arc::new(Mutex::new(ModbusProfileStore::load(
-                tmp.path().join("modbus-profiles.json"),
-            ))),
-            active_scripts: Arc::new(Mutex::new(HashMap::new())),
-            external_follows: Arc::new(external_follow::FollowRegistry::new()),
-        };
-        (state, tmp)
+        (load_test_state(&tmp), tmp)
+    }
+
+    /// The state the app starts with when `dir` is its config directory.
+    fn load_test_state(dir: &TempDir) -> AppState {
+        AppState::load(
+            |name| dir.path().join(name),
+            dir.path().join("settings.json"),
+        )
+    }
+
+    #[test]
+    fn the_state_has_what_is_left_of_damaged_files_and_what_to_say_about_them() {
+        // gh #384
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        put("settings.json", r#"{"font_size": "big", "layout": "tabs"}"#);
+        put("profiles.json", r#"[{"name": "Bad"}]"#);
+        put("macros.json", "[{");
+        put("modbus-clients.json", r#"[{"name": "Bad"}]"#);
+
+        let state = load_test_state(&dir);
+        assert_eq!(state.settings.lock().unwrap().layout, "tabs");
+        let said: Vec<_> = state
+            .config_problems
+            .iter()
+            .map(|p| (p.file.rsplit(['/', '\\']).next().unwrap(), p.lost.join(" ")))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("settings.json", "font_size".to_string()),
+                ("profiles.json", "Bad".to_string()),
+                ("macros.json", String::new()),
+                ("modbus-clients.json", "Bad".to_string()),
+            ]
+        );
+        assert!(state.config_problems[2].unreadable.is_some());
+
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(load_test_state(&empty).config_problems, []);
     }
 
     #[test]
@@ -5973,14 +6024,19 @@ mod tests {
 
         impl Page {
             fn open() -> Self {
-                let (mut state, tmp) = make_test_state();
-                state.settings_store = Arc::new(Mutex::new(SettingsStore::load(
-                    tmp.path().join("settings.json"),
-                )));
+                Self::open_with("{}")
+            }
+
+            /// With `json` in the settings file.
+            fn open_with(json: &str) -> Self {
+                let tmp = tempfile::tempdir().unwrap();
+                std::fs::write(tmp.path().join("settings.json"), json).unwrap();
+                let state = load_test_state(&tmp);
                 let app = mock_builder()
                     .manage(state)
                     .invoke_handler(tauri::generate_handler![
                         super::super::get_settings,
+                        super::super::get_config_problems,
                         super::super::update_settings,
                         super::super::reset_settings,
                         super::super::update_batch_config,
@@ -6074,13 +6130,64 @@ mod tests {
         fn a_failed_write_is_an_error_but_still_applies() {
             let page = Page::open();
             // A directory where the file goes: no write can succeed.
-            std::fs::create_dir(page.tmp.path().join("settings.json")).unwrap();
+            let file = page.tmp.path().join("settings.json");
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
             let new = page.settings_with(json!({ "line_ending": "raw" }));
             let err = page
                 .invoke("update_settings", json!({ "newSettings": new }))
                 .unwrap_err();
             assert!(err.as_str().unwrap().contains("Failed to write settings"));
             assert_eq!(*page.state().line_ending.lock().unwrap(), LineEnding::Raw);
+            // Everything that reads the settings sees the change, and the store
+            // knows that it is not saved (gh #384).
+            let shown = page.invoke("get_settings", json!({})).unwrap();
+            assert_eq!(shown["line_ending"], "raw");
+            let stored = page.state().settings_store.lock().unwrap().get();
+            assert_eq!(stored, settings::AppSettings::default());
+
+            // The next save that works takes it along.
+            std::fs::remove_dir(&file).unwrap();
+            let args = json!({ "folderPath": null, "stopOnFailure": true, "delaySec": 7 });
+            page.invoke("update_batch_config", args).unwrap();
+            assert_eq!(page.on_disk().line_ending, "raw");
+            assert_eq!(page.on_disk().batch_delay_sec, 7);
+        }
+
+        #[test]
+        fn a_failed_reset_changes_nothing() {
+            let page = Page::open();
+            let new = page.settings_with(json!({ "line_ending": "raw" }));
+            page.invoke("update_settings", json!({ "newSettings": new }))
+                .unwrap();
+            let file = page.tmp.path().join("settings.json");
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+
+            let err = page.invoke("reset_settings", json!({})).unwrap_err();
+            assert!(err.as_str().unwrap().contains("Failed to write settings"));
+            let shown = page.invoke("get_settings", json!({})).unwrap();
+            assert_eq!(shown["line_ending"], "raw");
+            assert_eq!(*page.state().line_ending.lock().unwrap(), LineEnding::Raw);
+        }
+
+        #[test]
+        fn the_page_can_ask_what_was_damaged() {
+            let ask = |page: &Page| page.invoke("get_config_problems", json!({})).unwrap();
+            assert_eq!(ask(&Page::open()), json!([]));
+
+            let page = Page::open_with(r#"{"font_size": "big"}"#);
+            let problems = ask(&page);
+            let file = page.tmp.path().join("settings.json");
+            assert_eq!(problems[0]["file"], json!(file));
+            assert_eq!(problems[0]["lost"], json!(["font_size"]));
+            assert_eq!(problems[0]["unreadable"], Value::Null);
+            assert_eq!(problems[0]["copyError"], Value::Null);
+            let copy = problems[0]["copy"].as_str().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(copy).unwrap(),
+                r#"{"font_size": "big"}"#
+            );
         }
 
         #[test]

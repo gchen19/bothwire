@@ -3,6 +3,7 @@
 //! This binary shares the Rust backend modules (serial, hex_store, decoders, etc.)
 //! with the Tauri GUI app and provides command-line access to serial ports.
 
+use app_lib::config_file::ConfigFile;
 use app_lib::decoders::{DecoderEngine, Direction};
 use app_lib::discovery;
 use app_lib::hex_store::HexStore;
@@ -46,31 +47,14 @@ impl CliConfig {
         app_lib::config_dir::config_path("cli.json")
     }
 
-    fn load() -> Self {
-        let path = Self::config_path();
-        if path.exists() {
-            match std::fs::read_to_string(&path) {
-                Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
-                Err(_) => Self::default(),
-            }
-        } else {
-            Self::default()
+    /// The defaults, and the file to save them to. A damaged file is reported
+    /// on stderr (gh #384).
+    fn load() -> (Self, ConfigFile) {
+        let (config, file) = ConfigFile::read(Self::config_path());
+        if let Some(problem) = file.problem() {
+            problem.say();
         }
-    }
-
-    fn save(&self) -> Result<(), String> {
-        let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config dir: {}", e))?;
-        }
-        let json =
-            serde_json::to_string_pretty(self).map_err(|e| format!("Serialize error: {}", e))?;
-        std::fs::write(&path, json).map_err(|e| format!("Write error: {}", e))
-    }
-
-    fn reset(&mut self) {
-        *self = Self::default();
+        (config, file)
     }
 }
 
@@ -2854,14 +2838,14 @@ struct SettingsSetArgs {
 fn run_settings(args: &SettingsArgs) {
     match &args.action {
         SettingsAction::Show => {
-            let config = CliConfig::load();
+            let (config, _) = CliConfig::load();
             // Show always emits JSON (CliConfig is Serialize) — `--json` is a
             // no-op here, kept for symmetry with other commands.
             let json = serde_json::to_string_pretty(&config).unwrap();
             println!("{}", json);
         }
         SettingsAction::Set(set_args) => {
-            let mut config = CliConfig::load();
+            let (mut config, file) = CliConfig::load();
             match set_args.key.as_str() {
                 "default_baud" => {
                     config.default_baud = set_args.value.parse().ok();
@@ -2901,7 +2885,7 @@ fn run_settings(args: &SettingsArgs) {
                     std::process::exit(1);
                 }
             }
-            match config.save() {
+            match file.write(&config) {
                 Ok(()) => {
                     if args.json {
                         let out = json!({
@@ -2926,9 +2910,8 @@ fn run_settings(args: &SettingsArgs) {
             }
         }
         SettingsAction::Reset => {
-            let mut config = CliConfig::load();
-            config.reset();
-            match config.save() {
+            let (_, file) = CliConfig::load();
+            match file.write(&CliConfig::default()) {
                 Ok(()) => {
                     if args.json {
                         println!(

@@ -6,6 +6,7 @@
 // running; this binary just translates MCP tool calls into JSON over
 // `/tmp/bothwire-app.sock` and `/tmp/bothwire-{session-id}.sock`.
 
+use app_lib::config_file::ConfigFile;
 use app_lib::discovery;
 use app_lib::ipc::{self, LocalStream};
 use app_lib::script_server::{READ_DEFAULT_BYTES, READ_MAX_BYTES};
@@ -1058,24 +1059,30 @@ impl DirectRegistry {
     fn load(path: Option<PathBuf>) -> Self {
         let mut sessions = HashMap::new();
         if let Some(p) = &path {
-            if let Ok(text) = std::fs::read_to_string(p) {
-                if let Ok(records) = serde_json::from_str::<Vec<DirectSessionRecord>>(&text) {
-                    for record in records {
-                        sessions.insert(
-                            record.session_id.clone(),
-                            TrackedSession {
-                                record,
-                                child: None,
-                            },
-                        );
-                    }
-                }
+            for record in Self::read_records(p).0 {
+                sessions.insert(
+                    record.session_id.clone(),
+                    TrackedSession {
+                        record,
+                        child: None,
+                    },
+                );
             }
         }
         Self {
             sessions: Mutex::new(sessions),
             registry_path: path,
         }
+    }
+
+    /// The records on disk, and the file to write them back to. A damaged file
+    /// is reported on stderr (gh #384).
+    fn read_records(path: &Path) -> (Vec<DirectSessionRecord>, ConfigFile) {
+        let (records, file) = ConfigFile::read(path.to_path_buf());
+        if let Some(problem) = file.problem() {
+            problem.say();
+        }
+        (records, file)
     }
 
     /// Apply one mutation to the *on-disk* record set with read-modify-write
@@ -1107,10 +1114,8 @@ impl DirectRegistry {
             unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
         }
 
-        let mut records: HashMap<String, DirectSessionRecord> = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<DirectSessionRecord>>(&text).ok())
-            .unwrap_or_default()
+        let (records, file) = Self::read_records(path);
+        let mut records: HashMap<String, DirectSessionRecord> = records
             .into_iter()
             .map(|r| (r.session_id.clone(), r))
             .collect();
@@ -1118,8 +1123,12 @@ impl DirectRegistry {
 
         let mut list: Vec<&DirectSessionRecord> = records.values().collect();
         list.sort_by(|a, b| a.session_id.cmp(&b.session_id));
-        if let Ok(text) = serde_json::to_string_pretty(&list) {
-            let _ = std::fs::write(path, text);
+        if let Err(e) = file.write(&list) {
+            // Not `eprintln!`, which panics when nothing reads stderr.
+            let _ = writeln!(
+                std::io::stderr(),
+                "Could not save the list of headless sessions: {e}"
+            );
         }
         drop(lock);
         Some(result)
@@ -4109,7 +4118,8 @@ mod tests {
 
     #[test]
     fn test_registry_load_tolerates_missing_and_corrupt_files() {
-        let path = temp_registry_path("corrupt");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-sessions.json");
         // Missing file → empty registry.
         assert!(DirectRegistry::load(Some(path.clone()))
             .snapshot()
@@ -4119,7 +4129,25 @@ mod tests {
         assert!(DirectRegistry::load(Some(path.clone()))
             .snapshot()
             .is_empty());
-        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_registry_change_keeps_the_sessions_beside_a_bad_record() {
+        // gh #384: one bad record made the next change forget every session,
+        // whose processes nobody could then stop.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-sessions.json");
+        let record = |id: &str, pid: Value| json!({"session_id": id, "pid": pid, "port": "/dev/x", "baud": 9600, "socket": "/s"});
+        let list = json!([
+            record("good", json!(1)),
+            record("bad", json!("?")),
+            record("gone", json!(3)),
+        ]);
+        std::fs::write(&path, list.to_string()).unwrap();
+        let registry = DirectRegistry::load(Some(path.clone()));
+        registry.remove("gone").unwrap();
+        let left: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(left, json!([record("good", json!(1))]));
     }
 
     #[test]

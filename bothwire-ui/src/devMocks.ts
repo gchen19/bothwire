@@ -410,6 +410,7 @@ type Handler = (args: Record<string, unknown>) => unknown;
 const HANDLERS: Record<string, Handler> = {
   // ── Settings ──────────────────────────────────────────────────────────────
   get_settings: () => settings,
+  get_config_problems: () => [],
   update_settings: (args) => {
     // `update_settings` replaces the whole struct (see CLAUDE.md / gh #193),
     // so mirror that: take what was sent rather than merging, or the mock

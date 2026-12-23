@@ -174,6 +174,12 @@
     "fontSize": "Font size",
     "autoReconnect": "Auto-reconnect"
   },
+  "configProblem": {
+    "unreadable": "{{file}} could not be read ({{error}}), so nothing in it is in use.",
+    "partlyLost": "Parts of {{file}} could not be read, and are reset or left out: {{parts}}. Everything else was kept.",
+    "copy": "The file as it was is kept in {{copy}}. Quit Bothwire before you repair it.",
+    "noCopy": "It could not be copied ({{error}}), so Bothwire will not write to it. Fix that and start Bothwire again."
+  },
   "settings": {
     "title": "Settings",
     "saveFailed": "Couldn't save settings: {{error}}. The change applies now but will be lost when Bothwire closes.",

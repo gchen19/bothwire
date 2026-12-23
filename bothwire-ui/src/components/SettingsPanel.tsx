@@ -6,7 +6,7 @@ import { defaultThemeFor, resolveMode, themesFor } from "../theme";
 import { ArrowCounterClockwise, Plus, Trash, X, Warning } from "@phosphor-icons/react";
 import { SUPPORTED_LOCALES, setLanguage } from "../i18n";
 import { baudOptions } from "../baudRates";
-import { flushSettings, saveSettings, setCachedSettings, useSettingsSaveError } from "../settingsSync";
+import { dismissSettingsSaveError, flushSettings, saveSettings, setCachedSettings, useSettingsSaveError } from "../settingsSync";
 import type { RecentConnection } from "../recents";
 import {
   KEY_ACTIONS,
@@ -257,6 +257,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
     try {
       const defaults = await invoke<AppSettings>("reset_settings");
       setResetError(null);
+      dismissSettingsSaveError();
       setSettings(defaults);
       setCachedSettings(defaults);
       setLanguage(defaults.language);
@@ -319,11 +320,14 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
           </button>
         </div>
 
-        {(saveError ?? resetError) !== null && (
+        {saveError !== null && (
           <p className="settings-error" role="alert" data-testid="settings-save-error">
-            {saveError !== null
-              ? t("settings.saveFailed", { error: saveError })
-              : t("settings.resetFailed", { error: resetError })}
+            {t("settings.saveFailed", { error: saveError })}
+          </p>
+        )}
+        {resetError !== null && (
+          <p className="settings-error" role="alert" data-testid="settings-reset-error">
+            {t("settings.resetFailed", { error: resetError })}
           </p>
         )}
 

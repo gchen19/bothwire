@@ -53,6 +53,10 @@ desktop app, a command-line tool and an MCP server that share one engine.
   (#357).
 - Each session has its own terminal: switching shows its own output, including
   what arrived in the background and the first bytes after opening (#358).
+- Settings, profiles, macros and Modbus clients survive a crash or a full disk
+  during a save. One value that can't be read no longer resets the others, and a
+  damaged file is kept as a copy: the app, the CLI and the MCP server say where
+  (#384).
 
 ### Known limits
 - XMODEM works only with CRC. A device that knows only the older checksum mode does not

@@ -1,5 +1,5 @@
+use crate::config_file::{ConfigFile, Problem};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::PathBuf;
 
 /// A saved connection profile — named serial port configuration.
@@ -19,7 +19,7 @@ pub struct ConnectionProfile {
 /// Persists connection profiles to a JSON file on disk.
 pub struct ProfileStore {
     profiles: Vec<ConnectionProfile>,
-    file_path: PathBuf,
+    file: ConfigFile,
 }
 
 impl Default for ProfileStore {
@@ -33,37 +33,27 @@ impl ProfileStore {
     pub fn new() -> Self {
         ProfileStore {
             profiles: Vec::new(),
-            file_path: PathBuf::from("/tmp/bothwire-profiles-test.json"),
+            file: ConfigFile::new(PathBuf::from("/tmp/bothwire-profiles-test.json")),
         }
     }
 
     /// Load profiles from a JSON file. Creates an empty store if the file doesn't exist.
+    /// Profiles that can't be read are left out: see [`Self::problem`].
     pub fn load(path: PathBuf) -> Self {
-        let profiles = if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-                Err(_) => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
-        ProfileStore {
-            profiles,
-            file_path: path,
-        }
+        let (profiles, file) = ConfigFile::read::<Vec<ConnectionProfile>>(path);
+        Self { profiles, file }
+    }
+
+    /// What was wrong with the file when it was loaded.
+    pub fn problem(&self) -> Option<&Problem> {
+        self.file.problem()
     }
 
     /// Persist current profiles to disk.
     pub fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.file_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config dir: {}", e))?;
-        }
-        let json = serde_json::to_string_pretty(&self.profiles)
-            .map_err(|e| format!("Failed to serialize profiles: {}", e))?;
-        fs::write(&self.file_path, json)
-            .map_err(|e| format!("Failed to write profiles file: {}", e))?;
-        Ok(())
+        self.file
+            .write(&self.profiles)
+            .map_err(|e| format!("Failed to write profiles file: {}", e))
     }
 
     /// Return all profiles sorted by last_used (most recent first).
@@ -298,5 +288,19 @@ mod tests {
         let path = std::env::temp_dir().join("bothwire-nonexistent-profiles-12345/profiles.json");
         let store = ProfileStore::load(path);
         assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn a_bad_profile_does_not_lose_the_others() {
+        // gh #384
+        let path = temp_path();
+        let good = make_profile("good", "Good", 9600);
+        let list = serde_json::json!([good, {"id": "bad", "name": "Bad"}]);
+        std::fs::write(&path, list.to_string()).unwrap();
+        let store = ProfileStore::load(path.clone());
+        assert_eq!(store.list(), std::slice::from_ref(&good));
+        assert_eq!(store.problem().unwrap().lost, ["Bad"]);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

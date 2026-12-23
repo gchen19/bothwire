@@ -8,10 +8,10 @@
 //! holding a Vec of `ModbusDeviceProfile`, matching the pattern in
 //! `profiles.rs`.
 
+use crate::config_file::{ConfigFile, Problem};
 use crate::modbus::client::{RegisterDataType, WordOrder};
 use crate::serial::SerialConfig;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::PathBuf;
 
 /// Transport family for a Modbus client session.
@@ -130,38 +130,27 @@ pub struct ModbusDeviceProfile {
 /// Persisted list of Modbus device profiles.
 pub struct ModbusProfileStore {
     profiles: Vec<ModbusDeviceProfile>,
-    file_path: PathBuf,
+    file: ConfigFile,
 }
 
 impl ModbusProfileStore {
-    /// Load from a JSON file. Returns an empty store if the file is missing
-    /// or unparseable.
+    /// Load from a JSON file. Returns an empty store if the file is missing.
+    /// Profiles that can't be read are left out: see [`Self::problem`].
     pub fn load(path: PathBuf) -> Self {
-        let profiles = if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-                Err(_) => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
-        Self {
-            profiles,
-            file_path: path,
-        }
+        let (profiles, file) = ConfigFile::read::<Vec<ModbusDeviceProfile>>(path);
+        Self { profiles, file }
+    }
+
+    /// What was wrong with the file when it was loaded.
+    pub fn problem(&self) -> Option<&Problem> {
+        self.file.problem()
     }
 
     /// Persist to disk.
     pub fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.file_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config dir: {}", e))?;
-        }
-        let json = serde_json::to_string_pretty(&self.profiles)
-            .map_err(|e| format!("Failed to serialize modbus profiles: {}", e))?;
-        fs::write(&self.file_path, json)
-            .map_err(|e| format!("Failed to write modbus profiles: {}", e))?;
-        Ok(())
+        self.file
+            .write(&self.profiles)
+            .map_err(|e| format!("Failed to write modbus profiles: {}", e))
     }
 
     /// List profiles sorted by last_used (most recent first, unused last).
@@ -203,13 +192,6 @@ impl ModbusProfileStore {
             false
         }
     }
-}
-
-/// Default location for the Modbus profile file:
-/// `~/.config/bothwire/modbus-clients.json` (XDG on Linux, `Application
-/// Support` on macOS, `AppData` on Windows via the `dirs` crate).
-pub fn default_profile_path() -> PathBuf {
-    crate::config_dir::config_path("modbus-clients.json")
 }
 
 #[cfg(test)]
@@ -427,7 +409,7 @@ mod tests {
     #[test]
     fn test_store_load_corrupted_file_returns_empty() {
         let path = temp_path();
-        fs::write(&path, "not valid json {").unwrap();
+        std::fs::write(&path, "not valid json {").unwrap();
         let store = ModbusProfileStore::load(path.clone());
         assert!(store.list().is_empty());
 
@@ -435,18 +417,16 @@ mod tests {
     }
 
     #[test]
-    fn test_default_profile_path_in_bothwire_dir() {
-        let path = default_profile_path();
-        let components: Vec<_> = path.components().collect();
-        let as_strs: Vec<&str> = components
-            .iter()
-            .map(|c| c.as_os_str().to_str().unwrap_or(""))
-            .collect();
-        assert!(as_strs.contains(&"bothwire"), "got: {:?}", path);
-        assert!(
-            path.file_name().unwrap() == "modbus-clients.json",
-            "got: {:?}",
-            path
-        );
+    fn a_bad_profile_does_not_lose_the_others() {
+        // gh #384
+        let path = temp_path();
+        let good = make_rtu_profile("good", "Good");
+        let list = serde_json::json!([good, {"id": "bad", "name": "Bad"}]);
+        std::fs::write(&path, list.to_string()).unwrap();
+        let store = ModbusProfileStore::load(path.clone());
+        assert_eq!(store.list(), std::slice::from_ref(&good));
+        assert_eq!(store.problem().unwrap().lost, ["Bad"]);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

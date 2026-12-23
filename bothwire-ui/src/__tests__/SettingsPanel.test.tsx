@@ -163,6 +163,28 @@ describe("SettingsPanel", () => {
     vi.mocked(invoke).mockImplementation(working);
   });
 
+  it("says so when Reset fails after a failed save, and drops both once it works", async () => {
+    const working = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((cmd, args) =>
+      cmd === "update_settings" || cmd === "reset_settings"
+        ? Promise.reject("disk full")
+        : working(cmd, args)
+    );
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    fireEvent.change(await screen.findByTestId("settings-layout"), { target: { value: "tabs" } });
+    await screen.findByTestId("settings-save-error");
+    fireEvent.click(screen.getByTestId("settings-reset"));
+    expect(await screen.findByTestId("settings-reset-error")).toHaveTextContent(/disk full/);
+    // The unsaved change is still there, and still unsaved.
+    expect(screen.getByTestId("settings-save-error")).toBeInTheDocument();
+
+    vi.mocked(invoke).mockImplementation(working);
+    fireEvent.click(screen.getByTestId("settings-reset"));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
   it("shows empty state when no decoder plugins are loaded", async () => {
     render(
       <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />

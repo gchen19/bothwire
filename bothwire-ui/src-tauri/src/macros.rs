@@ -1,5 +1,5 @@
+use crate::config_file::{ConfigFile, Problem};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::PathBuf;
 
 /// A single action in a macro sequence.
@@ -26,38 +26,27 @@ pub struct Macro {
 /// Persists macros to a JSON file on disk.
 pub struct MacroStore {
     macros: Vec<Macro>,
-    file_path: PathBuf,
+    file: ConfigFile,
 }
 
 impl MacroStore {
     /// Load macros from a JSON file. Creates an empty store if the file doesn't exist.
+    /// Macros that can't be read are left out: see [`Self::problem`].
     pub fn load(path: PathBuf) -> Self {
-        let macros = if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-                Err(_) => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
-        MacroStore {
-            macros,
-            file_path: path,
-        }
+        let (macros, file) = ConfigFile::read::<Vec<Macro>>(path);
+        Self { macros, file }
+    }
+
+    /// What was wrong with the file when it was loaded.
+    pub fn problem(&self) -> Option<&Problem> {
+        self.file.problem()
     }
 
     /// Persist current macros to disk.
     pub fn save(&self) -> Result<(), String> {
-        // Ensure parent directory exists
-        if let Some(parent) = self.file_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config dir: {}", e))?;
-        }
-        let json = serde_json::to_string_pretty(&self.macros)
-            .map_err(|e| format!("Failed to serialize macros: {}", e))?;
-        fs::write(&self.file_path, json)
-            .map_err(|e| format!("Failed to write macros file: {}", e))?;
-        Ok(())
+        self.file
+            .write(&self.macros)
+            .map_err(|e| format!("Failed to write macros file: {}", e))
     }
 
     /// Return all macros.
@@ -220,6 +209,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bothwire-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("macros.json")
+    }
+
+    #[test]
+    fn a_bad_macro_does_not_lose_the_others() {
+        // gh #384
+        let path = temp_path();
+        let good = r#"{"id": "good", "name": "Good", "actions": []}"#;
+        std::fs::write(
+            &path,
+            format!(r#"[{good}, {{"id": "bad", "name": "Bad"}}]"#),
+        )
+        .unwrap();
+        let store = MacroStore::load(path.clone());
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].name, "Good");
+        assert_eq!(store.problem().unwrap().lost, ["Bad"]);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

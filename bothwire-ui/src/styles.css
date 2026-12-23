@@ -4094,6 +4094,9 @@ select.form-select {
 
 .alert-banner-message {
   flex: 1;
+  min-width: 0;
+  /* A file path has no spaces to wrap at. */
+  overflow-wrap: anywhere;
   color: var(--fg);
 }
 
