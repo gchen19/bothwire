@@ -1,2 +1,0 @@
-﻿BOM-prefixed UTF-8 file
-Second line

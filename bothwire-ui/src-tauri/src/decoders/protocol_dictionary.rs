@@ -1,6 +1,5 @@
-//! Protocol-agnostic decoder driven by a JSON schema. Schema fields mirror
-//! the Swift reference `legacy/swift/Binate/Models/ProtocolDictionaryDecoder.swift` 1:1
-//! on the wire (camelCase) via `#[serde(rename_all = "camelCase")]`.
+//! Protocol-agnostic decoder driven by a JSON schema. Schema fields are the
+//! ones the retired Swift app read, camelCase on the wire via `#[serde(rename_all = "camelCase")]`.
 //!
 //! Layers:
 //! - L1 (this file, top): data model + loader + legacy AT migration.
@@ -2004,8 +2003,7 @@ mod tests {
     // ============================================================
     // L2 — Decoder behavior: classify / extract / colorize.
     //
-    // The fixtures below mirror the Swift tests in
-    // `legacy/swift/BinateTests/ProtocolDictionaryDecoderTests.swift`.
+    // The fixtures below come from the tests of the retired Swift app.
     // ============================================================
 
     fn rx_resp(

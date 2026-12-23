@@ -5,7 +5,7 @@
 //! Unlike RTU's inter-frame silence gap, ASCII frames are delimited by
 //! the CRLF terminator, so no framing-delay heuristic is needed.
 //!
-//! Ported from `legacy/swift/Binate/Models/ModbusTransport.swift` (`ModbusSerialASCIITransport`).
+//! Ported from the retired Swift app.
 
 use crate::decoders::modbus_pdu;
 use crate::modbus::transport::{

@@ -1,9 +1,9 @@
 //! Modbus transport layer — abstract trait plus Serial RTU implementation.
 //!
-//! Ported from `legacy/swift/Binate/Models/ModbusTransport.swift`. The Swift version uses
-//! async/await with `CheckedContinuation`; the Rust version is synchronous and
-//! polls the receive buffer with a framing-silence gap, matching Modbus RTU's
-//! timer-based framing rules (≥3.5 character silence = frame boundary).
+//! Ported from the retired Swift app, which used async/await. This version is
+//! synchronous and polls the receive buffer with a framing-silence gap,
+//! matching Modbus RTU's timer-based framing rules (≥3.5 character silence =
+//! frame boundary).
 
 use crate::decoders::modbus_pdu;
 use crate::serial::SerialSession;

@@ -16,7 +16,6 @@ import { fileURLToPath } from 'node:url';
 
 /** Exempt files and directories (a directory ends in `/`). */
 export const PATHS = [
-  ['legacy/', 'the retired Swift app and CLI, frozen under their old names'],
   ['docs/Upgrading.md', 'tells people who used the old name how to move'],
   ['bothwire-ui/src-tauri/src/upgrade.rs', 'copies the settings of an old install'],
   ['bothwire-ui/src-tauri/tests/upgrade.rs', 'tests of that copy'],
@@ -51,12 +50,6 @@ export const LINES = [
   ],
   [['.github/workflows/'], /C:\\cargo-target\\binate\b/g, 'build directory on the Windows runners'],
   [[''], /\bgchen19\/Binate(?:#|\/(?:issues|pull)\/)\d+/g, 'issue and pull request references'],
-  [[''], /\blegacy\/swift\/[\w./-]+/g, 'paths into the frozen Swift code'],
-  [
-    ['.github/workflows/build.yml', 'scripts/install-cli.sh'],
-    /\bBinateCLI\b/g,
-    'the retired Swift CLI',
-  ],
   [
     ['CHANGELOG.md', 'README.md', 'docs/README.md', 'docs/Install.md'],
     /\bUpgrading from Binate\b|\bUsed the program as Binate\?|^- Binate is now Bothwire\.|\bcopies your Binate settings\b|If a `binate` folder from an older version\b/g,

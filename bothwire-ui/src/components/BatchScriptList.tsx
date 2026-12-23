@@ -1,4 +1,4 @@
-// Batch script sidebar — port of legacy/swift/Binate/Views/BatchScriptListView.swift.
+// Batch script sidebar, ported from the retired Swift app.
 // Drag-reorderable list of .py files in a chosen folder, per-row select
 // checkbox, per-row run status, plus a toolbar (folder / run-selected /
 // options / rescan) and a Select-All bar.

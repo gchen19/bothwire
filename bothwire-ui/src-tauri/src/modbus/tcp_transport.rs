@@ -8,9 +8,7 @@
 //! `Length` counts Unit ID + PDU bytes, i.e. the remaining bytes after
 //! the length field itself.
 //!
-//! Ported from `legacy/swift/Binate/Models/ModbusTransport.swift`. The Swift version
-//! uses `NWConnection` (macOS-only, Network.framework); the Rust version
-//! uses `std::net::TcpStream` for cross-platform portability. Internally,
+//! Uses `std::net::TcpStream`, which works on every platform. Internally,
 //! `send_request` blocks on a per-transaction oneshot channel that the
 //! background reader thread fulfils when the matching MBAP frame arrives.
 

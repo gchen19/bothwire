@@ -1,3 +1,0 @@
-Normal text then more
-[31mRed ANSI[0m
- DELETE char

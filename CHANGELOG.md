@@ -62,5 +62,5 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - In the app, the decoders see what a device sends, not what you send to it.
 
 ### Removed
-- The original SwiftUI macOS app and Swift CLI are retired to `legacy/swift/`
-  and are not part of any release.
+- The original SwiftUI macOS app and Swift CLI. Their source is only in the Git
+  history now (`git log -- legacy/swift`).

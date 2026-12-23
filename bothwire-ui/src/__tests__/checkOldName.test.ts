@@ -59,16 +59,15 @@ describe("check-old-name", () => {
     expect(lineHasOldName("bothwire-ui/src/App.tsx", '"binate-mac"')).toBe(true);
   });
 
-  it("allows issue links and paths into the frozen code, not the old repository address", () => {
+  it("allows issue links, not the old repository address", () => {
     expect(lineHasOldName("docs/x.md", "[#24](https://github.com/gchen19/Binate/issues/24)")).toBe(false);
-    expect(lineHasOldName("bothwire-ui/src/a.ts", "// legacy/swift/Binate/Models/Macro.swift")).toBe(false);
     expect(lineHasOldName("docs/x.md", "git clone https://github.com/gchen19/Binate.git")).toBe(true);
   });
 
   it("checks the names of files too", () => {
     expect(pathHasOldName("python/binate/client.py")).toBe(true);
-    expect(pathHasOldName("legacy/swift/Binate/Models/Macro.swift")).toBe(false);
-    expect(pathHasOldName("docs/legacy/Binate.md")).toBe(true);
+    expect(pathHasOldName("docs/Upgrading.md")).toBe(false);
+    expect(pathHasOldName("legacy/swift/Binate/Models/Macro.swift")).toBe(true);
   });
 
   it("gives every exception a reason", () => {
@@ -78,7 +77,7 @@ describe("check-old-name", () => {
 
   it("fails naming the file and line, and passes once they are fixed", () => {
     const bad = check({
-      "legacy/a.txt": "Binate\n",
+      "docs/Upgrading.md": "Binate\n",
       "docs/a.md": "fine\nrun binate ports\n",
       "logo/binate.svg": "<svg/>\n",
     });
@@ -87,7 +86,7 @@ describe("check-old-name", () => {
     expect(bad.out).toContain("logo/binate.svg: the path itself");
     expect(bad.out).toContain("2 place(s)");
 
-    const good = check({ "legacy/a.txt": "Binate\n", "docs/a.md": "run bothwire ports\n" });
+    const good = check({ "docs/Upgrading.md": "Binate\n", "docs/a.md": "run bothwire ports\n" });
     expect(good.out).toContain("✓ old name");
     expect(good.code).toBe(0);
   });

@@ -18,7 +18,6 @@ import { fileURLToPath } from 'node:url';
 
 /** Not checked, each with its reason (a directory ends in `/`). */
 export const SKIP = [
-  ['legacy/', 'the retired Swift app, kept as it was'],
   ['.github/workflows/', 'names documents that move with the runners it describes'],
   ['bothwire-ui/scripts/e2e.ps1', 'names the setup guide of the Windows test machine'],
   ['bothwire-ui/scripts/provision-e2e.ps1', 'names the setup guide of the Windows test machine'],

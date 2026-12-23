@@ -217,8 +217,8 @@ jobs:
         run: npm run e2e
 
   # ── Rust CLI + MCP (macOS) ──
-  # The only macOS coverage in CI. It used to build and test the Swift
-  # BinateCLI; that code is frozen under legacy/swift/ now (gh #307), so the
+  # The only macOS coverage in CI. It used to build and test the
+  # Swift CLI; that code is gone from the tree (gh #307), so the
   # self-hosted 'binate-mac' runner compiles what actually ships instead: the
   # Rust `bothwire` CLI and `bothwire-mcp`. That is also the cheapest way to find out
   # the release job's macOS path still builds before a tag does (gh #298).

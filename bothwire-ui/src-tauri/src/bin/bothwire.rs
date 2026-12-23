@@ -197,10 +197,9 @@ fn app_socket_available() -> bool {
 //
 // Persistent Unix-domain socket client that stays connected and multiplexes
 // pushed events (`{"event": ...}`) with normal command responses
-// (`{"ok": ...}`). Mirrors legacy/swift/BinateCLI/StreamingSocketClient.swift — a
-// background thread reads from the socket, accumulates bytes into a line
-// buffer, and dispatches each complete JSON line to either the event or
-// response callback.
+// (`{"ok": ...}`). A background thread reads from the socket, accumulates
+// bytes into a line buffer, and dispatches each complete JSON line to either
+// the event or response callback.
 
 type EventCb = Box<dyn Fn(&serde_json::Value) + Send + 'static>;
 type DisconnectCb = Box<dyn Fn() + Send + 'static>;

@@ -1,9 +1,8 @@
 //! Modbus client configuration + persisted device profiles.
 //!
-//! Ported from `legacy/swift/Binate/Models/ModbusClientConfig.swift`. The Swift struct
-//! is a runtime-only value type; on the Rust side we also persist named
-//! device profiles (transport, unit ID, poll interval, register table with
-//! labels) so the UI can recall a specific device layout across sessions.
+//! Besides the runtime configuration, this persists named device profiles
+//! (transport, unit ID, poll interval, register table with labels) so the UI
+//! can recall a specific device layout across sessions.
 //!
 //! Profiles live at `~/.config/bothwire/modbus-clients.json` — one JSON file
 //! holding a Vec of `ModbusDeviceProfile`, matching the pattern in

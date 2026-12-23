@@ -1,4 +1,0 @@
-Accented: café, naïve, Ångström
-CJK: 日本語テスト
-Emoji: 🔌📡🛰️
-Greek: αβγδε

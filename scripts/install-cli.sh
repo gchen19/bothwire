@@ -4,8 +4,7 @@
 # Installs the **Rust** CLI (bothwire-ui/src-tauri/src/bin/bothwire.rs) — the
 # actively-developed binary that carries the Tauri product's feature set
 # (modbus, self-registering `direct` sessions per gh #172, etc.) and the one
-# `bothwire-mcp` shells out to. The old Swift `BinateCLI` is frozen under
-# legacy/swift/ (gh #307) and is not built or installed.
+# `bothwire-mcp` shells out to.
 #
 # Usage:
 #   ./scripts/install-cli.sh [--prefix /usr/local]

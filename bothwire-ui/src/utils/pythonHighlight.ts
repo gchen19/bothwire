@@ -1,4 +1,4 @@
-// Port of legacy/swift/Binate/Views/ScriptEditorView.swift PythonSyntaxHighlighter.
+// Python syntax highlighter, ported from the retired Swift app.
 // Produces a sorted list of non-overlapping highlight ranges. The caller
 // renders tokens as coloured <span>s with the gaps between them as default
 // text.
