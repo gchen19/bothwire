@@ -1,0 +1,6 @@
+# The one Rust that builds, tests and releases Binate (gh #367). rustup installs
+# it on first use. Bump it on purpose, in its own PR.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

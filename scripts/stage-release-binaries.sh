@@ -22,6 +22,8 @@
 #                  that passes `--target` (the gh #143 arch matrix: `universal`,
 #                  a cross-built `aarch64`) must set this to match, because the
 #                  host triple no longer describes its output.
+#   RELEASE_VERSION  the version both binaries must report (gh #367). Unset, the
+#                  smoke test only checks that they report one.
 #   SKIP_SMOKE=1   do not execute the staged binaries. Needed only when they are
 #                  not runnable on the build machine (cross builds, again #143).
 #
@@ -83,16 +85,32 @@ done
 
 [ "${SKIP_SMOKE:-0}" = "1" ] && exit 0
 
-# Smoke: a staged asset has to at least start. The GUI binary is not launched.
+# Smoke: a staged asset has to at least start, and be the version it is released
+# as. The GUI binary is not launched.
+check_version() {
+    local name="$1" bin="$2" got ok=1
+    got="$("$bin" --version </dev/null)" || ok=0
+    if [ -n "${RELEASE_VERSION:-}" ]; then
+        [ "$got" = "$name $RELEASE_VERSION" ] || ok=0
+    else
+        [[ "$got" == "$name "* ]] || ok=0
+    fi
+    if [ "$ok" -eq 0 ]; then
+        echo "Error: $bin --version printed '$got', expected '$name ${RELEASE_VERSION:-<version>}'" >&2
+        exit 1
+    fi
+    echo "$got"
+}
 for bin in "${BINARIES[@]}"; do
     dst="$DIST_DIR/$bin-$OS-$ARCH"
     case "$bin" in
         binate)
-            "$dst" --version
+            check_version binate "$dst"
             ;;
         binate-mcp)
-            # No `--version`: it speaks MCP on stdio. One `initialize` round-trip
-            # proves it starts and answers as itself; stdin EOF then ends it.
+            check_version binate-mcp "$dst"
+            # And it has to serve: one `initialize` round-trip over stdio;
+            # stdin EOF then ends it.
             REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"release-smoke","version":"0"}}}'
             RESP="$(printf '%s\n' "$REQ" | "$dst" 2>/dev/null || true)"
             case "$RESP" in

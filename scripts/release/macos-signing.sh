@@ -13,18 +13,20 @@
 #                       normal "Open Anyway" path instead).
 #   sign-binaries F...  Developer ID-sign standalone binaries (hardened runtime,
 #                       secure timestamp) and notarize them, when credentials
-#                       allow. Bare Mach-O files cannot be stapled; Gatekeeper
-#                       checks the notarization ticket online on first run.
+#                       allow. Fails if setup announced notarization and it did
+#                       not happen. Bare Mach-O files cannot be stapled;
+#                       Gatekeeper checks the ticket online on first run.
 #   cleanup             delete the keychain and restore the search list. Run
-#                       with `if: always()` — the runner is self-hosted, so a
-#                       leaked keychain would outlive the job.
+#                       with `if: always()`: on a self-hosted runner a leaked
+#                       keychain would outlive the job.
 #
 # Inputs (environment; all optional):
 #   APPLE_CERTIFICATE            base64 of the Developer ID Application .p12
 #   APPLE_CERTIFICATE_PASSWORD   its export password
 #   APPLE_SIGNING_IDENTITY       identity name; found in the .p12 when unset
 #   Notarization, either an App Store Connect API key (preferred) ...
-#   APPLE_API_ISSUER, APPLE_API_KEY (key id), APPLE_API_KEY_P8 (file contents)
+#   APPLE_API_ISSUER, APPLE_API_KEY (key id), APPLE_API_KEY_P8 (file contents;
+#   setup writes it to a file and exports APPLE_API_KEY_PATH for later steps)
 #   ... or an Apple ID with an app-specific password:
 #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
 #
@@ -42,7 +44,7 @@ emit_env() { if [ -n "${GITHUB_ENV:-}" ]; then echo "$1=$2" >> "$GITHUB_ENV"; el
 emit_out() { if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$1=$2" >> "$GITHUB_OUTPUT"; else echo "output $1=$2"; fi; }
 
 notary_mode() {
-    if [ -n "${APPLE_API_ISSUER:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_P8:-}" ]; then
+    if [ -n "${APPLE_API_ISSUER:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_P8:-}${APPLE_API_KEY_PATH:-}" ]; then
         echo api-key
     elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
         echo apple-id
@@ -60,6 +62,7 @@ cmd_setup() {
         return 0
     fi
 
+    umask 077 # the certificate and API key are written to disk below
     local kc_pass p12
     kc_pass="$(openssl rand -hex 24)"
     p12="$TMP/binate-release.p12"
@@ -91,6 +94,8 @@ cmd_setup() {
     # Tauri notarizes the .app itself when these are in its environment.
     # They are exported only when complete: Tauri treats a variable that is
     # present but empty as "notarize with nothing" and fails the build.
+    # BINATE_NOTARIZED makes sign-binaries keep the promise made here: the
+    # release notes drop the quarantine steps on the strength of it.
     case "$(notary_mode)" in
         api-key)
             local p8="$TMP/AuthKey_${APPLE_API_KEY}.p8"
@@ -98,11 +103,13 @@ cmd_setup() {
             emit_env APPLE_API_ISSUER "$APPLE_API_ISSUER"
             emit_env APPLE_API_KEY "$APPLE_API_KEY"
             emit_env APPLE_API_KEY_PATH "$p8"
+            emit_env BINATE_NOTARIZED true
             emit_out notarized true ;;
         apple-id)
             emit_env APPLE_ID "$APPLE_ID"
             emit_env APPLE_PASSWORD "$APPLE_PASSWORD"
             emit_env APPLE_TEAM_ID "$APPLE_TEAM_ID"
+            emit_env BINATE_NOTARIZED true
             emit_out notarized true ;;
         none)
             echo "::warning::signed but NOT notarized: no notarization credentials. Gatekeeper will still block a downloaded copy."
@@ -122,23 +129,33 @@ cmd_sign_binaries() {
         codesign --verify --strict --verbose=2 "$f"
     done
 
-    local mode zip
+    local mode
     mode="$(notary_mode)"
-    if [ "$mode" = none ]; then
+    if [ "$mode" = none ] && [ "${BINATE_NOTARIZED:-}" = true ]; then
+        echo "::error::setup announced a notarized release, but the credentials did not reach sign-binaries" >&2
+        exit 1
+    elif [ "$mode" = none ]; then
         echo "::warning::standalone binaries signed but not notarized"
         return 0
     fi
     # notarytool takes one archive; ditto -c archives one source, so stage.
     local stage="$TMP/binate-binaries-notarize" zip="$TMP/binate-binaries-notarize.zip"
     rm -rf "$stage" "$zip"; mkdir -p "$stage"; cp "$@" "$stage/"
-    /usr/bin/ditto -c -k --keepParent "$stage" "$zip"
+    ditto -c -k --keepParent "$stage" "$zip"
+    local credentials result
     if [ "$mode" = api-key ]; then
-        xcrun notarytool submit "$zip" --wait \
-            --key "${APPLE_API_KEY_PATH:-$TMP/AuthKey_${APPLE_API_KEY}.p8}" \
-            --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+        credentials=(--key "${APPLE_API_KEY_PATH:-$TMP/AuthKey_${APPLE_API_KEY}.p8}"
+            --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
     else
-        xcrun notarytool submit "$zip" --wait \
-            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
+        credentials=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+    fi
+    # Read the verdict rather than trust the exit status, which reports whether
+    # the submission was processed.
+    result="$(xcrun notarytool submit "$zip" --wait "${credentials[@]}" 2>&1)" || { echo "$result" >&2; exit 1; }
+    echo "$result"
+    if ! grep -q 'status: Accepted' <<< "$result"; then
+        echo "::error::Apple did not accept the standalone binaries for notarization" >&2
+        exit 1
     fi
     rm -rf "$stage" "$zip"
 }

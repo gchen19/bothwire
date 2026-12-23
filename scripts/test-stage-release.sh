@@ -29,14 +29,14 @@ esac
 HOST_ARCH="$(rustc -vV | sed -n 's/^host: //p')"
 HOST_ARCH="${HOST_ARCH%%-*}"
 
-# A fake cargo release dir: a CLI that answers --version, an MCP server that
-# answers `initialize` the way the real one identifies itself, and a GUI binary
+# A fake cargo release dir: a CLI and an MCP server that answer --version, the
+# latter also `initialize` the way the real one identifies itself, and a GUI binary
 # that must never be executed by the smoke step.
 make_release_dir() {
     local dir="$1"
     mkdir -p "$dir"
     printf '#!/bin/sh\necho "binate 9.9.9"\n' > "$dir/binate"
-    printf '#!/bin/sh\nread -r _\necho '"'"'{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"binate-mcp","version":"9.9.9"}}}'"'"'\n' > "$dir/binate-mcp"
+    printf '#!/bin/sh\n[ "$1" = --version ] && { echo "binate-mcp 9.9.9"; exit; }\nread -r _\necho '"'"'{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"binate-mcp","version":"9.9.9"}}}'"'"'\n' > "$dir/binate-mcp"
     printf '#!/bin/sh\ntouch "%s/gui-was-launched"\n' "$WORK" > "$dir/binate-ui"
     chmod +x "$dir/binate" "$dir/binate-mcp" "$dir/binate-ui"
 }
@@ -68,11 +68,17 @@ check "exits non-zero" "[ $? -ne 0 ]"
 
 echo "== an MCP binary that does not answer initialize is fatal =="
 make_release_dir "$WORK/rel-mute"
-printf '#!/bin/sh\nexit 0\n' > "$WORK/rel-mute/binate-mcp"
+printf '#!/bin/sh\n[ "$1" = --version ] && echo "binate-mcp 9.9.9"\nexit 0\n' > "$WORK/rel-mute/binate-mcp"
 "$STAGE" "$WORK/rel-mute" "$WORK/dist5" >/dev/null 2>&1
 check "exits non-zero" "[ $? -ne 0 ]"
 SKIP_SMOKE=1 "$STAGE" "$WORK/rel-mute" "$WORK/dist6" >/dev/null 2>&1
 check "SKIP_SMOKE=1 stages without executing" "[ $? -eq 0 ] && [ -f '$WORK/dist6/binate-mcp-$OS-$HOST_ARCH' ]"
+
+echo "== RELEASE_VERSION must be what both binaries report (gh #367) =="
+RELEASE_VERSION=9.9.9 "$STAGE" "$WORK/rel" "$WORK/dist8" >/dev/null 2>&1
+check "the right version passes" "[ $? -eq 0 ]"
+RELEASE_VERSION=9.9.10 "$STAGE" "$WORK/rel" "$WORK/dist9" >/dev/null 2>&1
+check "another version is fatal" "[ $? -ne 0 ]"
 
 echo "== a CLI that cannot run is fatal =="
 make_release_dir "$WORK/rel-badcli"

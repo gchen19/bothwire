@@ -4,7 +4,7 @@ This guide builds and installs all three Binate artifacts from one source tree (
 
 | Artifact | What it is | Output |
 |---|---|---|
-| **Binate app** | Cross-platform Tauri GUI (Rust backend + React frontend) | `Binate.app` / `.dmg` / `.deb` / `.AppImage` / `.msi` |
+| **Binate app** | Cross-platform Tauri GUI (Rust backend + React frontend) | `Binate.app` / `.dmg` / `.deb` / `.rpm` / `-setup.exe` / `.msi` |
 | **`binate` CLI** | Command-line client for the running app, plus `binate direct` headless mode | `target/release/binate` |
 | **`binate-mcp`** | MCP server so Claude Code / Claude Desktop / Cursor can drive Binate as tool calls | `target/release/binate-mcp` |
 
@@ -19,14 +19,14 @@ Each [GitHub Release](https://github.com/gchen19/Binate/releases) carries instal
 | Platform | Installer | Standalone binaries |
 |---|---|---|
 | Linux x86_64 | `Binate_<version>_amd64.deb` · `Binate-<version>-1.x86_64.rpm` | `binate-linux-x86_64` · `binate-mcp-linux-x86_64` · `binate-ui-linux-x86_64` |
-| macOS (Apple Silicon) | `Binate_<version>_aarch64.dmg` | `binate-macos-aarch64` · `binate-mcp-macos-aarch64` |
+| macOS (Apple Silicon and Intel) | `Binate_<version>_universal.dmg` | `binate-macos-universal` · `binate-mcp-macos-universal` |
 | Windows x64 | `Binate_<version>_x64-setup.exe` · `Binate_<version>_x64_en-US.msi` | `binate-windows-x86_64.exe` · `binate-mcp-windows-x86_64.exe` · `binate-ui-windows-x86_64.exe` |
 
-Names follow `<name>-<os>-<arch>[.exe]`; `binate` is the Rust CLI. One build per platform today — Intel Macs and arm64 Linux are not covered (gh #143).
+Names follow `<name>-<os>-<arch>[.exe]`; `binate` is the Rust CLI. arm64 Linux and Windows are not covered yet (gh #143). The Linux builds need glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 or newer.
 
 **Which one do you want?**
 
-- **The installer, if you want the app.** It already contains the CLI and the MCP server — all three are binaries of one Cargo package and the Tauri bundler packages every one of them. Verified for the `.deb`, which installs `/usr/bin/binate-ui`, `/usr/bin/binate` and `/usr/bin/binate-mcp`, so both are on `PATH` straight after `dpkg -i`. The Windows installers come from the same bundler; expect `binate.exe` and `binate-mcp.exe` beside `binate-ui.exe` in the install directory, which is **not** on `PATH` — point your MCP config at the full path, or use the standalone downloads.
+- **The installer, if you want the app.** It already contains the CLI and the MCP server — all three are binaries of one Cargo package and the Tauri bundler packages every one of them. The `.deb` and `.rpm` install `/usr/bin/binate-ui`, `/usr/bin/binate` and `/usr/bin/binate-mcp`, so both are on `PATH`. On macOS they are inside the app, at `/Applications/Binate.app/Contents/MacOS/binate` and `binate-mcp`: point your MCP config there, or link them into `/usr/local/bin`. The Windows installers come from the same bundler; expect `binate.exe` and `binate-mcp.exe` beside `binate-ui.exe` in the install directory, which is **not** on `PATH` — point your MCP config at the full path, or use the standalone downloads.
 - **The standalone binaries, for a headless or CLI-only machine** — a CI box, a Raspberry-Pi-style gateway, a server with a device on a USB port and no desktop. On Linux they need only `libudev` and glibc; none of the GTK/WebKit stack the app links.
 
 ### Install the standalone CLI + MCP server
@@ -34,15 +34,14 @@ Names follow `<name>-<os>-<arch>[.exe]`; `binate` is the Rust CLI. One build per
 Install them **under their plain names, in the same directory**. `binate-mcp` starts headless sessions by running `binate`, which it looks for next to itself and then on `PATH` — it will not find a file called `binate-linux-x86_64`.
 
 ```bash
-# Linux — on macOS substitute `macos` for `linux`. `aarch64` on Apple Silicon.
 TAG=v0.1.0
-ARCH=x86_64
+PLATFORM=linux-x86_64      # macOS, either architecture: macos-universal
 BASE=https://github.com/gchen19/Binate/releases/download/$TAG
-curl -fLO $BASE/binate-linux-$ARCH -O $BASE/binate-mcp-linux-$ARCH -O $BASE/SHA256SUMS
+curl -fLO $BASE/binate-$PLATFORM -O $BASE/binate-mcp-$PLATFORM -O $BASE/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS      # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
-sudo install -m 0755 binate-linux-$ARCH     /usr/local/bin/binate
-sudo install -m 0755 binate-mcp-linux-$ARCH /usr/local/bin/binate-mcp
-binate --version
+sudo install -m 0755 binate-$PLATFORM     /usr/local/bin/binate
+sudo install -m 0755 binate-mcp-$PLATFORM /usr/local/bin/binate-mcp
+binate --version && binate-mcp --version
 ```
 
 ```powershell
@@ -106,7 +105,7 @@ From the repo root:
 
 ```bash
 cd binate-ui
-npm install              # frontend deps (Tauri's build also runs this, but caching it speeds up later builds)
+npm install              # frontend deps; run it again after pulling changes
 ```
 
 ### 2a. Build the GUI app
@@ -121,8 +120,11 @@ npx tauri build
 | Platform | Output |
 |---|---|
 | macOS | `src-tauri/target/release/bundle/macos/Binate.app` and `.../dmg/Binate_<version>_<arch>.dmg` |
-| Linux | `src-tauri/target/release/bundle/deb/binate-ui_<version>_amd64.deb`, `.../appimage/binate-ui_<version>_amd64.AppImage` |
-| Windows | `src-tauri\target\release\bundle\msi\Binate_<version>_x64_en-US.msi` |
+| Linux | `src-tauri/target/release/bundle/deb/Binate_<version>_amd64.deb` and `.../rpm/Binate-<version>-1.x86_64.rpm` |
+| Windows | `src-tauri\target\release\bundle\nsis\Binate_<version>_x64-setup.exe` and `...\msi\Binate_<version>_x64_en-US.msi` |
+
+On Linux this also tries an AppImage, which releases do not ship and which can
+fail (gh #141); `npx tauri build --bundles deb,rpm` skips it.
 
 ### 2b. Build the CLI and MCP server
 
@@ -153,10 +155,8 @@ cp -R src-tauri/target/release/bundle/macos/Binate.app /Applications/
 **Linux:**
 
 ```bash
-sudo dpkg -i src-tauri/target/release/bundle/deb/binate-ui_*_amd64.deb
-# or run the AppImage directly:
-chmod +x src-tauri/target/release/bundle/appimage/binate-ui_*_amd64.AppImage
-./src-tauri/target/release/bundle/appimage/binate-ui_*_amd64.AppImage
+sudo apt install ./src-tauri/target/release/bundle/deb/Binate_*_amd64.deb    # Debian, Ubuntu
+sudo dnf install ./src-tauri/target/release/bundle/rpm/Binate-*.x86_64.rpm   # Fedora
 ```
 
 **Windows:** double-click the `.msi`, or run `msiexec /i Binate_<version>_x64_en-US.msi /qb`.
@@ -222,7 +222,7 @@ Restart Claude Desktop.
 binate --version                      # CLI prints version
 binate ports                          # lists available serial ports
 open -a Binate                        # macOS — launches the app
-command -v binate-mcp                 # MCP server is on PATH (the binary speaks stdio MCP — running it directly will hang waiting for an `initialize` request, which is expected)
+binate-mcp --version                  # MCP server is on PATH (with no arguments it waits for an MCP client)
 ```
 
 In Claude Code, run `/mcp` and confirm `binate` is connected. Then ask the agent to call `mcp__binate__ports_list` — it should return the same list as `binate ports`.
@@ -235,7 +235,7 @@ sudo rm -f /usr/local/share/zsh/site-functions/_binate \
            /usr/local/etc/bash_completion.d/binate \
            ~/.config/fish/completions/binate.fish
 rm -rf /Applications/Binate.app                       # macOS
-sudo dpkg -r binate-ui                                # Linux .deb
+sudo apt remove binate                                # Linux .deb (.rpm: sudo dnf remove binate)
 ```
 
 CLI defaults persist at `~/.config/binate/cli.json`; remove it manually if you want a clean slate.

@@ -13,7 +13,7 @@ installers already contain both, so the standalone downloads are for headless
 or CLI-only machines. Install the pair under their plain names, side by side:
 
 ```bash
-TAG=v0.1.0; OS=linux; ARCH=x86_64        # macOS: OS=macos ARCH=aarch64
+TAG=v0.1.0; OS=linux; ARCH=x86_64        # macOS: OS=macos ARCH=universal
 BASE=https://github.com/gchen19/Binate/releases/download/$TAG
 curl -fLO $BASE/binate-$OS-$ARCH -O $BASE/binate-mcp-$OS-$ARCH
 sudo install -m 0755 binate-$OS-$ARCH     /usr/local/bin/binate

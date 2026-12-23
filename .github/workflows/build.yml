@@ -102,6 +102,13 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: scripts/release/install-notes.sh --check
 
+      - name: Release script tests (gating)
+        # The version bump, glibc floor, macOS signing and draft-release scripts,
+        # against stubs (gh #364, #367). Signing has no certificate yet, so this
+        # is the only place it runs.
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/test-release-scripts.sh
+
       - name: Fake device self-test (gating)
         # e2e/fake-device.py is the answering device that the serial I/O suite
         # (gh #315), the MCP contract tests (gh #316) and the agent benchmark
@@ -309,6 +316,10 @@ jobs:
       - name: Rust tests
         working-directory: binate-ui/src-tauri
         run: cargo test
+
+      - name: Windows signing script test (gating)
+        # With a stub signer; there is no certificate yet (gh #367).
+        run: ..\scripts\release\test-windows-sign.ps1
 
       # TypeScript unit tests (vitest) — extra Windows platform coverage (path
       # handling, CRLF/line endings) on top of the Linux `tauri` job, which

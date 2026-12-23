@@ -30,8 +30,9 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - `binate`, a command-line tool that drives the app's sessions or opens a port
   on its own (`binate direct`).
 - `binate-mcp`, an MCP server so AI agents can work with serial devices.
-- Installers: `.dmg` (macOS), NSIS and MSI (Windows), `.deb` and `.rpm`
-  (Linux), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
+- Installers: `.dmg` (macOS, Apple Silicon and Intel), NSIS and MSI (Windows),
+  `.deb` and `.rpm` (Linux with glibc 2.35 or later: Ubuntu 22.04, Debian 12,
+  Fedora), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
 - Install steps in every release's notes: checksum checks, and the first-launch
   steps for the unsigned macOS and Windows builds (Open Anyway, SmartScreen).
 

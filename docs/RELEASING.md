@@ -14,6 +14,8 @@ is the process around it. Tracking epic: gh #148.
    ```bash
    cd binate-ui && npm run release:bump -- 0.2.0
    ```
+   For the first release the files already say 0.1.0; `release:bump -- 0.1.0`
+   then only dates the changelog.
 3. Tag the merge commit on `main` and push the tag:
    ```bash
    git tag v0.2.0 && git push origin v0.2.0
@@ -24,6 +26,15 @@ is the process around it. Tracking epic: gh #148.
 5. Run the clean-machine checks below (gh #147) against the draft's assets.
 6. Publish the draft from the Releases page. Publishing is the moment users
    can see it; everything before it can be redone.
+
+To try the pipeline without releasing anything, run the workflow by hand on a
+branch (Actions → Release → *Run workflow*, or
+`gh workflow run release.yml --ref <branch>`). It builds and checks every
+platform and keeps the files as a workflow artifact named `rehearsal`.
+
+If a tag's build fails for a reason outside the code, run the workflow again
+**on the tag**: it builds that tag and replaces the draft's files. A release
+that is already published is refused, not changed.
 
 If QA fails: delete the draft and the tag, fix on `main`, and start again from
 step 2 with the next patch number. Don't move a tag that anyone may have
@@ -39,9 +50,8 @@ fetched.
 - **Semantic versioning.** Before 1.0, `0.x.0` may break things (settings
   format, CLI flags, socket protocol), `0.x.y` may not.
 - **Pre-releases are `vX.Y.Z-N`**, digits only (`v0.2.0-1`). The Windows MSI
-  format cannot carry letters in a pre-release, so `-rc.1` would fail the
-  Windows job after the others had uploaded; the bump script and the workflow
-  both refuse it. A tag with a `-` is published as a GitHub pre-release.
+  format cannot carry letters in a pre-release, so the bump script and the
+  workflow both refuse `-rc.1`. A tag with a `-` is published as a GitHub pre-release.
 - `release:bump` edits `Cargo.toml`, `Cargo.lock`, `package.json`,
   `package-lock.json` and dates the changelog section. It never commits, tags
   or pushes, because a pushed tag starts a build.
@@ -50,14 +60,20 @@ fetched.
 
 | Platform | App | Standalone |
 |---|---|---|
-| macOS | `Binate_<ver>_<arch>.dmg`, `Binate-macos-<arch>.app.tar.gz` | `binate-macos-<arch>`, `binate-mcp-macos-<arch>` |
+| macOS | `Binate_<ver>_universal.dmg`, `Binate-macos-universal.app.tar.gz` | `binate-macos-universal`, `binate-mcp-macos-universal` |
 | Windows | `Binate_<ver>_x64-setup.exe` (NSIS), `Binate_<ver>_x64_en-US.msi` | `binate-ui-windows-<arch>.exe` (portable), `binate-windows-<arch>.exe`, `binate-mcp-windows-<arch>.exe` |
 | Linux | `.deb`, `.rpm` | `binate-ui-linux-<arch>`, `binate-linux-<arch>`, `binate-mcp-linux-<arch>` |
 
-Plus `SHA256SUMS` over every asset. The checksum job fails, and the draft
-stays incomplete, if any platform's installer or CLI/MCP binary is missing.
-Architecture comes from the Rust host triple of the runner that built it;
-universal macOS and arm64 Linux/Windows builds are gh #143.
+Plus `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`, and `SHA256SUMS` over
+every asset. If anything on this list is missing, the last job fails and no
+draft is created. macOS is one universal build for Apple Silicon and Intel;
+`<arch>` is `x86_64` elsewhere. arm64 Linux and Windows builds are gh #143.
+
+**Linux floor.** Builds run on Ubuntu 22.04 so that they start on anything with
+glibc 2.35 or later. The number lives in
+[`tauri.linux.conf.json`](../binate-ui/src-tauri/tauri.linux.conf.json) as the
+package's `libc6` dependency; `scripts/release/check-glibc.sh` fails the build if
+a binary needs more, and the job then installs the `.deb` on Debian 12.
 
 The release notes are the version's `CHANGELOG.md` section followed by
 GitHub's generated list of merged PRs (grouped by label, see
@@ -78,9 +94,10 @@ membership or Windows certificate yet). Unsigned is a supported state:
   platform. CI checks the doc's sections on every PR;
 - `SHA256SUMS` is the integrity check on every platform.
 
-Signing is turned on by adding secrets, not by editing the workflow, and the
-matching steps then drop out of the notes on their own. With none set, the
-release builds unsigned, and each platform's job summary says so.
+Signing is turned on by adding secrets to the `release` environment, not by
+editing the workflow, and the matching steps then drop out of the notes on
+their own. With none set, the release builds unsigned, and each platform's job
+summary says so.
 
 ### macOS (gh #139)
 
@@ -95,7 +112,8 @@ release builds unsigned, and each platform's job summary says so.
 [`scripts/release/macos-signing.sh`](../scripts/release/macos-signing.sh)
 imports the certificate into a throwaway keychain, lets `tauri build` sign,
 notarize and staple the `.app`/`.dmg`, then signs and notarizes the `binate`
-and `binate-mcp` binaries itself, before they are staged and hashed. The
+and `binate-mcp` binaries itself, before they are staged and hashed. If
+notarization was announced and any part of it does not happen, the job fails. The
 keychain is deleted at the end of the job even when it fails.
 
 **Unsigned, what users see:** the `.app` is ad-hoc signed, so macOS blocks the
@@ -108,12 +126,14 @@ the CLI, `xattr -d com.apple.quarantine binate`. Both are documented in
 
 | Setting | What it is |
 |---|---|
-| variable `WINDOWS_SIGN_COMMAND` | a command with `%1` for the file, e.g. `trusted-signing-cli -e <endpoint> -a <account> -c <profile> %1` or a `signtool sign … %1` line |
+| variable `WINDOWS_SIGN_COMMAND` | a command with `%1` for the file, e.g. `trusted-signing-cli -e <endpoint> -a <account> -c <profile> %1` or a `signtool sign … %1` line. Quote paths and arguments with spaces as you would in `cmd.exe` |
 | secrets `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | credentials for Azure Artifact Signing, when that is the signer |
 
-Tauri runs the command on the app and both installers (via a config overlay,
-so `tauri.conf.json` carries nothing machine-specific); the workflow runs it
-on `binate.exe` and `binate-mcp.exe` before staging.
+[`scripts/release/windows-sign.ps1`](../scripts/release/windows-sign.ps1) runs
+the command. Tauri calls it for every `.exe` it packs and for both installers
+(via a config overlay, so `tauri.conf.json` carries nothing machine-specific);
+the workflow calls it for the standalone copies, then checks that every file it
+is about to upload has a valid signature.
 
 **Unsigned, what users see:** SmartScreen shows "Windows protected your PC";
 *More info* → *Run anyway*. An unsigned binary has no publisher, so this
@@ -123,6 +143,19 @@ warning doesn't fade with downloads the way a signed one's reputation does.
 
 Nothing to buy. Integrity is the `SHA256SUMS` file. A detached signature over
 it (minisign or GPG) is part of gh #141.
+
+## Runners, permissions and settings
+
+Every release job runs on a GitHub-hosted runner, built with the Rust version in
+[`rust-toolchain.toml`](../rust-toolchain.toml), `npm ci` and `cargo --locked`.
+Build jobs have read access only; the last job creates the draft. Set up once in
+the repository's settings:
+
+- an **environment named `release`**, limited to `v*` tags, holding the signing
+  secrets above; required reviewers are optional. Branch runs use
+  `release-rehearsal`, which must stay empty.
+- a **tag ruleset for `v*`** that only maintainers can create and nobody can move.
+- **release immutability**, so a published release cannot be edited at all.
 
 ## Where releases are published
 
@@ -144,8 +177,9 @@ Before publishing, on a machine (or VM) that has never had Binate on it:
       warning. Unsigned: *Open Anyway* works, and nothing says "damaged".
 - [ ] Windows: run the NSIS installer and the MSI; the app launches and
       appears in *Installed apps*; uninstall removes it.
-- [ ] Linux: `sudo apt install ./binate-ui_*.deb` (and `dnf install` the rpm
-      on a Fedora box); the app launches from the menu.
+- [ ] Linux: `sudo apt install ./Binate_*_amd64.deb` (and `dnf install` the rpm
+      on a Fedora box); the app launches from the menu. Include the oldest
+      supported system, Ubuntu 22.04 or Debian 12.
 - [ ] Each platform: `binate --version` and `binate-mcp --version` print the
       tag's version; `binate ports` lists ports.
 - [ ] Open a serial session against a device or a `socat` pair; send and
@@ -163,4 +197,4 @@ Before publishing, on a machine (or VM) that has never had Binate on it:
   Cask in a `homebrew-binate` tap can point at the `.dmg`; winget needs a
   manifest PR to `microsoft/winget-pkgs` per release. Both are much smoother
   with signed builds.
-- **AppImage / Flatpak (gh #141)** and **universal / arm64 builds (gh #143)**.
+- **AppImage / Flatpak (gh #141)** and **arm64 Linux / Windows builds (gh #143)**.

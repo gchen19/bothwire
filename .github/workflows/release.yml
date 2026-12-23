@@ -1,186 +1,181 @@
 name: Release
 
-# Tag-triggered CD. The process around it (version bump, changelog, QA, publish)
-# is in docs/RELEASING.md; read that first.
+# Builds every platform and leaves a DRAFT GitHub Release. Nothing is public
+# until a person has run the clean-machine checks (gh #147) and pressed Publish.
+# The process around it is in docs/RELEASING.md; read that first.
 #
-# A tag builds a DRAFT GitHub Release: nothing is public until a person has run
-# the clean-machine checks (gh #147) and pressed Publish. A tag with a `-` in it
-# (v0.2.0-1) is marked as a pre-release.
+#   push a v* tag            the release build
+#   run it by hand on a tag  the same again; replaces the draft's files
+#   run it by hand on a      a rehearsal: builds, checks and keeps the files as
+#   branch                   workflow artifacts, touches no release, signs nothing
 #
-#   - Linux   (runner 'binate'):     Tauri .deb + .rpm + app binary + binate CLI + binate-mcp
-#   - macOS   (runner 'binate-mac'): Tauri .dmg + .app.tar.gz + binate CLI + binate-mcp
-#   - Windows (runner 'binate-win'): Tauri NSIS + MSI installers + portable .exe + binate CLI + binate-mcp
+# What is built is always the commit the run was started on, so a tag build is
+# that tag's code. A release that is already published is never changed.
 #
-# Standalone binaries (gh #142) are named `<name>-<os>-<arch>[.exe]` on every
-# platform, where <name> is `binate` (the Rust CLI), `binate-mcp` (the MCP
-# server) or `binate-ui` (the app), and <arch> is the arch of the Rust host
-# triple that built them — derived, not hardcoded. The Swift CLI is retired
-# (legacy/swift/, gh #307) and is not published.
+# Every job runs on a GitHub-hosted runner: a clean machine each time, and none
+# that pull requests can reach. Build jobs can only read the repository; the last
+# job is the only one that can write a release. Actions are pinned by commit.
 #
-# Signing is switched on by secrets, not by editing this file. With none set,
-# the release is built unsigned and says so in its job summary:
+# Signing is switched on by secrets in the `release` environment, not by editing
+# this file. With none set, the release is built unsigned and its notes say how
+# to open it.
 #   - macOS (gh #139): APPLE_CERTIFICATE (+ _PASSWORD) and either the
 #     APPLE_API_* key or APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID for notarization.
 #     See scripts/release/macos-signing.sh.
-#   - Windows (gh #140): the repository variable WINDOWS_SIGN_COMMAND, a command
-#     with `%1` for the file, e.g. an Azure Trusted Signing or signtool call.
-#     Its credentials come from the AZURE_* secrets.
+#   - Windows (gh #140): the variable WINDOWS_SIGN_COMMAND, a command with `%1`
+#     for the file. See scripts/release/windows-sign.ps1. Its credentials come
+#     from the AZURE_* secrets.
 #
-# Where the release is published: this repository by default. Set the variable
-# RELEASE_REPO (owner/name) and the secret RELEASE_REPO_TOKEN to publish to a
-# separate public repository instead, which is how a private source repository
-# gets downloads anyone can reach.
+# To publish somewhere else, set the variable RELEASE_REPO (owner/name) and the
+# secret RELEASE_REPO_TOKEN.
 #
-# Seams left for other issues, on purpose:
-#   - gh #141 (AppImage/Flatpak), gh #143 (arch matrix: a job that passes
-#     `--target` sets RELEASE_ARCH), gh #144 (auto-update), gh #146 (Homebrew,
-#     winget). See docs/RELEASING.md.
+# Not here yet: gh #141 (AppImage/Flatpak), gh #143 (arm64 Linux and Windows),
+# gh #144 (auto-update), gh #146 (Homebrew, winget).
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag to release (e.g. v0.1.0) — created if it does not exist'
-        required: true
 
-permissions:
-  contents: write # required to create/upload GitHub Releases
+permissions: {}
 
 env:
   RELEASE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false # never interrupt a release mid-publish
 
 jobs:
-  # Create the Release shell once so the parallel build jobs can upload to it
-  # without racing on "create".
-  create-release:
-    name: Create GitHub Release
-    runs-on: [self-hosted, binate]
-    # Whether each platform will be signed, from the same secrets the build
-    # jobs sign with. Picks which install steps go in the notes.
-    env:
-      MACOS_NOTARIZED: ${{ secrets.APPLE_CERTIFICATE != '' && ((secrets.APPLE_API_ISSUER != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_P8 != '') || (secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '')) }}
-      WINDOWS_SIGNED: ${{ vars.WINDOWS_SIGN_COMMAND != '' }}
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Verify tag matches configured version (gating)
-        working-directory: binate-ui
-        run: node scripts/check-version.mjs --tag "$TAG"
-
-      - name: Pre-release tags must be numeric
-        # The Windows MSI bundler rejects letters in a pre-release (0.2.0-rc.1);
-        # catching it here saves a release that is half uploaded.
+      - name: The tag, the manifests and the changelog agree
+        id: version
         run: |
-          case "$TAG" in
-            *-*[!0-9]*) echo "::error::pre-release tag $TAG: use v<x.y.z>-<N> (digits only), e.g. v0.2.0-1"; exit 1 ;;
-          esac
-
-      - name: Release notes from CHANGELOG.md
-        # The section for this version, written by a person; GitHub's
-        # generated list of merged PRs is appended below it. A tag with no
-        # section fails here rather than shipping a release with no notes.
-        run: scripts/release/changelog-section.sh "$TAG" > "$RUNNER_TEMP/notes.md"
-
-      - name: Install steps for the notes
-        # From docs/InstallingARelease.md: checksums and Linux always, and the
-        # Gatekeeper / SmartScreen steps only for a platform that is not
-        # signed, so they drop out on their own once signing is turned on.
-        run: |
-          printf '\n' >> "$RUNNER_TEMP/notes.md"
-          scripts/release/install-notes.sh >> "$RUNNER_TEMP/notes.md"
-          echo "macOS notarized: $MACOS_NOTARIZED, Windows signed: $WINDOWS_SIGNED" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Create draft release if absent
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
-          SOURCE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
-            echo "Release $TAG already exists in $RELEASE_REPO; uploads will replace its assets."
+          echo "version=$(node -p "require('./binate-ui/package.json').version")" >> "$GITHUB_OUTPUT"
+          if [ -z "$TAG" ]; then
+            node binate-ui/scripts/check-version.mjs
+            echo "Rehearsal on a branch: no release will be created." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Generated notes come from THIS repository's merged PRs, even when
-          # the release is published somewhere else.
-          GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-            -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > "$RUNNER_TEMP/generated.md" \
-            || echo "(generated notes unavailable)" > "$RUNNER_TEMP/generated.md"
-          printf '\n\n' >> "$RUNNER_TEMP/notes.md"
-          cat "$RUNNER_TEMP/generated.md" >> "$RUNNER_TEMP/notes.md"
-          flags=(--draft --title "Binate $TAG" --notes-file "$RUNNER_TEMP/notes.md")
-          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
-          if [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ]; then
-            flags+=(--target "$GITHUB_SHA")
+          # The Windows MSI bundler rejects letters in a pre-release (0.2.0-rc.1).
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+            echo "::error::$TAG: use v<x.y.z>, or v<x.y.z>-<N> with digits only for a pre-release"
+            exit 1
           fi
-          gh release create "$TAG" --repo "$RELEASE_REPO" "${flags[@]}"
+          node binate-ui/scripts/check-version.mjs --tag "$TAG"
+          scripts/release/changelog-section.sh "$TAG" >/dev/null
 
-  release-linux:
-    name: Release (Linux artifacts)
-    needs: create-release
-    runs-on: [self-hosted, binate]
-    timeout-minutes: 60
+      - name: The release is not public yet
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/draft-release.sh assert-unpublished
+
+  linux:
+    name: Linux
+    needs: preflight
+    # The oldest supported base, because a binary needs at least the glibc it
+    # was built against (gh #364). GitHub retires this image on 17 April 2027:
+    # after that use `runs-on: ubuntu-24.04` with `container: ubuntu:22.04`, and
+    # add build-essential, curl, file and git to the packages below.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
 
       - name: Install system deps
-        if: runner.environment == 'github-hosted' # self-hosted 'binate' runner has these pre-installed
-        run: sudo apt-get update && sudo apt-get install -y libpango1.0-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-dev libudev-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Build Tauri release bundle (.deb + .rpm)
-        working-directory: binate-ui
         run: |
-          npm install
-          # deb and rpm are built by Tauri's own Rust bundler, no distro tools
-          # needed. AppImage is flaky on this runner (gh #141).
-          npx tauri build --bundles deb,rpm
+          sudo apt-get update
+          sudo apt-get install -y libpango1.0-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-dev libudev-dev
 
-      - name: Build binate CLI + binate-mcp (release)
-        working-directory: binate-ui/src-tauri
-        # Explicit rather than relying on `tauri build` having produced them as
-        # a side effect: a release without these two is the bug gh #142 is about.
-        run: cargo build --release --bin binate --bin binate-mcp
+      - name: Build the app, CLI, MCP server, .deb and .rpm
+        working-directory: binate-ui
+        # deb and rpm come from Tauri's own bundler; no distro tools needed.
+        # One build makes all three binaries, so the packaged and the standalone
+        # copies are the same files.
+        run: |
+          npm ci
+          npx tauri build --bundles deb,rpm -- --locked
 
-      - name: Upload Linux artifacts
+      - name: Check the glibc floor (gh #364)
+        working-directory: binate-ui/src-tauri/target/release
+        run: ../../../../scripts/release/check-glibc.sh binate-ui binate binate-mcp
+
+      - name: Stage
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           mkdir -p dist
-          find binate-ui/src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' \) -exec cp {} dist/ \;
-          ls dist/*.deb dist/*.rpm >/dev/null # both bundles, or fail
-          # → dist/{binate-ui,binate,binate-mcp}-linux-<arch>; fails if any is
-          # missing, and smoke-runs the CLI and the MCP server.
+          cp binate-ui/src-tauri/target/release/bundle/deb/*.deb binate-ui/src-tauri/target/release/bundle/rpm/*.rpm dist/
           scripts/stage-release-binaries.sh binate-ui/src-tauri/target/release dist binate-ui binate binate-mcp
           ls -la dist
-          gh release upload "$TAG" dist/* --repo "$RELEASE_REPO" --clobber
 
-  release-macos:
-    name: Release (macOS artifacts)
-    needs: create-release
-    runs-on: [self-hosted, binate-mac]
+      - name: Try them on this Ubuntu and on Debian 12
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          [ "$(/usr/bin/binate --version)" = "binate $VERSION" ]
+          [ "$(/usr/bin/binate-mcp --version)" = "binate-mcp $VERSION" ]
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:12 sh -ec '
+            apt-get update -qq
+            apt-get install -y -qq /dist/*.deb >/dev/null
+            binate --version
+            binate-mcp --version
+            ! ldd /usr/bin/binate-ui | grep "not found"'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-linux
+          path: dist/
+          if-no-files-found: error
+
+  macos:
+    name: macOS (universal)
+    needs: preflight
+    runs-on: macos-15
+    # Rehearsals get an environment with no secrets, so `release` can be
+    # restricted to v* tags.
+    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-rehearsal' }}
     timeout-minutes: 75 # notarization waits on Apple
+    permissions:
+      contents: read
+    outputs:
+      notarized: ${{ steps.sign.outputs.notarized }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+
+      - name: Install npm deps
+        # Before the signing setup: package install scripts have no business
+        # with a certificate.
+        working-directory: binate-ui
+        run: npm ci
 
       - name: Signing setup (gh #139)
         id: sign
@@ -198,200 +193,193 @@ jobs:
         # empty-but-present APPLE_* variable as a request to use it.
         run: scripts/release/macos-signing.sh setup
 
-      - name: Build Tauri release bundle (.app + .dmg) (gh #138)
-        working-directory: binate-ui
+      - name: Build the app, CLI, MCP server and .dmg for both architectures
         # Tauri signs the .app with APPLE_SIGNING_IDENTITY (ad-hoc "-" when no
         # certificate) and notarizes + staples it when notarization env is set.
-        run: |
-          npm install
-          npx tauri build --bundles app,dmg
+        run: scripts/release/build-macos.sh
 
-      - name: Build binate CLI + binate-mcp (release)
-        working-directory: binate-ui/src-tauri
-        # After `tauri build`, explicitly: that build compiles these with its
-        # own feature set, and a release without them is the bug gh #142 is
-        # about.
-        run: cargo build --release --bin binate --bin binate-mcp
+      - name: Sign and notarize the standalone CLI and MCP server (gh #139)
+        working-directory: binate-ui/src-tauri/target/universal-apple-darwin/release
+        # Before staging, so what is uploaded and hashed is the signed file. A
+        # no-op on an unsigned build.
+        run: ../../../../../scripts/release/macos-signing.sh sign-binaries binate binate-mcp
 
-      - name: Sign + notarize binate CLI + binate-mcp (gh #139)
-        working-directory: binate-ui/src-tauri/target/release
-        # Signed in place, before staging, so what is uploaded and hashed is
-        # the signed file. A no-op on an unsigned build.
-        run: ../../../../scripts/release/macos-signing.sh sign-binaries binate binate-mcp
-
-      - name: Upload macOS artifacts
+      - name: Stage
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          RELEASE_ARCH: universal
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
+          out=binate-ui/src-tauri/target/universal-apple-darwin/release
           mkdir -p dist
-          bundle=binate-ui/src-tauri/target/release/bundle
-          find "$bundle/dmg" -type f -name '*.dmg' -exec cp {} dist/ \;
-          ls dist/*.dmg >/dev/null # the .dmg, or fail (gh #138)
+          cp "$out"/bundle/dmg/*.dmg dist/
           # The .app as a tarball too, for people who don't want a disk image
           # (and the format a future updater, gh #144, would ship).
-          app="$(find "$bundle/macos" -maxdepth 1 -name '*.app' | head -1)"
-          arch="$(rustc -vV | sed -n 's/^host: \([^-]*\)-.*/\1/p')"
-          tar -C "$(dirname "$app")" -czf "dist/Binate-macos-$arch.app.tar.gz" "$(basename "$app")"
-          # → dist/{binate,binate-mcp}-macos-<arch>, arch from the Rust host triple.
-          scripts/stage-release-binaries.sh binate-ui/src-tauri/target/release dist
+          tar -C "$out/bundle/macos" -czf dist/Binate-macos-universal.app.tar.gz Binate.app
+          scripts/stage-release-binaries.sh "$out" dist
           ls -la dist
-          gh release upload "$TAG" dist/* --repo "$RELEASE_REPO" --clobber
-          {
-            echo "### macOS signing"
-            echo "- signed with Developer ID: ${{ steps.sign.outputs.signed }}"
-            echo "- notarized: ${{ steps.sign.outputs.notarized }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "macOS: Developer ID signed ${{ steps.sign.outputs.signed }}, notarized ${{ steps.sign.outputs.notarized }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: dist/
+          if-no-files-found: error
 
       - name: Signing cleanup
         if: always()
         run: scripts/release/macos-signing.sh cleanup
 
-  release-windows:
-    name: Release (Windows artifacts)
-    needs: create-release
-    runs-on: [self-hosted, windows, binate-win]
+  windows:
+    name: Windows
+    needs: preflight
+    runs-on: windows-2025
+    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-rehearsal' }}
     timeout-minutes: 60
-    # Same runner-environment shape as the Tauri (Windows) CI job — see the
-    # comments on the `windows` job in build.yml for the rationale.
+    permissions:
+      contents: read
     env:
-      CARGO_HOME: C:\Users\user\.cargo
-      RUSTUP_HOME: C:\Users\user\.rustup
-      # gh #140. Empty = unsigned. `%1` is replaced with the file to sign.
+      # gh #140. Empty = unsigned.
       WINDOWS_SIGN_COMMAND: ${{ vars.WINDOWS_SIGN_COMMAND }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-    defaults:
-      run:
-        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
+    outputs:
+      signed: ${{ steps.stage.outputs.signed }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
-      - name: Put Rust + gh on PATH
-        # rustup is per-user, gh is installed under Program Files — neither is
-        # on the runner service's default PATH. Surface both for later steps.
-        run: |
-          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\GitHub CLI"
-          & "$env:CARGO_HOME\bin\cargo.exe" --version
-          & "C:\Program Files\GitHub CLI\gh.exe" --version | Select-Object -First 1
-
-      - name: Build Tauri release bundle (NSIS + MSI)
+      - name: Install npm deps
         working-directory: binate-ui
-        # `bundle.targets = "all"` in tauri.conf.json — on Windows that's NSIS
-        # (.exe installer) + WiX MSI. Tauri downloads the NSIS and WiX toolchains
-        # on first use and caches them under %LOCALAPPDATA%\tauri.
-        # With WINDOWS_SIGN_COMMAND set, Tauri runs it on the app .exe and on
-        # both installers (bundle.windows.signCommand), via a config overlay so
-        # tauri.conf.json stays free of anything machine-specific.
+        run: npm ci
+
+      - name: Build the app, CLI, MCP server, NSIS and MSI installers
+        working-directory: binate-ui
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        # With a signer, Tauri runs it on every .exe it packs and on both
+        # installers, through a config overlay.
         run: |
-          npm install
+          $extra = @()
           if ($env:WINDOWS_SIGN_COMMAND) {
-            # WriteAllText, not Set-Content: Windows PowerShell's utf8 writes a
-            # BOM, and Tauri's JSON parser rejects one.
-            $json = @{ bundle = @{ windows = @{ signCommand = $env:WINDOWS_SIGN_COMMAND } } } | ConvertTo-Json -Depth 5
-            [IO.File]::WriteAllText("$env:RUNNER_TEMP\sign-overlay.json", $json)
-            npx tauri build --config "$env:RUNNER_TEMP\sign-overlay.json"
+            $overlay = "$env:RUNNER_TEMP\sign-overlay.json"
+            & "$env:GITHUB_WORKSPACE\scripts\release\windows-sign.ps1" -Overlay $overlay
+            $extra = @('--config', $overlay)
           } else {
-            Write-Host "WINDOWS_SIGN_COMMAND is not set: building unsigned (SmartScreen will warn)."
-            npx tauri build
+            Write-Host 'WINDOWS_SIGN_COMMAND is not set: building unsigned (SmartScreen will warn).'
           }
+          npx tauri build --bundles nsis,msi @extra -- --locked
           if ($LASTEXITCODE -ne 0) { throw "tauri build exited $LASTEXITCODE" }
 
-      - name: Build binate CLI + binate-mcp (release)
-        working-directory: binate-ui/src-tauri
-        # Explicit rather than relying on `tauri build` having produced them as
-        # a side effect: a release without these two is the bug gh #142 is about.
-        run: cargo build --release --bin binate --bin binate-mcp
-
-      - name: Sign binate CLI + binate-mcp (gh #140)
-        working-directory: binate-ui/src-tauri/target/release
-        # Signed in place, before staging, so what is uploaded and hashed is
-        # the signed file.
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not $env:WINDOWS_SIGN_COMMAND) {
-            Write-Host "unsigned build"
-            Add-Content $env:GITHUB_STEP_SUMMARY "### Windows signing`n- signed: false"
-            exit 0
-          }
-          foreach ($f in 'binate.exe', 'binate-mcp.exe') {
-            $full = (Resolve-Path $f).Path
-            $cmd = $env:WINDOWS_SIGN_COMMAND.Replace('%1', "`"$full`"")
-            cmd /c $cmd
-            if ($LASTEXITCODE -ne 0) { throw "signing $f exited $LASTEXITCODE" }
-          }
-          Add-Content $env:GITHUB_STEP_SUMMARY "### Windows signing`n- signed: true"
-
-      - name: Upload Windows artifacts
+      - name: Stage, and sign the standalone copies
+        id: stage
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
-        working-directory: binate-ui
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          $ErrorActionPreference = 'Stop' # a missing binary must fail the job, not skip an asset
+          $out = 'binate-ui/src-tauri/target/release'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          # Installers (keep Tauri's default version-suffixed names)
-          Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe -ErrorAction SilentlyContinue | Copy-Item -Destination dist
-          Get-ChildItem src-tauri/target/release/bundle/msi/*.msi -ErrorAction SilentlyContinue | Copy-Item -Destination dist
-          # Portable app + CLI + MCP server as <name>-windows-<arch>.exe — the same
-          # scheme scripts/stage-release-binaries.sh applies on Linux/macOS. The
-          # arch is that of the Rust host triple (`host: x86_64-pc-windows-msvc`),
-          # i.e. what the cargo build above produced, not an assumption about
-          # the runner.
-          $hostLine = (& rustc -vV) | Where-Object { $_ -like 'host: *' }
-          $arch = ($hostLine -replace '^host: ', '').Split('-')[0]
+          Copy-Item "$out/bundle/nsis/*.exe", "$out/bundle/msi/*.msi" dist
+          # <name>-windows-<arch>.exe, the scheme stage-release-binaries.sh uses.
+          $arch = ((rustc -vV) -like 'host: *' -replace '^host: ', '').Split('-')[0]
           if (-not $arch) { throw "could not derive the architecture from 'rustc -vV'" }
           foreach ($name in 'binate-ui', 'binate', 'binate-mcp') {
-            Copy-Item "src-tauri/target/release/$name.exe" -Destination "dist/$name-windows-$arch.exe"
+            Copy-Item "$out/$name.exe" "dist/$name-windows-$arch.exe"
           }
-          # Smoke: the staged CLI has to at least start.
-          & "dist/binate-windows-$arch.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "staged binate CLI exited $LASTEXITCODE" }
+          if ($env:WINDOWS_SIGN_COMMAND) {
+            # Tauri puts the app binary back unsigned after each installer, so
+            # the portable copy needs its own signature. Then trust nothing.
+            foreach ($file in Get-ChildItem dist) {
+              if ((Get-AuthenticodeSignature $file).Status -eq 'NotSigned') {
+                scripts/release/windows-sign.ps1 $file.FullName
+              }
+              $status = (Get-AuthenticodeSignature $file).Status
+              if ($status -ne 'Valid') { throw "$($file.Name): signature is $status" }
+            }
+          }
+          # They have to start, and be this version.
+          foreach ($name in 'binate', 'binate-mcp') {
+            $got = & "dist/$name-windows-$arch.exe" --version
+            if ($LASTEXITCODE -ne 0 -or $got -ne "$name $env:VERSION") { throw "$name --version printed '$got'" }
+          }
           Get-ChildItem dist
-          # gh expects file paths as positional args — splat the array.
-          $files = (Get-ChildItem dist).FullName
-          & gh release upload "$env:TAG" @files --repo "$env:RELEASE_REPO" --clobber
+          $signed = if ($env:WINDOWS_SIGN_COMMAND) { 'true' } else { 'false' }
+          Add-Content $env:GITHUB_OUTPUT "signed=$signed"
+          Add-Content $env:GITHUB_STEP_SUMMARY "Windows: signed $signed"
 
-  checksums:
-    name: Checksums (SHA256SUMS)
-    needs: [release-linux, release-macos, release-windows]
-    runs-on: [self-hosted, binate]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-windows
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    name: Checksums and draft release
+    needs: [preflight, linux, macos, windows]
+    runs-on: ubuntu-24.04
+    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-rehearsal' }}
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft and upload to it
     steps:
-      - name: Generate and attach SHA256SUMS
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Every asset is here; hash them
         run: |
-          rm -rf sums && mkdir sums && cd sums
-          # Download every published asset, drop any prior checksum file, then hash.
-          gh release download "$TAG" --repo "$RELEASE_REPO" --clobber
-          rm -f SHA256SUMS
-          # The app installers are checked as well (gh #138, #141): a release
-          # is incomplete without one per platform.
-          # gh #142's acceptance is "every release has a downloadable binate-mcp
-          # for macOS, Linux and Windows". Assert it here, where all three
-          # platforms' uploads are finally in one place, rather than publish a
-          # checksum file that quietly covers a release with a hole in it.
-          missing=0
-          for pattern in \
-            'binate-linux-*'   'binate-mcp-linux-*' \
-            'binate-macos-*'   'binate-mcp-macos-*' \
-            'binate-windows-*.exe' 'binate-mcp-windows-*.exe' \
-            '*.dmg' '*.deb' '*.rpm' '*.msi' '*-setup.exe'; do
-            if ! compgen -G "$pattern" >/dev/null; then
-              echo "::error::release $TAG has no asset matching $pattern"
-              missing=1
-            fi
-          done
-          [ "$missing" -eq 0 ]
-          sha256sum * > SHA256SUMS
-          cat SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --repo "$RELEASE_REPO" --clobber
+          # For the standalone binaries, which carry no notices of their own.
+          cp LICENSE NOTICE THIRD-PARTY-NOTICES.txt dist/
+          scripts/release/draft-release.sh assemble dist
+
+      - name: Write the notes
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # What the build jobs did, not what the secrets suggest: a platform's
+          # first-launch steps drop out only once its files really are signed.
+          MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
+          WINDOWS_SIGNED: ${{ needs.windows.outputs.signed }}
+        # The changelog section, the install steps from
+        # docs/InstallingARelease.md, then GitHub's list of merged PRs.
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            scripts/release/changelog-section.sh "$TAG"
+            echo
+            scripts/release/install-notes.sh
+            echo
+          } > "$notes"
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body >> "$notes" ||
+            echo "::warning::GitHub's generated notes are unavailable; the draft has the changelog only"
+
+      - name: Create or update the draft
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || github.token }}
+        run: |
+          scripts/release/draft-release.sh publish dist "$RUNNER_TEMP/notes.md"
           {
             echo "### Draft release $TAG is ready for QA"
             echo "It is a **draft**: nothing is public yet. Run the checks in docs/RELEASING.md (gh #147), then publish it from $RELEASE_REPO's Releases page."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep a rehearsal's files
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal
+          path: dist/
+          retention-days: 7

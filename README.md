@@ -247,18 +247,18 @@ Clippy, rustfmt, the dependency audit, unit tests, and the E2E suite are all gat
 
 ### CD — `release.yml`
 
-Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds artifacts across all three self-hosted runners (Linux, macOS, Windows) into a **draft** GitHub Release with an attached `SHA256SUMS`, which a person publishes after QA. The full process (version bump, changelog, QA, publishing, signing secrets) is in [docs/RELEASING.md](docs/RELEASING.md).
+Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds Linux, macOS and Windows on GitHub-hosted runners into a **draft** GitHub Release with an attached `SHA256SUMS`, which a person publishes after QA. The full process (version bump, changelog, QA, publishing, signing secrets) is in [docs/RELEASING.md](docs/RELEASING.md).
 
 | Platform | Artifacts |
 |----------|-----------|
 | Linux | `Binate_<version>_amd64.deb` · `Binate-<version>-1.x86_64.rpm` (Tauri bundles) · `binate-ui-linux-x86_64` (Tauri app binary) · `binate-linux-x86_64` (`binate` CLI) · `binate-mcp-linux-x86_64` (MCP server) |
-| macOS | `Binate_<version>_aarch64.dmg` · `Binate-macos-aarch64.app.tar.gz` (app) · `binate-macos-aarch64` (`binate` CLI) · `binate-mcp-macos-aarch64` (MCP server) |
+| macOS | `Binate_<version>_universal.dmg` · `Binate-macos-universal.app.tar.gz` (app) · `binate-macos-universal` (`binate` CLI) · `binate-mcp-macos-universal` (MCP server) |
 | Windows | `Binate_<version>_x64-setup.exe` (NSIS installer) · `Binate_<version>_x64_en-US.msi` (MSI installer) · `binate-ui-windows-x86_64.exe` (portable Tauri app) · `binate-windows-x86_64.exe` (`binate` CLI) · `binate-mcp-windows-x86_64.exe` (MCP server) |
 
-Standalone binaries are named `<name>-<os>-<arch>[.exe]` (gh #142). The arch is taken from the Rust host triple of the runner that built them, so the names above are what today's runners produce rather than constants in the workflow. `binate` here is the **Rust** CLI — the one `binate-mcp` shells out to; the legacy Swift CLI is no longer a release asset. Signing switches on when its secrets are set (gh #139, gh #140); until then builds are unsigned. How to install a downloaded binary and point an MCP client at it: [docs/Install.md](docs/Install.md#prebuilt-downloads).
+Standalone binaries are named `<name>-<os>-<arch>[.exe]` (gh #142). `binate` here is the **Rust** CLI — the one `binate-mcp` shells out to; the legacy Swift CLI is no longer a release asset. Signing switches on when its secrets are set (gh #139, gh #140); until then builds are unsigned. How to install a downloaded binary and point an MCP client at it: [docs/Install.md](docs/Install.md#prebuilt-downloads).
 
 ```bash
-cd binate-ui && npm run release:bump -- 0.1.0   # version + CHANGELOG; commit via a PR
+cd binate-ui && npm run release:bump -- 0.1.0   # version + CHANGELOG; commit via a PR (at 0.1.0 already: CHANGELOG only)
 git tag v0.1.0 && git push origin v0.1.0         # → builds a draft release
 ```
 

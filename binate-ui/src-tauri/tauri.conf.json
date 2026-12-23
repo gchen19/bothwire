@@ -6,7 +6,7 @@
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1421",
     "beforeDevCommand": "npm install && npm run dev",
-    "beforeBuildCommand": "npm install && npm run build"
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
     "windows": [

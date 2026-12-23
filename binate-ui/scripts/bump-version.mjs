@@ -4,6 +4,10 @@
 //   npm run release:bump -- 0.2.0          (or a pre-release, 0.2.0-1)
 //   npm run release:bump -- 0.2.0 --dry-run
 //
+// Asking for the version the files already have is fine as long as it has no
+// changelog section yet: that is how the first release is made, and it only
+// dates the changelog (gh #367).
+//
 // `src-tauri/Cargo.toml` is the source of truth (check-version.mjs); this
 // writes the same version into package.json, package-lock.json and the
 // `binate` entry of Cargo.lock, and turns CHANGELOG.md's `## [Unreleased]`
@@ -33,8 +37,7 @@ const edits = [];
 function edit(path, fn) {
   const before = readFileSync(path, "utf8");
   const after = fn(before);
-  if (after === before) throw new Error(`${path}: nothing changed — is the version already ${version}?`);
-  edits.push([path, after]);
+  if (after !== before) edits.push([path, after]);
 }
 function replaceOnce(text, re, to, what) {
   if (!re.test(text)) throw new Error(`could not find ${what}`);

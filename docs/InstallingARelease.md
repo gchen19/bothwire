@@ -45,14 +45,14 @@ From a terminal, this does the same thing:
 xattr -dr com.apple.quarantine /Applications/Binate.app
 ```
 
-**Standalone binaries** (`binate-macos-aarch64`, `binate-mcp-macos-aarch64`):
+**Standalone binaries** (`binate-macos-universal`, `binate-mcp-macos-universal`):
 a file downloaded in a browser is quarantined and macOS refuses to run it,
 which an MCP client reports only as a server that failed to connect. Install
 them under their plain names, side by side, and clear the flag:
 
 ```bash
-sudo install -m 0755 binate-macos-aarch64     /usr/local/bin/binate
-sudo install -m 0755 binate-mcp-macos-aarch64 /usr/local/bin/binate-mcp
+sudo install -m 0755 binate-macos-universal     /usr/local/bin/binate
+sudo install -m 0755 binate-mcp-macos-universal /usr/local/bin/binate-mcp
 sudo xattr -d com.apple.quarantine /usr/local/bin/binate /usr/local/bin/binate-mcp
 ```
 
@@ -88,10 +88,11 @@ Or right-click the file → **Properties** → tick **Unblock** → **OK**.
 Linux packages are not signed; the `SHA256SUMS` check above is the integrity
 check.
 
-- Debian / Ubuntu: `sudo apt install ./Binate_*_amd64.deb`
-- Fedora / RHEL: `sudo dnf install ./Binate-*.x86_64.rpm`
+- Debian 12 / Ubuntu 22.04 or later: `sudo apt install ./Binate_*_amd64.deb`
+- Fedora: `sudo dnf install ./Binate-*.x86_64.rpm`
 - Standalone binaries: `sudo install -m 0755 binate-linux-x86_64 /usr/local/bin/binate`,
-  and the same for `binate-mcp`.
+  and the same for `binate-mcp`. They need glibc 2.35 or later (`ldd --version`)
+  and `libudev`, but no desktop.
 
 Opening a serial port needs your user in the `dialout` group (`uucp` on
 Arch): `sudo usermod -aG dialout $USER`, then log out and back in.

@@ -1,0 +1,159 @@
+#!/bin/bash
+# Tests for the scripts release.yml and docs/RELEASING.md rely on (gh #364,
+# #367): the version bump, the glibc floor, macOS signing and the draft release.
+#
+# They otherwise run only on a `v*` tag, and signing not even then until there
+# is a certificate. Hermetic, a few seconds, Linux or macOS: gh, codesign,
+# security, xcrun, ditto and objdump are stubs that record how they were called.
+# The Windows signer has its own: scripts/release/test-windows-sign.ps1.
+#
+# Usage: ./scripts/test-release-scripts.sh
+
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+PASS=0
+FAIL=0
+check() { if eval "$2"; then PASS=$((PASS + 1)); echo "  ok   $1"; else FAIL=$((FAIL + 1)); echo "  FAIL $1"; fi; }
+
+mkdir "$WORK/bin"
+stub() { { echo '#!/bin/bash'; cat; } > "$WORK/bin/$1"; chmod +x "$WORK/bin/$1"; }
+export CALLS="$WORK/calls"
+STUB_PATH="$WORK/bin:$PATH"
+
+echo "== bump-version: the version the files already have =="
+tree="$WORK/tree"
+mkdir -p "$tree/binate-ui/scripts" "$tree/binate-ui/src-tauri" "$tree/scripts/release"
+cp "$ROOT"/binate-ui/scripts/{bump,check}-version.mjs "$tree/binate-ui/scripts/"
+cp "$ROOT"/binate-ui/package{,-lock}.json "$tree/binate-ui/"
+cp "$ROOT"/binate-ui/src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json} "$tree/binate-ui/src-tauri/"
+cp "$ROOT/scripts/release/changelog-section.sh" "$tree/scripts/release/"
+printf '# Changelog\n\n## [Unreleased]\n\n### Added\n- A thing.\n' > "$tree/CHANGELOG.md"
+current="$(node -p "require('$ROOT/binate-ui/package.json').version")"
+bump() { node "$tree/binate-ui/scripts/bump-version.mjs" "$@"; }
+snapshot() { (cd "$tree" && cat binate-ui/package*.json binate-ui/src-tauri/Cargo.*); }
+before="$(snapshot)"
+bump "$current" > "$WORK/out" 2>&1
+check "is accepted while it has no changelog section" "[ $? -eq 0 ]"
+check "changes nothing but the changelog" '[ "$(snapshot)" = "$before" ] && grep -q "^updated CHANGELOG.md" "$WORK/out" && ! grep -q "^updated binate-ui" "$WORK/out"'
+check "leaves a section the Release workflow accepts" '"$tree/scripts/release/changelog-section.sh" "v$current" | grep -q "A thing"'
+check "keeps an empty Unreleased heading above it" 'grep -q "^## \[Unreleased\]$" "$tree/CHANGELOG.md"'
+changelog="$(cat "$tree/CHANGELOG.md")"
+bump "$current" > "$WORK/out" 2>&1
+check "is refused once it has one" "[ $? -ne 0 ]"
+check "and that leaves the changelog alone" '[ "$(cat "$tree/CHANGELOG.md")" = "$changelog" ]'
+
+echo "== bump-version: a new version =="
+bump 98.7.6 > "$WORK/out" 2>&1
+check "is refused with an empty Unreleased section" "[ $? -ne 0 ]"
+check "and writes no file" '[ "$(snapshot)" = "$before" ]'
+printf '# Changelog\n\n## [Unreleased]\n\n### Fixed\n- Another.\n\n## [%s] - 2026-01-01\n\n- Old.\n' "$current" > "$tree/CHANGELOG.md"
+bump 98.7.6 > "$WORK/out" 2>&1
+check "is accepted" "[ $? -eq 0 ]"
+check "reaches every manifest" 'node "$tree/binate-ui/scripts/check-version.mjs" --tag v98.7.6 >/dev/null && grep -A1 "^name = \"binate-ui\"" "$tree/binate-ui/src-tauri/Cargo.lock" | grep -q 98.7.6'
+
+echo "== check-glibc =="
+stub objdump <<'S'
+case "$2" in
+    *new)    echo '0 DF *UND* 0 (GLIBC_2.39) pidfd_getpid'; echo '0 DF *UND* 0 (GLIBC_2.2.5) read' ;;
+    *weak)   echo '0  w   DF *UND* 0 (GLIBC_2.39) pidfd_spawnp' ;;
+    *old)    echo '0 DF *UND* 0 (GLIBC_2.4) a'; echo '0 DF *UND* 0 (GLIBC_2.35) b'; echo '0 DF *UND* 0 (GLIBC_2.2.5) c' ;;
+    *static) echo 'no dynamic symbols' ;;
+esac
+S
+glibc() { PATH="$STUB_PATH" "$ROOT/scripts/release/check-glibc.sh" "$@" > "$WORK/out" 2>&1; }
+glibc a.old; check "a binary at the floor passes" "[ $? -eq 0 ]"
+glibc a.old a.new; check "one newer symbol fails" "[ $? -ne 0 ]"
+check "and is named" 'grep -q pidfd_getpid "$WORK/out"'
+glibc a.weak; check "a weak one fails too: the loader does not care" "[ $? -ne 0 ]"
+glibc a.static; check "a file with no versions is not a pass" "[ $? -ne 0 ]"
+GLIBC_FLOOR=2.3 glibc a.old; check "versions compare as numbers (2.35 > 2.4 > 2.3)" "[ $? -ne 0 ]"
+
+echo "== macOS signing =="
+stub security <<'S'
+[ "$1" = find-identity ] && echo '  1) ABC "Developer ID Application: Test (TEAM)"'
+exit 0
+S
+stub codesign <<'S'
+echo "codesign $*" >> "$CALLS"
+S
+stub ditto <<'S'
+touch "${@: -1}"
+S
+stub xcrun <<'S'
+echo "xcrun $*" >> "$CALLS"
+echo "  status: ${NOTARY_STATUS:-Accepted}"
+S
+# Runs setup and then sign-binaries the way two workflow steps do: the second
+# sees only what the first wrote to GITHUB_ENV.
+sign() {
+    : > "$CALLS"; : > "$WORK/env"; : > "$WORK/output"
+    rm -rf "$WORK/tmp"; mkdir "$WORK/tmp"; echo bin > "$WORK/tmp/binate"
+    env -i PATH="$STUB_PATH" CALLS="$CALLS" RUNNER_TEMP="$WORK/tmp" GITHUB_ENV="$WORK/env" GITHUB_OUTPUT="$WORK/output" \
+        "$@" "$ROOT/scripts/release/macos-signing.sh" setup > "$WORK/out" 2>&1 || return 90
+    local passed=()
+    while IFS= read -r line; do passed+=("$line"); done < "$WORK/env"
+    env -i PATH="$STUB_PATH" CALLS="$CALLS" RUNNER_TEMP="$WORK/tmp" NOTARY_STATUS="${NOTARY_STATUS:-}" \
+        ${DROP:+BINATE_NOTARIZED=true APPLE_SIGNING_IDENTITY=x} ${DROP:-"${passed[@]}"} \
+        "$ROOT/scripts/release/macos-signing.sh" sign-binaries "$WORK/tmp/binate" >> "$WORK/out" 2>&1
+}
+CERT=(APPLE_CERTIFICATE=eA== APPLE_CERTIFICATE_PASSWORD=p)
+API=(APPLE_API_ISSUER=issuer APPLE_API_KEY=KEYID APPLE_API_KEY_P8=secret)
+sign A=1; check "no certificate: succeeds unsigned" '[ $? -eq 0 ] && [ ! -s "$CALLS" ] && grep -qx signed=false "$WORK/output"'
+sign "${CERT[@]}" "${API[@]}"
+check "API key: succeeds" "[ $? -eq 0 ]"
+check "API key: the standalone binaries are submitted" 'grep -q "notarytool submit .*--key .*AuthKey_KEYID.p8 --key-id KEYID --issuer issuer" "$CALLS"'
+check "API key: the key itself is not passed between steps" '! grep -q secret "$WORK/env"'
+sign "${CERT[@]}" APPLE_ID=me APPLE_PASSWORD=pw APPLE_TEAM_ID=TEAM
+check "Apple ID: the standalone binaries are submitted" '[ $? -eq 0 ] && grep -q "notarytool submit .*--apple-id me" "$CALLS"'
+sign "${CERT[@]}"
+check "certificate only: signed, and reported as not notarized" '[ $? -eq 0 ] && grep -q "^codesign --force" "$CALLS" && ! grep -q notarytool "$CALLS" && grep -qx notarized=false "$WORK/output"'
+NOTARY_STATUS=Invalid sign "${CERT[@]}" "${API[@]}"
+check "a rejected submission fails, whatever notarytool exits with" "[ $? -ne 0 ]"
+DROP=A=1 sign "${CERT[@]}" "${API[@]}"
+check "notarization announced but not possible fails" "[ $? -ne 0 ]"
+
+echo "== draft release =="
+# STATE holds absent, draft, published or broken.
+stub gh <<'S'
+case "$1 $2" in
+    'release view')
+        case "$(cat "$STATE"):$*" in
+            absent:*) echo 'release not found' >&2; exit 1 ;;
+            broken:*) echo 'error connecting to api.github.com' >&2; exit 1 ;;
+            *isDraft*) [ "$(cat "$STATE")" = draft ] && echo true || echo false ;;
+            *assets*) printf 'NOTICE\nold-name.dmg\n' ;;
+        esac ;;
+    *) echo "gh $*" >> "$CALLS" ;;
+esac
+S
+export STATE="$WORK/state" TAG=v1.2.3 RELEASE_REPO=o/r GITHUB_REPOSITORY=o/r
+draft() { echo "$1" > "$STATE"; shift; : > "$CALLS"; PATH="$STUB_PATH" "$ROOT/scripts/release/draft-release.sh" "$@" > "$WORK/out" 2>&1; }
+dist="$WORK/dist"; mkdir "$dist"
+for f in Binate_1.2.3_universal.dmg Binate-macos-universal.app.tar.gz binate-macos-universal binate-mcp-macos-universal \
+    Binate_1.2.3_x64-setup.exe Binate_1.2.3_x64_en-US.msi binate-ui-windows-x86_64.exe binate-windows-x86_64.exe binate-mcp-windows-x86_64.exe \
+    Binate_1.2.3_amd64.deb Binate-1.2.3-1.x86_64.rpm binate-ui-linux-x86_64 binate-linux-x86_64 binate-mcp-linux-x86_64 \
+    LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do echo "$f" > "$dist/$f"; done
+draft absent assemble "$dist"
+check "a full set of files is hashed" '[ $? -eq 0 ] && [ "$(wc -l < "$dist/SHA256SUMS")" -eq 17 ] && ! grep -q SHA256SUMS "$dist/SHA256SUMS"'
+rm "$dist/binate-mcp-windows-x86_64.exe"
+draft absent assemble "$dist"
+check "a missing binary fails and is named" '[ $? -ne 0 ] && grep -q "binate-mcp-windows" "$WORK/out"'
+draft absent assert-unpublished; check "assert-unpublished passes with no release" "[ $? -eq 0 ]"
+draft draft assert-unpublished; check "and with a draft" "[ $? -eq 0 ]"
+draft published assert-unpublished; check "but not once it is public" "[ $? -ne 0 ]"
+draft broken assert-unpublished; check "nor when GitHub cannot be asked" "[ $? -ne 0 ]"
+draft absent publish "$dist" notes.md
+check "no release: creates a draft of an existing tag" '[ $? -eq 0 ] && grep -q "release create v1.2.3 .*--draft .*--verify-tag" "$CALLS" && ! grep -q prerelease "$CALLS"'
+TAG=v1.2.3-1 draft absent publish "$dist" notes.md
+check "a numbered tag is a pre-release" 'grep -q -- --prerelease "$CALLS"'
+draft draft publish "$dist" notes.md
+check "a draft: replaces its files and drops stale ones" '[ $? -eq 0 ] && grep -q "release upload v1.2.3 .*--clobber" "$CALLS" && grep -q "delete-asset v1.2.3 old-name.dmg" "$CALLS" && ! grep -q "delete-asset v1.2.3 NOTICE" "$CALLS"'
+draft published publish "$dist" notes.md
+check "a published release: fails without changing it" '[ $? -ne 0 ] && [ ! -s "$CALLS" ]'
+
+echo ""
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

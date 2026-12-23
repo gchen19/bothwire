@@ -1,0 +1,13 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "depends": ["libc6 (>= 2.35)", "libudev1"]
+      },
+      "rpm": {
+        "depends": ["libc.so.6(GLIBC_2.35)(64bit)", "libudev.so.1()(64bit)"]
+      }
+    }
+  }
+}

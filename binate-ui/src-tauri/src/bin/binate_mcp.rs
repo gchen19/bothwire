@@ -2750,8 +2750,32 @@ impl ServerHandler for BinateTools {
     }
 }
 
+/// The answer to a command-line flag, for a person checking an install. An MCP
+/// client passes no arguments and gets the server (gh #367).
+fn flag_reply(flag: Option<&str>) -> Option<String> {
+    match flag? {
+        "--version" | "-V" => Some(format!("binate-mcp {}", env!("CARGO_PKG_VERSION"))),
+        "--help" | "-h" => Some(format!(
+            "binate-mcp {}\n\
+             MCP server for serial devices. It speaks MCP on stdin and stdout, so an MCP\n\
+             client starts it; run by hand it waits for a client's `initialize`.\n\n\
+             Usage: binate-mcp [--version | --help]\n\n\
+             Environment:\n  \
+             BINATE_MCP_TOOLS=core|full   which tools to offer (default: core)\n  \
+             BINATE_MCP_TIMEOUT_SECS=<n>  longest wait for one app or session reply\n\n\
+             Setup: https://github.com/gchen19/Binate/blob/main/docs/MCP-Server.md",
+            env!("CARGO_PKG_VERSION")
+        )),
+        _ => None,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(reply) = flag_reply(std::env::args().nth(1).as_deref()) {
+        println!("{reply}");
+        return Ok(());
+    }
     let service = BinateTools::new().serve(stdio()).await?;
     service.waiting().await?;
     Ok(())
