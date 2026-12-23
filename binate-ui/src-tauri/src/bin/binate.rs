@@ -1509,8 +1509,17 @@ struct DirectArgs {
 /// the previous implementation tested `SerialSession::open(...).is_ok()` and
 /// dropped the result on the floor, so it printed "Reconnected." while the
 /// holder still had the dead session and no bytes ever arrived (gh #183).
+///
+/// The dead session's handle is closed before the first attempt, and each
+/// attempt reopens wherever `identity` says the device is now: a handle left
+/// open pins the old tty number, so the device re-enumerates under a new name
+/// and `port` never comes back (gh #302).
+///
+/// `port` is where the session was started. After a move the holder knows
+/// better, so its path is used when there is one.
 fn reconnect_serial<F, C>(
     port: &str,
+    identity: Option<&app_lib::reconnect::PortIdentity>,
     config: &SerialConfig,
     timeout_secs: u64,
     running: &Arc<AtomicBool>,
@@ -1521,6 +1530,13 @@ where
     F: Fn() -> C,
     C: Fn(&[u8]) + Send + 'static,
 {
+    let port = match holder.lock().unwrap().as_ref() {
+        Some(dead) => {
+            dead.close();
+            dead.status().port
+        }
+        None => port.to_string(),
+    };
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut attempt: u32 = 0;
     while std::time::Instant::now() < deadline && running.load(Ordering::SeqCst) {
@@ -1534,14 +1550,23 @@ where
         if !running.load(Ordering::SeqCst) {
             return false;
         }
-        match SerialSession::open(port, config) {
+        let Some(target) = app_lib::reconnect::reopen_path(&port, identity) else {
+            log::debug!("Reconnect attempt {attempt}: the device on {port} is not attached");
+            continue;
+        };
+        match SerialSession::open(&target, config) {
             Ok(session) => {
                 session.start_reader(make_reader());
                 *holder.lock().unwrap() = Some(session);
+                if target != port {
+                    // Not `eprintln!`, which panics when nobody holds the other
+                    // end of stderr any more.
+                    let _ = writeln!(io::stderr(), "{port} came back as {target}.");
+                }
                 return true;
             }
             Err(e) => {
-                log::debug!("Reconnect attempt {} for {} failed: {}", attempt, port, e);
+                log::debug!("Reconnect attempt {} for {} failed: {}", attempt, target, e);
             }
         }
     }
@@ -1906,6 +1931,12 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
 
     // Wrap in Arc<Mutex<Option<...>>> so ScriptDeps can share it
     let session_holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(Some(session)));
+    // Read while the device is attached; `--reconnect` uses it to find a device
+    // that re-enumerates under a different name (gh #302).
+    let port_identity = args
+        .reconnect
+        .then(|| app_lib::reconnect::current_identity(&args.port))
+        .flatten();
 
     let session_id = uuid::Uuid::new_v4().to_string();
     let socket_path = ipc::session_socket_path(&session_id);
@@ -2031,6 +2062,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
                     eprintln!("Disconnected. Attempting reconnect...");
                     if reconnect_serial(
                         &args.port,
+                        port_identity.as_ref(),
                         &config,
                         args.reconnect_timeout,
                         running,
@@ -5067,6 +5099,7 @@ mod tests {
         let start = std::time::Instant::now();
         let ok = reconnect_serial(
             "/dev/ttyNONEXISTENT_99",
+            None,
             &dummy_config(),
             30,
             &running,
@@ -5089,6 +5122,7 @@ mod tests {
         let holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
         let ok = reconnect_serial(
             "/dev/ttyNONEXISTENT_99",
+            None,
             &dummy_config(),
             1,
             &running,
@@ -5099,18 +5133,13 @@ mod tests {
         assert!(holder.lock().unwrap().is_none());
     }
 
-    /// The success path, and the regression this issue actually names: the old
-    /// loop tested `SerialSession::open(...).is_ok()` and dropped the result,
-    /// so it printed "Reconnected." while the holder still had the dead
-    /// session. Linux-only because `serialport` can't open macOS PTYs.
+    /// Minimal openpty wrapper — mirrors the helper in serial.rs's tests.
+    /// Linux-only because `serialport` can't open macOS PTYs.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn test_reconnect_stores_the_reopened_session() {
+    fn pty_pair() -> (std::fs::File, String) {
         use std::ffi::CStr;
         use std::os::fd::FromRawFd;
-
-        // Minimal openpty wrapper — mirrors the helper in serial.rs's tests.
-        let (_master, slave_path) = unsafe {
+        unsafe {
             let mut master: libc::c_int = 0;
             let mut slave: libc::c_int = 0;
             let mut name_buf = [0u8; 256];
@@ -5128,12 +5157,65 @@ mod tests {
                 .to_string();
             libc::close(slave);
             (std::fs::File::from_raw_fd(master), slave_name)
-        };
+        }
+    }
+
+    /// The dead session's handle is closed before any retry — left open it
+    /// pins the old tty number and the device can only return under a new
+    /// name (gh #302). `running` is false so the loop exits at once, which
+    /// isolates the release from the reopen.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_reconnect_releases_the_dead_handle_first() {
+        let (master, slave_path) = pty_pair();
+        let session = SerialSession::open(&slave_path, &dummy_config()).unwrap();
+        session.start_reader(|_| {});
+        drop(master);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while session.is_connected() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!session.is_connected(), "reader never noticed the drop");
+        assert!(
+            session.try_clone_port().is_some(),
+            "precondition: handle still open"
+        );
+
+        let running = Arc::new(AtomicBool::new(false));
+        let holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(Some(session)));
+        let ok = reconnect_serial(
+            &slave_path,
+            None,
+            &dummy_config(),
+            30,
+            &running,
+            &holder,
+            &(|| |_data: &[u8]| {}),
+        );
+
+        assert!(!ok);
+        let guard = holder.lock().unwrap();
+        let dead = guard.as_ref().expect("holder keeps the session");
+        assert!(
+            dead.try_clone_port().is_none(),
+            "the dead handle must be closed"
+        );
+    }
+
+    /// The success path, and the regression this issue actually names: the old
+    /// loop tested `SerialSession::open(...).is_ok()` and dropped the result,
+    /// so it printed "Reconnected." while the holder still had the dead
+    /// session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_reconnect_stores_the_reopened_session() {
+        let (_master, slave_path) = pty_pair();
 
         let running = Arc::new(AtomicBool::new(true));
         let holder: Arc<Mutex<Option<SerialSession>>> = Arc::new(Mutex::new(None));
         let ok = reconnect_serial(
             &slave_path,
+            None,
             &dummy_config(),
             10,
             &running,

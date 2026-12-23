@@ -604,15 +604,27 @@ pub fn available_ports() -> Result<Vec<PortInfo>, String> {
     // Test hook: BINATE_EXTRA_PORTS (comma-separated paths) lets E2E tests
     // expose a virtual serial port (e.g. a pty created by the harness) in the
     // port list so a session can be opened headlessly. Unset in production.
+    //
+    // `path=vid:pid:serial` gives a port a USB identity, so reconnect tests can
+    // unplug a device and bring it back under another name (gh #302). Like real
+    // hardware, such a port is listed only while it is there.
     if let Ok(extra) = std::env::var("BINATE_EXTRA_PORTS") {
-        for path in extra.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        for item in extra.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (path, usb) = match item.split_once('=') {
+                Some((path, id)) => (path, Some(id)),
+                None => (item, None),
+            };
+            if usb.is_some() && !std::path::Path::new(path).exists() {
+                continue;
+            }
+            let mut id = usb.unwrap_or_default().split(':').map(str::to_string);
             result.push(PortInfo {
                 path: path.to_string(),
                 description: Some("virtual test port".to_string()),
                 manufacturer: None,
-                vendor_id: None,
-                product_id: None,
-                serial_number: None,
+                vendor_id: id.next().filter(|s| !s.is_empty()),
+                product_id: id.next(),
+                serial_number: id.next(),
                 port_type: "virtual".to_string(),
             });
         }
@@ -647,6 +659,29 @@ mod tests {
         let paths: Vec<_> = ports.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(paths, vec!["/tmp/pty-a", "/tmp/pty-b"]);
         assert!(ports.iter().all(|p| p.port_type == "virtual"));
+        assert!(ports.iter().all(|p| p.serial_number.is_none()));
+
+        // With an identity: listed only while the node exists.
+        let node = tempfile::NamedTempFile::new().unwrap();
+        let path = node.path().to_string_lossy().into_owned();
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var("BINATE_PORTS_ONLY", "1");
+            std::env::set_var(
+                "BINATE_EXTRA_PORTS",
+                format!("{path}=2fe3:0004:00C0FFEE,{path}-gone=2fe3:0004:00C0FFEE"),
+            );
+        }
+        let ports = available_ports().unwrap();
+        unsafe {
+            std::env::remove_var("BINATE_PORTS_ONLY");
+            std::env::remove_var("BINATE_EXTRA_PORTS");
+        }
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].path, path);
+        assert_eq!(ports[0].vendor_id.as_deref(), Some("2fe3"));
+        assert_eq!(ports[0].product_id.as_deref(), Some("0004"));
+        assert_eq!(ports[0].serial_number.as_deref(), Some("00C0FFEE"));
     }
 
     #[test]

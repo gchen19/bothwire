@@ -93,7 +93,7 @@ export function decoderFieldRowHeight(viewerPx: number): number {
 //     tree.
 //
 // The numbers are measured, not guessed: a connected serial session with every
-// control present needs 1059px with labels and 784px without. Each threshold
+// control present needs 1088px with labels and 784px without. Each threshold
 // then adds ~40px, because the measurement was taken in Firefox and the app
 // renders in WebKitGTK — a few percent of font-metric difference is enough to
 // clip a row sized to the exact requirement. The cost of the margin is that
@@ -105,7 +105,7 @@ export function decoderFieldRowHeight(viewerPx: number): number {
 // fails with the overflow in pixels.
 
 /** Narrowest toolbar that still fits the toggles' text labels. */
-export const TOOLBAR_LABELS_MIN_WIDTH = 1100;
+export const TOOLBAR_LABELS_MIN_WIDTH = 1130;
 
 /** Narrowest toolbar that still fits Send File and Transfer in the row. */
 export const TOOLBAR_ACTIONS_MIN_WIDTH = 820;

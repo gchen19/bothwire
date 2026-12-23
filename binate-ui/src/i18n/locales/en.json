@@ -95,7 +95,10 @@
     "displayThrottledTooltip": "Terminal display is shedding data to stay responsive at high baud. Logging and hex capture are unaffected — they record every byte.",
     "driven": "External",
     "drivenTooltip": "A script, the binate CLI, or an agent is attached to this session",
-    "reconnecting": "Reconnecting… (#{{n}})"
+    "reconnecting": "Reconnecting… (#{{n}})",
+    "reconnect": "Reconnect",
+    "lostAt": "Lost {{lost}}",
+    "lostAndReturned": "Lost {{lost}}, back {{returned}}"
   },
   "alert": {
     "dismiss": "Dismiss"
@@ -169,7 +172,6 @@
     "disableAutoReconnect": "Disable auto-reconnect",
     "moreControls": "More controls",
     "fontSize": "Font size",
-    "reconnect": "Reconnect",
     "autoReconnect": "Auto-reconnect"
   },
   "settings": {

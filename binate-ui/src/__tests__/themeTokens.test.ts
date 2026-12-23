@@ -248,6 +248,17 @@ describe("theme tokens", () => {
     }
   });
 
+  it("keeps the selected session's baud rate legible on the selection tint", () => {
+    // --list-active is not in SURFACES: --fg-faint is too faint on it (4.25:1 in
+    // dark), so the row's secondary text steps up to --fg-muted while selected.
+    const rule = /\.sidebar-session\.selected \.session-baud \{\s*color: var\((--[\w-]+)\)/.exec(CSS);
+    expect(rule, "the selected row does not set its own colour").not.toBeNull();
+    for (const selector of [DARK, LIGHT]) {
+      const t = tokens(selector);
+      expect(contrast(t[rule![1]], t["--list-active"])).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("keeps the foreground ramp monotonic, so the hierarchy is real", () => {
     // bright > fg > muted > faint in contrast against the canvas. Without this
     // a "fix" could raise --fg-faint past --fg-muted and the two de-emphasis
@@ -268,8 +279,8 @@ describe("theme tokens", () => {
     }
   });
 
-  it("keeps the status bar legible on its own blue", () => {
-    // The bar is --accent-blue in both themes, so this pair is not covered by
+  it("keeps the status bar legible in each of its states", () => {
+    // A connected bar is --accent-blue in both themes, so this pair is not covered by
     // the surface matrix above — and it was the last four of the eleven. White
     // clears the floor by 0.01, which is exactly why it needs a test: nudging
     // --accent-blue a shade darker is an invisible way to break it.
@@ -278,11 +289,13 @@ describe("theme tokens", () => {
       ["light", LIGHT],
     ] as const) {
       const t = tokens(selector);
-      const ratio = contrast(t["--status-fg"], t["--accent-blue"]);
-      expect(
-        ratio,
-        `${name}: --status-fg (${t["--status-fg"]}) is ${ratio.toFixed(2)}:1 on --accent-blue (${t["--accent-blue"]})`
-      ).toBeGreaterThanOrEqual(4.5);
+      for (const bg of ["--accent-blue", "--status-lost-bg", "--status-retry-bg"]) {
+        const ratio = contrast(t["--status-fg"], t[bg]);
+        expect(
+          ratio,
+          `${name}: --status-fg (${t["--status-fg"]}) is ${ratio.toFixed(2)}:1 on ${bg} (${t[bg]})`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 

@@ -360,6 +360,18 @@ class ResetHangAndUnplug(DeviceCase):
         dev.open()
         self.assertIn(b"Zephyr", dev.command("kernel version"))
 
+    def test_replug_can_bring_the_device_back_under_another_name(self):
+        dev = self.spawn("--no-echo")
+        dev.control("unplug")
+        dev.close_client()
+        old, new = dev.link, dev.link + "-moved"
+        dev.control("replug", link=new)
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(dev.control("state")["link"], new)
+        dev.link = new
+        dev.open()
+        self.assertIn(b"Zephyr", dev.command("kernel version"))
+
 
 class Noise(DeviceCase):
     def test_noise_lines_arrive_between_commands_and_log_off_stops_them(self):

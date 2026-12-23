@@ -558,6 +558,51 @@ fn reconnect_after_unplug_and_replug_keeps_the_session_working() {
     assert_eq!(s.session_info()["connected"], true);
 }
 
+/// The device comes back under another name, twice. The session follows it each
+/// time by its USB identity, and `session_info` names the port it is on now
+/// (gh #302).
+#[test]
+fn reconnect_follows_a_device_that_comes_back_under_another_name() {
+    let dev = device(&["--seed", "5", "--no-echo"]);
+    let names = [
+        dev.link.clone(),
+        format!("{}-2", dev.link),
+        format!("{}-3", dev.link),
+    ];
+    let ports = names
+        .iter()
+        .map(|n| format!("{n}=2fe3:0004:00C0FFEE"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut s = Session::start_with_env(
+        &dev.link,
+        &["--reconnect", "--reconnect-timeout", "10"],
+        &[("BINATE_PORTS_ONLY", "1"), ("BINATE_EXTRA_PORTS", &ports)],
+    );
+    let token = dev.facts()["token"].as_str().unwrap().to_string();
+
+    for name in &names[1..] {
+        assert_eq!(dev.control("unplug")["ok"], true);
+        assert!(
+            s.wait_connected(false, Duration::from_secs(3)),
+            "the session never noticed the unplug"
+        );
+        assert_eq!(
+            dev.request(json!({"cmd": "replug", "link": name}))["ok"],
+            true
+        );
+        assert!(
+            s.wait_connected(true, Duration::from_secs(5)),
+            "the session never followed the device to {name}"
+        );
+        assert_eq!(s.session_info()["port"], name.as_str());
+
+        s.get_buffer(true);
+        s.send_ok("token\r\n");
+        s.wait_for(&format!("token: {token}\r\n{PROMPT}"), 3.0);
+    }
+}
+
 // ── Multi-port ───────────────────────────────────────────────────────────────
 
 /// Three sessions on three devices at once, driven concurrently. Each sees only

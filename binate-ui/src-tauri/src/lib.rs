@@ -232,13 +232,15 @@ struct PortHolder {
 }
 
 /// Serial ports currently held by regular sessions. PTY (shell/SSH) sessions
-/// hold no serial port and are skipped.
+/// hold no serial port and are skipped, and so does a session whose port has
+/// dropped: its handle is closed (gh #302), so it must not keep the user from
+/// opening the port again (gh #360).
 fn session_port_holders(sessions: &SessionsMap) -> Vec<PortHolder> {
     sessions
         .lock()
         .unwrap()
         .values()
-        .filter(|e| matches!(e.backend, SessionBackend::Serial(_)))
+        .filter(|e| matches!(e.backend, SessionBackend::Serial(_)) && e.is_connected())
         .map(|e| PortHolder {
             kind: "session",
             id: e.id.clone(),
@@ -293,6 +295,7 @@ fn ensure_port_available(
     sessions: &SessionsMap,
     modbus_clients: &ModbusSessionsMap,
 ) -> Result<(), String> {
+    release_dead_ports_at(port, sessions);
     let mut holders = session_port_holders(sessions);
     holders.extend(modbus_port_holders(modbus_clients));
     match port_conflict_error(port, &holders) {
@@ -683,118 +686,348 @@ fn make_reader_callback(
     }
 }
 
-/// Reopen a dropped serial port in place, retrying with exponential backoff
-/// until it comes back, the user turns auto-reconnect off, or the session goes
-/// away (gh #183).
+/// Close the handle of a serial port that has dropped, keeping the session.
 ///
-/// "In place" is the point: the reopened port is swapped into the *existing*
-/// `SessionEntry`, so the session id, hex store, decoder engine, logger,
-/// scrollback and any attached script/MCP clients all survive a USB
-/// re-enumeration. Returns true if the port came back.
-fn run_reconnect_loop(
-    app: &AppHandle,
-    sessions_arc: &Arc<Mutex<HashMap<String, SessionEntry>>>,
-    session_id: &str,
-    line_ending: &Arc<Mutex<LineEnding>>,
-) -> bool {
-    // Snapshot what we need to reopen. Taken up front because the entry may be
-    // removed while we're sleeping between attempts.
-    let (port, config, auto_reconnect, attempt_counter, recv_buf, pusher) = {
-        let sessions = sessions_arc.lock().unwrap();
-        let entry = match sessions.get(session_id) {
-            Some(e) => e,
-            None => return false,
-        };
-        let config = match entry.with_serial(|s| s.config()) {
-            Some(c) => c,
-            // PTY-backed sessions (shell/SSH) have no port to reopen, and a
-            // session mid-swap has no config to read.
-            None => return false,
-        };
-        let pusher = match entry.rx_coalescer.as_ref() {
-            Some(c) => c.pusher(),
-            None => return false,
-        };
-        let recv_buf = match entry.receive_buffer.as_ref() {
-            Some(b) => b.clone(),
-            None => return false,
-        };
-        (
-            entry.name.clone(),
-            config,
-            entry.auto_reconnect.clone(),
-            entry.reconnect_attempt.clone(),
-            recv_buf,
-            pusher,
-        )
-    };
-
-    let mut attempt: u32 = 0;
-    loop {
-        if !auto_reconnect.load(Ordering::Relaxed) {
-            // Turned off, or cleared by a manual disconnect.
-            attempt_counter.store(0, Ordering::Relaxed);
-            return false;
-        }
-        attempt = attempt.saturating_add(1);
-        attempt_counter.store(attempt, Ordering::Relaxed);
-        let _ = app.emit(
-            "session-status",
-            serde_json::json!({
-                "sessionId": session_id,
-                "connected": false,
-                "port": port,
-                "reconnecting": true,
-                "reconnect_attempt": attempt,
-            }),
-        );
-
-        // Sleep in short slices so toggling auto-reconnect off (or closing the
-        // session) takes effect promptly instead of after a 10 s nap.
-        let deadline = std::time::Instant::now() + reconnect::backoff_delay(attempt);
-        while std::time::Instant::now() < deadline {
-            if !auto_reconnect.load(Ordering::Relaxed) {
-                attempt_counter.store(0, Ordering::Relaxed);
-                return false;
+/// A dead handle is not harmless. While it is open the kernel cannot reuse the
+/// tty's minor number, so a device that re-enumerates comes back under a *new*
+/// name — `/dev/ttyACM1` returns as `/dev/ttyACM2` — and the old path never
+/// reappears. The reconnect loop then waits forever for a node its own process
+/// is keeping away, and with auto-reconnect off the user's next manual connect
+/// finds the port has moved (gh #302). So this happens on every drop, whether
+/// or not the session will reconnect.
+///
+/// The `SerialSession` stays in its slot: its config is what a reconnect
+/// reopens with, and `is_connected()` is already false.
+///
+/// Does nothing to a live port. The caller saw the drop a moment ago, and the
+/// Reconnect button may have put a fresh port in the slot since; the check and
+/// the close happen under the slot's lock, which a swap needs too.
+fn release_dead_port(sessions_arc: &Arc<Mutex<HashMap<String, SessionEntry>>>, session_id: &str) {
+    // Clone the handle out first: `close()` joins the reader thread, and that
+    // is not something to do while holding the lock every session shares.
+    let handle = sessions_arc
+        .lock()
+        .unwrap()
+        .get(session_id)
+        .and_then(|e| e.serial_handle());
+    if let Some(handle) = handle {
+        if let Some(serial) = handle.lock().unwrap().as_ref() {
+            if !serial.is_connected() {
+                serial.close();
             }
+        }
+    }
+}
+
+/// Close any handle a dropped session still has on `port`. The status poller
+/// does this too, but it looks once a second, and someone opening the port
+/// inside that second would be refused by our own leftover (gh #360).
+fn release_dead_ports_at(port: &str, sessions: &SessionsMap) {
+    let dead: Vec<String> = sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|e| e.serial_handle().is_some() && e.name == port && !e.is_connected())
+        .map(|e| e.id.clone())
+        .collect();
+    for id in dead {
+        release_dead_port(sessions, &id);
+    }
+}
+
+/// Watches one session's port: reports its status, notices when it drops, and
+/// puts it back (gh #183, #302, #360).
+///
+/// Holds plain handles rather than an `AppHandle` so tests can run the whole
+/// drop-and-return cycle and look at what it emitted.
+#[derive(Clone)]
+struct SessionWatch {
+    sessions: SessionsMap,
+    modbus_clients: ModbusSessionsMap,
+    line_ending: Arc<Mutex<LineEnding>>,
+    emit: Arc<script_server::EventSink>,
+    sessions_changed: app_control_server::NotifySessionsChangedFn,
+    list_ports: Arc<dyn Fn() -> Result<Vec<PortInfo>, String> + Send + Sync>,
+}
+
+impl SessionWatch {
+    fn new(app: &AppHandle, sessions: SessionsMap, line_ending: Arc<Mutex<LineEnding>>) -> Self {
+        let modbus_clients = app
+            .try_state::<AppState>()
+            .map(|s| s.modbus_clients.clone())
+            .unwrap_or_default();
+        let emit_app = app.clone();
+        let list_app = app.clone();
+        let list_sessions = sessions.clone();
+        Self {
+            sessions,
+            modbus_clients,
+            line_ending,
+            emit: Arc::new(move |name, payload| {
+                let _ = emit_app.emit(name, payload);
+            }),
+            sessions_changed: Arc::new(move || emit_sessions_changed(&list_app, &list_sessions)),
+            list_ports: Arc::new(available_ports),
+        }
+    }
+
+    /// Emit `session-status`. Returns whether the session is connected, or
+    /// `None` once it has left the registry.
+    fn emit_status(&self, session_id: &str) -> Option<bool> {
+        let (connected, payload) = {
+            let sessions = self.sessions.lock().unwrap();
+            let e = sessions.get(session_id)?;
+            let connected = e.is_connected();
+            let attempt = e.reconnect_attempt.load(Ordering::Relaxed);
+            let times = e.port_link.times();
+            let payload = serde_json::json!({
+                "sessionId": session_id,
+                "connected": connected,
+                "port": e.name,
+                "bytes_sent": e.bytes_sent(),
+                "bytes_received": e.bytes_received(),
+                // Display-only bytes shed under terminal back-pressure
+                // (0 unless the emit path stalled at extreme baud).
+                "display_dropped_bytes":
+                    e.rx_coalescer.as_ref().map(|c| c.dropped_bytes()).unwrap_or(0),
+                "reconnecting": !connected && attempt > 0,
+                "reconnect_attempt": attempt,
+                "lost_at": times.lost_at,
+                "returned_at": times.returned_at,
+            });
+            (connected, payload)
+        };
+        (self.emit)("session-status", payload);
+        Some(connected)
+    }
+
+    /// Poll the session once a second until it is closed.
+    fn run(&self, session_id: &str) {
+        self.remember_identity(session_id);
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let state = self
+                .sessions
+                .lock()
+                .unwrap()
+                .get(session_id)
+                .map(|e| (e.is_connected(), e.serial_handle().is_some()));
+            match state {
+                None => return, // Session was removed
+                Some((true, _)) => {
+                    self.emit_status(session_id);
+                }
+                // A shell that has exited doesn't come back.
+                Some((false, false)) => {
+                    self.emit_status(session_id);
+                    return;
+                }
+                Some((false, true)) => {
+                    if !self.wait_for_return(session_id) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Read the device's identity while it is attached: after a drop there is
+    /// nothing left to read it from (gh #302).
+    fn remember_identity(&self, session_id: &str) {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .filter(|e| e.serial_handle().is_some())
+            .map(|e| (e.name.clone(), e.port_link.clone()));
+        if let Some((port, link)) = session {
+            let ports = (self.list_ports)().unwrap_or_default();
+            *link.identity.lock().unwrap() = reconnect::identity_of(&port, &ports);
+        }
+    }
+
+    /// Let go of a port that has dropped and tell the user, once per drop.
+    fn note_drop(&self, session_id: &str) {
+        release_dead_port(&self.sessions, session_id);
+        let now = activity::now_ms();
+        let first = {
+            let sessions = self.sessions.lock().unwrap();
+            let Some(entry) = sessions.get(session_id) else {
+                return;
+            };
+            if entry.is_connected() {
+                return; // Put back by hand since the caller looked.
+            }
+            let first = entry.port_link.mark_lost(now);
+            if first {
+                note_in_terminal(entry, &format!("{} disconnected", entry.name), now);
+            }
+            first
+        };
+        if first {
+            log::info!("Session {} lost its port", session_id);
+            self.emit_status(session_id);
+        }
+    }
+
+    /// Stay with a session whose port has dropped until it is back (true) or
+    /// the session is closed (false).
+    ///
+    /// The thread stays for as long as the session does, retrying only while
+    /// auto-reconnect is on. It used to exit when the setting was off at the
+    /// moment of the drop, so turning it on afterwards did nothing (gh #360).
+    fn wait_for_return(&self, session_id: &str) -> bool {
+        let mut attempt: u32 = 0;
+        let mut due: Option<std::time::Instant> = None;
+        loop {
+            let Some((connected, auto, counter)) =
+                self.sessions.lock().unwrap().get(session_id).map(|e| {
+                    (
+                        e.is_connected(),
+                        e.auto_reconnect.load(Ordering::Relaxed),
+                        e.reconnect_attempt.clone(),
+                    )
+                })
+            else {
+                return false;
+            };
+            if connected {
+                return true; // Put back by hand.
+            }
+            self.note_drop(session_id);
+
+            if !auto {
+                if attempt > 0 {
+                    attempt = 0;
+                    due = None;
+                    counter.store(0, Ordering::Relaxed);
+                    self.emit_status(session_id);
+                }
+            } else if let Some(at) = due {
+                if std::time::Instant::now() >= at {
+                    due = None;
+                    match self.reopen(session_id) {
+                        Ok(port) => {
+                            log::info!("Reconnected to {} after {} attempt(s)", port, attempt);
+                            return true;
+                        }
+                        Err(e) => log::debug!("Reconnect attempt {} failed: {}", attempt, e),
+                    }
+                }
+            } else {
+                attempt = attempt.saturating_add(1);
+                counter.store(attempt, Ordering::Relaxed);
+                due = Some(std::time::Instant::now() + reconnect::backoff_delay(attempt));
+                self.emit_status(session_id);
+            }
+            // Short slices, so the toggle, the Reconnect button and closing the
+            // session all take effect promptly rather than after a 10 s nap.
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
 
-        let serial = match SerialSession::open(&port, &config) {
-            Ok(s) => s,
-            Err(e) => {
-                log::debug!("Reconnect attempt {} for {} failed: {}", attempt, port, e);
-                continue;
+    /// Try once to reopen a dropped port in place. Returns the port it is on.
+    ///
+    /// "In place" is the point: the reopened port is swapped into the
+    /// *existing* `SessionEntry`, so the session id, hex store, decoder engine,
+    /// logger, scrollback and any attached script/MCP clients all survive a USB
+    /// re-enumeration.
+    fn reopen(&self, session_id: &str) -> Result<String, String> {
+        let link = {
+            let sessions = self.sessions.lock().unwrap();
+            let entry = sessions.get(session_id).ok_or("Session not found")?;
+            entry.port_link.clone()
+        };
+        let _one_at_a_time = link.reopening.lock().unwrap();
+
+        let (port, config, recv_buf, pusher) = {
+            let sessions = self.sessions.lock().unwrap();
+            let entry = sessions.get(session_id).ok_or("Session not found")?;
+            if entry.is_connected() {
+                return Ok(entry.name.clone());
+            }
+            let config = entry
+                .with_serial(|s| s.config())
+                .ok_or("Only serial sessions can be reconnected")?;
+            let pusher = entry.rx_coalescer.as_ref().map(|c| c.pusher());
+            (
+                entry.name.clone(),
+                config,
+                entry.receive_buffer.clone().ok_or("Session is closing")?,
+                pusher.ok_or("Session is closing")?,
+            )
+        };
+        self.note_drop(session_id);
+
+        let identity = link.identity.lock().unwrap().clone();
+        let target = match &identity {
+            None => port.clone(),
+            Some(_) => {
+                reconnect::resolve_reopen_path(&port, identity.as_ref(), &(self.list_ports)()?)
+                    .ok_or_else(|| {
+                        format!(
+                            "The device that was on {port} is not attached. \
+                             To use another device, open a new connection."
+                        )
+                    })?
             }
         };
+        // Someone may have opened a new session on it in the meantime.
+        ensure_port_available(&target, &self.sessions, &self.modbus_clients)?;
+        let serial = SerialSession::open(&target, &config).map_err(|e| {
+            let owned = self.sessions.lock().unwrap().keys().cloned().collect();
+            discovery::explain_open_failure(&target, &e, &owned)
+        })?;
 
         // Attach a reader wired exactly like the original before publishing the
         // port, so no bytes are missed between swap and reader start.
         serial.start_reader(make_reader_callback(
-            sessions_arc.clone(),
+            self.sessions.clone(),
             session_id,
-            line_ending.clone(),
-            recv_buf.clone(),
-            pusher.clone(),
+            self.line_ending.clone(),
+            recv_buf,
+            pusher,
         ));
 
-        let mut sessions = sessions_arc.lock().unwrap();
-        let entry = match sessions.get_mut(session_id) {
-            Some(e) => e,
-            // Closed while we were reopening — drop the port we just opened.
-            None => return false,
-        };
-        // Swap the reopened port *into the existing shared slot* rather than
-        // replacing the backend: the session's ScriptServer holds that same
-        // handle, so replacing it would leave every socket client talking to
-        // the dead port (gh #222).
-        match &entry.backend {
-            SessionBackend::Serial(shared) => *shared.lock().unwrap() = Some(serial),
-            SessionBackend::Pty(_) => return false,
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            // Closed while we were reopening: drop the port we just opened.
+            let entry = sessions.get_mut(session_id).ok_or("Session not found")?;
+            // Swap the reopened port *into the existing shared slot* rather
+            // than replacing the backend: the session's ScriptServer holds that
+            // same handle, so replacing it would leave every socket client
+            // talking to the dead port (gh #222).
+            let shared = entry
+                .serial_handle()
+                .ok_or("Only serial sessions can be reconnected")?;
+            *shared.lock().unwrap() = Some(serial);
+            entry.reconnect_attempt.store(0, Ordering::Relaxed);
+            // The session's name *is* its port: the status bar shows it and
+            // `ensure_port_available` matches on it. Left at the old path it
+            // would name a node this session no longer holds.
+            entry.name = target.clone();
+            let now = activity::now_ms();
+            entry.port_link.mark_returned(now);
+            note_in_terminal(entry, &format!("reconnected to {}", target), now);
         }
-        attempt_counter.store(0, Ordering::Relaxed);
-        log::info!("Reconnected to {} after {} attempt(s)", port, attempt);
-        return true;
+        self.emit_status(session_id);
+        (self.sessions_changed)();
+        Ok(target)
+    }
+}
+
+/// Write a line of our own into the session's terminal. Terminal only: the hex
+/// view, the log and scripts see just what the device sent.
+fn note_in_terminal(entry: &SessionEntry, text: &str, at_ms: u64) {
+    let time = chrono::DateTime::from_timestamp_millis(at_ms as i64)
+        .unwrap_or_default()
+        .with_timezone(&chrono::Local)
+        .format("%H:%M:%S");
+    if let Some(coalescer) = &entry.rx_coalescer {
+        coalescer.pusher().push(&format!(
+            "\r\n\x1b[0;33m--- {text} at {time} ---\x1b[0m\r\n"
+        ));
     }
 }
 
@@ -805,61 +1038,8 @@ fn start_status_poller(
     session_id: String,
     line_ending: Arc<Mutex<LineEnding>>,
 ) {
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let status = {
-                let sessions = sessions_arc.lock().unwrap();
-                sessions.get(&session_id).map(|e| {
-                    (
-                        e.is_connected(),
-                        e.name.clone(),
-                        e.bytes_sent(),
-                        e.bytes_received(),
-                        // Display-only bytes shed under terminal back-pressure
-                        // (0 unless the emit path stalled at extreme baud).
-                        e.rx_coalescer
-                            .as_ref()
-                            .map(|c| c.dropped_bytes())
-                            .unwrap_or(0),
-                    )
-                })
-            };
-            match status {
-                Some((connected, port, bytes_sent, bytes_received, display_dropped)) => {
-                    let _ = app.emit(
-                        "session-status",
-                        serde_json::json!({
-                            "sessionId": session_id,
-                            "connected": connected,
-                            "port": port,
-                            "bytes_sent": bytes_sent,
-                            "bytes_received": bytes_received,
-                            "display_dropped_bytes": display_dropped,
-                        }),
-                    );
-                    if !connected {
-                        // The port dropped. Either put it back or stop polling
-                        // — a dead session shouldn't keep a thread alive
-                        // (gh #183).
-                        let wants_reconnect = sessions_arc
-                            .lock()
-                            .unwrap()
-                            .get(&session_id)
-                            .map(|e| e.auto_reconnect.load(Ordering::Relaxed))
-                            .unwrap_or(false);
-                        if !wants_reconnect {
-                            break;
-                        }
-                        if !run_reconnect_loop(&app, &sessions_arc, &session_id, &line_ending) {
-                            break;
-                        }
-                    }
-                }
-                None => break, // Session was removed
-            }
-        }
-    });
+    let watch = SessionWatch::new(&app, sessions_arc, line_ending);
+    std::thread::spawn(move || watch.run(&session_id));
 }
 
 #[tauri::command]
@@ -1171,6 +1351,8 @@ fn session_status(
         "port": entry.name,
         "bytes_sent": entry.bytes_sent(),
         "bytes_received": entry.bytes_received(),
+        "lost_at": entry.port_link.times().lost_at,
+        "returned_at": entry.port_link.times().returned_at,
     });
     if let Some(ref server) = entry.script_server {
         result["socket_path"] = serde_json::json!(server.socket_path());
@@ -1533,8 +1715,9 @@ fn select_session(session_id: String, state: State<AppState>) -> Result<(), Stri
 
 /// Turn auto-reconnect on or off for a session (gh #183).
 ///
-/// Clearing the flag also cancels an in-flight retry loop — it is the same
-/// atomic — so "stop trying" is immediate rather than queued behind a backoff.
+/// The session's watcher reads the flag, so this works in either direction at
+/// any time: turning it on after a drop starts retrying (gh #360), and turning
+/// it off stops at once rather than after the current backoff.
 #[tauri::command]
 fn set_auto_reconnect(
     session_id: Option<String>,
@@ -1546,6 +1729,21 @@ fn set_auto_reconnect(
     let entry = sessions.get(&sid).ok_or("Session not found")?;
     entry.auto_reconnect.store(enabled, Ordering::Relaxed);
     Ok(())
+}
+
+/// Try once, now, to put a dropped session back on its port (gh #360). Works
+/// whether or not auto-reconnect is on.
+///
+/// `async` because opening a port can block, and a plain command runs on the
+/// main thread.
+#[tauri::command(async)]
+fn reconnect_session(
+    session_id: String,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let watch = SessionWatch::new(&app, state.sessions.clone(), state.line_ending.clone());
+    watch.reopen(&session_id).map(|_| ())
 }
 
 #[tauri::command]
@@ -4397,6 +4595,7 @@ pub fn run() {
             external_session_shutdown,
             set_auto_reconnect,
             get_auto_reconnect,
+            reconnect_session,
             select_session,
             close_session,
             set_line_ending,
@@ -5123,6 +5322,397 @@ mod tests {
             let status = guard.as_ref().expect("deps see the reopened port").status();
             assert_eq!(status.port, replacement_path);
             assert!(status.connected);
+        }
+
+        // ── Dead-port release (gh #302) ──────────────────────────────────
+
+        /// Drop the PTY master and wait for the reader to notice — the stand-in
+        /// for a USB device leaving the bus.
+        fn dropped_session() -> (SessionsMap, String) {
+            let (master, entry) = pty_backed_entry();
+            let id = entry.id.clone();
+            entry.with_serial(|s| s.start_reader(|_| {}));
+            drop(master);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while entry.is_connected() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!entry.is_connected(), "reader never noticed the drop");
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            sessions.lock().unwrap().insert(id.clone(), entry);
+            (sessions, id)
+        }
+
+        fn holds_a_port_handle(sessions: &SessionsMap, id: &str) -> bool {
+            sessions.lock().unwrap()[id]
+                .with_serial(|s| s.try_clone_port().is_some())
+                .unwrap_or(false)
+        }
+
+        /// The bug: a dropped session reported "disconnected" while still
+        /// holding the device node open, which is what stops the kernel giving
+        /// the device its old name back.
+        #[test]
+        fn test_a_dropped_session_still_holds_its_handle_until_released() {
+            let (sessions, id) = dropped_session();
+            assert!(
+                holds_a_port_handle(&sessions, &id),
+                "precondition: the drop alone does not close the handle"
+            );
+
+            release_dead_port(&sessions, &id);
+
+            assert!(
+                !holds_a_port_handle(&sessions, &id),
+                "the dead handle must be closed"
+            );
+        }
+
+        /// Releasing the handle must not take the session with it: the
+        /// reconnect loop reads its config, and the swap needs the slot.
+        #[test]
+        fn test_release_keeps_the_session_and_its_config() {
+            let (sessions, id) = dropped_session();
+            release_dead_port(&sessions, &id);
+
+            let guard = sessions.lock().unwrap();
+            let entry = guard.get(&id).expect("session must survive the release");
+            let config = entry
+                .with_serial(|s| s.config())
+                .expect("the SerialSession stays in its slot");
+            assert_eq!(config.baud_rate, SerialConfig::default().baud_rate);
+            assert!(!entry.is_connected());
+        }
+
+        /// The watcher acts on a drop it saw a moment ago. If the Reconnect
+        /// button put the port back in between, it must not be closed again or
+        /// reported as lost.
+        #[test]
+        fn test_a_port_put_back_meanwhile_is_not_closed_or_reported_lost() {
+            let mut plug = Plug::new();
+            plug.plug("dev", Some("OURS"));
+            let s = Watched::start(&plug, "dev");
+
+            s.watch.note_drop(&s.id);
+
+            assert!(holds_a_port_handle(&s.watch.sessions, &s.id));
+            let sessions = s.watch.sessions.lock().unwrap();
+            assert!(sessions[&s.id].is_connected());
+            assert_eq!(sessions[&s.id].port_link.times().lost_at, None);
+        }
+
+        #[test]
+        fn test_release_is_a_no_op_for_an_unknown_session() {
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            release_dead_port(&sessions, "no-such-session");
+        }
+
+        // ── Drop and return, end to end (gh #302, #360) ──────────────────
+
+        /// A device that can be unplugged and plugged back in under any name:
+        /// a pty behind a symlink, plus the port list that goes with it.
+        struct Plug {
+            dir: tempfile::TempDir,
+            ports: Arc<Mutex<Vec<PortInfo>>>,
+            master: Option<std::fs::File>,
+        }
+
+        impl Plug {
+            fn new() -> Self {
+                Self {
+                    dir: tempfile::tempdir().unwrap(),
+                    ports: Arc::new(Mutex::new(Vec::new())),
+                    master: None,
+                }
+            }
+
+            fn path(&self, name: &str) -> String {
+                self.dir.path().join(name).to_string_lossy().into_owned()
+            }
+
+            fn plug(&mut self, name: &str, serial_number: Option<&str>) {
+                let (master, slave) = pty_pair();
+                std::os::unix::fs::symlink(slave, self.path(name)).unwrap();
+                self.ports.lock().unwrap().push(PortInfo {
+                    path: self.path(name),
+                    description: None,
+                    manufacturer: None,
+                    vendor_id: Some("2fe3".into()),
+                    product_id: Some("0004".into()),
+                    serial_number: serial_number.map(str::to_string),
+                    port_type: "usb".into(),
+                });
+                self.master = Some(master);
+            }
+
+            fn unplug(&mut self, name: &str) {
+                std::fs::remove_file(self.path(name)).unwrap();
+                let path = self.path(name);
+                self.ports.lock().unwrap().retain(|p| p.path != path);
+                self.master = None;
+            }
+        }
+
+        /// A watched session, and everything it told the UI.
+        struct Watched {
+            watch: SessionWatch,
+            id: String,
+            events: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+            terminal: Arc<Mutex<String>>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl Watched {
+            fn start(plug: &Plug, name: &str) -> Self {
+                let port = plug.path(name);
+                let serial = SerialSession::open(&port, &SerialConfig::default()).unwrap();
+                let id = uuid::Uuid::new_v4().to_string();
+                let mut entry = SessionEntry::new(id.clone(), port, 115200, serial);
+                let recv_buf = Arc::new(ReceiveBuffer::new());
+                entry.receive_buffer = Some(recv_buf.clone());
+                let terminal = Arc::new(Mutex::new(String::new()));
+                let term = terminal.clone();
+                let coalescer = RxCoalescer::start(Duration::from_millis(5), move |text| {
+                    term.lock().unwrap().push_str(&text)
+                });
+
+                let events = Arc::new(Mutex::new(Vec::new()));
+                let (status_log, list_log) = (events.clone(), events.clone());
+                let ports = plug.ports.clone();
+                let watch = SessionWatch {
+                    sessions: Arc::new(Mutex::new(HashMap::new())),
+                    modbus_clients: Arc::new(Mutex::new(HashMap::new())),
+                    line_ending: Arc::new(Mutex::new(LineEnding::Raw)),
+                    emit: Arc::new(move |name, payload| {
+                        status_log.lock().unwrap().push((name.into(), payload));
+                    }),
+                    sessions_changed: Arc::new(move || {
+                        let event = ("sessions-changed".to_string(), serde_json::Value::Null);
+                        list_log.lock().unwrap().push(event);
+                    }),
+                    list_ports: Arc::new(move || Ok(ports.lock().unwrap().clone())),
+                };
+                entry.with_serial(|s| {
+                    s.start_reader(make_reader_callback(
+                        watch.sessions.clone(),
+                        &id,
+                        watch.line_ending.clone(),
+                        recv_buf,
+                        coalescer.pusher(),
+                    ))
+                });
+                entry.rx_coalescer = Some(coalescer);
+                watch.sessions.lock().unwrap().insert(id.clone(), entry);
+
+                let (runner, run_id) = (watch.clone(), id.clone());
+                let thread = Some(std::thread::spawn(move || runner.run(&run_id)));
+                let me = Self {
+                    watch,
+                    id,
+                    events,
+                    terminal,
+                    thread,
+                };
+                // The first status means the identity has been read.
+                assert!(eventually(|| me.last_status().is_some()));
+                me
+            }
+
+            fn last_status(&self) -> Option<serde_json::Value> {
+                let events = self.events.lock().unwrap();
+                let last = events.iter().rev().find(|(n, _)| n == "session-status");
+                last.map(|(_, p)| p.clone())
+            }
+
+            fn status_reaches(&self, connected: bool) -> bool {
+                eventually(|| {
+                    self.last_status()
+                        .is_some_and(|s| s["connected"] == connected)
+                })
+            }
+
+            fn set_auto_reconnect(&self, on: bool) {
+                self.watch.sessions.lock().unwrap()[&self.id]
+                    .auto_reconnect
+                    .store(on, Ordering::Relaxed);
+            }
+
+            fn port(&self) -> String {
+                self.watch.sessions.lock().unwrap()[&self.id].name.clone()
+            }
+
+            fn terminal_shows(&self, text: &str) -> bool {
+                eventually(|| self.terminal.lock().unwrap().contains(text))
+            }
+
+            /// Bytes from the device reach the terminal.
+            fn hears(&self, plug: &mut Plug, text: &str) -> bool {
+                use std::io::Write;
+                let master = plug.master.as_mut().expect("plugged in");
+                master.write_all(text.as_bytes()).unwrap();
+                self.terminal_shows(text)
+            }
+        }
+
+        impl Drop for Watched {
+            fn drop(&mut self) {
+                let entry = self.watch.sessions.lock().unwrap().remove(&self.id);
+                drop(entry);
+                // Closing the session is what ends the watcher.
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+
+        fn eventually(cond: impl Fn() -> bool) -> bool {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if cond() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        }
+
+        /// The default user: auto-reconnect off, a cable pulled and put back,
+        /// one press of Reconnect.
+        #[test]
+        fn test_one_reconnect_after_a_replug_works_with_auto_reconnect_off() {
+            let mut plug = Plug::new();
+            plug.plug("dev", Some("OURS"));
+            let s = Watched::start(&plug, "dev");
+            let port = plug.path("dev");
+
+            plug.unplug("dev");
+            assert!(s.status_reaches(false));
+            let lost = s.last_status().unwrap();
+            assert!(lost["lost_at"].is_u64(), "{lost}");
+            assert!(lost["returned_at"].is_null(), "{lost}");
+            assert_eq!(lost["reconnecting"], false);
+            assert!(s.terminal_shows(&format!("{port} disconnected at ")));
+
+            // Pressed too early: it says why, and the session is still there.
+            let err = s.watch.reopen(&s.id).unwrap_err();
+            assert!(err.contains("not attached"), "{err}");
+
+            plug.plug("dev", Some("OURS"));
+            std::thread::sleep(Duration::from_millis(1300));
+            assert_eq!(
+                s.last_status().unwrap()["connected"],
+                false,
+                "it must not reconnect by itself with the setting off"
+            );
+
+            assert_eq!(s.watch.reopen(&s.id), Ok(port.clone()));
+            let back = s.last_status().unwrap();
+            assert_eq!(back["connected"], true);
+            assert_eq!(back["lost_at"], lost["lost_at"]);
+            assert!(back["returned_at"].as_u64() >= lost["lost_at"].as_u64());
+            assert!(s.terminal_shows(&format!("reconnected to {port} at ")));
+            assert!(s.hears(&mut plug, "hello again"));
+
+            // The watcher is still on duty for the next drop.
+            plug.unplug("dev");
+            assert!(s.status_reaches(false));
+            assert!(!holds_a_port_handle(&s.watch.sessions, &s.id));
+        }
+
+        /// The bug in #360: the thread that reads the setting had already
+        /// exited, so turning it on after the drop did nothing.
+        #[test]
+        fn test_turning_auto_reconnect_on_after_the_drop_reconnects() {
+            let mut plug = Plug::new();
+            plug.plug("dev", Some("OURS"));
+            let s = Watched::start(&plug, "dev");
+            plug.unplug("dev");
+            assert!(s.status_reaches(false));
+
+            s.set_auto_reconnect(true);
+            assert!(eventually(
+                || s.last_status().unwrap()["reconnecting"] == true
+            ));
+            s.set_auto_reconnect(false);
+            assert!(eventually(|| {
+                let status = s.last_status().unwrap();
+                status["reconnecting"] == false && status["reconnect_attempt"] == 0
+            }));
+
+            plug.plug("dev", Some("OURS"));
+            s.set_auto_reconnect(true);
+            assert!(s.status_reaches(true));
+            assert_eq!(s.last_status().unwrap()["reconnect_attempt"], 0);
+            assert!(s.hears(&mut plug, "back by itself"));
+        }
+
+        /// Another board took our name while ours was away. It is left alone;
+        /// when ours turns up under a new name, the session goes there.
+        #[test]
+        fn test_a_stranger_on_the_old_path_is_not_opened_and_the_device_is_followed() {
+            let mut plug = Plug::new();
+            plug.plug("dev", Some("OURS"));
+            let s = Watched::start(&plug, "dev");
+            plug.unplug("dev");
+            assert!(s.status_reaches(false));
+
+            plug.plug("dev", Some("THEIRS"));
+            let stranger = plug.master.take();
+            assert!(s.watch.reopen(&s.id).unwrap_err().contains("not attached"));
+            assert!(!holds_a_port_handle(&s.watch.sessions, &s.id));
+
+            plug.plug("dev-2", Some("OURS"));
+            let moved = plug.path("dev-2");
+            assert_eq!(s.watch.reopen(&s.id), Ok(moved.clone()));
+            assert_eq!(s.port(), moved);
+            assert_eq!(s.last_status().unwrap()["port"], moved.as_str());
+            assert!(s
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _)| name == "sessions-changed"));
+            // What `session_info` reports comes from the port in the slot.
+            let handle = s.watch.sessions.lock().unwrap()[&s.id]
+                .serial_handle()
+                .unwrap();
+            assert_eq!(
+                handle.lock().unwrap().as_ref().unwrap().status().port,
+                moved
+            );
+            assert!(s.hears(&mut plug, "found you"));
+            drop(stranger);
+        }
+
+        /// A session whose port dropped keeps its row in the UI, not its port:
+        /// a new connection gets it at once, and Reconnect then says who has it.
+        #[test]
+        fn test_a_dead_session_does_not_block_its_own_port() {
+            let mut plug = Plug::new();
+            plug.plug("dev", Some("OURS"));
+            let s = Watched::start(&plug, "dev");
+            let port = plug.path("dev");
+            let available =
+                || ensure_port_available(&port, &s.watch.sessions, &s.watch.modbus_clients);
+            assert!(available().is_err(), "a live session does hold its port");
+
+            plug.unplug("dev");
+            assert!(eventually(|| {
+                !s.watch.sessions.lock().unwrap()[&s.id].is_connected()
+            }));
+            // Straight away, without waiting for the watcher's next look.
+            assert_eq!(available(), Ok(()));
+            assert!(!holds_a_port_handle(&s.watch.sessions, &s.id));
+
+            plug.plug("dev", Some("OURS"));
+            let serial = SerialSession::open(&port, &SerialConfig::default()).unwrap();
+            let newer = SessionEntry::new("newer".into(), port.clone(), 115200, serial);
+            let sessions = &s.watch.sessions;
+            sessions.lock().unwrap().insert("newer".into(), newer);
+            let err = s.watch.reopen(&s.id).unwrap_err();
+            assert!(err.contains("already open in Binate"), "{err}");
+            let newer = sessions.lock().unwrap().remove("newer");
+            drop(newer);
         }
     }
 

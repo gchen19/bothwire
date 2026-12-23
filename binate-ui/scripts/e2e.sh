@@ -194,6 +194,7 @@ trap cleanup EXIT INT TERM
 #   0  batch-debug        1  interactive-debug     2  scripting
 #   3  visual             4  pane-overflow (gh #235)   5  a11y (gh #245)
 #   6  keyboard (gh #322)
+# reconnect (gh #302) runs its own device, see below.
 # Adding a session-opening spec means adding an index here too; picking an index
 # that does not exist leaves the spec with an empty port and a connect that
 # never completes.
@@ -208,7 +209,11 @@ for i in 0 1 2 3 4 5 6; do
   fi
   VPORTS="${VPORTS:+$VPORTS,}$p"
 done
-export BINATE_EXTRA_PORTS="$VPORTS"
+# Two names for the one device reconnect.e2e.ts starts, unplugs and brings back
+# under the other name. A port with a USB identity is listed only while it
+# exists, so these change nothing for the other specs or their baselines.
+RECONNECT_ID="2fe3:0004:E2E-RECONNECT"
+export BINATE_EXTRA_PORTS="$VPORTS,$BINATE_SOCKET_DIR/dev-a=$RECONNECT_ID,$BINATE_SOCKET_DIR/dev-b=$RECONNECT_ID"
 export BINATE_E2E_PORTS="$VPORTS"
 
 # Report *only* the pool, suppressing the real hardware scan (gh #240). The home

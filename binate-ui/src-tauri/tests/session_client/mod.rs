@@ -33,6 +33,11 @@ pub struct Session {
 impl Session {
     /// `binate direct <port> --baud 115200 --background --standalone <extra>`.
     pub fn start(port: &str, extra: &[&str]) -> Session {
+        Session::start_with_env(port, extra, &[])
+    }
+
+    /// [`start`](Self::start) with extra environment variables.
+    pub fn start_with_env(port: &str, extra: &[&str], env: &[(&str, &str)]) -> Session {
         // Short: `{dir}/binate-{uuid}.sock` must fit in sun_path (~108 bytes).
         let sock_dir = tempfile::Builder::new()
             .prefix("bsk.")
@@ -49,6 +54,7 @@ impl Session {
             ])
             .args(extra)
             .env("BINATE_SOCKET_DIR", sock_dir.path())
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

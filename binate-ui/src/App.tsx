@@ -830,6 +830,8 @@ function App() {
       if (statusSessionId === selectedSession) {
         setReconnectAttempt(s.reconnecting ? s.reconnect_attempt || 0 : 0);
         setConnected(s.connected);
+        // A device can come back under another name (gh #302).
+        if (s.port) setPortName(s.port);
         setTxBytes(s.bytes_sent || 0);
         setRxBytes(s.bytes_received || 0);
         setDisplayDropped(s.display_dropped_bytes || 0);
@@ -1564,7 +1566,7 @@ function App() {
                 data-enabled={autoReconnect ? "true" : "false"}
               >
                 <ArrowsClockwise size={14} weight={autoReconnect ? "bold" : "regular"} />
-                {!toolbarCompact && <span>{t("toolbar.reconnect")}</span>}
+                {!toolbarCompact && <span>{t("toolbar.autoReconnect")}</span>}
               </button>
             </div>
           )}
@@ -1905,6 +1907,7 @@ function App() {
             for them rather than port/baud. */}
         {hasSession && !showModbusPanel && !isExternalSelected && (
           <StatusBar
+            sessionId={selectedSession}
             connected={connected}
             portName={portName}
             baudRate={baudRate}

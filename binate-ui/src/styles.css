@@ -159,6 +159,9 @@ html {
   --xfer-err: #f44336;
   --xfer-info: #2196f3;
 
+  /* The bar while the port is gone, and while it is being retried. */
+  --status-lost-bg: #b3261e;
+  --status-retry-bg: #8a5300;
   /* Back-pressure (throttled) pill — fixed amber+dark, alert semantics */
   --status-throttled-fg: #1e1e1e;
   --status-throttled-bg: #ffb454;
@@ -306,6 +309,9 @@ html {
   --xfer-err: #cf222e;
   --xfer-info: #005fb8;
 
+  /* The bar while the port is gone, and while it is being retried. */
+  --status-lost-bg: #b3261e;
+  --status-retry-bg: #8a5300;
   /* Throttled pill — slightly deeper amber, dark text reads on it */
   --status-throttled-fg: #1e1e1e;
   --status-throttled-bg: #e8a317;
@@ -593,6 +599,11 @@ html, body, #root {
 .session-baud {
   font-size: 10px;
   color: var(--fg-faint);
+}
+
+/* --fg-faint is 4.25:1 on the dark selection tint, under the 4.5:1 floor. */
+.sidebar-session.selected .session-baud {
+  color: var(--fg-muted);
 }
 
 .session-close {
@@ -2687,15 +2698,21 @@ html, body, #root {
 
 /* ── Status Bar ── */
 .status-bar {
+  --status-bg: var(--accent-blue);
+
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 3px 10px;
-  background: var(--accent-blue);
+  background: var(--status-bg);
   font-size: 11px;
   color: var(--status-fg);
   min-height: 22px;
 }
+
+/* A dead port must not look like a live one (gh #360). */
+.status-bar.disconnected { --status-bg: var(--status-lost-bg); }
+.status-bar.reconnecting { --status-bg: var(--status-retry-bg); }
 
 .status-bar-left,
 .status-bar-center,
@@ -2703,6 +2720,39 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+/* The left group gives way first, so a long error can't push the counters and
+   modem lights off the bar. */
+.status-bar-left {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.status-error {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-reconnect {
+  padding: 1px 10px;
+  border: none;
+  border-radius: 3px;
+  background: var(--status-fg);
+  color: var(--status-bg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.status-reconnect:disabled {
+  cursor: default;
+}
+
+.status-reconnect:focus-visible {
+  outline: 2px solid var(--status-fg);
+  outline-offset: 2px;
 }
 
 .status-indicator {

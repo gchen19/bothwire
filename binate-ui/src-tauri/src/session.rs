@@ -8,6 +8,7 @@ use crate::decoders::{
 use crate::hex_store::HexStore;
 use crate::logger::SessionLogger;
 use crate::pty_session::{PtySession, PtyWriter};
+use crate::reconnect::PortLink;
 use crate::rx_coalescer::RxCoalescer;
 use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use crate::serial::{SerialSession, SerialWriter, WriteError};
@@ -150,6 +151,9 @@ pub struct SessionEntry {
     /// Current retry number while reconnecting, 0 when not reconnecting.
     /// Surfaced in `session-status` so the UI can show "Reconnecting… (#n)".
     pub reconnect_attempt: Arc<AtomicU32>,
+    /// Which device this port is, and when it was last lost and returned
+    /// (gh #302, #360).
+    pub port_link: Arc<PortLink>,
 }
 
 // Keep backward-compatible `port` accessor for code that references it
@@ -180,6 +184,7 @@ impl SessionEntry {
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
             auto_reconnect: Arc::new(AtomicBool::new(false)),
             reconnect_attempt: Arc::new(AtomicU32::new(0)),
+            port_link: Arc::new(PortLink::default()),
         }
     }
 
@@ -202,6 +207,7 @@ impl SessionEntry {
             transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
             auto_reconnect: Arc::new(AtomicBool::new(false)),
             reconnect_attempt: Arc::new(AtomicU32::new(0)),
+            port_link: Arc::new(PortLink::default()),
         }
     }
 

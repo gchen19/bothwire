@@ -299,9 +299,9 @@ visually hidden suffix is fine where the visible label must stay short.
 - Settings uses Title Case; the rest of the app uses sentence case.
 - "Toggle Modbus Client" doesn't toggle: it jumps to an existing client or
   opens a new one.
-- "Reconnect" on the toolbar is the auto-reconnect toggle. Its accessible
-  name already says "Auto-reconnect"; the visible label doesn't. (The
-  "Reconnect / Disconnect" shortcut it was confused with is gone, #341.)
+- ~~"Reconnect" on the toolbar is the auto-reconnect toggle.~~ Fixed (#360):
+  it says "Auto-reconnect", and Reconnect is a button in the status bar that
+  appears when the port drops.
 - Recent-connection buttons run their parts together into one name, e.g.
   "/dev/ttyUSB0115200 8N14 minutes ago".
 
@@ -309,7 +309,6 @@ visually hidden suffix is fine where the visible label must stay short.
 
 - Settle on sentence case and the "…" character.
 - Rename the Modbus button "Modbus client".
-- Rename the toolbar toggle "Auto-reconnect".
 - Give recents an `aria-label` with separators, e.g. "/dev/ttyUSB0, 115200
   8N1, 4 minutes ago".
 

@@ -446,6 +446,7 @@ const HANDLERS: Record<string, Handler> = {
   profile_list: () => currentFixture().profiles ?? PROFILES,
   get_auto_reconnect: () => settings.auto_reconnect ?? false,
   set_auto_reconnect: () => null,
+  reconnect_session: () => null,
   set_dtr: () => null,
   set_rts: () => null,
   send_break: () => null,

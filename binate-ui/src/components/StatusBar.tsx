@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
+import { usePortLink } from "../hooks/usePortLink";
 
 interface ModemStatus {
   cts: boolean;
@@ -10,6 +11,8 @@ interface ModemStatus {
 }
 
 interface StatusBarProps {
+  /** The session shown. Without one there is nothing to reconnect. */
+  sessionId?: string | null;
   connected: boolean;
   portName: string;
   baudRate: number;
@@ -25,8 +28,12 @@ interface StatusBarProps {
   reconnectAttempt?: number;
 }
 
-function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDroppedBytes = 0, sessionType, driven = false, reconnectAttempt = 0 }: StatusBarProps) {
+/** Clock time, in the same form as the backend's line in the terminal. */
+const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-GB");
+
+function StatusBar({ sessionId, connected, portName, baudRate, txBytes, rxBytes, displayDroppedBytes = 0, sessionType, driven = false, reconnectAttempt = 0 }: StatusBarProps) {
   const { t } = useTranslation();
+  const link = usePortLink(sessionId);
   const [modem, setModem] = useState<ModemStatus>({
     cts: false,
     dsr: false,
@@ -56,6 +63,13 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
     return () => clearInterval(interval);
   }, [connected, isSerial, pollModem]);
 
+  // Read only while connected: the last poll's values outlive the port, and lit
+  // lights are the first thing people look at to see if a device is alive.
+  const lit = (signal: keyof ModemStatus) => (connected && modem[signal] ? "active" : "");
+
+  const attempt = connected ? 0 : Math.max(reconnectAttempt, link.attempt);
+  const state = connected ? "connected" : attempt > 0 ? "reconnecting" : "disconnected";
+
   const formatBytes = (n: number): string => {
     if (n < 1024) return `${n}`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}K`;
@@ -82,23 +96,53 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
   };
 
   return (
-    <div className="status-bar" data-testid="status-bar">
+    <div className={`status-bar ${state}`} data-testid="status-bar">
       <div className="status-bar-left">
         <span
-          className={`status-indicator ${
-            connected ? "connected" : reconnectAttempt > 0 ? "reconnecting" : "disconnected"
-          }`}
+          className={`status-indicator ${state}`}
           data-testid="connection-indicator"
           data-connected={connected ? "true" : "false"}
-          data-reconnect-attempt={reconnectAttempt || undefined}
+          data-reconnect-attempt={attempt || undefined}
         >
           {connected
             ? t("statusBar.connected")
-            : reconnectAttempt > 0
-            ? t("statusBar.reconnecting", { n: reconnectAttempt })
+            : attempt > 0
+            ? t("statusBar.reconnecting", { n: attempt })
             : t("statusBar.disconnected")}
         </span>
         {portDisplay()}
+        {link.lostAt !== null && (
+          <span
+            className="status-link-times"
+            data-testid="status-link-times"
+            title={[link.lostAt, link.returnedAt]
+              .filter((ms) => ms !== null)
+              .map((ms) => new Date(ms).toLocaleString())
+              .join(" – ")}
+          >
+            {link.returnedAt === null
+              ? t("statusBar.lostAt", { lost: clock(link.lostAt) })
+              : t("statusBar.lostAndReturned", {
+                  lost: clock(link.lostAt),
+                  returned: clock(link.returnedAt),
+                })}
+          </span>
+        )}
+        {isSerial && sessionId && !connected && (
+          <button
+            className="status-reconnect"
+            onClick={link.reconnect}
+            disabled={link.reconnecting}
+            data-testid="reconnect-btn"
+          >
+            {t("statusBar.reconnect")}
+          </button>
+        )}
+        {!connected && link.error && (
+          <span className="status-error" role="alert" title={link.error}>
+            {link.error}
+          </span>
+        )}
       </div>
 
       <div className="status-bar-center">
@@ -131,13 +175,13 @@ function StatusBar({ connected, portName, baudRate, txBytes, rxBytes, displayDro
         )}
         {isSerial && (
           <span className="modem-signals">
-            <span className={`modem-led ${modem.cts ? "active" : ""}`} title={t("statusBar.cts")}>
+            <span className={`modem-led ${lit("cts")}`} title={t("statusBar.cts")}>
               {t("statusBar.cts")}
             </span>
-            <span className={`modem-led ${modem.dsr ? "active" : ""}`} title={t("statusBar.dsr")}>
+            <span className={`modem-led ${lit("dsr")}`} title={t("statusBar.dsr")}>
               {t("statusBar.dsr")}
             </span>
-            <span className={`modem-led ${modem.dcd ? "active" : ""}`} title={t("statusBar.dcd")}>
+            <span className={`modem-led ${lit("dcd")}`} title={t("statusBar.dcd")}>
               {t("statusBar.dcd")}
             </span>
           </span>

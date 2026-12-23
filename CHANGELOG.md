@@ -23,6 +23,10 @@ desktop app, a command-line tool and an MCP server that share one engine.
   frames, JSON and dictionary plugins), session logging, XMODEM/YMODEM/ZMODEM
   transfer, macros, a Python scripting bridge, a serial-to-serial router and a
   Modbus client and simulator.
+- A port that drops is shown in the status bar and the terminal, with the times
+  it was lost and came back. Reconnect brings the session back with one press;
+  Auto-reconnect does it for you, and finds the same device if it returns under
+  another name.
 - `binate`, a command-line tool that drives the app's sessions or opens a port
   on its own (`binate direct`).
 - `binate-mcp`, an MCP server so AI agents can work with serial devices.

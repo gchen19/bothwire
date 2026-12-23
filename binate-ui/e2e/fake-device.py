@@ -29,6 +29,8 @@ JSON object per line and answers one JSON line:
     {"cmd": "break"}              -> what a serial BREAK does: interrupts a hang
     {"cmd": "unplug"}             -> close the pty and remove the link (a USB pull)
     {"cmd": "replug"}             -> a fresh pty under the same link
+    {"cmd": "replug", "link": P}  -> a fresh pty under link P: the device
+                                     re-enumerated with a new name
     {"cmd": "xoff"} / "xon"       -> send XOFF (0x13) / XON (0x11) to the client, as a
                                      device asking it to pause / resume sending
     {"cmd": "rx_raw", "clear": b} -> every byte received so far, as hex (capped)
@@ -694,6 +696,7 @@ class Device:
             return {"ok": True}
         if cmd == "replug":
             if not self.plugged:
+                self.link = req.get("link") or self.link
                 self.open_pty()
                 self.record("replug", slave=self.slave_name)
             return {"ok": True, "slave": self.slave_name}

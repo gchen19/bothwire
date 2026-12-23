@@ -795,6 +795,28 @@ describe("App", () => {
       });
     });
 
+    // gh #302 — a board that resets can come back as another port.
+    it("follows the selected session's port name in the status bar", async () => {
+      vi.mocked(invoke).mockImplementation((cmd: string) =>
+        Promise.resolve(
+          (cmd === "list_sessions"
+            ? [{ id: "s1", sessionType: "serial", port: "/dev/ttyACM1", baud: 115200, connected: true }]
+            : []) as any
+        )
+      );
+      render(<App />);
+      const bar = await screen.findByTestId("status-bar");
+      await waitFor(() => expect(bar).toHaveTextContent("/dev/ttyACM1 @ 115200"));
+
+      const status = vi.mocked(listen).mock.calls.filter((c) => c[0] === "session-status");
+      act(() => {
+        for (const [, handler] of status) {
+          handler({ payload: { sessionId: "s1", connected: true, port: "/dev/ttyACM2" } } as any);
+        }
+      });
+      expect(bar).toHaveTextContent("/dev/ttyACM2 @ 115200");
+    });
+
     it("subscribes to session-clients-changed", () => {
       render(<App />);
       const listened = vi.mocked(listen).mock.calls.map((c) => c[0]);
