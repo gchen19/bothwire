@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="logo/binate-icon-light.svg">
+    <img src="logo/binate-icon.svg" width="96" alt="Binate logo">
+  </picture>
+</p>
+
 # Binate
 
 A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices over serial. Cross-platform: **macOS, Linux, and Windows**.
@@ -191,6 +198,7 @@ Binate/
 │   └── src-tauri/                   #   Rust backend + the `binate` CLI and `binate-mcp` bins
 ├── python/                          # Python scripting client package
 ├── scripts/                         # Install / release helper scripts
+├── logo/                            # The logo, and the script that generates it and the app icons
 ├── docs/                            # Guides and design documents
 └── legacy/swift/                    # Retired SwiftUI app + Swift CLI (frozen, not built)
 ```
