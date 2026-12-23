@@ -6,6 +6,7 @@
 // running; this binary just translates MCP tool calls into JSON over
 // `/tmp/binate-app.sock` and `/tmp/binate-{session-id}.sock`.
 
+use app_lib::discovery;
 use app_lib::ipc::{self, LocalStream};
 use rmcp::{
     handler::server::{common::FromContextPart, router::tool::ToolRouter, tool::ToolCallContext},
@@ -21,7 +22,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -345,17 +346,20 @@ fn send_session_cmd_timeout(
     })
 }
 
-/// Pick the active session if the caller didn't specify one.
+/// The caller's session, or the only open one. With several open and none
+/// named this is an error listing them: the app's selected session is the
+/// user's, and a tool that defaulted to it could send to a device the agent
+/// never opened (gh #357).
 fn resolve_session(session_id: Option<String>) -> Result<String, String> {
     if let Some(id) = session_id {
         return Ok(id);
     }
-    let resp = send_app_cmd(json!({"cmd": "active_session"}))?;
-    ensure_ok(&resp)?;
-    resp.get("session_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .ok_or_else(|| "No active session; pass session_id".into())
+    let found = discovery::discover(&HashSet::new(), discovery::PROBE_TIMEOUT).sessions;
+    if found.is_empty() {
+        // With the app down, say that rather than only "no session".
+        ensure_ok(&send_app_cmd(json!({"cmd": "app_status"}))?)?;
+    }
+    discovery::only_session(&found, "pass session_id")
 }
 
 fn ensure_ok(resp: &Value) -> Result<(), String> {
@@ -1903,7 +1907,7 @@ fn run_serial_probe(registry: &DirectRegistry, args: SerialProbeArgs) -> Result<
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct SessionIdArg {
-    /// Session id; omit to use the active session.
+    /// Session id; omit only when one session is open.
     #[serde(default)]
     session_id: Option<String>,
 }
@@ -2027,7 +2031,7 @@ struct DirectDisconnectArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct FollowArgs {
-    /// Session id; omit to use the active session.
+    /// Session id; omit only when one session is open.
     #[serde(default)]
     session_id: Option<String>,
     /// Collection window in milliseconds. Default 2000, capped at 30000.
@@ -2259,7 +2263,7 @@ impl BinateTools {
         description = "Send text (or hex bytes, when `hex` is true) to a serial session. \
                           Backslash escapes in `data` are decoded by default: \
                           `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). \
-                          Defaults to the active session."
+                          `session_id` is required when several sessions are open."
     )]
     async fn serial_send(&self, Parameters(args): Parameters<SerialSendArgs>) -> String {
         let id = match resolve_session(args.session_id) {
@@ -2359,7 +2363,9 @@ impl BinateTools {
         json_tool_result(res)
     }
 
-    #[tool(description = "Make a specific session the active one (focused in the GUI).")]
+    #[tool(
+        description = "Make a session the default for the `binate` CLI. The app window keeps showing the session it is on."
+    )]
     async fn session_select(&self, Parameters(args): Parameters<SessionSelectArgs>) -> String {
         json_tool_result(send_app_cmd(json!({
             "cmd": "select_session",

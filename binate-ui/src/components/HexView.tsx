@@ -26,6 +26,8 @@ interface HexViewProps {
   visible: boolean;
   /** When true, polls router_hex_dump instead of hex_dump */
   routerMode?: boolean;
+  /** The session to show and clear; the router has none. */
+  sessionId?: string | null;
 }
 
 /**
@@ -105,7 +107,7 @@ function byteColor(hexPair: string, rules: HexColorRule[], palette: BytePalette)
   return palette.high; // high bytes → yellow
 }
 
-export default function HexView({ visible, routerMode }: HexViewProps) {
+export default function HexView({ visible, routerMode, sessionId }: HexViewProps) {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<HexEntryJson[]>([]);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -145,10 +147,10 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
       if (inFlight) return;
       inFlight = true;
       try {
-        const cmd = routerMode ? "router_hex_dump" : "hex_dump";
-        const resp = await invoke<HexDumpResponse>(cmd, {
-          sinceIndex: fetchIndexRef.current,
-        });
+        const sinceIndex = fetchIndexRef.current;
+        const resp = await (routerMode
+          ? invoke<HexDumpResponse>("router_hex_dump", { sinceIndex })
+          : invoke<HexDumpResponse>("hex_dump", { sinceIndex, sessionId }));
         // Byte totals come straight from the backend counters (O(1)) instead of
         // re-scanning the whole row array on every render.
         setByteCounts({ rx: resp.rx_bytes, tx: resp.tx_bytes });
@@ -173,7 +175,7 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
     poll();
     const interval = setInterval(poll, 200);
     return () => clearInterval(interval);
-  }, [visible, routerMode]);
+  }, [visible, routerMode, sessionId]);
 
   // Track the scroll viewport height so we can window the row list.
   useEffect(() => {
@@ -194,15 +196,22 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
   }, [entries, autoScroll]);
 
   const handleClear = useCallback(async () => {
+    if (routerMode) {
+      // The router's bytes belong to its traffic log, which has its own Clear.
+      // Only empty the pane, and carry on from here. `hex_clear` is about a
+      // terminal session, so from here it would wipe another device's data.
+      setEntries([]);
+      return;
+    }
     try {
-      await invoke("hex_clear");
+      await invoke("hex_clear", { sessionId });
       setEntries([]);
       setByteCounts({ rx: 0, tx: 0 });
       fetchIndexRef.current = 0;
     } catch {
       // ignore
     }
-  }, []);
+  }, [routerMode, sessionId]);
 
   if (!visible) return null;
 

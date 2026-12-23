@@ -4,6 +4,7 @@
 //! with the Tauri GUI app and provides command-line access to serial ports.
 
 use app_lib::decoders::{DecoderEngine, Direction};
+use app_lib::discovery;
 use app_lib::hex_store::HexStore;
 use app_lib::logger::SessionLogger;
 use app_lib::script_server::{ReceiveBuffer, RxObservers, ScriptServer};
@@ -14,6 +15,7 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use crossterm::terminal;
 use serde_json::json;
+use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -335,7 +337,12 @@ impl StreamingSocketClient {
     }
 }
 
-/// Discover the socket path for a session (by ID or default to first available).
+/// Discover the socket path for a session, by ID or by default.
+///
+/// The default is the app's: the session selected in its window or with
+/// `binate sessions select`. Without the app, or with nothing selected in it,
+/// it is the only session there is. Taking the first socket found, as this
+/// once did, sent to an arbitrary device (gh #357).
 fn find_session_socket(session_id: Option<&str>) -> Result<String, String> {
     if let Some(id) = session_id {
         let path = ipc::session_socket_path(id);
@@ -345,14 +352,27 @@ fn find_session_socket(session_id: Option<&str>) -> Result<String, String> {
         return Err(format!("Session socket not found: {}", path));
     }
 
-    // Auto-discover: first active session socket.
-    match ipc::list_session_ids().into_iter().next() {
-        Some(id) => Ok(ipc::session_socket_path(&id)),
-        None => Err(
+    if let Ok(resp) = send_app_command(&json!({"cmd": "active_session"})) {
+        if let Some(id) = resp["session_id"].as_str() {
+            let path = ipc::session_socket_path(id);
+            if ipc::socket_available(&path) {
+                return Ok(path);
+            }
+            return Err(format!(
+                "The session selected in Binate, {}, is not a serial session. Pass --session <id>.",
+                resp["session"]["name"].as_str().unwrap_or(id)
+            ));
+        }
+    }
+
+    let found = discovery::discover(&HashSet::new(), discovery::PROBE_TIMEOUT).sessions;
+    if found.is_empty() {
+        return Err(
             "No active binate session found. Start one with 'binate direct <port>' or run the Binate app."
                 .into(),
-        ),
+        );
     }
+    discovery::only_session(&found, "pass --session <id>").map(|id| ipc::session_socket_path(&id))
 }
 
 // ─── Clap definitions ────────────────────────────────────────────────────────
@@ -3884,13 +3904,15 @@ enum SessionsAction {
     /// List active sessions (default)
     List,
     /// Create a new session (serial or shell). Requires the GUI app running
-    /// at `/tmp/binate-app.sock`. The new session becomes the active one
-    /// and appears in the sidebar immediately.
+    /// at `/tmp/binate-app.sock`. The new session appears in the sidebar
+    /// immediately; the window keeps showing the session it was on. Pass the
+    /// printed id as `--session` to use it.
     Create(SessionsCreateArgs),
     /// Close a session by id. Shuts down subsystems and clears the active
     /// pointer if the closed session was active.
     Close(SessionsCloseArgs),
-    /// Mark a session as the active one.
+    /// Make a session the default for commands given no `--session`. The
+    /// window keeps showing the session it was on.
     Select(SessionsSelectArgs),
 }
 

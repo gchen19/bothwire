@@ -587,7 +587,6 @@
   },
   "app": {
     "connectionFailed": "Error de conexión: {{error}}",
-    "sessionClosed": "Sesión cerrada.",
     "dragToResizeScriptPanel": "Arrastra para redimensionar el panel de scripts",
     "terminalAndPanelsSplitter": "Redimensionar el terminal y los paneles laterales",
     "hexAndDecoderSplitter": "Redimensionar los paneles hexadecimal y decodificador",

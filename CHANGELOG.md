@@ -35,6 +35,15 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - Install steps in every release's notes: checksum checks, and the first-launch
   steps for the unsigned macOS and Windows builds (Open Anyway, SmartScreen).
 
+### Fixed
+- With several sessions open, typing, Break, DTR/RTS, macros, file sends and
+  logging always go to the session on screen, whatever another client opens,
+  selects or closes. The CLI uses the session selected in the app instead of the
+  first it finds, and the MCP tools ask which session when more than one is open
+  (#357).
+- Each session has its own terminal: switching shows its own output, including
+  what arrived in the background and the first bytes after opening (#358).
+
 ### Removed
 - The original SwiftUI macOS app and Swift CLI are retired to `legacy/swift/`
   and are not part of any release.

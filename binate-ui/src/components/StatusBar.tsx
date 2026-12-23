@@ -11,7 +11,7 @@ interface ModemStatus {
 }
 
 interface StatusBarProps {
-  /** The session shown. Without one there is nothing to reconnect. */
+  /** The session shown: whose modem lines to read, and which to reconnect. */
   sessionId?: string | null;
   connected: boolean;
   portName: string;
@@ -49,12 +49,12 @@ function StatusBar({ sessionId, connected, portName, baudRate, txBytes, rxBytes,
       return;
     }
     try {
-      const status = await invoke<ModemStatus>("modem_status");
+      const status = await invoke<ModemStatus>("modem_status", { sessionId });
       setModem(status);
     } catch {
       // Ignore errors when not connected
     }
-  }, [connected, isSerial]);
+  }, [connected, isSerial, sessionId]);
 
   useEffect(() => {
     if (!connected || !isSerial) return;

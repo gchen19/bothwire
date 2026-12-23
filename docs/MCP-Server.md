@@ -111,12 +111,16 @@ Every tool returns a JSON string. On success: the underlying socket response (sh
 | `session_info` | Return session metadata (port, baud, byte counters, connection state). Args: optional `session_id`. |
 | `session_disconnect` | Close a session. Args: `session_id` (required). |
 
+Where `session_id` is optional it may be omitted only when exactly one session
+is open. With several, the call returns an error that lists them: the tools never
+pick one (gh #357).
+
 ### Session management (5)
 
 | Tool | Description |
 |---|---|
 | `sessions_list` | List every open session. |
-| `session_select` | Make a session the active one (focused in the GUI). Args: `session_id`. |
+| `session_select` | Make a session the default for `binate` CLI commands. The app window keeps showing the session it is on, and the tools here still take a `session_id`. Args: `session_id`. |
 | `modem_status` | Read DTR/RTS/CTS/DSR/DCD/RI. Args: optional `session_id`. |
 | `modem_set` | Assert or clear DTR/RTS. Args: `signal` (`"dtr"` or `"rts"`), `enabled`, optional `session_id`. |
 | `send_break` | Send a break signal. Args: optional `session_id`. |
@@ -284,7 +288,7 @@ Pre-req: a loopback pair. Open sessions on both ends (the MCP agent on one, `scr
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | "Send 'hello\n' to the active session." | `serial_send` (text) | `ok: true`. Receiving end sees `hello\n`. |
+| 1 | "Send 'hello\n' to the session." | `serial_send` (text) | `ok: true`. Receiving end sees `hello\n`. |
 | 2 | "Send the bytes DE AD BE EF." | `serial_send` with `hex: true` | Receiving end sees 4 bytes `0xDE 0xAD 0xBE 0xEF`. |
 | 3 | From the receiving side, send `PING\n`. On the MCP side: "Wait for 'PING' with a 3-second timeout." | `serial_receive` with `wait_for: "PING"` | `ok: true`, buffer contains the matched data. |
 | 4 | "Wait for 'NEVER' with a 2-second timeout" (with no input). | `serial_receive` | `ok: false, timeout: true` (or similar structure — confirm from response). |

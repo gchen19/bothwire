@@ -38,6 +38,8 @@ interface DecoderInfo {
 
 interface DecoderPaneProps {
   routerMode?: boolean;
+  /** The session whose decoders to show and toggle; the router has none. */
+  sessionId?: string | null;
 }
 
 /**
@@ -64,7 +66,7 @@ const FIELD_ROW_HEIGHT_FALLBACK = 16;
 /** Extra rows rendered above/below the viewport to avoid blank edges on scroll. */
 const OVERSCAN = 20;
 
-export default function DecoderPane({ routerMode }: DecoderPaneProps) {
+export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps) {
   const { t } = useTranslation();
   // Re-render (and thus rebuild colorMap from tokens) on theme change.
   useThemeSignal();
@@ -89,8 +91,9 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
   useEffect(() => {
     const fetchDecoders = async () => {
       try {
-        const cmd = routerMode ? "router_decoder_list" : "decoder_list";
-        const list = await invoke<DecoderInfo[]>(cmd);
+        const list = await (routerMode
+          ? invoke<DecoderInfo[]>("router_decoder_list")
+          : invoke<DecoderInfo[]>("decoder_list", { sessionId }));
         setDecoders(list);
       } catch {
         // not connected
@@ -110,7 +113,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
       clearInterval(interval);
       if (unlisten) unlisten();
     };
-  }, []);
+  }, [routerMode, sessionId]);
 
   // Poll for decoded messages
   useEffect(() => {
@@ -121,11 +124,10 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
       if (inFlight) return;
       inFlight = true;
       try {
-        const decCmd = routerMode ? "router_decoder_messages" : "decoder_messages";
-        const msgs = await invoke<DecodedMessage[]>(decCmd, {
-          since: fetchTimestampRef.current,
-          limit: 200,
-        });
+        const page = { since: fetchTimestampRef.current, limit: 200 };
+        const msgs = await (routerMode
+          ? invoke<DecodedMessage[]>("router_decoder_messages", page)
+          : invoke<DecodedMessage[]>("decoder_messages", { ...page, sessionId }));
         if (msgs.length > 0) {
           setMessages((prev) => {
             const next = [...prev, ...msgs];
@@ -145,7 +147,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     poll();
     const interval = setInterval(poll, 500);
     return () => clearInterval(interval);
-  }, []);
+  }, [routerMode, sessionId]);
 
   // Track the scroll viewport height so we can window the message list.
   useEffect(() => {
@@ -172,12 +174,11 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
 
   const handleToggleDecoder = useCallback(async (decoder: DecoderInfo) => {
     try {
-      const disableCmd = routerMode ? "router_decoder_disable" : "decoder_disable";
-      const enableCmd = routerMode ? "router_decoder_enable" : "decoder_enable";
-      if (decoder.enabled) {
-        await invoke(disableCmd, { id: decoder.id });
+      const { id } = decoder;
+      if (routerMode) {
+        await invoke(decoder.enabled ? "router_decoder_disable" : "router_decoder_enable", { id });
       } else {
-        await invoke(enableCmd, { id: decoder.id });
+        await invoke(decoder.enabled ? "decoder_disable" : "decoder_enable", { id, sessionId });
       }
       setDecoders((prev) =>
         prev.map((d) =>
@@ -187,7 +188,7 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
     } catch {
       // ignore
     }
-  }, []);
+  }, [routerMode, sessionId]);
 
   // Identify a message by stable content, not its position in the filtered/
   // capped array — a search filter or the MAX_DECODER_MESSAGES front-trim shifts

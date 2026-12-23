@@ -438,7 +438,7 @@ fn handle_app_status(deps: &AppControlDeps) -> String {
 fn handle_list_sessions(deps: &AppControlDeps) -> String {
     let mut list: Vec<serde_json::Value> = {
         let sessions = deps.sessions.lock().unwrap();
-        let active = deps.active_session_id.lock().unwrap().clone();
+        let active = default_session_id(deps, &sessions);
         sessions
             .values()
             .map(|e| {
@@ -468,34 +468,46 @@ fn handle_list_sessions(deps: &AppControlDeps) -> String {
     .to_string()
 }
 
-fn handle_active_session(deps: &AppControlDeps) -> String {
-    let active = deps.active_session_id.lock().unwrap().clone();
-    match active {
-        Some(ref id) => {
-            let sessions = deps.sessions.lock().unwrap();
-            if let Some(entry) = sessions.get(id) {
-                serde_json::json!({
-                    "ok": true,
-                    "session_id": id,
-                    "session": {
-                        "id": entry.id,
-                        "type": entry.session_type,
-                        "name": entry.name,
-                        "port": entry.name,
-                        "baud": entry.baud,
-                        "connected": entry.is_connected(),
-                        "selected": true,
-                        "socket_path": ipc::session_socket_path(&entry.id),
-                    }
-                })
-                .to_string()
-            } else {
-                // Active ID points to a removed session — return null.
-                serde_json::json!({"ok": true, "session_id": null, "session": null}).to_string()
-            }
-        }
-        None => serde_json::json!({"ok": true, "session_id": null, "session": null}).to_string(),
+/// The session for clients that name none: the one last selected, in the
+/// window or with `select_session`, as long as it is open; else the only open
+/// one. `None` rather than a guess between several (gh #357).
+fn default_session_id(
+    deps: &AppControlDeps,
+    sessions: &HashMap<String, SessionEntry>,
+) -> Option<String> {
+    let selected = deps.active_session_id.lock().unwrap().clone();
+    match selected {
+        Some(id) if sessions.contains_key(&id) => Some(id),
+        _ if sessions.len() == 1 => sessions.keys().next().cloned(),
+        _ => None,
     }
+}
+
+/// Drop the default pointer if it points at `closed`, leaving no selection:
+/// the window picks its own next session and reports it.
+pub(crate) fn clear_active_if(active: &Mutex<Option<String>>, closed: &str) {
+    let mut active = active.lock().unwrap();
+    if active.as_deref() == Some(closed) {
+        *active = None;
+    }
+}
+
+fn handle_active_session(deps: &AppControlDeps) -> String {
+    let sessions = deps.sessions.lock().unwrap();
+    let id = default_session_id(deps, &sessions);
+    let session = id.as_ref().and_then(|id| sessions.get(id)).map(|entry| {
+        serde_json::json!({
+            "id": entry.id,
+            "type": entry.session_type,
+            "name": entry.name,
+            "port": entry.name,
+            "baud": entry.baud,
+            "connected": entry.is_connected(),
+            "selected": true,
+            "socket_path": ipc::session_socket_path(&entry.id),
+        })
+    });
+    serde_json::json!({"ok": true, "session_id": id, "session": session}).to_string()
 }
 
 fn handle_list_ports() -> String {
@@ -558,12 +570,7 @@ fn handle_close_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> St
     // Mirror the GUI-side `disconnect()`: remove + release lock before
     // `shutdown()` (which can block joining threads and would deadlock
     // concurrent socket commands that need the sessions map).
-    let (removed_entry, next_active) = {
-        let mut sessions = deps.sessions.lock().unwrap();
-        let entry = sessions.remove(&session_id);
-        let next = sessions.keys().next().cloned();
-        (entry, next)
-    };
+    let removed_entry = deps.sessions.lock().unwrap().remove(&session_id);
 
     let mut entry = match removed_entry {
         Some(e) => e,
@@ -571,12 +578,7 @@ fn handle_close_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> St
     };
     entry.shutdown();
 
-    {
-        let mut active = deps.active_session_id.lock().unwrap();
-        if active.as_deref() == Some(&session_id) {
-            *active = next_active;
-        }
-    }
+    clear_active_if(&deps.active_session_id, &session_id);
 
     // Tell the GUI the registry shrank — an agent closing a session should not
     // leave a dead row in the sidebar (gh #178).
@@ -587,7 +589,8 @@ fn handle_close_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> St
     serde_json::json!({"ok": true, "closed": session_id}).to_string()
 }
 
-/// `select_session` — change the active-session pointer.
+/// `select_session` — change the default session for clients that name none.
+/// The window keeps showing what it shows (gh #357).
 ///
 /// JSON: `{"cmd":"select_session","session_id":"<uuid>"}`
 fn handle_select_session(parsed: &serde_json::Value, deps: &AppControlDeps) -> String {
@@ -1228,6 +1231,27 @@ mod tests {
         assert!(v["session_id"].is_null());
     }
 
+    /// Clients ask the app which session to use when none is named, so with
+    /// one session open the answer is that one even before anything selected
+    /// it, and with several and nothing selected there is no answer (gh #357).
+    #[test]
+    fn test_active_session_without_a_selection() {
+        let deps = make_deps();
+        let active = |deps: &AppControlDeps| -> serde_json::Value {
+            let resp = dispatch_command(r#"{"cmd": "active_session"}"#, deps);
+            serde_json::from_str::<serde_json::Value>(&resp).unwrap()["session_id"].clone()
+        };
+        let add = |id: &str| {
+            let entry = make_fake_session_entry(id, id, 115200);
+            deps.sessions.lock().unwrap().insert(id.into(), entry);
+        };
+
+        add("a1");
+        assert_eq!(active(&deps), "a1");
+        add("a2");
+        assert!(active(&deps).is_null());
+    }
+
     // ── list_ports ────────────────────────────────────────────────────────
 
     #[test]
@@ -1456,6 +1480,24 @@ mod tests {
             Some("sid-A".into())
         );
         assert_eq!(deps.sessions.lock().unwrap().len(), 1);
+    }
+
+    /// Closing the active one of three must not hand the pointer to whichever
+    /// session the map happens to list first: the window may show the other
+    /// one, and a client's next default send would reach the wrong device
+    /// (gh #357).
+    #[test]
+    fn test_close_active_session_does_not_guess_the_next_one() {
+        let deps = make_deps();
+        for id in ["sid-A", "sid-B", "sid-C"] {
+            let entry = make_fake_session_entry(id, id, 115200);
+            deps.sessions.lock().unwrap().insert(id.into(), entry);
+        }
+        *deps.active_session_id.lock().unwrap() = Some("sid-A".into());
+
+        let _ = dispatch_command(r#"{"cmd": "close_session", "session_id": "sid-A"}"#, &deps);
+        assert_eq!(*deps.active_session_id.lock().unwrap(), None);
+        assert_eq!(deps.sessions.lock().unwrap().len(), 2);
     }
 
     #[test]

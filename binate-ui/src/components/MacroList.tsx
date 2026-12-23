@@ -18,6 +18,8 @@ interface MacroListProps {
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   /** Bumped whenever macros are saved/deleted elsewhere; triggers a re-fetch. */
   refreshSignal?: number;
+  /** The session a macro runs on. */
+  sessionId?: string | null;
 }
 
 export default function MacroList({
@@ -26,6 +28,7 @@ export default function MacroList({
   onEditMacros,
   anchorRef,
   refreshSignal,
+  sessionId,
 }: MacroListProps) {
   const { t } = useTranslation();
   const [macros, setMacros] = useState<Macro[]>([]);
@@ -85,7 +88,7 @@ export default function MacroList({
   const handleRun = async (id: string) => {
     setRunning(id);
     try {
-      await invoke("macro_run", { id });
+      await invoke("macro_run", { id, sessionId });
     } catch (e) {
       console.error("Failed to run macro:", e);
     } finally {

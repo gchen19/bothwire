@@ -148,7 +148,14 @@ fn emit_sessions_changed(app: &AppHandle, sessions: &Arc<Mutex<HashMap<String, S
 /// Global application state — sessions map + global settings
 struct AppState {
     sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
+    /// Default session for clients that name none (the CLI and other users of
+    /// the control socket). Never decides where a GUI command goes: see
+    /// `resolve_session_id` (gh #357).
     active_session_id: Arc<Mutex<Option<String>>>,
+    /// The terminal session the window shows, or `None` when it shows
+    /// something without one (home screen, Modbus, router). Only the window
+    /// sets it, through `select_session`.
+    window_session_id: Arc<Mutex<Option<String>>>,
     // Global settings (not per-session)
     line_ending: Arc<Mutex<LineEnding>>,
     local_echo: Arc<AtomicBool>,
@@ -194,15 +201,28 @@ struct ActiveScriptRun {
     cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Resolve a session ID: if provided use it, otherwise use active session.
+/// Resolve the session a command is for. Without an id there has to be exactly
+/// one session: guessing between several is how input typed into one terminal
+/// reached another device (gh #357).
 fn resolve_session_id(state: &AppState, session_id: Option<String>) -> Result<String, String> {
-    match session_id {
-        Some(id) => Ok(id),
-        None => {
-            let active = state.active_session_id.lock().unwrap();
-            active
-                .clone()
-                .ok_or_else(|| "No active session".to_string())
+    if let Some(id) = session_id {
+        return Ok(id);
+    }
+    let sessions = state.sessions.lock().unwrap();
+    match sessions.len() {
+        0 => Err("No active session".to_string()),
+        1 => Ok(sessions.keys().next().unwrap().clone()),
+        n => {
+            let mut open: Vec<String> = sessions
+                .values()
+                .map(|e| format!("{} ({})", e.id, e.name))
+                .collect();
+            open.sort();
+            Err(format!(
+                "{} sessions are open and the command names none of them: {}",
+                n,
+                open.join(", ")
+            ))
         }
     }
 }
@@ -352,7 +372,6 @@ fn translate_line_ending(data: &[u8], mode: LineEnding) -> Vec<u8> {
 fn create_serial_session_impl(
     params: app_control_server::CreateSerialParams,
     sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
-    active_session_id: &Arc<Mutex<Option<String>>>,
     line_ending: &Arc<Mutex<LineEnding>>,
     json_plugin_defs: &Arc<Mutex<Vec<JSONDecoderDefinition>>>,
     protocol_dict_defs: &Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
@@ -388,14 +407,14 @@ fn create_serial_session_impl(
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
 
-    entry.rx_coalescer = Some(setup_session_reader(
-        &entry,
+    let (coalescer, reader) = session_reader(
         sessions.clone(),
         &session_id,
         line_ending.clone(),
         app,
         receive_buffer.clone(),
-    ));
+    );
+    entry.rx_coalescer = Some(coalescer);
     // Seed from the persisted default so a user who always wants reconnect
     // doesn't have to toggle it per session (gh #183).
     entry
@@ -427,8 +446,7 @@ fn create_serial_session_impl(
         entry.script_server = Some(script_server);
     }
 
-    sessions.lock().unwrap().insert(session_id.clone(), entry);
-    *active_session_id.lock().unwrap() = Some(session_id.clone());
+    register_and_start_reader(sessions, entry, reader);
 
     log::info!(
         "Connected to {} at {} baud (session {})",
@@ -516,7 +534,6 @@ fn build_script_deps(
 /// sharing rationale as `create_serial_session_impl`.
 fn create_shell_session_impl(
     sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
-    active_session_id: &Arc<Mutex<Option<String>>>,
     line_ending: &Arc<Mutex<LineEnding>>,
     json_plugin_defs: &Arc<Mutex<Vec<JSONDecoderDefinition>>>,
     protocol_dict_defs: &Arc<Mutex<Vec<ProtocolDictionaryDefinition>>>,
@@ -537,17 +554,16 @@ fn create_shell_session_impl(
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
 
-    entry.rx_coalescer = Some(setup_session_reader(
-        &entry,
+    let (coalescer, reader) = session_reader(
         sessions.clone(),
         &session_id,
         line_ending.clone(),
         app,
         receive_buffer,
-    ));
+    );
+    entry.rx_coalescer = Some(coalescer);
 
-    sessions.lock().unwrap().insert(session_id.clone(), entry);
-    *active_session_id.lock().unwrap() = Some(session_id.clone());
+    register_and_start_reader(sessions, entry, reader);
 
     log::info!("Opened local shell (session {})", session_id);
     start_status_poller(
@@ -561,9 +577,10 @@ fn create_shell_session_impl(
     Ok(session_id)
 }
 
-/// Start background reader for a session. Works for both serial and PTY backends.
+/// Build what a session's background reader needs: the RX callback, for
+/// [`register_and_start_reader`], and the coalescer it feeds.
 ///
-/// Returns an [`RxCoalescer`] that batches terminal RX text into one `serial-rx`
+/// The [`RxCoalescer`] batches terminal RX text into one `serial-rx`
 /// event per display frame (~60 FPS) instead of one event per read chunk. At
 /// high baud the read thread delivers many chunks per second; emitting an event
 /// per chunk floods the backend→frontend IPC channel and is the dominant
@@ -574,14 +591,13 @@ fn create_shell_session_impl(
 /// The hex store, decoder engine, logger, and scripting receive buffer are still
 /// fed synchronously per chunk — they have their own batching/polling — so no
 /// recorded data is delayed or dropped.
-fn setup_session_reader(
-    entry: &SessionEntry,
+fn session_reader(
     sessions_arc: Arc<Mutex<HashMap<String, SessionEntry>>>,
     session_id: &str,
     line_ending: Arc<Mutex<LineEnding>>,
     app: &AppHandle,
     recv_buf: Arc<ReceiveBuffer>,
-) -> RxCoalescer {
+) -> (RxCoalescer, impl Fn(&[u8]) + Send + 'static) {
     // Coalescer: accumulate translated terminal text and emit it batched.
     let app_rx = app.clone();
     let session_id_for_emit = session_id.to_string();
@@ -595,7 +611,7 @@ fn setup_session_reader(
         );
     });
 
-    let reader_callback = make_reader_callback(
+    let reader = make_reader_callback(
         sessions_arc,
         session_id,
         line_ending,
@@ -603,20 +619,34 @@ fn setup_session_reader(
         coalescer.pusher(),
     );
 
+    (coalescer, reader)
+}
+
+/// Put a session in the registry, then start reading its port.
+///
+/// In that order because the reader looks its session up in the registry for
+/// every chunk: bytes read before the insert reached the terminal but not the
+/// hex view, decoders or log, which for a device that talks as the port opens
+/// is the start of its boot log (gh #358).
+fn register_and_start_reader(
+    sessions: &SessionsMap,
+    entry: SessionEntry,
+    reader: impl Fn(&[u8]) + Send + 'static,
+) {
+    let mut sessions = sessions.lock().unwrap();
+    let entry = sessions.entry(entry.id.clone()).or_insert(entry);
     match &entry.backend {
         SessionBackend::Serial(_) => {
-            entry.with_serial(|s| s.start_reader(reader_callback));
+            entry.with_serial(|s| s.start_reader(reader));
         }
-        SessionBackend::Pty(pty) => pty.start_reader(reader_callback),
+        SessionBackend::Pty(pty) => pty.start_reader(reader),
     }
-
-    coalescer
 }
 
 /// Build the RX callback that fans incoming bytes out to the session's
 /// subsystems.
 ///
-/// Split out of `setup_session_reader` so auto-reconnect can attach an
+/// Split out of `session_reader` so auto-reconnect can attach an
 /// identically-wired reader to a *reopened* port without rebuilding the
 /// coalescer or the rest of the session (gh #183). The callback resolves the
 /// session by id on every chunk rather than capturing anything from the
@@ -794,6 +824,8 @@ impl SessionWatch {
                 "reconnect_attempt": attempt,
                 "lost_at": times.lost_at,
                 "returned_at": times.returned_at,
+                // Another client can start or stop the log.
+                "logging": e.logger.lock().unwrap().is_active(),
             });
             (connected, payload)
         };
@@ -1079,7 +1111,6 @@ fn connect(
     create_serial_session_impl(
         params,
         &state.sessions,
-        &state.active_session_id,
         &state.line_ending,
         &state.json_plugin_defs,
         &state.protocol_dict_defs,
@@ -1093,7 +1124,6 @@ fn connect(
 fn connect_shell(state: State<AppState>, app: AppHandle) -> Result<String, String> {
     create_shell_session_impl(
         &state.sessions,
-        &state.active_session_id,
         &state.line_ending,
         &state.json_plugin_defs,
         &state.protocol_dict_defs,
@@ -1128,27 +1158,15 @@ fn connect_ssh(
     let receive_buffer = Arc::new(ReceiveBuffer::new());
     entry.receive_buffer = Some(receive_buffer.clone());
 
-    // Start the background reader
-    entry.rx_coalescer = Some(setup_session_reader(
-        &entry,
+    let (coalescer, reader) = session_reader(
         state.sessions.clone(),
         &session_id,
         state.line_ending.clone(),
         &app,
         receive_buffer,
-    ));
-
-    // Store the session
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        sessions.insert(session_id.clone(), entry);
-    }
-
-    // Set as active session
-    {
-        let mut active = state.active_session_id.lock().unwrap();
-        *active = Some(session_id.clone());
-    }
+    );
+    entry.rx_coalescer = Some(coalescer);
+    register_and_start_reader(&state.sessions, entry, reader);
 
     log::info!("SSH to {} (session {})", display_name, session_id);
 
@@ -1191,16 +1209,14 @@ fn disconnect(
     // Remove entry from map and release lock BEFORE shutdown.
     // shutdown() can block (PTY reader thread join), and holding the
     // mutex would deadlock all other IPC commands that need sessions.
-    let (removed_entry, next_active) = {
+    let removed_entry = {
         let mut sessions = state.sessions.lock().unwrap();
         // Disconnecting means disconnecting: stop any retry loop before the
         // entry goes away, so it can't reopen the port we just closed (gh #183).
         if let Some(entry) = sessions.get(&sid) {
             entry.auto_reconnect.store(false, Ordering::Relaxed);
         }
-        let entry = sessions.remove(&sid);
-        let next = sessions.keys().next().cloned();
-        (entry, next)
+        sessions.remove(&sid)
     };
 
     // Now shutdown outside the lock
@@ -1210,13 +1226,7 @@ fn disconnect(
         return Err(format!("Session not found: {}", sid));
     }
 
-    // If this was the active session, clear active or pick another
-    {
-        let mut active = state.active_session_id.lock().unwrap();
-        if active.as_deref() == Some(&sid) {
-            *active = next_active;
-        }
-    }
+    app_control_server::clear_active_if(&state.active_session_id, &sid);
 
     emit_sessions_changed(&app, &state.sessions);
 
@@ -1700,16 +1710,23 @@ fn external_session_shutdown(
     external_control::shutdown(&session_id)
 }
 
+/// The window reports which terminal session it shows, or null for none.
+///
+/// The session it shows is also the default for CLI clients. Showing none
+/// leaves that default alone.
 #[tauri::command]
-fn select_session(session_id: String, state: State<AppState>) -> Result<(), String> {
-    let sessions = state.sessions.lock().unwrap();
-    if !sessions.contains_key(&session_id) {
-        return Err(format!("Session not found: {}", session_id));
-    }
-    drop(sessions);
+fn select_session(session_id: Option<String>, state: State<AppState>) -> Result<(), String> {
+    show_in_window(&state, session_id)
+}
 
-    let mut active = state.active_session_id.lock().unwrap();
-    *active = Some(session_id);
+fn show_in_window(state: &AppState, session_id: Option<String>) -> Result<(), String> {
+    if let Some(ref id) = session_id {
+        if !state.sessions.lock().unwrap().contains_key(id) {
+            return Err(format!("Session not found: {}", id));
+        }
+        *state.active_session_id.lock().unwrap() = Some(id.clone());
+    }
+    *state.window_session_id.lock().unwrap() = session_id;
     Ok(())
 }
 
@@ -4528,7 +4545,12 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEve
             store.get_by_shortcut(slot).map(|m| m.id.clone())
         };
         if let Some(mid) = macro_id {
-            if let Err(e) = run_macro_by_id(&state, &mid, None) {
+            let shown = state.window_session_id.lock().unwrap().clone();
+            let result = match shown {
+                Some(sid) => run_macro_by_id(&state, &mid, Some(sid)),
+                None => Err("No terminal session is on screen".to_string()),
+            };
+            if let Err(e) = result {
                 log::warn!("Macro slot {} failed: {}", slot, e);
             }
         } else {
@@ -4591,6 +4613,7 @@ pub fn run() {
         .manage(AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             active_session_id: Arc::new(Mutex::new(None)),
+            window_session_id: Arc::new(Mutex::new(None)),
             line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
@@ -4760,7 +4783,6 @@ pub fn run() {
 
             let create_serial_app = app.handle().clone();
             let create_serial_sessions = sessions.clone();
-            let create_serial_active = active.clone();
             let create_serial_le = line_ending.clone();
             let create_serial_json = json_plugin_defs.clone();
             let create_serial_dicts = protocol_dict_defs.clone();
@@ -4773,7 +4795,6 @@ pub fn run() {
                     create_serial_session_impl(
                         params,
                         &create_serial_sessions,
-                        &create_serial_active,
                         &create_serial_le,
                         &create_serial_json,
                         &create_serial_dicts,
@@ -4785,14 +4806,12 @@ pub fn run() {
 
             let create_shell_app = app.handle().clone();
             let create_shell_sessions = sessions.clone();
-            let create_shell_active = active.clone();
             let create_shell_le = line_ending.clone();
             let create_shell_json = json_plugin_defs.clone();
             let create_shell_dicts = protocol_dict_defs.clone();
             let create_shell: app_control_server::CreateShellFn = Arc::new(move || {
                 create_shell_session_impl(
                     &create_shell_sessions,
-                    &create_shell_active,
                     &create_shell_le,
                     &create_shell_json,
                     &create_shell_dicts,
@@ -4855,6 +4874,7 @@ mod tests {
         let state = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             active_session_id: Arc::new(Mutex::new(None)),
+            window_session_id: Arc::new(Mutex::new(None)),
             line_ending: Arc::new(Mutex::new(LineEnding::CrToLfCr)),
             local_echo: Arc::new(AtomicBool::new(false)),
             font_size: Arc::new(AtomicU32::new(14)),
@@ -5299,6 +5319,103 @@ mod tests {
             assert_eq!(hex_counts(&sessions, &id).1, wire.len() as u64);
 
             sessions.lock().unwrap().get_mut(&id).unwrap().shutdown();
+        }
+
+        /// A device that talks as its port opens: what it says before the
+        /// session is in the registry reaches the hex view, the decoders and
+        /// the log, not only the terminal (gh #358).
+        #[test]
+        fn test_the_first_bytes_after_opening_reach_every_view() {
+            use std::io::Write;
+            let (mut master, mut entry) = pty_backed_entry();
+            let id = entry.id.clone();
+            let tmp = TempDir::new().unwrap();
+            let log = tmp.path().join("boot.log");
+            entry
+                .logger
+                .lock()
+                .unwrap()
+                .start(log.to_str().unwrap(), LogFormat::Raw)
+                .unwrap();
+            let decoder = entry.decoder_engine.lock().unwrap().list()[0].id.clone();
+            entry.decoder_engine.lock().unwrap().enable(&decoder);
+
+            let sessions: SessionsMap = Arc::new(Mutex::new(HashMap::new()));
+            let shown = Arc::new(Mutex::new(String::new()));
+            let shown_cb = shown.clone();
+            let coalescer = rx_coalescer::RxCoalescer::start(Duration::from_millis(5), move |b| {
+                shown_cb.lock().unwrap().push_str(&b)
+            });
+            let reader = make_reader_callback(
+                sessions.clone(),
+                &id,
+                Arc::new(Mutex::new(LineEnding::Raw)),
+                Arc::new(ReceiveBuffer::new()),
+                coalescer.pusher(),
+            );
+            entry.rx_coalescer = Some(coalescer);
+
+            let boot = b"BOOT rom v1\r\nOK\r\n";
+            master.write_all(boot).unwrap();
+            register_and_start_reader(&sessions, entry, reader);
+
+            let started = std::time::Instant::now();
+            while shown.lock().unwrap().len() < boot.len()
+                && started.elapsed() < Duration::from_secs(3)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(shown.lock().unwrap().as_bytes(), boot);
+            assert_eq!(hex_counts(&sessions, &id).0, boot.len() as u64);
+
+            let mut sessions = sessions.lock().unwrap();
+            let entry = sessions.get_mut(&id).unwrap();
+            let messages = entry
+                .decoder_engine
+                .lock()
+                .unwrap()
+                .messages(None, None)
+                .len();
+            assert!(messages > 0, "{decoder} saw nothing");
+            entry.logger.lock().unwrap().stop();
+            assert_eq!(std::fs::read(&log).unwrap(), boot);
+            entry.shutdown();
+        }
+
+        /// Two devices, the window on one, a socket client's default on the
+        /// other: a macro goes to the one it was run for, and to neither when
+        /// nobody said (gh #357).
+        #[test]
+        fn test_a_macro_reaches_the_device_it_was_run_for() {
+            let (state, _tmp) = make_test_state();
+            let (mut master_a, a) = pty_backed_entry();
+            let (mut master_b, b) = pty_backed_entry();
+            let (id_a, id_b) = (a.id.clone(), b.id.clone());
+            state.sessions.lock().unwrap().insert(id_a.clone(), a);
+            state.sessions.lock().unwrap().insert(id_b.clone(), b);
+            state.macro_store.lock().unwrap().add(macros::Macro {
+                id: "m1".into(),
+                name: "reboot".into(),
+                actions: vec![macros::MacroAction {
+                    action_type: "send".into(),
+                    text: Some("reboot\\r".into()),
+                    delay_ms: None,
+                }],
+                shortcut_number: Some(1),
+            });
+            *state.active_session_id.lock().unwrap() = Some(id_b.clone());
+
+            assert!(run_macro_by_id(&state, "m1", None).is_err());
+            assert_eq!(drain(&mut master_a), b"");
+            assert_eq!(drain(&mut master_b), b"");
+
+            run_macro_by_id(&state, "m1", Some(id_a)).unwrap();
+            assert_eq!(drain(&mut master_a), b"reboot\r");
+            assert_eq!(drain(&mut master_b), b"");
+
+            for entry in state.sessions.lock().unwrap().values_mut() {
+                entry.shutdown();
+            }
         }
 
         /// A session that has gone away is an error, and nothing is recorded.
@@ -6058,15 +6175,63 @@ mod tests {
         assert!(result.unwrap_err().contains("No active session"));
     }
 
-    #[test]
-    fn test_resolve_session_id_with_active() {
-        let (state, _tmp) = make_test_state();
-        {
-            let mut active = state.active_session_id.lock().unwrap();
-            *active = Some("test-123".to_string());
+    /// Put sessions without an open port into the registry.
+    fn add_fake_sessions(state: &AppState, ids: &[&str]) {
+        let mut sessions = state.sessions.lock().unwrap();
+        for id in ids {
+            let port = format!("/dev/fake-{id}");
+            let serial = SerialSession::disconnected_for_test(&port, &SerialConfig::default());
+            sessions.insert(
+                id.to_string(),
+                SessionEntry::new(id.to_string(), port, 115200, serial),
+            );
         }
-        let result = resolve_session_id(&state, None);
-        assert_eq!(result.unwrap(), "test-123");
+    }
+
+    #[test]
+    fn test_resolve_session_id_uses_the_only_session() {
+        let (state, _tmp) = make_test_state();
+        add_fake_sessions(&state, &["only"]);
+        assert_eq!(resolve_session_id(&state, None).unwrap(), "only");
+    }
+
+    /// With two devices open, a command that names neither must not run on
+    /// one of them, whatever the default pointer says (gh #357).
+    #[test]
+    fn test_resolve_session_id_refuses_to_guess_between_sessions() {
+        let (state, _tmp) = make_test_state();
+        add_fake_sessions(&state, &["sid-a", "sid-b"]);
+        *state.active_session_id.lock().unwrap() = Some("sid-a".to_string());
+
+        let err = resolve_session_id(&state, None).unwrap_err();
+        assert!(err.contains("sid-a (/dev/fake-sid-a)"), "{err}");
+        assert!(err.contains("sid-b (/dev/fake-sid-b)"), "{err}");
+    }
+
+    /// The window and the socket clients' default are separate: a client
+    /// moving its default must not redirect the window's macros, and a window
+    /// showing no terminal must not leave them pointed at the last one
+    /// (gh #357).
+    #[test]
+    fn test_window_selection_is_independent_of_the_client_default() {
+        let (state, _tmp) = make_test_state();
+        add_fake_sessions(&state, &["sid-a", "sid-b"]);
+        let window = |state: &AppState| state.window_session_id.lock().unwrap().clone();
+        let default = |state: &AppState| state.active_session_id.lock().unwrap().clone();
+
+        show_in_window(&state, Some("sid-a".into())).unwrap();
+        assert_eq!(window(&state).as_deref(), Some("sid-a"));
+        assert_eq!(default(&state).as_deref(), Some("sid-a"));
+
+        // What the control socket's `select_session` does.
+        *state.active_session_id.lock().unwrap() = Some("sid-b".into());
+        assert_eq!(window(&state).as_deref(), Some("sid-a"));
+
+        show_in_window(&state, None).unwrap();
+        assert_eq!(window(&state), None);
+        assert_eq!(default(&state).as_deref(), Some("sid-b"));
+
+        assert!(show_in_window(&state, Some("gone".into())).is_err());
     }
 
     #[test]

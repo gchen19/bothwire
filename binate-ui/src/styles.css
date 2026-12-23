@@ -1225,6 +1225,12 @@ html, body, #root {
   transition: border-color 0.3s ease-in-out;
 }
 
+/* One per session, only the selected one displayed (gh #358). */
+.terminal-host {
+  width: 100%;
+  height: 100%;
+}
+
 /* An outside client — script, CLI, or agent over MCP — is driving this
    session (gh #182). Ported from the legacy SwiftUI app, which drew a green
    stroked border around the session content. The border is always present but

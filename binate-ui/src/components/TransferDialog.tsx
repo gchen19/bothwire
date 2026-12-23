@@ -10,15 +10,17 @@ type Direction = "send" | "receive";
 interface TransferDialogProps {
   open: boolean;
   onClose: () => void;
+  /** The session to transfer over. */
+  sessionId?: string | null;
 }
 
 /**
- * Lets the user start an XMODEM/YMODEM/ZMODEM file transfer over the active
+ * Lets the user start an XMODEM/YMODEM/ZMODEM file transfer over a
  * serial session. For "send" the user picks a file; for "receive" a destination
  * directory. Progress is shown by the separate `<TransferProgress>` overlay,
  * which listens for the `transfer-progress` events emitted by the backend.
  */
-export default function TransferDialog({ open, onClose }: TransferDialogProps) {
+export default function TransferDialog({ open, onClose, sessionId }: TransferDialogProps) {
   const { t } = useTranslation();
   const [protocol, setProtocol] = useState<Protocol>("xmodem");
   const [direction, setDirection] = useState<Direction>("send");
@@ -54,7 +56,7 @@ export default function TransferDialog({ open, onClose }: TransferDialogProps) {
     if (!path) return;
     setError(null);
     try {
-      await invoke("transfer_start", { protocol, direction, path });
+      await invoke("transfer_start", { protocol, direction, path, sessionId });
       onClose();
     } catch (e) {
       setError(String(e));

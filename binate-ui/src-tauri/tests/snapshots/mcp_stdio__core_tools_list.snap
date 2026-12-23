@@ -66,7 +66,7 @@ expression: normalized_tools(None)
       "properties": {
         "session_id": {
           "default": null,
-          "description": "Session id; omit to use the active session.",
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -84,7 +84,7 @@ expression: normalized_tools(None)
       "properties": {
         "session_id": {
           "default": null,
-          "description": "Session id; omit to use the active session.",
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -159,7 +159,7 @@ expression: normalized_tools(None)
       "properties": {
         "session_id": {
           "default": null,
-          "description": "Session id; omit to use the active session.",
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -177,7 +177,7 @@ expression: normalized_tools(None)
       "properties": {
         "session_id": {
           "default": null,
-          "description": "Session id; omit to use the active session.",
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -223,7 +223,7 @@ expression: normalized_tools(None)
       "properties": {
         "session_id": {
           "default": null,
-          "description": "Session id; omit to use the active session.",
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -249,7 +249,7 @@ expression: normalized_tools(None)
       "properties": {
         "session_id": {
           "default": null,
-          "description": "Session id; omit to use the active session.",
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -394,7 +394,7 @@ expression: normalized_tools(None)
     "name": "serial_receive"
   },
   {
-    "description": "Send text (or hex bytes, when `hex` is true) to a serial session. Backslash escapes in `data` are decoded by default: `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). Defaults to the active session.",
+    "description": "Send text (or hex bytes, when `hex` is true) to a serial session. Backslash escapes in `data` are decoded by default: `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). `session_id` is required when several sessions are open.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -451,7 +451,7 @@ expression: normalized_tools(None)
       "properties": {
         "session_id": {
           "default": null,
-          "description": "Session id; omit to use the active session.",
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -463,7 +463,7 @@ expression: normalized_tools(None)
     "name": "session_info"
   },
   {
-    "description": "Make a specific session the active one (focused in the GUI).",
+    "description": "Make a session the default for the `binate` CLI. The app window keeps showing the session it is on.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {

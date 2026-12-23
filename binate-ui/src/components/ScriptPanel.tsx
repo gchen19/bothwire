@@ -227,12 +227,20 @@ function saveLayoutPrefs(prefs: LayoutPrefs) {
   }
 }
 
-export default function ScriptPanel() {
+interface ScriptPanelProps {
+  /** The session on screen, which Run and Run Batch start a script on. */
+  sessionId?: string | null;
+}
+
+export default function ScriptPanel({ sessionId }: ScriptPanelProps) {
   const { t } = useTranslation();
   const [scriptPath, setScriptPath] = useState<string | null>(null);
   const [source, setSource] = useState<string>("");
   const [messages, setMessages] = useState<LogMessage[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
+  // The session the current run is on. Pause, Step and the rest act on it even
+  // after the user switches to another.
+  const runSession = useRef(sessionId);
   const [runState, setRunState] = useState<RunState>("idle");
   const [autoScroll, setAutoScroll] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -419,13 +427,14 @@ export default function ScriptPanel() {
     setErrorBanner(null);
     setMessages([]);
     try {
-      const id = await invoke<string>("script_run", { path: scriptPath });
+      const id = await invoke<string>("script_run", { path: scriptPath, sessionId });
+      runSession.current = sessionId;
       setRunId(id);
       setRunState("running");
     } catch (e) {
       setErrorBanner(t("scriptPanel.errorRunFailed", { error: String(e) }));
     }
-  }, [scriptPath, t]);
+  }, [scriptPath, sessionId, t]);
 
   const handleStop = useCallback(async () => {
     if (!runId) return;
@@ -438,7 +447,7 @@ export default function ScriptPanel() {
 
   const handleContinue = useCallback(async () => {
     try {
-      await invoke("script_continue");
+      await invoke("script_continue", { sessionId: runSession.current });
     } catch (e) {
       setErrorBanner(t("scriptPanel.errorContinueFailed", { error: String(e) }));
     }
@@ -446,7 +455,7 @@ export default function ScriptPanel() {
 
   const handlePause = useCallback(async () => {
     try {
-      await invoke("script_pause");
+      await invoke("script_pause", { sessionId: runSession.current });
     } catch (e) {
       setErrorBanner(t("scriptPanel.errorPauseFailed", { error: String(e) }));
     }
@@ -454,7 +463,7 @@ export default function ScriptPanel() {
 
   const handleResume = useCallback(async () => {
     try {
-      await invoke("script_resume");
+      await invoke("script_resume", { sessionId: runSession.current });
     } catch (e) {
       setErrorBanner(t("scriptPanel.errorResumeFailed", { error: String(e) }));
     }
@@ -462,7 +471,7 @@ export default function ScriptPanel() {
 
   const handleStep = useCallback(async () => {
     try {
-      await invoke("script_step");
+      await invoke("script_step", { sessionId: runSession.current });
     } catch (e) {
       setErrorBanner(t("scriptPanel.errorStepFailed", { error: String(e) }));
     }
@@ -480,14 +489,16 @@ export default function ScriptPanel() {
           files: selected.map((s) => s.absolutePath),
           stopOnFailure: options.stopOnFailure,
           delaySec: options.delaySec,
+          sessionId,
         });
+        runSession.current = sessionId;
         setRunId(id);
         setRunState("running");
       } catch (e) {
         setErrorBanner(t("scriptPanel.errorBatchRunFailed", { error: String(e) }));
       }
     },
-    [batch, t],
+    [batch, sessionId, t],
   );
 
   const openEntryInEditor = useCallback(

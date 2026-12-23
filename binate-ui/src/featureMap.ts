@@ -1243,16 +1243,6 @@ export const FEATURES: FeatureEntry[] = [
     findings: ["F14"],
   },
   {
-    id: "router.log",
-    name: "Log router traffic",
-    area: "router",
-    needsSession: "router",
-    path: [{ role: "button", name: "Log" }],
-    target: { calls: "dialog:save" },
-    shortcut: "toggle_logging",
-    maxSteps: 1,
-  },
-  {
     id: "router.search",
     name: "Search / filter router traffic",
     area: "router",

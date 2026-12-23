@@ -204,6 +204,33 @@ pub fn discover(owned: &HashSet<String>, timeout: Duration) -> Discovery {
     discover_from(ipc::list_session_ids(), owned, timeout)
 }
 
+/// The session a client means when it names none: the only one there is.
+///
+/// With several open this is an error that lists them, never a pick. A guess
+/// sends to whichever device sorts first (gh #357). `how` tells the caller
+/// how to name one, e.g. "pass --session <id>".
+pub fn only_session(sessions: &[ExternalSession], how: &str) -> Result<String, String> {
+    match sessions {
+        [] => Err(format!("No active session; {how}")),
+        [only] => Ok(only.id.clone()),
+        several => {
+            let list: Vec<String> = several
+                .iter()
+                .map(|s| match s.port.as_str() {
+                    "" => format!("{} (not answering)", s.id),
+                    port => format!("{} ({})", s.id, port),
+                })
+                .collect();
+            Err(format!(
+                "{} sessions are open; {}. Open: {}",
+                several.len(),
+                how,
+                list.join(", ")
+            ))
+        }
+    }
+}
+
 /// True if `error` is the OS refusing an open because someone else holds the
 /// port. Serial ports are exclusive (`serialport` sets `TIOCEXCL`; Windows
 /// `COM` handles are exclusive by default), so this is the common failure when
@@ -304,6 +331,40 @@ pub fn explain_open_failure_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_only_session_never_picks_between_several() {
+        let session = |id: &str, port: &str| ExternalSession {
+            id: id.into(),
+            socket: String::new(),
+            port: port.into(),
+            connected: true,
+            host: "gui".into(),
+            pid: None,
+            bytes_sent: 0,
+            bytes_received: 0,
+            clients: 0,
+            unresponsive: port.is_empty(),
+            run_active: false,
+        };
+        let (a, b) = (session("sid-a", "/dev/ttyUSB0"), session("sid-b", ""));
+
+        assert_eq!(
+            only_session(std::slice::from_ref(&a), "x"),
+            Ok("sid-a".into())
+        );
+        assert_eq!(
+            only_session(&[], "pass session_id"),
+            Err("No active session; pass session_id".into())
+        );
+        let err = only_session(&[a, b], "pass session_id").unwrap_err();
+        assert_eq!(
+            err,
+            "2 sessions are open; pass session_id. \
+             Open: sid-a (/dev/ttyUSB0), sid-b (not answering)"
+        );
+    }
+
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 

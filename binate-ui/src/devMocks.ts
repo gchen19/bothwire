@@ -445,6 +445,7 @@ const HANDLERS: Record<string, Handler> = {
   list_ports: () => currentFixture().ports ?? PORTS,
   profile_list: () => currentFixture().profiles ?? PROFILES,
   get_auto_reconnect: () => settings.auto_reconnect ?? false,
+  log_status: () => ({ active: false, path: null }),
   set_auto_reconnect: () => null,
   reconnect_session: () => null,
   set_dtr: () => null,

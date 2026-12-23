@@ -82,7 +82,7 @@ hex.clear                  serial    2     3    25                     same scre
 external.end               external  3     4    22                     control     >3 steps
 settings.reset             serial    1     2    54                     Esc
 ...
-95 features (95 reachable) · steps from start mean 1.24, max 3 · >3 from home: 13 · mouse-only: 0 ·
+94 features (94 reachable) · steps from start mean 1.24, max 3 · >3 from home: 12 · mouse-only: 0 ·
 shortcut-only: 1 · keyboard via shortcut only: 0 · unreachable: 0 · Tab past the terminal: 12
 ```
 
@@ -110,22 +110,22 @@ all three.
 
 ## Results
 
-95 features are mapped across the home screen, New Connection, the session
+94 features are mapped across the home screen, New Connection, the session
 toolbar and its overflow menu, the sessions pane, tabs layout, Settings, the
 profile manager, the hex, decoder, script and batch panes, and the router and
-Modbus views. All 95 are reachable (88 of 89 before #340).
+Modbus views. All 94 are reachable (88 of 89 before #340).
 
 | Measure | Value |
 |---|---|
 | Steps from a feature's start state | mean 1.24, max 3 |
-| Features more than 3 steps from home | 13 (all router and Modbus views, plus External → End) |
+| Features more than 3 steps from home | 12 (all router and Modbus views, plus External → End) |
 | Mouse-only | 0 (6 before #322) |
 | Shortcut-only | 1 (2 before #342) |
 | Keyboard only via a shortcut | 0 (2 before #322) |
 | Unreachable | 0 (1 before #340: ProfileManager) |
 | Walks whose Tab path crosses the terminal | 12 |
 | Most key presses on one walk | 54 (Settings → Reset; 70 before #322, 55 before #341 removed a keybinding row) |
-| Way back by Escape | 36 of 95 (every dialog, menu and popover but batch options) |
+| Way back by Escape | 36 of 94 (every dialog, menu and popover but batch options) |
 
 The depth is fine. Nothing that's mounted is more than three clicks from its
 start state. With #322 underneath, every reachable feature can also be walked
@@ -201,7 +201,8 @@ the expanded pane a way to collapse. **Proposed follow-up.**
 **The terminal is a keyboard trap: once focused, Tab goes to the device.**
 xterm turns Tab and Shift+Tab into `\t` and `ESC [ Z` for the device, which a
 shell or a firmware console needs, so once focus is in the terminal no key
-moves it out (WCAG 2.1.2, No Keyboard Trap). The terminal sits between the
+moves it out (WCAG 2.1.2, No Keyboard Trap). Connecting, picking a session and
+closing a dialog all put it there (gh #357). The terminal sits between the
 toolbar and the hex, decoder, activity and script panes in the Tab order, so
 reaching any pane from the toolbar by forward Tab passes through it. The test
 stubs xterm (it can't run in jsdom), so its walks go straight past; it flags

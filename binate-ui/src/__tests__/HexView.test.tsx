@@ -161,6 +161,36 @@ describe("HexView", () => {
     expect(screen.queryAllByTestId("hex-direction")).toHaveLength(0);
   });
 
+  // The router's pane once sent `hex_clear`, which is about a terminal session:
+  // with one open beside the router, it wiped that device's data (gh #357).
+  it("clear empties the router's pane without touching any session", async () => {
+    mockInvoke.mockImplementation((async (_cmd: string, args: { sinceIndex: number }) => ({
+      entries:
+        args.sinceIndex === 0
+          ? [{ direction: "RX", offset: 0, hex: "4F 4B", ascii: "|OK|", timestamp: 1 }]
+          : [],
+      total_entries: 1,
+      rx_bytes: 2,
+      tx_bytes: 0,
+    })) as unknown as typeof invoke);
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<HexView visible={true} routerMode />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(screen.getByText("|OK|")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("hex-clear-btn"));
+    // Still empty after the next polls: the old rows are not fetched again.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.queryByText("|OK|")).not.toBeInTheDocument();
+    const commands = new Set(mockInvoke.mock.calls.map((c) => c[0]));
+    expect(commands).not.toContain("hex_clear");
+  });
+
   it("auto-scroll toggle button exists", () => {
     mockInvoke.mockResolvedValue({
       entries: [],

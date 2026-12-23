@@ -1,6 +1,4 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -100,6 +98,7 @@ import {
 } from "./utils/sessions";
 import usePanelVisibility from "./hooks/usePanelVisibility";
 import useSerialControls from "./hooks/useSerialControls";
+import useTerminals from "./hooks/useTerminals";
 import useKeyboardShortcuts from "./hooks/useKeyboardShortcuts";
 import useViewportNarrow from "./hooks/useViewportNarrow";
 import useElementWidth from "./hooks/useElementWidth";
@@ -196,34 +195,103 @@ export function modbusServerToSessionInfo(entry: ModbusServerListEntry): Session
   };
 }
 
+/** Counters from a session's `session-status` ticks. */
+interface SessionStats {
+  txBytes: number;
+  rxBytes: number;
+  /** Bytes shed from the terminal display under back-pressure at extreme baud
+   *  (recording is never dropped). Surfaced as a status indicator. */
+  displayDropped: number;
+  reconnectAttempt: number;
+}
+
+const NO_STATS: SessionStats = {
+  txBytes: 0,
+  rxBytes: 0,
+  displayDropped: 0,
+  reconnectAttempt: 0,
+};
+
 function App() {
   const { t } = useTranslation();
-  const termRef = useRef<HTMLDivElement>(null);
-  const terminalRef = useRef<Terminal | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [selection, setSelectedSession] = useState<string | null>(null);
+  const [stats, setStats] = useState<Record<string, SessionStats>>({});
+
+  // The selection, moved to a session that still exists when its own is gone,
+  // whoever closed it: this window, the Modbus panel, or another client.
+  const selectedSession = resolveSelection(sessions, selection);
+  // Then kept, so a list that reorders can't change what is on screen.
+  useEffect(() => {
+    setSelectedSession(selectedSession);
+  }, [selectedSession]);
+
+  // What the window shows is the selected row; there is no second copy of it
+  // to fall out of step.
+  const selectedSessionRow =
+    selectedSession !== null ? sessions.find((s) => s.id === selectedSession) ?? null : null;
+  const connected = selectedSessionRow?.connected ?? false;
+  const portName = selectedSessionRow?.portName ?? "";
+  const baudRate = selectedSessionRow?.baudRate ?? 115200;
+  const sessionType = selectedSessionRow?.sessionType || "serial";
+  const { txBytes, rxBytes, displayDropped, reconnectAttempt } =
+    (selectedSession && stats[selectedSession]) || NO_STATS;
+
+  // Session type flags for conditional toolbar rendering
+  const hasSession = selectedSessionRow !== null;
+  // A session owned by another process (gh #186). Everything the serial
+  // toolbar and status bar offer — send, break, DTR/RTS, logging, transfers —
+  // belongs to the process that opened the port, so an external selection is
+  // treated like Modbus (gh #191): its own pane, and none of the serial chrome
+  // behind it. Computed before the type flags because they depend on it.
+  const isExternalSelected = selectedSessionRow?.external === true;
+  const isSerialSession = hasSession && sessionType === "serial" && !isExternalSelected;
+  const isProcessSession =
+    hasSession && (sessionType === "ssh" || sessionType === "shell") && !isExternalSelected;
+  const isRouterSession = hasSession && sessionType === "router";
+  const isModbusSession = hasSession && isModbusSessionType(sessionType);
+  const hasTerminal = isSerialSession || isProcessSession;
+  /**
+   * The session every terminal control acts on, passed by id with each command
+   * (gh #357). Never the backend's own idea of an active session: that one
+   * belongs to socket clients, and a script moving it must not redirect what is
+   * typed here. Null when nothing on screen has a terminal.
+   */
+  const terminalSession = hasTerminal ? selectedSession : null;
+
   // Echo outgoing TX to the terminal in gray (terminal-only — does not touch hex/logger).
-  // Ref so the long-lived term.onData closure always reads the current value.
   const echoTxGrayRef = useRef(false);
+  const echoesRef = useRef<(sessionId: string) => boolean>(() => false);
+  // "Echo TX as gray" takes precedence over plain local echo so we never
+  // double-echo: gray wins, then SGR-reset back to the default foreground.
+  const echo = useCallback((sessionId: string, data: string) => {
+    if (echoTxGrayRef.current) return `\x1b[90m${data}\x1b[39m`;
+    return echoesRef.current(sessionId) ? data : null;
+  }, []);
+  const sessionIds = useMemo(() => sessions.map((s) => s.id), [sessions]);
+  const terminals = useTerminals({ sessionIds, shownId: terminalSession, echo });
+  const { setOptions: setTerminalOptions } = terminals;
+  const setTerminalFontSize = useCallback(
+    (fontSize: number) => setTerminalOptions({ fontSize }),
+    [setTerminalOptions]
+  );
 
-
-  const [connected, setConnected] = useState(false);
-  const [txBytes, setTxBytes] = useState(0);
-  const [rxBytes, setRxBytes] = useState(0);
-  // Cumulative bytes shed from the terminal display under back-pressure at
-  // extreme baud (recording is never dropped). Surfaced as a status indicator.
-  const [displayDropped, setDisplayDropped] = useState(0);
-  const [portName, setPortName] = useState("");
-  const [baudRate, setBaudRate] = useState(115200);
-  const [sessionType, setSessionType] = useState<string>("serial");
-  const serial = useSerialControls(terminalRef);
+  const serial = useSerialControls({
+    sessionId: terminalSession,
+    writeln: terminals.writeln,
+    setFontSize: setTerminalFontSize,
+  });
   const {
-    dtr, setDtr, rts, setRts, lineEnding, localEcho, fontSize,
+    dtr, rts, lineEnding, localEcho, fontSize,
     sendingFile, sendFileProgress, logging, logTimestamped, setLogTimestamped,
     handleToggleDtr, handleToggleRts, handleBreak,
     handleLineEndingChange, handleToggleEcho, handleFontSizeChange,
     handleSendFile, handleLogToggle, setSendFileProgress,
-    localEchoRef, applyAppSettings,
+    noteLogging, echoes, applyAppSettings,
   } = serial;
+  useEffect(() => {
+    echoesRef.current = echoes;
+  }, [echoes]);
 
   const panels = usePanelVisibility();
   const {
@@ -242,7 +310,6 @@ function App() {
     toggleHexView, toggleDecoder, toggleActivity, toggleScript, toggleMacroList,
     applyPanelSettings,
   } = panels;
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
   // Bumped after App closes a Modbus entry from the sidebar/tab so the panel
   // re-reads its own lists (gh #191).
   const [modbusRefresh, setModbusRefresh] = useState(0);
@@ -254,10 +321,11 @@ function App() {
   // Router-specific panel state (lifted from RouterView so top toolbar can control it)
   const [routerShowHex, setRouterShowHex] = useState(false);
   const [routerShowDecoder, setRouterShowDecoder] = useState(false);
-  const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const settingsSaveError = useSettingsSaveError();
-  const [showTransferDialog, setShowTransferDialog] = useState(false);
+  // The session a transfer is being set up for. Held from when the dialog
+  // opens: it must not move to another device if this one closes meanwhile.
+  const [transferSession, setTransferSession] = useState<string | null>(null);
   const [layout, setLayout] = useState<string>("sidebar");
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
   // Theme is a mode plus a named theme per appearance (gh #181), not a single
@@ -280,6 +348,25 @@ function App() {
   // The framing each serial session was opened with, by session id. The
   // session list carries only port and baud, and a profile needs all of it.
   const serialConfigs = useRef(new Map<string, ProfileSettings>());
+
+  // Put the keyboard in the terminal when the user has asked for one: after
+  // connecting, picking a session, or closing a dialog (gh #357). Not when the
+  // terminal on screen changes by itself. If another client closes the session
+  // being typed into, the next keystroke must not reach the device that took
+  // its place.
+  const [focusRequest, setFocusRequest] = useState(0);
+  const focusTerminal = useCallback(() => setFocusRequest((n) => n + 1), []);
+  const dialogOpen =
+    showDialog ||
+    showSettings ||
+    showMacroEditor ||
+    transferSession !== null ||
+    profileManager !== null;
+  useEffect(() => {
+    if (!dialogOpen && terminalSession) terminals.focus(terminalSession);
+    // Only these two: see above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest, dialogOpen]);
 
   // Load persisted settings once on mount. Panel visibility — including the
   // sessions-pane mode — is seeded by usePanelVisibility, which owns both
@@ -326,15 +413,13 @@ function App() {
   );
 
   // Apply the persisted terminal-appearance settings (font size, font family,
-  // scrollback) to the live xterm instance. App owns the terminal lifecycle, so
-  // it is the single place these xterm options are written. `font_family` is a
+  // scrollback) to every terminal, open or not yet created. `font_family` is a
   // single family name; wrap it with the historical fallback chain so a missing
   // font still renders in a monospace face.
   const applyTerminalSettings = useCallback((s: AppSettings) => {
-    const term = terminalRef.current;
-    if (!term) return;
+    const options: Parameters<typeof setTerminalOptions>[0] = {};
     if (typeof s.font_size === "number") {
-      term.options.fontSize = s.font_size;
+      options.fontSize = s.font_size;
       // Publish it so the hex and decoder panes can size themselves from the
       // same number (gh #237). The stepper sits above all three viewers but
       // used to move only this one. A CSS custom property plus an event is the
@@ -346,13 +431,12 @@ function App() {
       window.dispatchEvent(new Event(FONT_SIZE_EVENT));
     }
     if (typeof s.font_family === "string" && s.font_family) {
-      term.options.fontFamily =
+      options.fontFamily =
         `'${s.font_family}', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace`;
     }
-    if (typeof s.scrollback === "number") term.options.scrollback = s.scrollback;
-    // Font metrics change the cell size, so re-fit the rows/cols.
-    fitAddonRef.current?.fit();
-  }, []);
+    if (typeof s.scrollback === "number") options.scrollback = s.scrollback;
+    setTerminalOptions(options);
+  }, [setTerminalOptions]);
 
   const handleSettingsChanged = useCallback((s: AppSettings) => {
     if (s && typeof s.layout === "string") setLayout(s.layout);
@@ -387,12 +471,12 @@ function App() {
     applyPanelSettings(s);
   }, [applyTerminalSettings, applyAppSettings, applyPanelSettings]);
 
-  // Apply the active theme to <html data-theme>, push it to the live xterm
+  // Apply the active theme to <html data-theme>, push it to every xterm
   // canvas, and (in "system" mode) follow OS light/dark changes. Token-driven
   // chrome re-themes via CSS alone; this covers the runtime-color consumers.
   useEffect(() => {
     applyTheme(themePrefs);
-    if (terminalRef.current) terminalRef.current.options.theme = xtermTheme();
+    setTerminalOptions({ theme: xtermTheme() });
     // Only "system" needs to track the OS; a pinned mode never changes underfoot.
     if (
       resolveMode(themePrefs) !== "system" ||
@@ -404,11 +488,11 @@ function App() {
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     const onSystemChange = () => {
       applyTheme(themePrefs);
-      if (terminalRef.current) terminalRef.current.options.theme = xtermTheme();
+      setTerminalOptions({ theme: xtermTheme() });
     };
     mq.addEventListener("change", onSystemChange);
     return () => mq.removeEventListener("change", onSystemChange);
-  }, [themePrefs]);
+  }, [themePrefs, setTerminalOptions]);
 
   const handleRenameSession = useCallback((id: string, name: string) => {
     setSessions((prev) =>
@@ -416,12 +500,6 @@ function App() {
     );
   }, []);
   const macroButtonRef = useRef<HTMLButtonElement>(null);
-  const selectedSessionRef = useRef<string | null>(null);
-
-  // Keep ref in sync
-  useEffect(() => {
-    selectedSessionRef.current = selectedSession;
-  }, [selectedSession]);
 
   // Merge a backend session list into the UI list. The backend owns which
   // sessions exist; the UI keeps its local decorations (renames) and its own
@@ -430,19 +508,23 @@ function App() {
     setSessions((prev) => reconcileSessions(prev, rows));
   }, []);
 
-  // Keep the selection pointing at a session that still exists. Split out of
-  // applySessionList because a state updater must stay pure — StrictMode calls
-  // it twice, so side effects belong here.
+  // Tell the backend which terminal is on screen, however it got there. The
+  // native menu's macros go to it, and it is the default for CLI commands that
+  // name no session.
+  const reportedSession = useRef<string | null>(null);
   useEffect(() => {
-    const next = resolveSelection(sessions, selectedSession);
-    if (next === selectedSession) return;
-    const target = sessions.find((s) => s.id === next) || null;
-    setSelectedSession(next);
-    setConnected(target?.connected ?? false);
-    setPortName(target?.portName ?? "");
-    setBaudRate(target?.baudRate ?? 115200);
-    setSessionType(target?.sessionType || "serial");
-  }, [sessions, selectedSession]);
+    if (reportedSession.current === terminalSession) return;
+    reportedSession.current = terminalSession;
+    invoke("select_session", { sessionId: terminalSession }).catch(() => {});
+  }, [terminalSession]);
+
+  // Another client may have started or stopped this session's log.
+  useEffect(() => {
+    if (!terminalSession) return;
+    invoke<{ active: boolean }>("log_status", { sessionId: terminalSession })
+      .then((log) => noteLogging(terminalSession, log?.active === true))
+      .catch(() => {});
+  }, [terminalSession, noteLogging]);
 
   // Hydrate from the backend registry on mount and follow it from then on.
   // Without this the UI only ever knows about sessions *this window* created,
@@ -587,49 +669,32 @@ function App() {
 
   // Auto-reconnect is per session and off by default (gh #183). Tracked here
   // so the toolbar can reflect it; the backend owns the actual retry loop.
-  const [autoReconnect, setAutoReconnect] = useState(false);
-  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [reconnects, setReconnects] = useState<Record<string, boolean>>({});
+  const noteReconnect = useCallback(
+    (id: string, on: boolean) => setReconnects((prev) => ({ ...prev, [id]: on })),
+    []
+  );
+  const autoReconnect = terminalSession !== null && reconnects[terminalSession] === true;
 
-  // Follow the selected session — the flag belongs to the session, not the window.
   useEffect(() => {
-    if (!selectedSession) {
-      setAutoReconnect(false);
-      setReconnectAttempt(0);
-      return;
-    }
-    invoke<boolean>("get_auto_reconnect", { sessionId: selectedSession })
+    if (!terminalSession) return;
+    invoke<boolean>("get_auto_reconnect", { sessionId: terminalSession })
       // Strictly a boolean: it drives `aria-pressed`, and anything else there
       // (an empty IPC reply) renders an invalid `aria-pressed=""` (gh #322).
-      .then((on) => setAutoReconnect(on === true))
-      .catch(() => setAutoReconnect(false));
-    setReconnectAttempt(0);
-  }, [selectedSession]);
+      .then((on) => noteReconnect(terminalSession, on === true))
+      .catch(() => {});
+  }, [terminalSession, noteReconnect]);
 
   const handleToggleAutoReconnect = useCallback(() => {
+    if (!terminalSession) return;
     const next = !autoReconnect;
-    setAutoReconnect(next);
+    noteReconnect(terminalSession, next);
     invoke("set_auto_reconnect", {
-      sessionId: selectedSession,
+      sessionId: terminalSession,
       enabled: next,
-    }).catch(() => setAutoReconnect(!next));
-  }, [autoReconnect, selectedSession]);
+    }).catch(() => noteReconnect(terminalSession, !next));
+  }, [autoReconnect, terminalSession, noteReconnect]);
 
-  // Session type flags for conditional toolbar rendering
-  const hasSession = sessions.length > 0 && selectedSession !== null;
-  // A session owned by another process (gh #186). Everything the serial
-  // toolbar and status bar offer — send, break, DTR/RTS, logging, transfers —
-  // belongs to the process that opened the port, so an external selection is
-  // treated like Modbus (gh #191): its own pane, and none of the serial chrome
-  // behind it. Computed before the type flags because they depend on it.
-  const selectedSessionRow =
-    selectedSession !== null ? sessions.find((s) => s.id === selectedSession) ?? null : null;
-  const isExternalSelected = selectedSessionRow?.external === true;
-  const isSerialSession = hasSession && sessionType === "serial" && !isExternalSelected;
-  const isProcessSession =
-    hasSession && (sessionType === "ssh" || sessionType === "shell") && !isExternalSelected;
-  const isRouterSession = hasSession && sessionType === "router";
-  const isModbusSession = hasSession && isModbusSessionType(sessionType);
-  const hasTerminal = isSerialSession || isProcessSession;
   // The Modbus panel owns the content area either because a Modbus session is
   // selected, or because the user opened it standalone to make a new
   // connection (no Modbus session exists yet) — gh #191.
@@ -667,20 +732,6 @@ function App() {
     });
   }, []);
 
-  // A Modbus session disconnected from inside the panel (or by the CLI / MCP)
-  // vanishes from the poll above and can leave the selection dangling — fall
-  // back to whatever session remains (gh #191).
-  useEffect(() => {
-    if (!selectedSession) return;
-    if (sessions.some((s) => s.id === selectedSession)) return;
-    const next = sessions[0] ?? null;
-    setSelectedSession(next?.id ?? null);
-    setConnected(next?.connected ?? false);
-    setPortName(next?.portName ?? "");
-    setBaudRate(next?.baudRate ?? 0);
-    setSessionType(next?.sessionType || "serial");
-  }, [sessions, selectedSession]);
-
   // Poll for Modbus connections opened/closed outside the panel (CLI, MCP, or
   // the panel itself while it isn't mounted).
   useEffect(() => {
@@ -689,84 +740,8 @@ function App() {
     return () => clearInterval(id);
   }, [refreshModbusSessions]);
 
-  // Initialize terminal
-  useEffect(() => {
-    if (!termRef.current) return;
-
-    const term = new Terminal({
-      cursorBlink: true,
-      fontFamily: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace",
-      fontSize: 14,
-      scrollback: 10000,
-      theme: xtermTheme(),
-    });
-
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(termRef.current);
-    fitAddon.fit();
-
-    terminalRef.current = term;
-    fitAddonRef.current = fitAddon;
-
-    const resizeObserver = new ResizeObserver(() => {
-      fitAddon.fit();
-      // Send resize event to backend for PTY sessions
-      const cols = term.cols;
-      const rows = term.rows;
-      if (selectedSessionRef.current) {
-        invoke("resize_terminal", {
-          cols,
-          rows,
-          sessionId: selectedSessionRef.current,
-        }).catch(() => {});
-      }
-    });
-    resizeObserver.observe(termRef.current);
-
-    term.onData((data) => {
-      // Echo typed data to the terminal before sending. "Echo TX as gray" takes
-      // precedence over plain local echo so we never double-echo: gray wins, then
-      // SGR-reset back to the default foreground. Either way this is terminal-only —
-      // the bytes still go to the device via send_data, which feeds hex/logger.
-      if (echoTxGrayRef.current) {
-        term.write(`\x1b[90m${data}\x1b[39m`);
-      } else if (localEchoRef.current) {
-        term.write(data);
-      }
-      invoke("send_data", { data }).catch(() => {});
-    });
-
-    // Terminal title from OSC escape sequences
-    term.onTitleChange((title) => {
-      if (title) {
-        document.title = `Binate \u2014 ${title}`;
-      }
-    });
-
-    // Send resize on terminal resize (e.g., xterm reflow)
-    term.onResize?.(({ cols, rows }: { cols: number; rows: number }) => {
-      if (selectedSessionRef.current) {
-        invoke("resize_terminal", {
-          cols,
-          rows,
-          sessionId: selectedSessionRef.current,
-        }).catch(() => {});
-      }
-    });
-
-    term.writeln("\x1b[1;36mBinate\x1b[0m \u2014 Terminal\r\n");
-
-    return () => {
-      resizeObserver.disconnect();
-      term.dispose();
-    };
-  }, []);
-
   // Load persisted terminal settings on startup: echo-TX-as-gray plus the live
-  // xterm appearance (font size, font family, scrollback). This effect is
-  // declared after the terminal-init effect, so terminalRef is populated by the
-  // time it runs.
+  // xterm appearance (font size, font family, scrollback).
   useEffect(() => {
     invoke<AppSettings>("get_settings")
       .then((s) => {
@@ -776,23 +751,11 @@ function App() {
       .catch(() => {});
   }, [applyTerminalSettings]);
 
-  // Listen for serial data from backend (now includes sessionId)
+  // Per-session progress and status, for every session: a background one's
+  // counters and log state are current when it is switched to.
   useEffect(() => {
-    const unlisten = listen<any>("serial-rx", (event) => {
-      const payload = event.payload;
-      // Only show data for the currently selected session
-      if (typeof payload === "object" && payload.sessionId) {
-        if (payload.sessionId === selectedSession) {
-          terminalRef.current?.write(payload.data);
-        }
-      } else {
-        // Legacy format fallback
-        terminalRef.current?.write(typeof payload === "string" ? payload : payload.data);
-      }
-    });
-
     const unlistenProgress = listen<any>("send-file-progress", (event) => {
-      setSendFileProgress({
+      setSendFileProgress(event.payload.sessionId, {
         sent: event.payload.sent,
         total: event.payload.total,
       });
@@ -810,7 +773,8 @@ function App() {
         if (prev.some((sess) => sess.id === statusSessionId)) {
           return prev.map((sess) =>
             sess.id === statusSessionId
-              ? { ...sess, connected: s.connected }
+              ? // A device can come back under another name (gh #302).
+                { ...sess, connected: s.connected, portName: s.port || sess.portName }
               : sess
           );
         }
@@ -826,24 +790,23 @@ function App() {
         ];
       });
 
-      // Only update global status indicators for the selected session
-      if (statusSessionId === selectedSession) {
-        setReconnectAttempt(s.reconnecting ? s.reconnect_attempt || 0 : 0);
-        setConnected(s.connected);
-        // A device can come back under another name (gh #302).
-        if (s.port) setPortName(s.port);
-        setTxBytes(s.bytes_sent || 0);
-        setRxBytes(s.bytes_received || 0);
-        setDisplayDropped(s.display_dropped_bytes || 0);
-      }
+      setStats((prev) => ({
+        ...prev,
+        [statusSessionId]: {
+          txBytes: s.bytes_sent || 0,
+          rxBytes: s.bytes_received || 0,
+          displayDropped: s.display_dropped_bytes || 0,
+          reconnectAttempt: s.reconnecting ? s.reconnect_attempt || 0 : 0,
+        },
+      }));
+      if (typeof s.logging === "boolean") noteLogging(statusSessionId, s.logging);
     });
 
     return () => {
-      unlisten.then((f) => f());
       unlistenProgress.then((f) => f());
       unlistenStatus.then((f) => f());
     };
-  }, [selectedSession]);
+  }, [setSendFileProgress, noteLogging]);
 
   /**
    * Record a successful connection at the front of the recents list (gh #240).
@@ -905,8 +868,6 @@ function App() {
           };
           setSessions((prev) => upsertSession(prev, newSession));
           setSelectedSession(routerSessionId);
-          setSessionType("router");
-          setConnected(true);
           setShowRouter(true);
           setShowModbus(false);
           setShowDialog(false);
@@ -963,29 +924,12 @@ function App() {
           });
         }
 
-        // Clear terminal for fresh session
-        terminalRef.current?.reset();
-
         setSessions((prev) => upsertSession(prev, newSession));
         setSelectedSession(sessionId);
-        setConnected(true);
-        setPortName(newSession.portName);
-        setBaudRate(newSession.baudRate);
-        setSessionType(newSession.sessionType || "serial");
-        setTxBytes(0);
-        setRxBytes(0);
-        setDtr(true);
-        setRts(true);
+        focusTerminal();
         setShowModbus(false);
         setShowDialog(false);
         rememberConnection(config);
-
-        // Send initial resize for PTY sessions
-        if (config.type !== "serial" && terminalRef.current) {
-          const cols = terminalRef.current.cols;
-          const rows = terminalRef.current.rows;
-          invoke("resize_terminal", { cols, rows, sessionId }).catch(() => {});
-        }
       } catch (e: any) {
         alert(t("app.connectionFailed", { error: String(e) }));
       }
@@ -994,34 +938,14 @@ function App() {
   );
 
   const handleSelectSession = useCallback(
-    async (id: string) => {
+    (id: string) => {
       setSelectedSession(id);
-      const session = sessions.find((s) => s.id === id);
-      const type = session?.sessionType || "serial";
-
+      focusTerminal();
       // Selecting any session leaves the standalone Modbus connect form — the
       // panel is now driven by the selection, not a global toggle (gh #191).
       setShowModbus(false);
-
-      // Modbus connections live in their own registry, so `select_session`
-      // (which only knows the serial/PTY map) would just error.
-      if (!isModbusSessionType(type)) {
-        try {
-          await invoke("select_session", { sessionId: id });
-        } catch {
-          // Ignore selection errors
-        }
-      }
-
-      // Update status bar for the newly selected session
-      if (session) {
-        setConnected(session.connected);
-        setPortName(session.portName);
-        setBaudRate(session.baudRate);
-        setSessionType(type);
-      }
     },
-    [sessions, setShowModbus]
+    [setShowModbus, focusTerminal]
   );
 
   const handleCloseSession = useCallback(
@@ -1048,33 +972,13 @@ function App() {
       if (closingSession?.sessionType === "router") {
         setShowRouter(false);
       }
-      setSessions((prev) => {
-        const remaining = prev.filter((s) => s.id !== id);
-        if (selectedSession === id) {
-          if (remaining.length > 0) {
-            const next = remaining[0];
-            setSelectedSession(next.id);
-            setConnected(next.connected);
-            setPortName(next.portName);
-            setBaudRate(next.baudRate);
-            setSessionType(next.sessionType || "serial");
-          } else {
-            setSelectedSession(null);
-            setConnected(false);
-            setPortName("");
-            setSessionType("serial");
-          }
-        }
-        return remaining;
-      });
-      terminalRef.current?.writeln(
-        `\r\n\x1b[33m${t("app.sessionClosed")}\x1b[0m\r\n`
-      );
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      if (selectedSession === id) focusTerminal();
     },
     // `sessions` matters: the branch above dispatches on the closing session's
     // type, and Modbus entries arrive from a poll that doesn't change
     // `selectedSession` — without it the lookup reads a stale list (gh #191).
-    [selectedSession, sessions, t]
+    [selectedSession, sessions, focusTerminal]
   );
 
   /**
@@ -1115,7 +1019,7 @@ function App() {
   );
 
   const handleClear = () => {
-    terminalRef.current?.clear();
+    if (terminalSession) terminals.clear(terminalSession);
   };
 
   // Cycle through the open sessions (for next/prev shortcuts).
@@ -1132,16 +1036,17 @@ function App() {
 
   // Run the macro assigned to a given Ctrl+N slot, if any.
   const runMacroSlot = useCallback(async (slot: number) => {
+    if (!terminalSession) return;
     try {
       const list = await invoke<{ id: string; shortcut_number: number | null }[]>(
         "macro_list"
       );
       const m = list.find((x) => x.shortcut_number === slot);
-      if (m) await invoke("macro_run", { id: m.id });
+      if (m) await invoke("macro_run", { id: m.id, sessionId: terminalSession });
     } catch {
       // Ignore — no macro bound or backend unavailable.
     }
-  }, []);
+  }, [terminalSession]);
 
   // Map action ids -> handlers for the global shortcut listener.
   const shortcutHandlers: Record<string, () => void> = {
@@ -1176,7 +1081,7 @@ function App() {
     toggle_sidebar: handleCycleSidebar,
     open_settings: () => setShowSettings(true),
     toggle_logging: () => {
-      if (connected && (hasTerminal || isRouterSession)) handleLogToggle();
+      if (connected && hasTerminal) handleLogToggle();
     },
     open_macro_list: toggleMacroList,
     run_macro_1: () => runMacroSlot(1),
@@ -1401,7 +1306,7 @@ function App() {
 
                   <button
                     className="toolbar-btn"
-                    onClick={() => setShowTransferDialog(true)}
+                    onClick={() => setTransferSession(terminalSession)}
                     disabled={!connected}
                     title={t("toolbar.fileTransfer")}
                     data-testid="transfer-btn"
@@ -1417,7 +1322,7 @@ function App() {
                   exactly as for a serial one (lib.rs), so gating it on serial
                   denied SSH/Shell a control the backend always supported
                   (gh #236). */}
-              {(hasTerminal || isRouterSession) && (
+              {hasTerminal && (
                 <button
                   className={`toolbar-btn ${logging ? "active" : ""}`}
                   onClick={handleLogToggle}
@@ -1453,6 +1358,7 @@ function App() {
                     onEditMacros={() => setShowMacroEditor(true)}
                     anchorRef={macroButtonRef}
                     refreshSignal={macrosRefresh}
+                    sessionId={terminalSession}
                   />
                 </div>
               )}
@@ -1702,7 +1608,7 @@ function App() {
                 </ToolbarOverflowRow>
               )}
 
-              {(hasTerminal || isRouterSession) && (
+              {hasTerminal && (
                 <ToolbarOverflowRow label={t("toolbar.logFormat")} htmlFor="toolbar-log-format">
                   <select
                     id="toolbar-log-format"
@@ -1734,7 +1640,7 @@ function App() {
                   </button>
                   <button
                     className="toolbar-btn"
-                    onClick={() => setShowTransferDialog(true)}
+                    onClick={() => setTransferSession(terminalSession)}
                     disabled={!connected}
                     title={t("toolbar.fileTransfer")}
                     data-testid="transfer-btn"
@@ -1831,10 +1737,10 @@ function App() {
 
                 It stays mounted even with no panels open — `collapsed` hides the
                 divider and the second pane — because the terminal div must never
-                change position in the React tree: `term.open(termRef.current)`
-                runs in an effect with `[]` deps, so a remount would leave xterm
-                bound to a detached node and the terminal permanently blank, with
-                no error. `App.test.tsx` pins that. */}
+                change position in the React tree: `useTerminals` appends each
+                session's xterm to it outside React, so a remount would leave them
+                in a detached node and the terminal permanently blank, with no
+                error. `App.test.tsx` pins that. */}
             <ResizableSplitter
               direction="horizontal"
               minFirstPane={200}
@@ -1850,7 +1756,7 @@ function App() {
                   selectedSession && drivenSessions[selectedSession] ? "driven" : ""
                 }`}
                 data-testid="terminal-container"
-                ref={termRef}
+                ref={terminals.containerRef}
                 style={{ flex: 1, minWidth: 200 }}
               />
                 <div className="right-panels">
@@ -1866,13 +1772,13 @@ function App() {
                       minSecondPane={PANE_MIN_WIDTH}
                       label={t("app.hexAndDecoderSplitter")}
                     >
-                      <HexView visible={true} key={selectedSession ?? "none"} />
-                      <DecoderPane key={selectedSession ?? "none"} />
+                      <HexView visible={true} key={terminalSession ?? "none"} sessionId={terminalSession} />
+                      <DecoderPane key={terminalSession ?? "none"} sessionId={terminalSession} />
                     </ResizableSplitter>
                   ) : (
                     <>
-                      {showHexView && <HexView visible={true} key={selectedSession ?? "none"} />}
-                      {showDecoder && <DecoderPane key={selectedSession ?? "none"} />}
+                      {showHexView && <HexView visible={true} key={terminalSession ?? "none"} sessionId={terminalSession} />}
+                      {showDecoder && <DecoderPane key={terminalSession ?? "none"} sessionId={terminalSession} />}
                       {showActivity && (
                         <ActivityPanel
                           key={selectedSession ?? "none"}
@@ -1889,7 +1795,7 @@ function App() {
               className="script-panel-wrap"
               data-testid="script-panel-wrap"
             >
-              <ScriptPanel />
+              <ScriptPanel sessionId={terminalSession} />
             </div>
           </ResizableSplitter>
           </div>
@@ -1907,7 +1813,7 @@ function App() {
             for them rather than port/baud. */}
         {hasSession && !showModbusPanel && !isExternalSelected && (
           <StatusBar
-            sessionId={selectedSession}
+            sessionId={terminalSession}
             connected={connected}
             portName={portName}
             baudRate={baudRate}
@@ -1926,8 +1832,9 @@ function App() {
       <TransferProgress />
 
       <TransferDialog
-        open={showTransferDialog}
-        onClose={() => setShowTransferDialog(false)}
+        open={transferSession !== null}
+        onClose={() => setTransferSession(null)}
+        sessionId={transferSession}
       />
 
       <ConnectionDialog

@@ -24,6 +24,7 @@ vi.mock("@xterm/xterm", () => {
     dispose = vi.fn();
     clear = vi.fn();
     reset = vi.fn();
+    focus = vi.fn();
     cols = 80;
     rows = 24;
     constructor(opts?: any) {
@@ -390,6 +391,11 @@ describe("App", () => {
           layout: "sidebar",
           language: "en",
         } as any);
+      }
+      if (cmd === "list_sessions") {
+        return Promise.resolve([
+          { id: "s1", sessionType: "serial", port: "/dev/ttyUSB0", baud: 115200, connected: true },
+        ] as any);
       }
       return Promise.resolve([] as any);
     });

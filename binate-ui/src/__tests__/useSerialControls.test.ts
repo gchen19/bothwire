@@ -49,6 +49,16 @@ function makeTermRef() {
   return { current: { options: {} as Record<string, unknown> } } as any;
 }
 
+/** The hook for one session, "s1", with its terminal faked by `termRef`. */
+const useControlsFor = (termRef: any) =>
+  useSerialControls({
+    sessionId: "s1",
+    writeln: (_id, text) => termRef.current.writeln(text),
+    setFontSize: (px) => {
+      termRef.current.options.fontSize = px;
+    },
+  });
+
 describe("useSerialControls — settings as single source of truth", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -60,19 +70,19 @@ describe("useSerialControls — settings as single source of truth", () => {
 
   it("seeds toolbar state from persisted settings on mount", async () => {
     const termRef = makeTermRef();
-    const { result } = renderHook(() => useSerialControls(termRef));
+    const { result } = renderHook(() => useControlsFor(termRef));
 
     await waitFor(() => {
       expect(result.current.fontSize).toBe(18);
     });
     expect(result.current.lineEnding).toBe("lf_to_crlf");
     expect(result.current.localEcho).toBe(true);
-    expect(result.current.localEchoRef.current).toBe(true);
+    expect(result.current.echoes("s1")).toBe(true);
   });
 
   it("applyAppSettings syncs toolbar state without re-persisting", async () => {
     const termRef = makeTermRef();
-    const { result } = renderHook(() => useSerialControls(termRef));
+    const { result } = renderHook(() => useControlsFor(termRef));
     await waitFor(() => expect(result.current.fontSize).toBe(18));
     mockInvoke.mockClear();
 
@@ -88,14 +98,14 @@ describe("useSerialControls — settings as single source of truth", () => {
     expect(result.current.fontSize).toBe(24);
     expect(result.current.lineEnding).toBe("raw");
     expect(result.current.localEcho).toBe(false);
-    expect(result.current.localEchoRef.current).toBe(false);
+    expect(result.current.echoes("s1")).toBe(false);
     // applyAppSettings must not write back to disk.
     expect(mockInvoke).not.toHaveBeenCalledWith("update_settings", expect.anything());
   });
 
   it("font-size change applies to the terminal and persists a merged update_settings", async () => {
     const termRef = makeTermRef();
-    const { result } = renderHook(() => useSerialControls(termRef));
+    const { result } = renderHook(() => useControlsFor(termRef));
     await waitFor(() => expect(result.current.fontSize).toBe(18));
     mockInvoke.mockClear();
 
@@ -110,7 +120,7 @@ describe("useSerialControls — settings as single source of truth", () => {
 
   it("line-ending change updates state and persists", async () => {
     const termRef = makeTermRef();
-    const { result } = renderHook(() => useSerialControls(termRef));
+    const { result } = renderHook(() => useControlsFor(termRef));
     await waitFor(() => expect(result.current.lineEnding).toBe("lf_to_crlf"));
     mockInvoke.mockClear();
 
@@ -122,19 +132,45 @@ describe("useSerialControls — settings as single source of truth", () => {
     }));
   });
 
-  it("echo toggle flips state/ref and persists", async () => {
+  it("echo toggle flips the state typing reads and persists", async () => {
     const termRef = makeTermRef();
-    const { result } = renderHook(() => useSerialControls(termRef));
+    const { result } = renderHook(() => useControlsFor(termRef));
     await waitFor(() => expect(result.current.localEcho).toBe(true));
     mockInvoke.mockClear();
 
     await act(async () => result.current.handleToggleEcho());
 
     expect(result.current.localEcho).toBe(false);
-    expect(result.current.localEchoRef.current).toBe(false);
+    expect(result.current.echoes("s1")).toBe(false);
     expect(mockInvoke).toHaveBeenCalledWith("update_settings", expect.objectContaining({
       newSettings: { ...baseSettings, local_echo: false },
     }));
+  });
+
+  // gh #358: one session's echo used to be every session's.
+  it("keeps echo per session, until Settings changes it for all", async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === "get_settings"
+        ? Promise.resolve({ ...baseSettings, local_echo: false })
+        : Promise.resolve(undefined as never)
+    );
+    const args = { writeln: vi.fn(), setFontSize: vi.fn() };
+    const { result, rerender } = renderHook(
+      ({ sessionId }) => useSerialControls({ ...args, sessionId }),
+      { initialProps: { sessionId: "a" } }
+    );
+    await waitFor(() => expect(result.current.fontSize).toBe(18));
+    rerender({ sessionId: "b" });
+    await act(async () => result.current.handleToggleEcho());
+    // The write comes back as a settings-changed event; that is not a new
+    // choice for the other sessions.
+    act(() => result.current.applyAppSettings({ ...baseSettings, local_echo: true }));
+    expect([result.current.echoes("a"), result.current.echoes("b")]).toEqual([false, true]);
+    rerender({ sessionId: "a" });
+    expect(result.current.localEcho).toBe(false);
+
+    act(() => result.current.applyAppSettings({ ...baseSettings, local_echo: false }));
+    expect([result.current.echoes("a"), result.current.echoes("b")]).toEqual([false, false]);
   });
 
   it("font-size change clamps to the 6..72 range", async () => {
@@ -144,7 +180,7 @@ describe("useSerialControls — settings as single source of truth", () => {
         return Promise.resolve({ ...baseSettings, font_size: 72 });
       return Promise.resolve(undefined as never);
     });
-    const { result } = renderHook(() => useSerialControls(termRef));
+    const { result } = renderHook(() => useControlsFor(termRef));
     await waitFor(() => expect(result.current.fontSize).toBe(72));
 
     act(() => result.current.handleFontSizeChange(1));
@@ -171,7 +207,7 @@ describe("useSerialControls: log_start payload (gh #265)", () => {
   });
 
   it("sends `timestamped`, not `format`", async () => {
-    const { result } = renderHook(() => useSerialControls(terminalRef));
+    const { result } = renderHook(() => useControlsFor(terminalRef));
     await act(async () => {
       await result.current.handleLogToggle();
     });
@@ -179,14 +215,14 @@ describe("useSerialControls: log_start payload (gh #265)", () => {
     const call = mockInvoke.mock.calls.find((c) => c[0] === "log_start");
     expect(call, "log_start was never invoked").toBeDefined();
     const args = call![1] as Record<string, unknown>;
-    expect(args).toEqual({ path: "/tmp/session.log", timestamped: false });
+    expect(args).toEqual({ path: "/tmp/session.log", timestamped: false, sessionId: "s1" });
     // The old shape, spelled out so a revert is unmistakable.
     expect(args).not.toHaveProperty("format");
     expect(typeof args.timestamped).toBe("boolean");
   });
 
   it("carries the Timestamped selection through to the backend", async () => {
-    const { result } = renderHook(() => useSerialControls(terminalRef));
+    const { result } = renderHook(() => useControlsFor(terminalRef));
     act(() => result.current.setLogTimestamped(true));
     await act(async () => {
       await result.current.handleLogToggle();
@@ -197,7 +233,7 @@ describe("useSerialControls: log_start payload (gh #265)", () => {
   });
 
   it("latches only when the backend accepted the call", async () => {
-    const { result } = renderHook(() => useSerialControls(terminalRef));
+    const { result } = renderHook(() => useControlsFor(terminalRef));
     await act(async () => {
       await result.current.handleLogToggle();
     });
@@ -210,7 +246,7 @@ describe("useSerialControls: log_start payload (gh #265)", () => {
         ? Promise.reject(new Error("missing required key timestamped"))
         : (Promise.resolve(undefined) as never)
     );
-    const { result } = renderHook(() => useSerialControls(terminalRef));
+    const { result } = renderHook(() => useControlsFor(terminalRef));
     await act(async () => {
       await result.current.handleLogToggle();
     });
@@ -223,7 +259,7 @@ describe("useSerialControls: log_start payload (gh #265)", () => {
 
   it("does not invoke anything when the save dialog is cancelled", async () => {
     mockSave.mockResolvedValue(null);
-    const { result } = renderHook(() => useSerialControls(terminalRef));
+    const { result } = renderHook(() => useControlsFor(terminalRef));
     await act(async () => {
       await result.current.handleLogToggle();
     });
@@ -246,7 +282,7 @@ describe("useSerialControls: the font stepper publishes the size (gh #237)", () 
   });
 
   it("writes the CSS variable the hex and decoder panes read", () => {
-    const { result } = renderHook(() => useSerialControls(terminalRef));
+    const { result } = renderHook(() => useControlsFor(terminalRef));
     act(() => result.current.handleFontSizeChange(2));
 
     // The stepper is the fast path: waiting for the settings round trip would
@@ -257,7 +293,7 @@ describe("useSerialControls: the font stepper publishes the size (gh #237)", () 
   });
 
   it("still applies to the terminal itself, and clamps at the range ends", () => {
-    const { result } = renderHook(() => useSerialControls(terminalRef));
+    const { result } = renderHook(() => useControlsFor(terminalRef));
     act(() => result.current.handleFontSizeChange(1));
     expect(
       (terminalRef as unknown as { current: { options: { fontSize: number } } })

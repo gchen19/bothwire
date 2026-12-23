@@ -49,6 +49,7 @@ vi.mock("@xterm/xterm", () => {
     dispose = vi.fn();
     clear = vi.fn();
     reset = vi.fn();
+    focus = vi.fn();
     cols = 80;
     rows = 24;
     constructor(opts?: Record<string, unknown>) {
