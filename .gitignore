@@ -14,6 +14,9 @@ __pycache__/
 # bothwire-ui/src-tauri/tests/modbus_integration.rs)
 .venv-pymodbus/
 
+# Runs of bench/agents.py: transcripts can hold anything an agent saw.
+bench/runs/
+
 # Local screenshots. The ones the README shows are in docs/images/.
 screenshots/
 

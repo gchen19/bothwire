@@ -25,6 +25,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 FAKE_DEVICE = os.path.join(REPO, "bothwire-ui", "e2e", "fake-device.py")
+RIG = os.path.join(HERE, "rig.py")
 
 
 class DeviceError(RuntimeError):
@@ -32,15 +33,21 @@ class DeviceError(RuntimeError):
 
 
 class FakeDevice:
-    """One fake device process. Use as a context manager or call stop()."""
+    """One fake device process. Use as a context manager or call stop().
 
-    def __init__(self, seed, overrides=None, randomize=True, ready_timeout=10.0, name="d"):
+    `kind` asks for one of the boards of rig.py (the agent evaluation, gh #321)
+    instead of the plain fake device.
+    """
+
+    def __init__(self, seed, overrides=None, randomize=True, ready_timeout=10.0, name="d", kind=None):
         self.seed = seed
         self.overrides = dict(overrides or {})
         self.dir = tempfile.mkdtemp(prefix="bn.", dir="/tmp")
         self.link = os.path.join(self.dir, name)
         self.stderr_path = os.path.join(self.dir, name + ".err")
-        args = [sys.executable, "-I", FAKE_DEVICE, self.link, "--seed", str(seed)]
+        args = [sys.executable, "-I", RIG if kind else FAKE_DEVICE, self.link, "--seed", str(seed)]
+        if kind:
+            args += ["--kind", kind]
         if randomize:
             args.append("--randomize")
         if self.overrides:
@@ -55,6 +62,7 @@ class FakeDevice:
             raise
         self.slave = self.info["slave"]
         self.control_path = self.info["control"]
+        self.probe_path = self.info.get("probe")
         self.profile = self.info["profile"]
 
     def _wait_ready(self, timeout):

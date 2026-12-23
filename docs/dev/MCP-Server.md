@@ -45,6 +45,10 @@ MCP client, and either a USB serial adapter with TX and RX joined or, on Linux, 
 cannot open a pty.) For the `follow_*` and `router_*` sections set
 `BOTHWIRE_MCP_TOOLS=full`.
 
+`BOTHWIRE_MCP_TOOLS=min` is an experiment for the agent evaluation in
+[bench/](../../bench/README.md): four tools of its own that ask the client to load
+them up front. It is not offered to users and may go away.
+
 Give the agent the prompt and compare the shape of the JSON, not the exact text.
 
 ### Section 1 — Discovery + lifecycle

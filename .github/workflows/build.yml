@@ -144,6 +144,12 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python3 bench/test_bench.py -v && python3 bench/run.py --solver reference-pyserial --seeds 20 --require-pass --jobs 8
 
+      - name: Agent evaluation self-test
+        # The coding tasks' oracles, the transcript sorter, the spending caps and
+        # the report (gh #321). It calls no model.
+        working-directory: ${{ github.workspace }}
+        run: python3 bench/test_agents.py -v
+
       - name: Rust tests
         working-directory: bothwire-ui/src-tauri
         run: cargo test

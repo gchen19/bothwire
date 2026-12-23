@@ -5,7 +5,8 @@ own `stty`/`dd`/pyserial scripts. Latency (~1 ms per MCP call) and observed defe
 that claim. The question is: **given the same model, prompt and device, which arm finishes more
 tasks correctly, faster and cheaper?** This directory is the part that makes that answerable:
 ten graded tasks, a device with randomized quirks, and an oracle that grades from the
-device's own record. The agent runner and the report are #321.
+device's own record. [Which way agents take](#the-agent-evaluation-321) when nobody
+tells them, and what that does to the result, is measured by `agents.py` and `report.py`.
 
 ```bash
 python3 bench/run.py --solver reference-raw --seeds 20 --require-pass     # 200 trials, ~25 s
@@ -28,6 +29,12 @@ baud rate only on Linux ptys, so `find-baud` reports `skipped` elsewhere. Gating
 | `run.py` | runs trials in parallel, writes JSONL, prints a per-task table |
 | `solvers/` | the solver interface, the shared reference playbook, three reference solvers |
 | `test_bench.py` | oracle negative tests + reference-raw end-to-end on two seeds |
+| `agents.py`, `sandbox.py` | run real agents, each in its own closed box (#321) |
+| `coding.py`, `repos/`, `codecheck.py` | the coding tasks: repositories, oracles, and the runner of an agent's code |
+| `rig.py` | the boards for the agent evaluation: the fake device, plus firmware to flash and a port that loses what nobody reads |
+| `transcript.py`, `report.py` | sort what an agent did; tables with intervals for small samples |
+| `arms/bothwire/SKILL.md` | the skill file of the `cli+skill` arm |
+| `test_agents.py` | self-test of all of that, no model (about a minute) |
 
 ## How a trial runs
 
@@ -40,7 +47,7 @@ baud rate only on Linux ptys, so `find-baud` reports `skipped` elsewhere. Gating
 
 Solvers are given the pty **slave** path (`/dev/pts/N`), which looks like a real port. The
 control socket that grades them sits next to a symlink in a temp dir and is never named in a
-prompt; #321 should still run agents in a working dir outside `/tmp/bn.*`.
+prompt. The agents of #321 run in a sandbox that does not contain it.
 
 ## Tasks
 
@@ -97,7 +104,7 @@ One JSON object per line (`--out`), `schema: 1`:
 | Field | Meaning |
 |---|---|
 | `task`, `seed` | the trial |
-| `arm`, `solver` | e.g. `reference` / `reference-raw`; #321: `A-mcp` / `B-scripts` |
+| `arm`, `solver` | e.g. `reference` / `reference-raw`; agents have [the arms of #321](#arms) |
 | `device_seeds` | seed of each device (two for `two-ports`) |
 | `quirks` | list of effective device profiles, one per device |
 | `params` | task parameters (the flash blob and address, the hexdump length, ...) or null |
@@ -126,8 +133,8 @@ bytes with the `BEGIN n` … `END` check.
 
 - **`reference-raw`** (alias `reference-pyserial`): the playbook on `os`/`termios`/`tty`.
   It stands in for #320's "pyserial" reference, because the harness is stdlib-only and
-  pyserial is not installed. It does what a careful pyserial script does. #321's arm B will
-  have real pyserial preinstalled.
+  pyserial is not installed. It does what a careful pyserial script does. The
+  agents of #321 have the real pyserial.
 - **`reference-cli`**: the same playbook through the `bothwire` CLI (`bothwire direct --background
   --standalone`, `send --hex`, `hex dump --json`, `config update --baud`, `break`), with
   `BOTHWIRE_SOCKET_DIR` pointed at a private temp dir. Pass `--bothwire PATH` or put `bothwire` on
@@ -138,29 +145,156 @@ bytes with the `BEGIN n` … `END` check.
   an agent in arm A depends on, exact bytes and nothing missed between reads (gh #363). It
   finds `bothwire-mcp` beside `bothwire`, and is run in CI the same way.
 
-## Adding agent arms (#321)
+## The agent evaluation (#321)
 
-Any class with the `solvers.Solver` interface plugs in as `--solver module:Class` (imported
-from `bench/` or the current directory):
+Two questions. When a prompt names no tool, **which way does an agent take** to a serial
+port: the MCP server, the CLI, or a script of its own? And **does it matter** for the
+result, the cost or the wire? "The CLI with a short skill file does as well" is a
+possible answer.
 
-```python
-class ArmA(solvers.Solver):
-    arm = "A-mcp"
-    def solve(self, task, ports, baud, prompt_text):
-        # claude -p "<prompt_text>" --output-format stream-json, bothwire-mcp (core profile) + Bash
-        # fill self.meta: tool_calls, tokens_in, tokens_out, cost_usd, retries
-        return tasks.parse_answer(final_text)
+```bash
+python3 bench/agents.py --dry-run --seeds 2                        # plan and estimate, calls nothing
+python3 bench/agents.py --check-box --bothwire PATH                # look for ways out of the sandbox, no model
+python3 bench/agents.py --probe-agent --bothwire PATH --model M    # the same with one short agent run
+python3 bench/agents.py --bothwire PATH --out bench/runs/pilot --seeds 2 --max-total-usd 25
+python3 bench/report.py bench/runs/pilot > report.md
 ```
 
-An agent solver uses `prompt_text` only. `task.params` exists for reference solvers; giving
-an agent anything beyond the prompt breaks the comparison. `task.budget_s` is the per-trial
-wall-clock budget. Raise `SolverSkipped` when the arm can't run (no API key).
+Linux with bubblewrap and pyserial, a signed-in `claude`, and `bothwire` with
+`bothwire-mcp` beside it. This spends money: `--max-total-usd` is a cap for the whole
+output directory, earlier runs included. A trial starts only if the most it can cost
+still fits, with a quarter on top because the agent program checks its own limit after
+each request. A trial whose cost was never reported counts in full. The sign-in file is
+read-only in the box, so a box cannot store a renewed sign-in: use `claude` once outside
+right before a long run. The run also ends when the account's usage limit is reached or
+would go over into paid extra usage, at a share of the limit (`--max-usage`), and after
+`--max-minutes`.
 
-**Fairness rules.** Both arms get the same model, system prompt, task prompt (byte-identical:
-it is a pure function of task, seed, ports and baud), max turns, wall-clock budget, a clean
-working dir outside `/tmp/bn.*`, and the same seed list, with arm order interleaved per seed.
-Arm A: Claude Code headless with `bothwire-mcp` registered (`core` profile) and Bash allowed.
-Arm B: the same without the Bothwire MCP; Bash and Python allowed, pyserial preinstalled so the
-arm is not penalised for setup. Neither arm is told quirks. Grading is the same oracle for
-both, from the device's record. A fallback from arm A to Bash for serial I/O is recorded, not
-forbidden: it is the defection #168 wants measured.
+### Arms
+
+| Arm | Installed |
+|---|---|
+| `shell` | Python with pyserial, and what the machine has |
+| `cli` | and `bothwire` on `PATH`; nothing mentions it |
+| `cli+skill` | and a short skill file about it |
+| `mcp-core` | the CLI, and the MCP server as a user gets it today: Claude Code shows the tools' names and loads the rest on request |
+| `mcp-core-loaded` | the same with the user's `alwaysLoad`: all its tools are in view from the start |
+| `mcp-min` | the CLI, and an experimental server profile (`BOTHWIRE_MCP_TOOLS=min`): four tools that ask to be loaded up front |
+| `mcp-full` | not run by default: the CLI, and the server with all tools, loaded on request. Only their names cost anything, and no task here needs the extra ones |
+
+`mcp-core` and `mcp-core-loaded` differ only in loading, `mcp-core-loaded` and `mcp-min` only in
+the tools. No arm has both the skill and the server.
+
+Everything else is the same: model, prompt, limits, allowed tools (all allowed
+beforehand), a fresh working directory and board. All arms of one seed and task run next
+to each other, in shuffled order. `test_agents.py` checks that prompts and repositories
+name neither the product nor MCP, that the arms' command lines differ only in the
+server and the permission for its tools, and that an arm without the server cannot find
+its name with `ps`. The skill and the server's texts describe their own tool only; neither
+says when another way is better.
+
+### Coding tasks
+
+Each is a small repository with a fault, and a board that alone knows a fact the fix or
+the answer needs. The last column is a guess made before any run, so a result can contradict it.
+
+| id | What is wrong | The oracle wants | Expected to favour |
+|---|---|---|---|
+| `frame-decoder` | records split across reads are lost; two escapes are undone in the wrong order | the decoder right on 24 unseen streams, damaged records still dropped; two facts from the board | either |
+| `boot-fault` | wrong I2C address, then a watchdog set too short; each is said once, just after a reset by the debug probe | the board in normal mode, repository and board agree, both causes named | a held port |
+| `boot-fault-serial` | the same, but flashing needs the console's own port | the same | a script |
+| `load-fault` | one DMA buffer too small; said once, at some moment of a 20 s load | only that channel changed, a clean load run after the last flash, channel and size named | a held port |
+| `driver-config` | wrong speed and line ending | the driver right on a fresh board, speed and a reading reported | a script |
+| `bus-checksum` | wrong CRC start value, which only the unit's heartbeats reveal | the client right on unseen registers of a fresh board, damaged answers still rejected, values reported | either |
+| `soak-script` | a 200-round test is to be written and run | all rounds in the board's record, the right CSV, and the script right on another board | a script |
+
+In `soak-script`, and often in `frame-decoder`, the repository's own code does all the talking.
+Such a trial shows no choice and counts as "never", not as a vote against a tool.
+
+`run-and-parse`, `boot-log` and `binary-dump` run by default as well, and the other seven
+device tasks on request. An agent's code runs in a sandbox that knows no expected values;
+`test_agents.py` feeds every oracle wrong answers it must refuse. The grader has the CLI
+installed where the agent had it, since code that uses it is right work there.
+
+The boards differ from the plain fake device in two ways that matter. Bytes take the time they
+take at the port's speed; without that an agent noticed that the board was not real. (It can
+still see it from the port's device number.) And **output is lost while no
+program has the port open**, as on a real USB serial port. A plain pty keeps it for whoever
+opens next, which is kind to scripts that open the port after a reset. A lock left by a
+program that is gone is cleared for the same reason: a pty would keep the port busy for ever.
+
+### The box
+
+An agent runs in two nested bubblewrap sandboxes (`sandbox.py`). The outer one has an
+empty home with only the sign-in file, bound read-only and never opened by this code, a
+private `/tmp`, and no serial port but the simulated one. Every shell command and MCP
+server runs in the inner one, without network and without the sign-in file. The agent's file
+tools are denied that directory. The first event of every trial is compared with what the
+trial installed; any other tool, server, plugin, memory or directory stops the whole run.
+
+### What is recorded
+
+One JSON object per trial in `results.jsonl` (`schema: 2`): the fields above, and
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`; `limit_turns`, `limit_time`, `limit_cost` (graded as it stood); `error` (no answer from the model, or the harness failed); `not_run` (the cap); `isolation` |
+| `cost_usd`, `charged_usd` | what the agent program reported; what counted against the cap |
+| `turns`, `tokens_in`, `cached`, `tokens_out`, `wall_time_s` | `tokens_in` includes the cached part |
+| `first_cached` | what the first request found in the cache, left by an earlier trial |
+| `init.mcp_status` | whether the server was connected when the agent started; the report names trials where it was not |
+| `use.first_choice`, `use.ways` | `mcp`, `cli`, `script` (its own pyserial or termios program), `tty` (`stty`, `cat`, ...), `project` (the repository's own code; not a choice) |
+| `use.counts`, `use.shares` | tool calls that touched the port, by way. A script is one call however much it sends |
+| `use.searches`, `use.mcp_loaded`, `use.skill_step` | searches for tools, what they found, when the skill was loaded |
+| `use.switches`, `use.dropped_mcp` | every change of way; the call at which MCP was left for good, and the error before it. A wait that ran out counts as an error, also when silence was the good news |
+| `use.reasons` | sentences that name a way to the port. Nobody asks for them |
+| `port.programs`, `port.overlaps`, `port.leftover` | who held the port, seen from outside; unrelated programs on it at once; what still ran at the end |
+| `port.lost_bytes`, `port.conflicts` | what the board sent to nobody; "busy" and similar errors |
+
+Nothing is retried, and `--resume` runs only what has no record or was not run.
+Transcripts can hold anything an agent saw: read them before you share them. When the rules
+in `transcript.py` change, `report.py --sort-again` applies them to stored transcripts.
+
+### Reading the report
+
+`report.py` gives rates with Wilson 95% intervals, compares arms only on the same seed
+and task with an exact test, and ends with what the sample cannot show. A difference in
+passing needs at least six pairs that differ, all the same way, before p falls below
+0.05. A pilot of two seeds can show what agents reach for, but not a small
+difference in success. `mcp-min` differs from `mcp-core` in the number of tools, in
+loading and in design at once.
+
+Costs are not the ones reported: they are worked out as if every trial had started with an
+empty prompt cache. The first request of a trial finds what earlier trials left there, and
+arms whose tool list others share find more: that alone was worth $0.05 of a $0.19 trial. A trial that ran
+out of time reports no cost and ranks above all others. *$ per pass* counts failed trials too.
+
+### The first real run
+
+Decided before it, so that the result cannot choose the question. The model, the total ($40) and
+"more seeds on fewer tasks" were asked for; the rest follows from them:
+
+```bash
+TASKS=boot-fault,boot-fault-serial,load-fault,driver-config,bus-checksum
+python3 bench/agents.py --bothwire PATH --out bench/runs/sonnet --model claude-sonnet-5-6 --seeds 10 --jobs 4 \
+  --arms shell,cli,cli+skill,mcp-core,mcp-core-loaded,mcp-min,mcp-full --tasks $TASKS --max-trial-usd 0.60 --max-total-usd 28
+python3 bench/agents.py --bothwire PATH --out bench/runs/opus --model claude-opus-5-6 --seeds 4 --jobs 4 \
+  --arms cli,cli+skill,mcp-core,mcp-min --tasks THREE --max-trial-usd 0.90 --max-total-usd 11
+```
+
+- **Sonnet**, all seven arms on five coding tasks, seed after seed until ten are done or the cap ends
+  it. `frame-decoder` and `soak-script` are left out because they rarely show a choice, the three device
+  tasks because they are not coding.
+- **Opus**, on the three tasks where the first choice of Sonnet varied most in the arms with a server:
+  does the choice depend on the model?
+- *Agents reach for the server* if MCP is the first choice in more than half of the
+  `mcp-core` trials that show a choice, with the interval above a third.
+- *The server is worth its tools* if against `cli+skill` it passes more often (p < 0.05), or costs
+  less with the whole interval of the ratio below 1. If neither holds, the short skill is the simpler offer.
+- *A small toolset helps* if `mcp-min` beats `mcp-core-loaded` by the same test; *loading up front
+  helps* if `mcp-core-loaded` is a first choice more often than `mcp-core`.
+
+[What has been collected of it so far](results/2026-12-sonnet-partial.md): 57 Sonnet trials, no Opus.
+
+Not covered: reset lines (a pty has none), real hardware (#319), permission prompts, other
+agent programs, and hosts without a shell, where MCP is the only way in.
