@@ -1,29 +1,29 @@
-"""Reference solver through the `binate` CLI (gh #320).
+"""Reference solver through the `bothwire` CLI (gh #320).
 
-Passes every task on 20 seeds against a debug build of `binate`, and runs on 5
+Passes every task on 20 seeds against a debug build of `bothwire`, and runs on 5
 seeds in the gating CI step after `cargo test`. A failure here is a CLI bug or
 a bug in this file, not the oracle's: reference-raw passes the same tasks.
 
 It runs the same playbook as reference-raw (solvers/playbook.py) over a link
-whose bytes go through Binate instead of termios:
+whose bytes go through Bothwire instead of termios:
 
-  open      binate direct <port> --baud N --background --standalone
-            (BINATE_SOCKET_DIR points at a private temp dir, gh #262, so the
-            trial's session is isolated from any other Binate on the host;
+  open      bothwire direct <port> --baud N --background --standalone
+            (BOTHWIRE_SOCKET_DIR points at a private temp dir, gh #262, so the
+            trial's session is isolated from any other Bothwire on the host;
             the `Session: <id>` line on stdout names it)
-  write     binate send --hex "<bytes>" --session <id>
-  read      binate hex dump --json --session <id>   (rx entries, binary-safe;
+  write     bothwire send --hex "<bytes>" --session <id>
+  read      bothwire hex dump --json --session <id>   (rx entries, binary-safe;
             the text receive buffer would mangle hexdump bytes)
-  set_baud  binate config update --baud N --session <id>   (find-baud; reopening
+  set_baud  bothwire config update --baud N --session <id>   (find-baud; reopening
             the pty is not an option: TIOCEXCL clears only on the last close,
             and the fake device keeps its slave open, gh #219)
-  break     binate break --session <id>
+  break     bothwire break --session <id>
 
-`binate receive --wait-for` would be the idiomatic way to wait for a prompt, but
+`bothwire receive --wait-for` would be the idiomatic way to wait for a prompt, but
 the playbook decides completion itself (the prompt is unknown until found, and
 log lines must be removed first), so the link only polls.
 
-Without a binate binary (PATH, or `run.py --binate PATH`) every trial reports
+Without a bothwire binary (PATH, or `run.py --bothwire PATH`) every trial reports
 `skipped`, not failed.
 """
 import json
@@ -38,8 +38,8 @@ from . import playbook
 from .shell import Shell
 
 
-def find_binate(path=None):
-    cand = path or shutil.which("binate")
+def find_bothwire(path=None):
+    cand = path or shutil.which("bothwire")
     if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
         return os.path.abspath(cand)
     return None
@@ -50,12 +50,12 @@ class CliError(RuntimeError):
 
 
 class CliLink:
-    def __init__(self, binate, port, baud, sockdir, start_timeout=15.0):
-        self.binate = binate
-        self.env = dict(os.environ, BINATE_SOCKET_DIR=sockdir)
+    def __init__(self, bothwire, port, baud, sockdir, start_timeout=15.0):
+        self.bothwire = bothwire
+        self.env = dict(os.environ, BOTHWIRE_SOCKET_DIR=sockdir)
         self.consumed = 0
         self.calls = 0
-        args = [binate, "direct", port, "--baud", str(baud or 115200), "--background", "--standalone"]
+        args = [bothwire, "direct", port, "--baud", str(baud or 115200), "--background", "--standalone"]
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      stdin=subprocess.DEVNULL, env=self.env, text=True)
         self.session = None
@@ -72,14 +72,14 @@ class CliLink:
             if self.proc.poll() is not None:
                 err = self.proc.stderr.read()
             self.close()
-            raise CliError(f"binate direct did not report a session: {err.strip()}")
+            raise CliError(f"bothwire direct did not report a session: {err.strip()}")
 
     def cli(self, *args, timeout=15.0):
         self.calls += 1
-        r = subprocess.run([self.binate, *args, "--session", self.session], env=self.env,
+        r = subprocess.run([self.bothwire, *args, "--session", self.session], env=self.env,
                            capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
-            raise CliError(f"binate {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
+            raise CliError(f"bothwire {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
         return r.stdout
 
     def write(self, data):
@@ -128,19 +128,19 @@ class ReferenceCli(Solver):
     arm = "reference"
 
     def available(self):
-        if find_binate(self.options.get("binate")):
+        if find_bothwire(self.options.get("bothwire")):
             return True, ""
-        return False, "no binate binary on PATH (pass --binate PATH); reference-cli needs a built binate"
+        return False, "no bothwire binary on PATH (pass --bothwire PATH); reference-cli needs a built bothwire"
 
     def solve(self, task, ports, baud, prompt_text):
-        binate = find_binate(self.options.get("binate"))
-        if not binate:
+        bothwire = find_bothwire(self.options.get("bothwire"))
+        if not bothwire:
             raise SolverSkipped(self.available()[1])
         sockdir = tempfile.mkdtemp(prefix="bnc.", dir="/tmp")
         links, shells = [], []
         try:
             for i, (port, rate) in enumerate(zip(ports, baud)):
-                link = CliLink(binate, port, rate, sockdir)
+                link = CliLink(bothwire, port, rate, sockdir)
                 links.append(link)
                 shells.append(Shell(link, name=f"port{i}"))
             return playbook.solve(task, shells)

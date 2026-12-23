@@ -1,0 +1,626 @@
+---
+source: tests/mcp_stdio.rs
+expression: normalized_tools(None)
+---
+[
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "App-level status: whether Bothwire is running, version, session/profile counts.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "app_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false
+    },
+    "description": "Disable a decoder by id.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "decoder_id": {
+          "description": "Decoder id (from `decoder_list`).",
+          "type": "string"
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "decoder_id"
+      ],
+      "type": "object"
+    },
+    "name": "decoder_disable"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false
+    },
+    "description": "Enable a decoder by id.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "decoder_id": {
+          "description": "Decoder id (from `decoder_list`).",
+          "type": "string"
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "decoder_id"
+      ],
+      "type": "object"
+    },
+    "name": "decoder_enable"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "List every decoder registered for this session with enabled status.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "decoder_list"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Return the session's most recent decoded messages, at most `limit`. `total` counts all that are held; raise `limit` if `truncated`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limit": {
+          "default": null,
+          "description": "Most messages to return, newest kept (default 200, max 1000).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "decoder_messages"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false
+    },
+    "description": "Start a standalone headless serial session by shelling out to `bothwire direct --background` (no Bothwire GUI needed). The session runs as a child process tracked by this MCP server. Returns `session_id` (usable with the other tools) and `pid`. Stop it with `direct_disconnect`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "baud": {
+          "default": null,
+          "description": "Baud rate. Defaults to 115200 if omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Serial port path (e.g., `/dev/ttyUSB0`).",
+          "type": "string"
+        },
+        "reconnect": {
+          "default": false,
+          "description": "When true, pass `--reconnect` so the headless session re-opens the port\non USB re-enumeration.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "name": "direct_connect"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Stop a headless session previously started with `direct_connect`, killing its `bothwire direct` child process. Args: `session_id`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "description": "Session id returned by `direct_connect`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "name": "direct_disconnect"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Fast health check (~0.5s even when everything is down or wedged): Bothwire app liveness + latency, every session socket probed, tracked headless sessions, and whether the `bothwire` CLI is installed. Call this first when tools error or before starting a workflow.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "health"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Clear the hex view buffer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "hex_clear"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Return sent and received bytes since your last `hex_dump`, as hex + ASCII with direction. At most `max_bytes`; if `truncated`, call again to continue.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cursor": {
+          "default": null,
+          "description": "Start here instead: a `next_cursor` from `hex_dump` (it counts rows,\nnot bytes).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "default": null,
+          "description": "Most bytes to return (default 2048, max 16384).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "hex_dump"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Assert or clear a modem output signal. `signal` is `dtr` or `rts`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signal": {
+          "description": "Which signal: `\"dtr\"` or `\"rts\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "signal",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "name": "modem_set"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Read modem signal state (DTR, RTS, CTS, DSR, DCD, RI).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "modem_status"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "List available serial ports on the host. Works with or without the Bothwire app running (ports are enumerated locally). Start here, then use `serial_probe` for a one-call open/send/read.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "ports_list"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Send a break signal on the serial line.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "send_break"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false
+    },
+    "description": "Open a new serial session. Uses the running Bothwire app when available; automatically falls back to a headless session (like `direct_connect`) when the app isn't running. Returns the session_id for subsequent tool calls.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "baud": {
+          "default": null,
+          "description": "Baud rate. Defaults to 115200 if omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Serial port path (e.g., `/dev/ttyUSB0`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "name": "serial_connect"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "One-call serial I/O — the fastest way to talk to a device: opens `port` (reusing a live session if one is already on it, else starting a headless session — no GUI needed), optionally sends `send` (escapes decoded; hex with `hex: true`), then collects the response until `wait_for` matches or for `read_ms` (default 1000). Returns what arrived for this call, as text + exact hex, at most `max_bytes`; if `truncated`, read on with `serial_receive`. Closes what it opened unless `keep_open` is true (then returns `session_id` for follow-up calls).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "baud": {
+          "default": null,
+          "description": "Baud rate. Omitted: 115200, or the rate of a session already open.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hex": {
+          "default": false,
+          "description": "When true, `send` is a hex byte string (e.g., `\"FF 01 02\"`).",
+          "type": "boolean"
+        },
+        "keep_open": {
+          "default": false,
+          "description": "Keep the session open and return its `session_id` for follow-up tool\ncalls (default: close what the probe opened).",
+          "type": "boolean"
+        },
+        "max_bytes": {
+          "default": null,
+          "description": "Most bytes to return (default 4096, max 16384).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Serial port path (e.g., `/dev/ttyUSB0`). Get candidates from `ports_list`.",
+          "type": "string"
+        },
+        "read_ms": {
+          "default": null,
+          "description": "When `wait_for` is not set: how long to collect RX data, in\nmilliseconds (default 1000, max 30000).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "send": {
+          "default": null,
+          "description": "Optional data to send after opening. Backslash escapes\n(`\\r \\n \\t \\0 \\\\ \\xNN`) are decoded unless `hex` is true.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_sec": {
+          "default": null,
+          "description": "Timeout in seconds for `wait_for` (default 5, max 120).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "wait_for": {
+          "default": null,
+          "description": "Optional literal pattern to wait for in the response. When set, the\nprobe returns as soon as it matches (or `timeout_sec` elapses).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "name": "serial_probe"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Return data received since your last read, optionally waiting up to `timeout_sec` for a literal `wait_for` first. At most `max_bytes`; if `truncated`, call again to continue. `buffer` is text; `data_hex` has the exact bytes when they aren't valid text.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cursor": {
+          "default": null,
+          "description": "Start here instead: a `next_cursor` (or `serial_send`'s `cursor`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "default": null,
+          "description": "Most bytes to return (default 4096, max 16384).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_sec": {
+          "default": null,
+          "description": "Timeout in seconds when `wait_for` is set. Defaults to 5.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "wait_for": {
+          "default": null,
+          "description": "Optional literal pattern to wait for. Only data after the session's\nlast send or last match counts, so a prompt already buffered doesn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "serial_receive"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Send text (or hex bytes, when `hex` is true) to a serial session. Backslash escapes in `data` are decoded by default: `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). `session_id` is required when several sessions are open.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "data": {
+          "description": "Data to send. Interpreted as text unless `hex` is true. Backslash\nescape sequences `\\r \\n \\t \\0 \\\\ \\xNN` are decoded by default; set\n`raw: true` to send the string literally. Ignored when `hex` is true.",
+          "type": "string"
+        },
+        "hex": {
+          "default": false,
+          "description": "When true, `data` is a hex string (e.g., `\"FF 01 02\"`).",
+          "type": "boolean"
+        },
+        "raw": {
+          "default": false,
+          "description": "When true, send `data` literally without interpreting backslash\nescapes. Ignored when `hex` is true.",
+          "type": "boolean"
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "name": "serial_send"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Close a session. The session_id must be specified explicitly. Works on both app sessions and headless ones (falls back to stopping the tracked headless process when the app isn't running).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "description": "Session id to close.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "name": "session_disconnect"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Return session metadata (port, baud, bytes sent/received, connection state).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "session_info"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false
+    },
+    "description": "Make a session the default for the `bothwire` CLI. The app window keeps showing the session it is on.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "name": "session_select"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Discover every live bothwire session — GUI-owned, headless (this MCP or a previous one), or orphaned — by probing each session socket. Dead socket files are reaped and dead registry entries pruned. Use this to find, reuse, or clean up sessions instead of failing on a busy port.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "sessions_discover"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "List every open session with id, name, port, baud, connected, selected.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "sessions_list"
+  }
+]

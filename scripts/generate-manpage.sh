@@ -1,11 +1,11 @@
 #!/bin/bash
-# Generate a man page for the binate CLI.
+# Generate a man page for the bothwire CLI.
 #
 # Usage:
-#   ./scripts/generate-manpage.sh [path-to-binate-binary]
+#   ./scripts/generate-manpage.sh [path-to-bothwire-binary]
 #
 # If no binary path is given, uses the Rust CLI's release build
-# (binate-ui/src-tauri/target/release/binate).
+# (bothwire-ui/src-tauri/target/release/bothwire).
 # Outputs roff man page to stdout.
 
 set -euo pipefail
@@ -13,10 +13,10 @@ set -euo pipefail
 BINARY="${1:-}"
 
 if [ -z "$BINARY" ]; then
-    BINARY="$(cd "$(dirname "$0")/.." && pwd)/binate-ui/src-tauri/target/release/binate"
+    BINARY="$(cd "$(dirname "$0")/.." && pwd)/bothwire-ui/src-tauri/target/release/bothwire"
     if [ ! -e "$BINARY" ]; then
-        echo "Error: binate binary not found. Build it first:" >&2
-        echo "  (cd binate-ui/src-tauri && cargo build --release --bin binate)" >&2
+        echo "Error: bothwire binary not found. Build it first:" >&2
+        echo "  (cd bothwire-ui/src-tauri && cargo build --release --bin bothwire)" >&2
         exit 1
     fi
 fi
@@ -37,10 +37,10 @@ import json, sys, textwrap
 
 data = json.loads('''$HELP_JSON''')
 
-name = data.get('commandName', 'binate')
-abstract = data.get('abstract', 'Binate CLI')
+name = data.get('commandName', 'bothwire')
+abstract = data.get('abstract', 'Bothwire CLI')
 
-print('.TH BINATE 1 \"$DATE\" \"$VERSION\" \"Binate CLI Manual\"')
+print('.TH BOTHWIRE 1 \"$DATE\" \"$VERSION\" \"Bothwire CLI Manual\"')
 print('.SH NAME')
 print(f'{name} \\\\- {abstract}')
 print('.SH SYNOPSIS')
@@ -50,8 +50,8 @@ print('[options]')
 print('.SH DESCRIPTION')
 print(f'{abstract}.')
 print('.PP')
-print('The binate CLI provides command-line control of serial ports, either by')
-print('talking to the running Binate GUI app (via Unix domain sockets) or')
+print('The bothwire CLI provides command-line control of serial ports, either by')
+print('talking to the running Bothwire GUI app (via Unix domain sockets) or')
 print('standalone in headless mode.')
 print('.SH COMMANDS')
 
@@ -72,7 +72,7 @@ print('.B --json')
 print('Machine-readable JSON output.')
 print('.TP')
 print('.B --app-socket <path>')
-print('Override app socket path (default: /tmp/binate-app.sock).')
+print('Override app socket path (default: /tmp/bothwire-app.sock).')
 print('.TP')
 print('.B --version')
 print('Show version.')
@@ -80,17 +80,17 @@ print('.TP')
 print('.B -h, --help')
 print('Show help information.')
 print('.SH CONFIGURATION')
-print('CLI configuration is stored in ~/.config/binate/cli.json.')
-print('Use \"binate settings\" to manage configuration.')
+print('CLI configuration is stored in ~/.config/bothwire/cli.json.')
+print('Use \"bothwire settings\" to manage configuration.')
 print('.SH FILES')
 print('.TP')
-print('.I ~/.config/binate/cli.json')
+print('.I ~/.config/bothwire/cli.json')
 print('CLI configuration file.')
 print('.TP')
-print('.I /tmp/binate-app.sock')
-print('App control socket (created by the Binate GUI app).')
+print('.I /tmp/bothwire-app.sock')
+print('App control socket (created by the Bothwire GUI app).')
 print('.TP')
-print('.I /tmp/binate-<session-id>.sock')
+print('.I /tmp/bothwire-<session-id>.sock')
 print('Per-session socket for serial sessions.')
 print('.SH AUTHORS')
 print('George Chen')
@@ -105,16 +105,16 @@ fi
 HELP=$("$BINARY" --help 2>&1 || true)
 
 cat <<ROFF
-.TH BINATE 1 "$DATE" "$VERSION" "Binate CLI Manual"
+.TH BOTHWIRE 1 "$DATE" "$VERSION" "Bothwire CLI Manual"
 .SH NAME
-binate \- Binate CLI \(em control serial ports, sessions, and profiles
+bothwire \- Bothwire CLI \(em control serial ports, sessions, and profiles
 .SH SYNOPSIS
-.B binate
+.B bothwire
 .IR command
 [options]
 .SH DESCRIPTION
-The binate CLI provides command-line control of serial ports, either by
-talking to the running Binate GUI app (via Unix domain sockets) or
+The bothwire CLI provides command-line control of serial ports, either by
+talking to the running Bothwire GUI app (via Unix domain sockets) or
 standalone in headless mode.
 .SH COMMANDS
 .TP
@@ -177,7 +177,7 @@ Target a specific session by ID.
 Machine-readable JSON output.
 .TP
 .B --app-socket <path>
-Override app socket path (default: /tmp/binate-app.sock).
+Override app socket path (default: /tmp/bothwire-app.sock).
 .TP
 .B --version
 Show version.
@@ -185,8 +185,8 @@ Show version.
 .B -h, --help
 Show help information.
 .SH CONFIGURATION
-CLI configuration is stored in ~/.config/binate/cli.json.
-Use "binate settings" to manage configuration.
+CLI configuration is stored in ~/.config/bothwire/cli.json.
+Use "bothwire settings" to manage configuration.
 .PP
 Valid configuration keys:
 .TP
@@ -203,13 +203,13 @@ Override app socket path.
 Default baud rate for headless mode.
 .SH FILES
 .TP
-.I ~/.config/binate/cli.json
+.I ~/.config/bothwire/cli.json
 CLI configuration file.
 .TP
-.I /tmp/binate-app.sock
-App control socket (created by the Binate GUI app).
+.I /tmp/bothwire-app.sock
+App control socket (created by the Bothwire GUI app).
 .TP
-.I /tmp/binate-<session-id>.sock
+.I /tmp/bothwire-<session-id>.sock
 Per-session socket for serial sessions.
 .SH AUTHORS
 George Chen

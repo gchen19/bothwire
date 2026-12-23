@@ -1,28 +1,28 @@
-# Binate MCP Server
+# Bothwire MCP Server
 
-The `binate-mcp` binary is a [Model Context Protocol](https://modelcontextprotocol.io) server that exposes Binate's serial-control capabilities as tool calls. AI agents (Claude Code, Claude Desktop, Cursor, etc.) can connect to it over stdio and drive live serial sessions — list ports, open connections, send/receive data, inspect hex buffers, toggle protocol decoders.
+The `bothwire-mcp` binary is a [Model Context Protocol](https://modelcontextprotocol.io) server that exposes Bothwire's serial-control capabilities as tool calls. AI agents (Claude Code, Claude Desktop, Cursor, etc.) can connect to it over stdio and drive live serial sessions — list ports, open connections, send/receive data, inspect hex buffers, toggle protocol decoders.
 
-The MCP server is a thin translation layer over the existing Unix-domain socket protocol at `/tmp/binate-app.sock` (app-level) and `/tmp/binate-{session-id}.sock` (per-session). **The Binate app — or a `binate direct` headless session — must be running** for tools to work.
+The MCP server is a thin translation layer over the existing Unix-domain socket protocol at `/tmp/bothwire-app.sock` (app-level) and `/tmp/bothwire-{session-id}.sock` (per-session). **The Bothwire app — or a `bothwire direct` headless session — must be running** for tools to work.
 
 ## Install from a release (no build)
 
-Every [release](https://github.com/gchen19/Binate/releases) publishes
-`binate-mcp-<os>-<arch>[.exe]` and the `binate` CLI it shells out to
-(`binate-<os>-<arch>[.exe]`) for Linux, macOS and Windows (gh #142). The app
+Every [release](https://github.com/gchen19/bothwire/releases) publishes
+`bothwire-mcp-<os>-<arch>[.exe]` and the `bothwire` CLI it shells out to
+(`bothwire-<os>-<arch>[.exe]`) for Linux, macOS and Windows (gh #142). The app
 installers already contain both, so the standalone downloads are for headless
 or CLI-only machines. Install the pair under their plain names, side by side:
 
 ```bash
 TAG=v0.1.0; OS=linux; ARCH=x86_64        # macOS: OS=macos ARCH=universal
-BASE=https://github.com/gchen19/Binate/releases/download/$TAG
-curl -fLO $BASE/binate-$OS-$ARCH -O $BASE/binate-mcp-$OS-$ARCH
-sudo install -m 0755 binate-$OS-$ARCH     /usr/local/bin/binate
-sudo install -m 0755 binate-mcp-$OS-$ARCH /usr/local/bin/binate-mcp
-claude mcp add binate -s user -- /usr/local/bin/binate-mcp
+BASE=https://github.com/gchen19/bothwire/releases/download/$TAG
+curl -fLO $BASE/bothwire-$OS-$ARCH -O $BASE/bothwire-mcp-$OS-$ARCH
+sudo install -m 0755 bothwire-$OS-$ARCH     /usr/local/bin/bothwire
+sudo install -m 0755 bothwire-mcp-$OS-$ARCH /usr/local/bin/bothwire-mcp
+claude mcp add bothwire -s user -- /usr/local/bin/bothwire-mcp
 ```
 
 The rename matters: `direct_connect` / `serial_probe` find the CLI as a file
-named `binate` (`binate.exe`) beside `binate-mcp`, then on `PATH` — not under
+named `bothwire` (`bothwire.exe`) beside `bothwire-mcp`, then on `PATH` — not under
 its release-asset name. Checksum verification, the Windows steps, and the
 unsigned-download caveat (macOS quarantine) are in
 [Install.md](Install.md#prebuilt-downloads).
@@ -35,14 +35,14 @@ user scope:
 
 ```bash
 ./scripts/install-mcp.sh
-# → /usr/local/bin/binate-mcp, registered as MCP server "binate"
+# → /usr/local/bin/bothwire-mcp, registered as MCP server "bothwire"
 ```
 
 > **Why a stable path matters.** Do **not** register Claude Code against the
-> build path `binate-ui/src-tauri/target/release/binate-mcp` directly. A
+> build path `bothwire-ui/src-tauri/target/release/bothwire-mcp` directly. A
 > `cargo clean` or `target/` wipe deletes that file, and Claude Code then
-> reports `binate ✘ Failed to connect` — the agent silently loses every
-> `mcp__binate__*` tool (gh #163). Installing to `/usr/local/bin` gives the
+> reports `bothwire ✘ Failed to connect` — the agent silently loses every
+> `mcp__bothwire__*` tool (gh #163). Installing to `/usr/local/bin` gives the
 > config a path that survives rebuilds.
 
 Options: `--prefix <dir>` (or `PREFIX=`) to install elsewhere, `SKIP_BUILD=1`
@@ -52,16 +52,16 @@ registration. Uninstall with `./scripts/uninstall-mcp.sh`.
 Manual build, if you prefer:
 
 ```bash
-cd binate-ui/src-tauri
-cargo build --release --bin binate-mcp
-# Binary lands at target/release/binate-mcp — copy it to a stable path yourself.
-cp target/release/binate-mcp /usr/local/bin/
+cd bothwire-ui/src-tauri
+cargo build --release --bin bothwire-mcp
+# Binary lands at target/release/bothwire-mcp — copy it to a stable path yourself.
+cp target/release/bothwire-mcp /usr/local/bin/
 ```
 
 ## Claude Code integration
 
 `install-mcp.sh` registers the server for you (equivalent to
-`claude mcp add binate -s user -- /usr/local/bin/binate-mcp`). To do it by
+`claude mcp add bothwire -s user -- /usr/local/bin/bothwire-mcp`). To do it by
 hand, add an `mcpServers` entry to your Claude Code config (`~/.claude.json` or
 project-scoped `.mcp.json`) — always pointing at the **installed** path, never
 the `target/` build path:
@@ -69,8 +69,8 @@ the `target/` build path:
 ```json
 {
   "mcpServers": {
-    "binate": {
-      "command": "/usr/local/bin/binate-mcp",
+    "bothwire": {
+      "command": "/usr/local/bin/bothwire-mcp",
       "args": []
     }
   }
@@ -86,8 +86,8 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS 
 ```json
 {
   "mcpServers": {
-    "binate": {
-      "command": "/usr/local/bin/binate-mcp"
+    "bothwire": {
+      "command": "/usr/local/bin/bothwire-mcp"
     }
   }
 }
@@ -162,7 +162,7 @@ pick one (gh #357).
 | Tool | Description |
 |---|---|
 | `sessions_list` | List every open session. |
-| `session_select` | Make a session the default for `binate` CLI commands. The app window keeps showing the session it is on, and the tools here still take a `session_id`. Args: `session_id`. |
+| `session_select` | Make a session the default for `bothwire` CLI commands. The app window keeps showing the session it is on, and the tools here still take a `session_id`. Args: `session_id`. |
 | `modem_status` | Read DTR/RTS/CTS/DSR/DCD/RI. Args: optional `session_id`. |
 | `modem_set` | Assert or clear DTR/RTS. Args: `signal` (`"dtr"` or `"rts"`), `enabled`, optional `session_id`. |
 | `send_break` | Send a break signal. Args: optional `session_id`. |
@@ -180,10 +180,10 @@ pick one (gh #357).
 
 ### Headless sessions (2)
 
-These do **not** require the Binate GUI — they shell out to the `binate direct`
+These do **not** require the Bothwire GUI — they shell out to the `bothwire direct`
 CLI and manage the child process inside the MCP server.
 
-**With the app running, `binate direct` delegates (gh #218):** the session is created
+**With the app running, `bothwire direct` delegates (gh #218):** the session is created
 *inside* the app (so it appears in the sidebar and the app owns the port) and the child
 process stays on as a supervisor that proxies to it. Nothing changes for these tools —
 the child still reports its `Session:` id on stdout, `direct_disconnect` still stops it by
@@ -194,15 +194,15 @@ entry rather than as a headless session.
 
 | Tool | Description |
 |---|---|
-| `direct_connect` | Start a standalone headless serial session via `binate direct --background`. Args: `port`, optional `baud` (default 115200), optional `reconnect` (bool). Returns `{ok, session_id, pid, socket, port, baud}`. The reported `session_id` works with every other per-session tool. |
+| `direct_connect` | Start a standalone headless serial session via `bothwire direct --background`. Args: `port`, optional `baud` (default 115200), optional `reconnect` (bool). Returns `{ok, session_id, pid, socket, port, baud}`. The reported `session_id` works with every other per-session tool. |
 | `direct_disconnect` | Kill a session started by `direct_connect` — **including one started by a previous MCP process** (gh #165). Args: `session_id`. Returns `{ok, session_id, pid, stopped, adopted}`. |
 
-`direct_connect` locates the `binate` binary via `BINATE_BIN` (env override) →
-sibling of the `binate-mcp` executable (same `target/` dir, same install dir) →
-bare `binate` on `PATH`.
+`direct_connect` locates the `bothwire` binary via `BOTHWIRE_BIN` (env override) →
+sibling of the `bothwire-mcp` executable (same `target/` dir, same install dir) →
+bare `bothwire` on `PATH`.
 
 Children are tracked in a registry keyed by session id **and persisted to
-`~/.config/binate/mcp-sessions.json`** (gh #165). Claude Code restarts the MCP
+`~/.config/bothwire/mcp-sessions.json`** (gh #165). Claude Code restarts the MCP
 server on every new session, which used to orphan the children (still holding
 the serial port, unkillable via MCP). Now a fresh MCP process *adopts* the
 persisted entries: `direct_disconnect` stops them by pid (SIGINT → SIGKILL /
@@ -213,7 +213,7 @@ dead.
 
 | Tool | Description |
 |---|---|
-| `health` | Fast (~0.5 s worst case) liveness report: `{app: {running, latency_ms, status}, sessions: [...], sessions_alive, pruned_sessions, binate_cli: {path, found}}`. Call it first when tools error. |
+| `health` | Fast (~0.5 s worst case) liveness report: `{app: {running, latency_ms, status}, sessions: [...], sessions_alive, pruned_sessions, bothwire_cli: {path, found}}`. Call it first when tools error. If a build from before the rename is still running, `old_version` lists its sockets: it holds its ports, and no tool here can reach it. |
 | `sessions_discover` | Probe every UUID-named session socket **plus** every registry-tracked headless session: `{session_id, alive, port, connected, bytes_*, source, socket}` where `source` ∈ `app` / `headless (this MCP)` / `headless (adopted)` / `unknown`. Dead socket files are reaped and dead registry entries pruned (returned as `pruned_sessions`). |
 
 ### Streaming — bounded collect windows (3)
@@ -234,7 +234,7 @@ The response shape is `{ok, channel, events, count, elapsed_ms, truncated}`.
 
 App-level tools (no `session_id`) that drive the shared `RouterEngine` — the
 serial-to-serial bridge with traffic logging — via the `router_*` command set
-on `/tmp/binate-app.sock`.
+on `/tmp/bothwire-app.sock`.
 
 | Tool | Description |
 |---|---|
@@ -251,7 +251,7 @@ on `/tmp/binate-app.sock`.
 
 | Tool | Description |
 |---|---|
-| `app_status` | Whether Binate is running, version, session/profile counts. |
+| `app_status` | Whether Bothwire is running, version, session/profile counts. |
 
 ## Implemented in v2
 
@@ -267,7 +267,7 @@ on `/tmp/binate-app.sock`.
 - **Streaming tools** (`follow_hex` / `follow_decoder` / `follow_traffic`) —
   implemented as bounded collect windows (see *Streaming* above). For
   hex/decoder this rides the per-session socket's existing
-  `subscribe`/`unsubscribe` protocol (`collect_events` in `binate_mcp.rs`
+  `subscribe`/`unsubscribe` protocol (`collect_events` in `bothwire_mcp.rs`
   drains the newline-delimited `{"event": ...}` push stream on a dedicated
   connection). Router traffic has no push channel, so `follow_traffic` polls
   `router_traffic` incrementally with its `since` cursor (`collect_traffic`).
@@ -278,15 +278,15 @@ on `/tmp/binate-app.sock`.
 ## Test plan
 
 This test plan assumes:
-- Binate app (Tauri build) or `binate direct /dev/pts/XX` is running.
-- `binate-mcp` is installed and configured for Claude Code / Claude Desktop as above.
+- Bothwire app (Tauri build) or `bothwire direct /dev/pts/XX` is running.
+- `bothwire-mcp` is installed and configured for Claude Code / Claude Desktop as above.
 - For loopback: a `socat -d -d pty,raw,echo=0 pty,raw,echo=0` pair, or a USB-serial adapter with TX-RX jumpered.
 
 Work through each row with the agent. **Expected output is the shape of the JSON payload, not exact bytes.** The agent should be able to drive each call unassisted once prompted ("list serial ports", "connect to /dev/pts/4 at 9600 baud", etc.).
 
 ### What is automated (gh #316)
 
-`src-tauri/tests/mcp_stdio.rs` drives the real `binate-mcp` over stdio, with the app down and
+`src-tauri/tests/mcp_stdio.rs` drives the real `bothwire-mcp` over stdio, with the app down and
 every socket, registry and config path in a per-test temp dir. The workflow tests run against
 `e2e/fake-device.py` (gh #314) on a pty and grade from the device's own oracle; they are
 **Linux-only** (`serialport` can't open a macOS pty), the rest run on every runner.
@@ -316,7 +316,7 @@ updated `.snap` files with the change.
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | "Is Binate running?" | `app_status` | `ok: true`, `running: true`, version string returned. |
+| 1 | "Is Bothwire running?" | `app_status` | `ok: true`, `running: true`, version string returned. |
 | 2 | "List the serial ports on this host." | `ports_list` | Array of port objects; at least the expected `socat` or USB-serial device visible. |
 | 3 | "Show me every open session." | `sessions_list` | Array (possibly empty). |
 | 4 | "Open a serial connection to `/dev/pts/4` at 9600 baud." | `serial_connect` | Returns `{"ok": true, "session_id": "..."}`. |
@@ -368,8 +368,8 @@ Needs a USB-serial adapter or a socat-pty pair (the latter won't report most mod
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | Stop Binate. "Is it running?" | `app_status` | `{"ok": false, "error": "Socket not found at /tmp/binate-app.sock. Is Binate running?"}`. |
-| 2 | Restart Binate (no active session). "Send 'hi'." | `serial_send` | `{"ok": false, "error": "No active session; pass session_id"}`. |
+| 1 | Stop Bothwire. "Is it running?" | `app_status` | `{"ok": false, "error": "Socket not found at /tmp/bothwire-app.sock. Is Bothwire running?"}`. |
+| 2 | Restart Bothwire (no active session). "Send 'hi'." | `serial_send` | `{"ok": false, "error": "No active session; pass session_id"}`. |
 | 3 | "Call modem_set with signal='dcd'." | `modem_set` | `{"ok": false, "error": "Unknown signal 'dcd' (expected 'dtr' or 'rts')"}`. |
 | 4 | "Close session 'does-not-exist'." | `session_disconnect` | `{"ok": false, "error": ...}` from `close_session` handler. |
 
@@ -385,15 +385,15 @@ These verify the agent can chain tool calls to accomplish a task.
 
 ### Section 8 — Headless sessions (no GUI)
 
-These work with **no Binate app running** — `direct_connect` shells out to the
-`binate` CLI. Needs a loopback or USB-serial port (or a `socat` pty pair).
+These work with **no Bothwire app running** — `direct_connect` shells out to the
+`bothwire` CLI. Needs a loopback or USB-serial port (or a `socat` pty pair).
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | "Open a headless serial session on `/dev/pts/4` at 9600 baud." | `direct_connect` | `{"ok": true, "session_id": "...", "pid": N, "socket": "..."}`. A `binate` process is now running. |
+| 1 | "Open a headless serial session on `/dev/pts/4` at 9600 baud." | `direct_connect` | `{"ok": true, "session_id": "...", "pid": N, "socket": "..."}`. A `bothwire` process is now running. |
 | 2 | "Send `AT\r\n` to that session and show me what comes back." | `serial_send` → `serial_receive` (with the returned `session_id`) | Per-session tools work against the headless session id. |
-| 3 | "Open a headless session on a port that doesn't exist." | `direct_connect` | `{"ok": false, "error": "binate direct exited before reporting a session id: Error: ..."}` (child reaped, nothing tracked). |
-| 4 | "Stop the headless session." | `direct_disconnect` | `{"ok": true, "stopped": true}`. The `binate` child process is gone. |
+| 3 | "Open a headless session on a port that doesn't exist." | `direct_connect` | `{"ok": false, "error": "bothwire direct exited before reporting a session id: Error: ..."}` (child reaped, nothing tracked). |
+| 4 | "Stop the headless session." | `direct_disconnect` | `{"ok": true, "stopped": true}`. The `bothwire` child process is gone. |
 | 5 | "Stop session 'bogus'." | `direct_disconnect` | `{"ok": false, "error": "No headless session 'bogus' is tracked by this MCP server"}`. |
 
 ### Section 9 — Streaming (bounded collect windows)
@@ -425,7 +425,7 @@ plus endpoints generating traffic.
 | 7 | "Pause the router." Generate traffic. "Resume." | `router_pause`, `router_resume` | While paused, traffic is not forwarded/logged; resumes cleanly. |
 | 8 | "Emergency stop." | `router_emergency_stop` | `ok: true`; `router_status` state `Stopped`, ports disconnected. |
 | 9 | "Clear the traffic log." | `router_clear` | `router_traffic` returns empty, `entry_count` 0. |
-| 10 | (GUI not running) any `router_*` call | e.g. `router_status` | `{ok: false, error: "Binate isn't running ..."}` steering to the headless tools. Against an app built without wiring: `"Router engine not available"`. |
+| 10 | (GUI not running) any `router_*` call | e.g. `router_status` | `{ok: false, error: "Bothwire isn't running ..."}` steering to the headless tools. Against an app built without wiring: `"Router engine not available"`. |
 
 ### Known limitations / expected failures
 
@@ -435,8 +435,8 @@ plus endpoints generating traffic.
 - **`follow_traffic` is poll-based** (~150 ms granularity): entries are
   timestamped by the router, so no data is lost between polls, but delivery is
   not real-time.
-- **Router is app-level**: `router_*` tools need the Binate GUI app running
-  (the headless `binate direct` session has no router engine).
+- **Router is app-level**: `router_*` tools need the Bothwire GUI app running
+  (the headless `bothwire direct` session has no router engine).
 - **`wait_for` windows from the last send or match** (gh #328, fixed): `serial_receive`'s
   and `serial_probe`'s `wait_for` match only data past the session's last send and last
   match, so the previous command's prompt no longer ends the wait for this one's. The window
@@ -444,11 +444,11 @@ plus endpoints generating traffic.
   usually answered before the agent's next call arrives, and that answer must still count.
   Two consequences: a wait with no send since the last match (say, for a boot log after a
   reset) sees everything after that match, and data that arrived before the session's first
-  send or match counts too. The CLI's `binate receive --wait-for` and the Python client still
+  send or match counts too. The CLI's `bothwire receive --wait-for` and the Python client still
   match anywhere in the buffer — they don't send `new_only`.
 - **Argument errors name the argument; tool failures set `isError`** (gh #329, fixed): a
   wrongly typed argument used to read only ``invalid type: integer `5`, expected a string``,
-  and a tool's own failure (`{"ok": false, ...}`) went out with `isError: false`. binate-mcp
+  and a tool's own failure (`{"ok": false, ...}`) went out with `isError: false`. bothwire-mcp
   now parses arguments with its own extractor (a stand-in for rmcp's `Parameters<T>`) that
   prefixes the argument's name, and marks every `ok: false` result `isError: true`. That
   includes a `serial_receive` `wait_for` timeout, whose body still carries what arrived;
@@ -475,37 +475,37 @@ plus endpoints generating traffic.
   appended, and `sessions_discover` reports such sessions as
   `unresponsive (busy, paused, or wedged)` rather than dead.
 - **Request ceiling**: 10 s per command by default, overridable with the
-  `BINATE_MCP_TIMEOUT_SECS` env var. Tool surface size is set by
-  `BINATE_MCP_TOOLS` (`core` default / `full`) — see "Tool profile" below. `serial_receive` / `serial_probe` with
+  `BOTHWIRE_MCP_TIMEOUT_SECS` env var. Tool surface size is set by
+  `BOTHWIRE_MCP_TOOLS` (`core` default / `full`) — see "Tool profile" below. `serial_receive` / `serial_probe` with
   `wait_for` automatically extend the socket deadline past `timeout_sec`
   (plus 5 s grace), so long waits are no longer cut off at 10 s
   (`timeout_sec` itself is clamped to 120 s).
 - **Killing adopted sessions is identity-checked**: `direct_disconnect` on a
-  session adopted from the registry verifies the pid still runs binate before
+  session adopted from the registry verifies the pid still runs bothwire before
   signalling (a recycled pid is never killed — the stale record is pruned
   instead), sends SIGINT for a clean shutdown (escalating to SIGKILL), and
   removes the registry entry only once the process is confirmed gone.
 
 ## Implementation notes
 
-- Binary: `binate-ui/src-tauri/src/bin/binate_mcp.rs` (single file, including tests).
+- Binary: `bothwire-ui/src-tauri/src/bin/bothwire_mcp.rs` (single file, including tests).
 - Uses `rmcp 1.5` with `#[tool_router]` + `#[tool]` macros, `stdio` transport, tokio multi-thread runtime.
-- Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/binate.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
-- Unit tests (`src/bin/binate_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Binate app. The headless-session tests use a tiny throwaway shell script as a stand-in for the `binate` binary (`BINATE_BIN` override), so they exercise the spawn/parse/kill path without serial hardware.
-- **Test-only env overrides.** Alongside `BINATE_BIN` and `BINATE_MCP_REGISTRY`, `app_socket()` honours **`BINATE_MCP_APP_SOCKET`** (gh #177). Production never sets it; the tests point it at a fake app server — or at an address nothing serves — so the app-facing paths (`health`, the app pre-flight, `serial_connect`'s headless fallback) are deterministic instead of depending on whichever real Binate happens to be running on the machine. Tests that set it hold `APP_SOCKET_LOCK`; lock order where several are needed is `BINATE_BIN_LOCK` → `APP_SOCKET_LOCK` → `TIMEOUT_ENV_LOCK`.
-- The **stdio handshake itself** is covered by an integration test, `src-tauri/tests/mcp_stdio.rs`: it spawns the built binary, speaks newline-delimited JSON-RPC (`initialize` → `notifications/initialized` → `tools/list`), and asserts the tool count per profile, unique names, and that every tool carries a description and an object input schema. This is the direct regression test for the "`binate ✘ Failed to connect`, zero tools" symptom — **bump the count assertion when adding or removing a `#[tool]`.** The same file pins the tool contract (gh #316) — schema snapshots, the `core` budget, error shapes, and the golden workflows; see "What is automated" in the test plan.
-- `src-tauri/tests/direct_lifecycle.rs` (Linux-only, PTY-backed) drives the real `binate direct` binary: it must exit *successfully* and unlink its session socket on SIGTERM/SIGHUP/SIGINT — the `ctrlc` `termination` feature (gh #172) in action rather than by inspection — and it must survive a supervisor that stops reading its stdout. Two ordering rules in `run_direct` follow from that and must be kept: the signal handler is installed **before** anything is announced (a supervisor can stop the session the instant it reads the `Session:` line), and the announcements use best-effort `writeln!`, never `println!` — `read_session_id` drops its pipe handle after the first line, and `println!` panics on the resulting EPIPE.
-- `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc`-shared map of `session_id → TrackedSession {record, Option<Child>}`, mirrored to `~/.config/binate/mcp-sessions.json` on every change). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced. On MCP startup, persisted records are adopted with `child: None` and stopped by pid (`kill_adopted_pid`: SIGINT — which `binate direct` traps for a clean shutdown — escalating to SIGKILL; `taskkill /T /F` with its exit status checked on Windows) after a `pid_identity` check so a recycled pid is never killed; `sessions_discover` prunes an adopted entry only after `pid_alive` confirms the process is gone (never on a socket probe alone), so a just-spawned or merely-busy child can't be dropped.
-- `serial_probe` (`run_serial_probe`) = reuse-scan (probe every UUID-named session socket for a matching connected port) → else `spawn_direct_session` → `probe_io` (note where the data starts, optional send, `wait_for` or a timed window, then one bounded `read` from there; nothing is cleared) → auto-teardown of what it opened. `wait_for` timing out is reported as `matched: false`, not an error. Session-socket scans filter on UUID-shaped names (`looks_like_session_id`) so unrelated `binate-*` sockets are never probed.
+- Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/bothwire.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
+- Unit tests (`src/bin/bothwire_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Bothwire app. The headless-session tests use a tiny throwaway shell script as a stand-in for the `bothwire` binary (`BOTHWIRE_BIN` override), so they exercise the spawn/parse/kill path without serial hardware.
+- **Test-only env overrides.** Alongside `BOTHWIRE_BIN` and `BOTHWIRE_MCP_REGISTRY`, `app_socket()` honours **`BOTHWIRE_MCP_APP_SOCKET`** (gh #177). Production never sets it; the tests point it at a fake app server — or at an address nothing serves — so the app-facing paths (`health`, the app pre-flight, `serial_connect`'s headless fallback) are deterministic instead of depending on whichever real Bothwire happens to be running on the machine. Tests that set it hold `APP_SOCKET_LOCK`; lock order where several are needed is `BOTHWIRE_BIN_LOCK` → `APP_SOCKET_LOCK` → `TIMEOUT_ENV_LOCK`.
+- The **stdio handshake itself** is covered by an integration test, `src-tauri/tests/mcp_stdio.rs`: it spawns the built binary, speaks newline-delimited JSON-RPC (`initialize` → `notifications/initialized` → `tools/list`), and asserts the tool count per profile, unique names, and that every tool carries a description and an object input schema. This is the direct regression test for the "`bothwire ✘ Failed to connect`, zero tools" symptom — **bump the count assertion when adding or removing a `#[tool]`.** The same file pins the tool contract (gh #316) — schema snapshots, the `core` budget, error shapes, and the golden workflows; see "What is automated" in the test plan.
+- `src-tauri/tests/direct_lifecycle.rs` (Linux-only, PTY-backed) drives the real `bothwire direct` binary: it must exit *successfully* and unlink its session socket on SIGTERM/SIGHUP/SIGINT — the `ctrlc` `termination` feature (gh #172) in action rather than by inspection — and it must survive a supervisor that stops reading its stdout. Two ordering rules in `run_direct` follow from that and must be kept: the signal handler is installed **before** anything is announced (a supervisor can stop the session the instant it reads the `Session:` line), and the announcements use best-effort `writeln!`, never `println!` — `read_session_id` drops its pipe handle after the first line, and `println!` panics on the resulting EPIPE.
+- `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc`-shared map of `session_id → TrackedSession {record, Option<Child>}`, mirrored to `~/.config/bothwire/mcp-sessions.json` on every change). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced. On MCP startup, persisted records are adopted with `child: None` and stopped by pid (`kill_adopted_pid`: SIGINT — which `bothwire direct` traps for a clean shutdown — escalating to SIGKILL; `taskkill /T /F` with its exit status checked on Windows) after a `pid_identity` check so a recycled pid is never killed; `sessions_discover` prunes an adopted entry only after `pid_alive` confirms the process is gone (never on a socket probe alone), so a just-spawned or merely-busy child can't be dropped.
+- `serial_probe` (`run_serial_probe`) = reuse-scan (probe every UUID-named session socket for a matching connected port) → else `spawn_direct_session` → `probe_io` (note where the data starts, optional send, `wait_for` or a timed window, then one bounded `read` from there; nothing is cleared) → auto-teardown of what it opened. `wait_for` timing out is reported as `matched: false`, not an error. Session-socket scans filter on UUID-shaped names (`looks_like_session_id`) so unrelated `bothwire-*` sockets are never probed.
 - Reads go through the per-session socket's `read` command (`run_serial_receive`, `probe_io`) and `hex_dump` with a `max_bytes` (`run_hex_dump`), both described in [PythonScriptingBridge.md](PythonScriptingBridge.md#reading-exact-bytes). The bytes come from a bounded ring, `src/receive_buffer.rs`. `ReadPositions` remembers how far reads without a `cursor` have got; it is in memory only.
-- `follow_hex`/`follow_decoder` use `collect_events` (in `binate_mcp.rs`): a dedicated connection that sends `subscribe`, drains newline-delimited events, then sends a best-effort `unsubscribe` and closes (disconnecting also tears the subscription down server-side). `follow_traffic` uses `collect_traffic`: an incremental `router_traffic` poll loop seeded by a cursor probe (`since: u64::MAX` returns no entries but reports `next_index`). Both run under `tokio::task::spawn_blocking` so long windows don't stall the async runtime. Windows are clamped by `follow_window` (30 s / 1000 events hard caps).
+- `follow_hex`/`follow_decoder` use `collect_events` (in `bothwire_mcp.rs`): a dedicated connection that sends `subscribe`, drains newline-delimited events, then sends a best-effort `unsubscribe` and closes (disconnecting also tears the subscription down server-side). `follow_traffic` uses `collect_traffic`: an incremental `router_traffic` poll loop seeded by a cursor probe (`since: u64::MAX` returns no entries but reports `next_index`). Both run under `tokio::task::spawn_blocking` so long windows don't stall the async runtime. Windows are clamped by `follow_window` (30 s / 1000 events hard caps).
 - **Deadlines are enforced with a reader thread + `mpsc::recv_timeout`, never socket read timeouts** — `LocalStream::set_read_timeout` is a documented no-op on Windows (named pipes via the `interprocess` crate have no per-read timeout), so a timeout-based read loop blocks forever on a quiet pipe. `spawn_line_reader` owns the blocking `read_line` loop on a dedicated thread and forwards lines over a channel; `collect_events` and `send_socket_command` (10 s per-request ceiling) only ever block in `recv_timeout` against the remaining deadline. Keep this pattern for any future read-with-deadline code in the MCP server.
 - **Windows split-half gotcha**: `into_split` halves of a named pipe share one handle — the connection only closes once *both* halves drop, so dropping just the send half does **not** EOF the peer (unlike Unix, where `LocalWriter::shutdown` is a real `SHUT_RDWR`). Two consequences baked into the code: (1) `send_socket_command` never splits — the whole stream moves into the one-shot reader thread, which drops it (a real close) after reading the response; (2) `collect_events` teardown drops its channel receiver *first*, then sends `unsubscribe` — the server's `{"ok":true}` response is the line that makes the reader thread's send fail, exit, and release its RecvHalf. Test fakes must likewise close server-side (after answering `unsubscribe`) rather than wait on client EOF, and every socket test runs under a 30 s `with_watchdog` so a regression fails fast instead of stalling CI.
 - The `router_*` tools are thin `send_app_cmd` wrappers over the router command family in `app_control_server.rs`, which holds an optional `Arc<Mutex<RouterEngine>>` (`AppControlDeps.router_engine`; `None` yields a clear "Router engine not available" error).
 - Otherwise does **not** modify the existing CLI — the app-side change is the additive router command set on the control socket.
 
 
-## Tool profile — `BINATE_MCP_TOOLS` (gh #261)
+## Tool profile — `BOTHWIRE_MCP_TOOLS` (gh #261)
 
 The server advertises **23 tools by default** (`core`), not all 34.
 
@@ -525,7 +525,7 @@ Set it in the MCP server config when you need the serial-to-serial bridge or the
 collectors:
 
 ```json
-{ "command": "/usr/local/bin/binate-mcp", "env": { "BINATE_MCP_TOOLS": "full" } }
+{ "command": "/usr/local/bin/bothwire-mcp", "env": { "BOTHWIRE_MCP_TOOLS": "full" } }
 ```
 
 An unrecognised value warns on stderr and falls back to `core` — a typo in a config should not

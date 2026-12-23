@@ -1,6 +1,6 @@
 # Windows Build
 
-**Status — Windows is a supported build target.** The Tauri app (`binate-ui/`)
+**Status — Windows is a supported build target.** The Tauri app (`bothwire-ui/`)
 builds, tests, and runs on Windows, and a `Tauri (Windows)` CI job gates it on
 every push/PR (see [§6](#6-ci)). This doc is the native-Windows build guide; it
 supersedes the earlier UTM-VM-over-SSH plan.
@@ -9,8 +9,8 @@ See also: [TauriMigration.md](TauriMigration.md), [CrossPlatformDevOps.md](Cross
 
 ## 1. Scope
 
-**Windows-buildable:** `binate-ui/` only — the Tauri app (Rust backend + React
-frontend) and the two extra Rust binaries (`binate` CLI, `binate-mcp`).
+**Windows-buildable:** `bothwire-ui/` only — the Tauri app (Rust backend + React
+frontend) and the two extra Rust binaries (`bothwire` CLI, `bothwire-mcp`).
 
 **Not Windows-buildable:** `Binate.xcodeproj` / the Swift CLI. AppKit, SwiftUI,
 SwiftTerm, and `xcodebuild` are macOS-only. On Windows we ship the Tauri app
@@ -61,23 +61,23 @@ winget install --id Microsoft.EdgeWebView2Runtime
 
 ## 3. Cross-platform local IPC (`src/ipc.rs`)
 
-Binate's CLI, MCP server, and per-session script bridge talk to the app over a
+Bothwire's CLI, MCP server, and per-session script bridge talk to the app over a
 local socket. On Unix that's a filesystem Unix-domain socket
-(`/tmp/binate-*.sock`); Windows has no such thing, so the socket layer is
-abstracted behind [`binate-ui/src-tauri/src/ipc.rs`](../binate-ui/src-tauri/src/ipc.rs):
+(`/tmp/bothwire-*.sock`); Windows has no such thing, so the socket layer is
+abstracted behind [`bothwire-ui/src-tauri/src/ipc.rs`](../bothwire-ui/src-tauri/src/ipc.rs):
 
 | | Unix | Windows |
 |---|------|---------|
 | Backend | `std::os::unix::net` (no extra dep) | named pipes via the [`interprocess`](https://crates.io/crates/interprocess) crate (`2.x`, pulled in only under `[target.'cfg(windows)'.dependencies]`) |
-| Address | `/tmp/binate-{name}.sock` | `\\.\pipe\binate-{name}` |
+| Address | `/tmp/bothwire-{name}.sock` | `\\.\pipe\bothwire-{name}` |
 | Split | `UnixStream::try_clone()` | `Stream::split()` → `(RecvHalf, SendHalf)` |
 
 `ipc.rs` exposes platform-agnostic `LocalListener` / `LocalStream` /
 `LocalReader` / `LocalWriter` plus the address helpers `socket_path`,
 `app_socket_path`, `session_socket_path`, `socket_available`, and
 `list_session_ids`. Every former direct use of `std::os::unix::net` in
-`app_control_server.rs`, `script_server.rs`, `bin/binate.rs`, and
-`bin/binate_mcp.rs` now goes through these wrappers, so the rest of the codebase
+`app_control_server.rs`, `script_server.rs`, `bin/bothwire.rs`, and
+`bin/bothwire_mcp.rs` now goes through these wrappers, so the rest of the codebase
 is socket-agnostic.
 
 ## 4. Windows-specific gotchas (already handled — read before touching this code)
@@ -131,17 +131,17 @@ isn't obvious from the diff:
 
 ## 5. Build & test runbook
 
-From `binate-ui/`:
+From `bothwire-ui/`:
 
 ```powershell
 npm install                     # frontend deps (first run pulls a lot)
 
-# Rust — run from binate-ui/src-tauri:
+# Rust — run from bothwire-ui/src-tauri:
 cargo clippy --all-targets -- -D warnings   # lints the named-pipe IPC backend
 cargo test                                   # full Rust suite (cfg(unix) tests skipped)
 
 # Build the app .exe (skip the WiX/NSIS installer toolchains):
-npx tauri build --debug --no-bundle          # binate-ui.exe under src-tauri/target/debug/
+npx tauri build --debug --no-bundle          # bothwire-ui.exe under src-tauri/target/debug/
 
 # Drive the running app via WebDriver (Tauri + WebView2).
 # Prereqs (one-time, see §6): `cargo install tauri-driver` and a matching
@@ -180,7 +180,7 @@ on the self-hosted Windows runner (labels `windows`, `binate-win`):
   — not the same thing as a one-time install, because the Evergreen runtime
   auto-updates and the driver doesn't. The E2E job prepends
   `C:\rust\tools\msedgedriver` to PATH and expects it there. Install or re-sync
-  it with `binate-ui\scripts\sync-msedgedriver.ps1`; `e2e.ps1`'s preflight fails
+  it with `bothwire-ui\scripts\sync-msedgedriver.ps1`; `e2e.ps1`'s preflight fails
   fast and names that script when the two have drifted (gh #216, and see
   [WindowsRunnerSetup.md §2b](WindowsRunnerSetup.md#2b-keeping-msedgedriver-in-step-gh-216)).
 - **com0com** null-modem driver + virtual COM pairs for the full E2E serial
@@ -192,8 +192,8 @@ on the self-hosted Windows runner (labels `windows`, `binate-win`):
 > the Python scripting bridge to actually *run* a script on Windows end-to-end,
 > two POSIX-only assumptions still need lifting: `scripts.rs` launches the
 > interpreter as `python3` (Windows ships `py` / `python`), and the Python
-> client (`python/binate/client.py`) connects via `AF_UNIX` (Windows uses the
-> `\\.\pipe\binate-*` named pipe from `ipc.rs`). Until both land, the serial
+> client (`python/bothwire/client.py`) connects via `AF_UNIX` (Windows uses the
+> `\\.\pipe\bothwire-*` named pipe from `ipc.rs`). Until both land, the serial
 > specs validate the *app + serial + WebDriver* path on Windows, not the full
 > Python round-trip.
 
@@ -229,14 +229,14 @@ Startup-folder shortcut to `run.cmd` in the user's session.
 >
 > - **`scripts/set-runner-interactive.ps1`** — AutoLogon + a Startup-folder
 >   shortcut (the original `binate-win` recipe, described here).
-> - **`binate-ui/scripts/convert-runner-interactive.ps1`** — AutoLogon (set up
+> - **`bothwire-ui/scripts/convert-runner-interactive.ps1`** — AutoLogon (set up
 >   separately) + an at-logon **scheduled task**, which auto-restarts the runner
 >   3× on exit. This is what **windows-runner** runs today; see
 >   [WindowsRunnerSetup.md](WindowsRunnerSetup.md) §4.
 >
 > Either way the runner service must be gone, not merely disabled — starting it
 > is the recovery that caused gh #199. On the scheduled-task path,
-> `binate-ui/scripts/remove-runner-service.ps1` does that with a safety
+> `bothwire-ui/scripts/remove-runner-service.ps1` does that with a safety
 > preflight; `set-runner-interactive.ps1` folds it into step 1.
 
 Two one-shot setup scripts live in [`scripts/`](../scripts/). Both are

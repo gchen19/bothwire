@@ -1,12 +1,12 @@
 #!/bin/bash
-# Install the binate-mcp server binary to a stable location and (re)register it
+# Install the bothwire-mcp server binary to a stable location and (re)register it
 # with Claude Code, so the MCP no longer breaks when the Cargo `target/` dir is
 # cleaned.
 #
 # Why this exists: the MCP was registered with an absolute path into
-# `binate-ui/src-tauri/target/release/binate-mcp`. A `cargo clean` / target wipe
-# deletes that file, and Claude Code then reports `binate ✘ Failed to connect`
-# — the agent gets zero `mcp__binate__*` tools. Installing to $PREFIX/bin gives
+# `bothwire-ui/src-tauri/target/release/bothwire-mcp`. A `cargo clean` / target wipe
+# deletes that file, and Claude Code then reports `bothwire ✘ Failed to connect`
+# — the agent gets zero `mcp__bothwire__*` tools. Installing to $PREFIX/bin gives
 # the config a path that survives rebuilds. See gh #163.
 #
 # Usage:
@@ -17,7 +17,7 @@
 #   INSTALL_DIR   — binary install directory (default: $PREFIX/bin)
 #   SKIP_BUILD    — set to 1 to skip building (use existing target/ binary)
 #   REGISTER      — set to 0 to skip (re)registering with the `claude` CLI
-#   MCP_NAME      — Claude Code server name to register (default: binate)
+#   MCP_NAME      — Claude Code server name to register (default: bothwire)
 
 set -euo pipefail
 
@@ -25,10 +25,12 @@ PREFIX="${PREFIX:-/usr/local}"
 INSTALL_DIR="${INSTALL_DIR:-$PREFIX/bin}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 REGISTER="${REGISTER:-1}"
-MCP_NAME="${MCP_NAME:-binate}"
+MCP_NAME="${MCP_NAME:-bothwire}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-TAURI_DIR="$PROJECT_DIR/binate-ui/src-tauri"
+TAURI_DIR="$PROJECT_DIR/bothwire-ui/src-tauri"
+# shellcheck source=scripts/find-old-install.sh
+. "$SCRIPT_DIR/find-old-install.sh"
 
 # Allow `--prefix /path` as an alternative to the PREFIX env var.
 while [ $# -gt 0 ]; do
@@ -39,21 +41,21 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-echo "==> binate-mcp Installer"
+echo "==> bothwire-mcp Installer"
 echo ""
 
 # 1. Build
 if [ "$SKIP_BUILD" != "1" ]; then
-    echo "Building binate-mcp (Release)..."
-    ( cd "$TAURI_DIR" && cargo build --release --bin binate-mcp 2>&1 | tail -3 )
+    echo "Building bothwire-mcp (Release)..."
+    ( cd "$TAURI_DIR" && cargo build --release --bin bothwire-mcp 2>&1 | tail -3 )
     echo "Build complete."
 fi
 
-BINARY="$TAURI_DIR/target/release/binate-mcp"
+BINARY="$TAURI_DIR/target/release/bothwire-mcp"
 if [ ! -f "$BINARY" ]; then
-    echo "Error: binate-mcp not found at $BINARY" >&2
+    echo "Error: bothwire-mcp not found at $BINARY" >&2
     echo "       Build it first (omit SKIP_BUILD) or run:" >&2
-    echo "       cd $TAURI_DIR && cargo build --release --bin binate-mcp" >&2
+    echo "       cd $TAURI_DIR && cargo build --release --bin bothwire-mcp" >&2
     exit 1
 fi
 
@@ -63,7 +65,7 @@ fi
 #    kernel's code-signature cache stale and every subsequent exec is killed
 #    with SIGKILL — Claude Code then shows "✘ Failed to connect" with zero
 #    tools, the exact failure this installer exists to prevent (gh #163).
-DEST="$INSTALL_DIR/binate-mcp"
+DEST="$INSTALL_DIR/bothwire-mcp"
 echo ""
 echo "Installing binary to $DEST..."
 # The destination may be root-owned (e.g. /usr/local/bin); fall back to sudo.
@@ -89,10 +91,10 @@ echo "  Installed: $DEST"
 
 # 2b. Smoke-check: the installed copy must actually execute. Exit >= 126
 #     means it couldn't run at all (e.g. 137 = SIGKILL from the stale
-#     code-signature cache above); a clean binate-mcp fed empty stdin exits
-#     with a normal error instead.
+#     code-signature cache above). `--version` answers without starting the
+#     server, which would import old settings during an install (gh #368).
 RC=0
-echo '' | "$DEST" >/dev/null 2>&1 || RC=$?
+"$DEST" --version >/dev/null 2>&1 || RC=$?
 if [ "$RC" -ge 126 ]; then
     echo "Error: installed binary at $DEST does not execute (exit $RC)." >&2
     echo "       On macOS this usually means a stale code-signature; try" >&2
@@ -129,6 +131,8 @@ echo ""
 echo "  Binary:  $DEST"
 echo "  Config:  Claude Code MCP server '$MCP_NAME' (user scope)"
 echo ""
-echo "The Binate app (or a 'binate direct' headless session) must be running"
+echo "The Bothwire app (or a 'bothwire direct' headless session) must be running"
 echo "for the serial tools to have something to talk to. Restart Claude Code to"
 echo "pick up the tools, then confirm with:  claude mcp list"
+
+print_old_mcp

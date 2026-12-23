@@ -13,9 +13,9 @@ Works with any serial connection — signals are toggled even if no
 device responds.
 """
 import time
-from binate import Binate
+from bothwire import Bothwire
 
-ser = Binate()
+ser = Bothwire()
 ser.log("=== Signal Toggle & Reset Sequences ===", "info")
 
 # ── Show current modem status ───────────────────────────────────

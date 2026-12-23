@@ -1,23 +1,23 @@
-# binate (Python client)
+# bothwire (Python client)
 
-Drive a serial session that is open in [Binate](https://github.com/gchen19/Binate)
+Drive a serial session that is open in [Bothwire](https://github.com/gchen19/bothwire)
 from a Python script. Everything the script sends and receives also shows in the
 app's terminal, hex view and logs. No dependencies; Python 3.9 or later.
 
 ```bash
-pip install ./python        # from a checkout of the Binate repository
+pip install ./python        # from a checkout of the Bothwire repository
 ```
 
 ```python
-from binate import Binate
+from bothwire import Bothwire
 
-with Binate() as ser:       # the app's active session
+with Bothwire() as ser:     # the app's active session
     ser.send("AT\r\n")
     print(ser.wait_for("OK", timeout=5))
 ```
 
 The full API and more examples are in
-[PythonScriptingBridge.md](https://github.com/gchen19/Binate/blob/main/docs/PythonScriptingBridge.md)
-and [`examples/`](https://github.com/gchen19/Binate/tree/main/python/examples).
+[PythonScriptingBridge.md](https://github.com/gchen19/bothwire/blob/main/docs/PythonScriptingBridge.md)
+and [`examples/`](https://github.com/gchen19/bothwire/tree/main/python/examples).
 
 Licensed under the Apache License 2.0.

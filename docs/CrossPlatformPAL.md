@@ -173,8 +173,8 @@ protocol IPCClientConnection {
 
 | Platform | Implementation |
 |----------|---------------|
-| macOS/Linux | Unix domain socket at `/tmp/binate-{id}.sock` (current implementation) |
-| Windows | Unix domain socket (Win10 1803+) at `%TEMP%\binate-{id}.sock`, or named pipe `\\.\pipe\binate-{id}` as fallback |
+| macOS/Linux | Unix domain socket at `/tmp/bothwire-{id}.sock` (current implementation) |
+| Windows | Unix domain socket (Win10 1803+) at `%TEMP%\bothwire-{id}.sock`, or named pipe `\\.\pipe\bothwire-{id}` as fallback |
 
 ### 2.4 ProcessLauncher
 
@@ -347,7 +347,7 @@ The CLI's `HeadlessSession` (CLI Phase 3) and the GUI's `SessionContainerView` b
 - All existing unit tests pass without modification
 - No behavioral changes observable by the user
 - `SerialConnectionTests` still work against the protocol-conforming class
-- CLI `binate direct` still works via `PlatformFactory`
+- CLI `bothwire direct` still works via `PlatformFactory`
 
 ---
 

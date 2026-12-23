@@ -1,6 +1,6 @@
 # Python Scripting Bridge
 
-Binate lets you automate serial interactions with Python scripts. Unlike raw PySerial, your script talks *through* Binate — so you see every byte on screen, in the hex view, and in session logs. You can pause, step through, and stop scripts at any time.
+Bothwire lets you automate serial interactions with Python scripts. Unlike raw PySerial, your script talks *through* Bothwire — so you see every byte on screen, in the hex view, and in session logs. You can pause, step through, and stop scripts at any time.
 
 ## Architecture
 
@@ -14,17 +14,17 @@ SerialConnection (existing POSIX termios)
 Hardware
 ```
 
-Each serial session gets a socket at `/tmp/binate-{session-id}.sock`. The Python client connects and issues JSON commands. Binate executes them through the existing `SerialConnection`, so all data flows through the normal terminal view pipeline.
+Each serial session gets a socket at `/tmp/bothwire-{session-id}.sock`. The Python client connects and issues JSON commands. Bothwire executes them through the existing `SerialConnection`, so all data flows through the normal terminal view pipeline.
 
 ### Key implementation files
 
 | File | Role |
 |------|------|
-| `Binate/Models/ScriptReceiveBuffer.swift` | Accumulates serial RX data for `waitFor` pattern matching (literal + regex) with timeout |
-| `Binate/Models/ScriptServer.swift` | Unix domain socket server, JSON command dispatch, pause gate |
-| `Binate/Models/ScriptEngine.swift` | Python process lifecycle (launch, pause, resume, step, stop) |
-| `Binate/Views/ScriptOutputView.swift` | Script log panel UI (pass/fail/info levels, state indicator) |
-| `python/binate/` | Python client package (pure stdlib, no dependencies) |
+| `legacy/swift/Binate/Models/ScriptReceiveBuffer.swift` | Accumulates serial RX data for `waitFor` pattern matching (literal + regex) with timeout |
+| `legacy/swift/Binate/Models/ScriptServer.swift` | Unix domain socket server, JSON command dispatch, pause gate |
+| `legacy/swift/Binate/Models/ScriptEngine.swift` | Python process lifecycle (launch, pause, resume, step, stop) |
+| `legacy/swift/Binate/Views/ScriptOutputView.swift` | Script log panel UI (pass/fail/info levels, state indicator) |
+| `python/bothwire/` | Python client package (pure stdlib, no dependencies) |
 
 ### Design decisions
 
@@ -35,18 +35,18 @@ Each serial session gets a socket at `/tmp/binate-{session-id}.sock`. The Python
 ## Installation
 
 ```bash
-cd /path/to/Binate/python
+cd /path/to/Bothwire/python
 pip install -e .
 ```
 
-This installs the `binate` package (pure Python, no dependencies). Requires Python 3.9+.
+This installs the `bothwire` package (pure Python, no dependencies). Requires Python 3.9+.
 
 ## Quick Start
 
 ```python
-from binate import Binate
+from bothwire import Bothwire
 
-ser = Binate()  # connects to the active Binate session automatically
+ser = Bothwire()  # connects to the active Bothwire session automatically
 
 # Send a command and wait for the response
 ser.send("AT\r\n")
@@ -63,17 +63,17 @@ ser.assert_response("AT+CSQ\r\n", "+CSQ:", timeout=3)
 status = ser.modem_status()
 print(f"CTS={status['cts']}, DSR={status['dsr']}")
 
-# Log results to the Binate script output panel
+# Log results to the Bothwire script output panel
 ser.log("All tests passed!", "pass")
 ```
 
 ## Running a Script
 
-**From Binate:** Click the **Run Script** button in the serial session toolbar and select your `.py` file.
+**From Bothwire:** Click the **Run Script** button in the serial session toolbar and select your `.py` file.
 
 **From terminal:** Set the socket path manually:
 ```bash
-BINATE_SOCKET=/tmp/binate-<session-id>.sock python3 my_script.py
+BOTHWIRE_SOCKET=/tmp/bothwire-<session-id>.sock python3 my_script.py
 ```
 
 ## Execution Controls
@@ -129,23 +129,23 @@ Toggle the **Script Output** panel to see log messages, Python stdout/stderr, an
 
 | Method | Description |
 |--------|-------------|
-| `breakpoint("message")` | Pauses script; shows message in Binate UI. Blocks until user clicks Continue. |
-| `log("message", "info")` | Log to Binate script output panel. Levels: `info`, `warning`, `error`, `pass`, `fail`. |
+| `breakpoint("message")` | Pauses script; shows message in Bothwire UI. Blocks until user clicks Continue. |
+| `log("message", "info")` | Log to Bothwire script output panel. Levels: `info`, `warning`, `error`, `pass`, `fail`. |
 | `sleep(seconds)` | Server-side sleep that respects pause/stop. |
 
 ### Exceptions
 
 | Exception | When |
 |-----------|------|
-| `BinateError` | Base class for all errors |
+| `BothwireError` | Base class for all errors |
 | `TimeoutError` | `wait_for` / `wait_for_regex` timed out. Has `.buffer` attribute with data received so far. |
-| `DisconnectedError` | Serial port disconnected or Binate closed |
+| `DisconnectedError` | Serial port disconnected or Bothwire closed |
 
 ## JSON Wire Protocol
 
 For writing clients in other languages, the socket speaks newline-delimited JSON.
 
-### Commands (client -> Binate)
+### Commands (client -> Bothwire)
 
 ```json
 {"cmd": "send", "data": "AT\r\n"}
@@ -170,7 +170,7 @@ For writing clients in other languages, the socket speaks newline-delimited JSON
 ```
 
 `wait_for` and `wait_for_regex` take an optional `"new_only": true` (gh #328). Without it a
-match anywhere in the receive buffer counts, as the Python client and `binate receive
+match anywhere in the receive buffer counts, as the Python client and `bothwire receive
 --wait-for` expect. With it, only data past the session's last `send`/`send_hex` and its last
 match counts: a prompt left over from the previous command can't end the wait, while a reply
 that arrived before the wait was issued still does. Either way the answer's `buffer` is the
@@ -198,14 +198,14 @@ buffer out of the answer.
 `hex_dump` returns the whole hex view. With a `cursor` or `max_bytes` it returns a bounded piece
 of it in the same way, but its cursors count rows, not bytes, and it reports `rows_lost`.
 
-`client_hello` names the connection in Binate's activity log (gh #221) — the Python
-client sends it automatically on connect (pass `Binate(name="…")` to override).
+`client_hello` names the connection in Bothwire's activity log (gh #221) — the Python
+client sends it automatically on connect (pass `Bothwire(name="…")` to override).
 It is optional: a client that never says hello shows up as `client <n>` and works
 exactly as before. `activity_log` returns recent attach/detach and write commands
 with their attribution; like `ping`, it is a *probe* — polling it does not mark you
 as a client driving the session.
 
-`shutdown` asks the session's owner to end it: a headless `binate direct` takes its
+`shutdown` asks the session's owner to end it: a headless `bothwire direct` takes its
 normal Ctrl-C exit path, and the app closes the session in its registry. It is the
 graceful alternative to signalling the process by pid, and the only one available for
 a GUI-owned session. Unlike the read-only commands it is **not** pause-exempt — a
@@ -218,7 +218,7 @@ polling; anything that polls with `session_info` will leave the app's "driven by
 an outside client" indicator (gh #182) permanently lit. Both bypass the pause
 gate, so they answer even while a script is paused or blocked in `wait_for`.
 
-### Responses (Binate -> client)
+### Responses (Bothwire -> client)
 
 ```json
 {"ok": true}
@@ -235,9 +235,9 @@ gate, so they answer even while a script is paused or blocked in `wait_for`.
 ```python
 #!/usr/bin/env python3
 """Test suite for an AT modem."""
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
-ser = Binate()
+ser = Bothwire()
 ser.log("=== AT Modem Test Suite ===", "info")
 
 # Test 1: Basic connectivity
@@ -272,9 +272,9 @@ ser.log("=== All tests passed ===", "pass")
 ### Context Manager
 
 ```python
-from binate import Binate
+from bothwire import Bothwire
 
-with Binate() as ser:
+with Bothwire() as ser:
     ser.send("AT\r\n")
     ser.wait_for("OK", timeout=5)
     # connection automatically closed on exit
@@ -283,9 +283,9 @@ with Binate() as ser:
 ### Binary Protocol Testing
 
 ```python
-from binate import Binate
+from bothwire import Bothwire
 
-ser = Binate()
+ser = Bothwire()
 
 # Send a binary frame: header (0xAA 0x55), length, payload, checksum
 ser.send_hex("AA 55 03 01 02 03 06")
@@ -304,9 +304,9 @@ ser.log(f"Received {len(raw)} bytes", "info")
 ```python
 #!/usr/bin/env python3
 """Production line test — runs through calibration sequence."""
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
-ser = Binate()
+ser = Bothwire()
 
 def test_step(name, cmd, expected, timeout=3):
     """Send command, check response, log result."""

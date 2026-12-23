@@ -1,0 +1,175 @@
+.TH BOTHWIRE 1 "March 01, 2026" "0.1.0" "Bothwire CLI Manual"
+.SH NAME
+bothwire \- Bothwire CLI \(em control serial ports, sessions, and profiles
+.SH SYNOPSIS
+.B bothwire
+.IR command
+[options]
+.SH DESCRIPTION
+The bothwire CLI provides command-line control of serial ports, either by
+talking to the running Bothwire GUI app (via Unix domain sockets) or
+standalone in headless mode.
+.SH COMMANDS
+.TP
+.B sessions
+Manage GUI sessions (list, create, close, select).
+.TP
+.B ports
+List available serial ports.
+.TP
+.B profiles
+Manage connection profiles (list, connect, delete).
+.TP
+.B send
+Send data to active session.
+.TP
+.B receive
+Wait for pattern match or stream raw RX data.
+.TP
+.B buffer
+Receive buffer operations (get, clear).
+.TP
+.B modem
+Read/write modem signals (DTR/RTS/CTS/DSR/DCD).
+.TP
+.B break
+Send break signal.
+.TP
+.B status
+App status.
+.TP
+.B hex
+Hex view data (dump, clear).
+.TP
+.B decoders
+Protocol decoder control (list, enable, disable, messages).
+.TP
+.B follow
+Stream live data (hex, decoder, rx).
+.TP
+.B log
+Session logging (start, stop).
+.TP
+.B config
+Serial port configuration (get, update).
+.TP
+.B info
+Session info.
+.TP
+.B direct
+Open a headless serial session (no GUI required).
+.TP
+.B settings
+Manage CLI configuration (show, set, reset, path).
+.SH GLOBAL OPTIONS
+.TP
+.B --session <id>
+Target a specific session by ID.
+.TP
+.B --json
+Machine-readable JSON output.
+.TP
+.B --app-socket <path>
+Override app socket path (default: /tmp/bothwire-app.sock).
+.TP
+.B --version
+Show version.
+.TP
+.B -h, --help
+Show help information.
+.SH HEADLESS MODE
+.B bothwire direct
+.I port
+.RB [ --baud
+.IR N ]
+.RB [ --data-bits
+.IR N ]
+.RB [ --stop-bits
+.IR N ]
+.RB [ --parity
+.IR P ]
+.RB [ --rts-cts ]
+.RB [ --xon-xoff ]
+.RB [ --echo ]
+.RB [ --background ]
+.RB [ --standalone ]
+.RB [ --keep ]
+.PP
+Opens a serial session from the command line. In interactive mode, stdin is
+sent to the serial port and received data is written to stdout. Use Ctrl+C to
+disconnect.
+.PP
+In background mode (--background), the session is accessible only via
+its Unix domain socket.
+.PP
+If the Bothwire app is running, the session is created \fBinside the app\fR and
+this process proxies stdio to it, so the session appears in the app's sidebar
+and the app owns the port. If the app is not running, the port is opened in
+this process instead. Either way the reported session ID and socket path work
+with every other bothwire command.
+.TP
+.B --standalone
+Always open the port in this process, even when the app is running.
+.TP
+.B --keep
+Leave a delegated session open in the app on exit (by default, exiting closes
+the session it created). Ignored with --standalone.
+.SH CONFIGURATION
+CLI configuration is stored in ~/.config/bothwire/cli.json.
+Use "bothwire settings" to manage configuration.
+.PP
+Valid configuration keys:
+.TP
+.B default_session
+Default session ID (overrides active session lookup).
+.TP
+.B output_format
+Default output format: "text" or "json".
+.TP
+.B app_socket
+Override app socket path.
+.TP
+.B default_baud
+Default baud rate for headless mode.
+.SH FILES
+.TP
+.I ~/.config/bothwire/cli.json
+CLI configuration file.
+.TP
+.I /tmp/bothwire-app.sock
+App control socket (created by the Bothwire GUI app).
+.TP
+.I /tmp/bothwire-<session-id>.sock
+Per-session socket for serial sessions.
+.SH EXAMPLES
+.PP
+List available serial ports:
+.RS
+.B bothwire ports
+.RE
+.PP
+Connect to a serial port in headless mode:
+.RS
+.B bothwire direct /dev/cu.usbserial-1420 --baud 9600
+.RE
+.PP
+Send data to the active session:
+.RS
+.B bothwire send "AT\\r\\n"
+.RE
+.PP
+Stream live hex data:
+.RS
+.B bothwire follow --hex
+.RE
+.PP
+Set default output format to JSON:
+.RS
+.B bothwire settings set output_format json
+.RE
+.SH AUTHORS
+George Chen
+.SH SEE ALSO
+.BR screen (1),
+.BR minicom (1),
+.BR picocom (1)

@@ -1,6 +1,6 @@
 # Modbus HIL — Two-FTDI RS485 Bench ("Tier 3.5")
 
-A cheap, real-wire hardware-in-the-loop tier for testing Binate's `ModbusClient`.
+A cheap, real-wire hardware-in-the-loop tier for testing Bothwire's `ModbusClient`.
 Sits between the pymodbus-over-TCP suite (**Tier 3**) and the dedicated nRF52840
 firmware board (**Tier 4**) in [ModbusClientTesting-Rust.md](ModbusClientTesting-Rust.md) —
 hence **Tier 3.5**.
@@ -17,7 +17,7 @@ The lower tiers can't touch a real serial wire:
   independent implementation, but it speaks **Modbus TCP over a socket** — again,
   no real serial line.
 
-This tier puts Binate's client on an **actual RS485 bus** with a second device
+This tier puts Bothwire's client on an **actual RS485 bus** with a second device
 answering. It catches anything that depends on real UART behavior: line-parameter
 handling, RS485 turnaround, FTDI latency/burst quirks, and 3.5-char frame
 detection.
@@ -47,7 +47,7 @@ gives up the board's programmable-fault fidelity and timing determinism (see
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-Both adapters hang off one host. The DUT adapter is the port Binate's client
+Both adapters hang off one host. The DUT adapter is the port Bothwire's client
 opens; the server adapter is driven by a pymodbus server spawned by the harness.
 Bidirectional RS485 is confirmed, and FTDI FT232R adapters do **not** self-echo,
 so the client sees only the server's replies.
@@ -80,7 +80,7 @@ python3 -m venv .venv-pymodbus
 ```
 
 The harness auto-discovers `.venv-pymodbus/bin/python` by walking up from the
-crate dir, or you can point at it explicitly with `BINATE_PYMODBUS_PYTHON`.
+crate dir, or you can point at it explicitly with `BOTHWIRE_PYMODBUS_PYTHON`.
 
 ### 2. Find the stable device paths
 
@@ -105,7 +105,7 @@ Your adapters will have different serial-number suffixes; substitute yours.
 FTDI chips default to a **16 ms latency timer** that batches received bytes into
 bursts up to 16 ms apart. That breaks tight RTU framing if the frame-silence
 window is too short. The harness already widens its window past this worst case
-(see `rtu_framing_delay` in `binate-ui/src-tauri/tests/common/hil.rs`), so **the
+(see `rtu_framing_delay` in `bothwire-ui/src-tauri/tests/common/hil.rs`), so **the
 tests pass without changing anything**.
 
 For best wire fidelity you can try lowering the timer to 1 ms:
@@ -121,14 +121,14 @@ tolerates the 16 ms default.
 
 ## How to run
 
-From `binate-ui/src-tauri`, with the three env vars set. The two adapters share
+From `bothwire-ui/src-tauri`, with the three env vars set. The two adapters share
 one bus, so the suites **must** run single-threaded:
 
 ```bash
-cd binate-ui/src-tauri
-BINATE_HIL_PORT_DUT=/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0 \
-BINATE_HIL_PORT_SERVER=/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0 \
-BINATE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
+cd bothwire-ui/src-tauri
+BOTHWIRE_HIL_PORT_DUT=/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0 \
+BOTHWIRE_HIL_PORT_SERVER=/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0 \
+BOTHWIRE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
   cargo test --test 'modbus_serial_hil_*' -- --ignored --test-threads 1
 ```
 
@@ -176,10 +176,10 @@ uhubctl    # e.g. "hub 7-1.4 […ppps]" → Port 1: … [FTDI … SERIAL1]
 Then run with the two extra env vars:
 
 ```bash
-BINATE_HIL_PORT_DUT=…/usb-FTDI_FT232R_USB_UART_SERIAL1-if00-port0 \
-BINATE_HIL_PORT_SERVER=…/usb-FTDI_FT232R_USB_UART_SERIAL2-if00-port0 \
-BINATE_HIL_UHUB_LOCATION=7-1.4 BINATE_HIL_UHUB_PORT=1 \
-BINATE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
+BOTHWIRE_HIL_PORT_DUT=…/usb-FTDI_FT232R_USB_UART_SERIAL1-if00-port0 \
+BOTHWIRE_HIL_PORT_SERVER=…/usb-FTDI_FT232R_USB_UART_SERIAL2-if00-port0 \
+BOTHWIRE_HIL_UHUB_LOCATION=7-1.4 BOTHWIRE_HIL_UHUB_PORT=1 \
+BOTHWIRE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
   cargo test --test modbus_serial_hil_unplug -- --ignored --test-threads 1
 ```
 
@@ -206,7 +206,7 @@ the DUT and server:
                     │               │               │
                ┌─────────┐    ┌─────────┐    ┌─────────┐
                │  DUT     │    │ Server   │    │ SNIFFER  │  ← 3rd FTDI
-               │ (Binate) │    │(pymodbus)│    │ RX only  │
+               │(Bothwire)│    │(pymodbus)│    │ RX only  │
                └─────────┘    └─────────┘    └─────────┘
                     │               │               │
   B- ───────────────┴───────────────┴───────────────┘
@@ -218,16 +218,16 @@ interleaved.
 
 ### Running
 
-The suite needs a third env var, `BINATE_HIL_PORT_SNIFFER`, and skips cleanly
+The suite needs a third env var, `BOTHWIRE_HIL_PORT_SNIFFER`, and skips cleanly
 (with a `SKIP:` notice) when it is unset — so the two-adapter bench is
 unaffected:
 
 ```bash
-cd binate-ui/src-tauri
-BINATE_HIL_PORT_DUT=…/usb-FTDI_FT232R_USB_UART_SERIAL1-if00-port0 \
-BINATE_HIL_PORT_SERVER=…/usb-FTDI_FT232R_USB_UART_SERIAL2-if00-port0 \
-BINATE_HIL_PORT_SNIFFER=…/usb-FTDI_FT232R_USB_UART_SERIAL3-if00-port0 \
-BINATE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
+cd bothwire-ui/src-tauri
+BOTHWIRE_HIL_PORT_DUT=…/usb-FTDI_FT232R_USB_UART_SERIAL1-if00-port0 \
+BOTHWIRE_HIL_PORT_SERVER=…/usb-FTDI_FT232R_USB_UART_SERIAL2-if00-port0 \
+BOTHWIRE_HIL_PORT_SNIFFER=…/usb-FTDI_FT232R_USB_UART_SERIAL3-if00-port0 \
+BOTHWIRE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
   cargo test --test modbus_serial_hil_sniffer -- --ignored --test-threads 1
 ```
 
@@ -239,7 +239,7 @@ BINATE_PYMODBUS_PYTHON="$PWD/../../.venv-pymodbus/bin/python" \
 - The `crc_bad` fault confirms the **corrupted frame was physically
   transmitted** (and the well-formed one was not) — decoupling "what the client
   reported" from "what was on the wire".
-- Captured wire bytes round-trip through Binate's passive `ModbusRTUDecoder`.
+- Captured wire bytes round-trip through Bothwire's passive `ModbusRTUDecoder`.
 
 The capture helper itself (`SnifferCapture` in `tests/common/hil.rs`) is
 validated without hardware by the non-ignored `sniffer_capture_works_on_pty`

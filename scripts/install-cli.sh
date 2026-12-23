@@ -1,10 +1,10 @@
 #!/bin/bash
-# Install the binate CLI binary, shell completions, and man page.
+# Install the bothwire CLI binary, shell completions, and man page.
 #
-# Installs the **Rust** CLI (binate-ui/src-tauri/src/bin/binate.rs) — the
+# Installs the **Rust** CLI (bothwire-ui/src-tauri/src/bin/bothwire.rs) — the
 # actively-developed binary that carries the Tauri product's feature set
 # (modbus, self-registering `direct` sessions per gh #172, etc.) and the one
-# `binate-mcp` shells out to. The old Swift `BinateCLI` is frozen under
+# `bothwire-mcp` shells out to. The old Swift `BinateCLI` is frozen under
 # legacy/swift/ (gh #307) and is not built or installed.
 #
 # Usage:
@@ -24,7 +24,15 @@ MAN_DIR="${MAN_DIR:-$PREFIX/share/man/man1}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-TAURI_DIR="$PROJECT_DIR/binate-ui/src-tauri"
+TAURI_DIR="$PROJECT_DIR/bothwire-ui/src-tauri"
+# shellcheck source=scripts/find-old-install.sh
+. "$SCRIPT_DIR/find-old-install.sh"
+# Where the programs keep their settings (`dirs::config_dir` in Rust).
+if [ "$(uname)" = Darwin ]; then
+    CONFIG_DIR="$HOME/Library/Application Support/bothwire"
+else
+    CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/bothwire"
+fi
 
 # Allow `--prefix /path` as an alternative to the PREFIX env var.
 while [ $# -gt 0 ]; do
@@ -35,7 +43,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-echo "==> Binate CLI Installer (Rust)"
+echo "==> Bothwire CLI Installer (Rust)"
 echo ""
 
 # Copy $1 -> $2 with mode $3 (default 644), creating the parent dir. Falls back
@@ -63,21 +71,21 @@ install_file() {
 
 # 1. Build
 if [ "$SKIP_BUILD" != "1" ]; then
-    echo "Building binate CLI (Release)..."
-    ( cd "$TAURI_DIR" && cargo build --release --bin binate 2>&1 | tail -3 )
+    echo "Building bothwire CLI (Release)..."
+    ( cd "$TAURI_DIR" && cargo build --release --bin bothwire 2>&1 | tail -3 )
     echo "Build complete."
 fi
 
-BINARY="$TAURI_DIR/target/release/binate"
+BINARY="$TAURI_DIR/target/release/bothwire"
 if [ ! -f "$BINARY" ]; then
-    echo "Error: binate not found at $BINARY" >&2
+    echo "Error: bothwire not found at $BINARY" >&2
     echo "       Build it first (omit SKIP_BUILD) or run:" >&2
-    echo "       cd $TAURI_DIR && cargo build --release --bin binate" >&2
+    echo "       cd $TAURI_DIR && cargo build --release --bin bothwire" >&2
     exit 1
 fi
 
 # 2. Install binary (must succeed).
-DEST="$INSTALL_DIR/binate"
+DEST="$INSTALL_DIR/bothwire"
 echo ""
 echo "Installing binary to $DEST..."
 install_file "$BINARY" "$DEST" 755
@@ -101,7 +109,7 @@ TMP_MAN="$(mktemp)"
 trap 'rm -f "$TMP_COMP" "$TMP_MAN"' EXIT
 
 # 3. Shell completions (best-effort). The Rust CLI emits them via
-#    `binate completions <shell>`.
+#    `bothwire completions <shell>`.
 echo "Installing shell completions..."
 
 BASH_COMP_DIR="${BASH_COMPLETION_DIR:-}"
@@ -110,7 +118,7 @@ if [ -z "$BASH_COMP_DIR" ]; then
     elif [ -d "/etc/bash_completion.d" ]; then BASH_COMP_DIR="/etc/bash_completion.d"; fi
 fi
 if [ -n "$BASH_COMP_DIR" ] && "$DEST" completions bash > "$TMP_COMP" 2>/dev/null; then
-    install_file "$TMP_COMP" "$BASH_COMP_DIR/binate" 644 && echo "  bash: $BASH_COMP_DIR/binate" || true
+    install_file "$TMP_COMP" "$BASH_COMP_DIR/bothwire" 644 && echo "  bash: $BASH_COMP_DIR/bothwire" || true
 fi
 
 ZSH_COMP_DIR="${ZSH_COMPLETION_DIR:-}"
@@ -119,7 +127,7 @@ if [ -z "$ZSH_COMP_DIR" ]; then
     elif [ -d "/usr/local/share/zsh/site-functions" ]; then ZSH_COMP_DIR="/usr/local/share/zsh/site-functions"; fi
 fi
 if [ -n "$ZSH_COMP_DIR" ] && "$DEST" completions zsh > "$TMP_COMP" 2>/dev/null; then
-    install_file "$TMP_COMP" "$ZSH_COMP_DIR/_binate" 644 && echo "  zsh:  $ZSH_COMP_DIR/_binate" || true
+    install_file "$TMP_COMP" "$ZSH_COMP_DIR/_bothwire" 644 && echo "  zsh:  $ZSH_COMP_DIR/_bothwire" || true
 fi
 
 FISH_COMP_DIR="${FISH_COMPLETION_DIR:-}"
@@ -128,16 +136,16 @@ if [ -z "$FISH_COMP_DIR" ]; then
     elif [ -d "$PREFIX/share/fish/vendor_completions.d" ]; then FISH_COMP_DIR="$PREFIX/share/fish/vendor_completions.d"; fi
 fi
 if [ -n "$FISH_COMP_DIR" ] && "$DEST" completions fish > "$TMP_COMP" 2>/dev/null; then
-    install_file "$TMP_COMP" "$FISH_COMP_DIR/binate.fish" 644 && echo "  fish: $FISH_COMP_DIR/binate.fish" || true
+    install_file "$TMP_COMP" "$FISH_COMP_DIR/bothwire.fish" 644 && echo "  fish: $FISH_COMP_DIR/bothwire.fish" || true
 fi
 
 # 4. Man page (best-effort): prefer the checked-in page, else generate one.
 echo "Installing man page..."
-if [ -f "$PROJECT_DIR/docs/binate.1" ]; then
-    cp "$PROJECT_DIR/docs/binate.1" "$TMP_MAN"
-    install_file "$TMP_MAN" "$MAN_DIR/binate.1" 644 && echo "  man:  $MAN_DIR/binate.1" || true
+if [ -f "$PROJECT_DIR/docs/bothwire.1" ]; then
+    cp "$PROJECT_DIR/docs/bothwire.1" "$TMP_MAN"
+    install_file "$TMP_MAN" "$MAN_DIR/bothwire.1" 644 && echo "  man:  $MAN_DIR/bothwire.1" || true
 elif "$SCRIPT_DIR/generate-manpage.sh" "$DEST" > "$TMP_MAN" 2>/dev/null && [ -s "$TMP_MAN" ]; then
-    install_file "$TMP_MAN" "$MAN_DIR/binate.1" 644 && echo "  man:  $MAN_DIR/binate.1 (generated)" || true
+    install_file "$TMP_MAN" "$MAN_DIR/bothwire.1" 644 && echo "  man:  $MAN_DIR/bothwire.1 (generated)" || true
 fi
 
 # 5. Summary
@@ -145,9 +153,11 @@ echo ""
 echo "==> Installation complete!"
 echo ""
 echo "  Binary:      $DEST"
-echo "  Man page:    $MAN_DIR/binate.1"
-echo "  Config:      ~/.config/binate/cli.json"
+echo "  Man page:    $MAN_DIR/bothwire.1"
+echo "  Config:      $CONFIG_DIR/cli.json"
 echo ""
 "$DEST" --version
-echo "Run 'binate --help' to get started."
-echo "Run 'man binate' to view the manual."
+echo "Run 'bothwire --help' to get started."
+echo "Run 'man bothwire' to view the manual."
+
+print_old_cli

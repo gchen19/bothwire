@@ -12,9 +12,9 @@ provides a simple test runner framework that:
 Adapt the test functions for your specific device.
 """
 import sys
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
-ser = Binate()
+ser = Bothwire()
 
 # ── Test Runner ─────────────────────────────────────────────────
 

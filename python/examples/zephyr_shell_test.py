@@ -3,16 +3,16 @@
 Zephyr Shell Test — verifies basic shell functionality on a Zephyr RTOS device.
 
 Usage:
-    binate script run python/examples/zephyr_shell_test.py
+    bothwire script run python/examples/zephyr_shell_test.py
 
 Requires a connected Zephyr device with shell enabled (uart:~$ prompt).
 Each test clears the receive buffer before sending to avoid stale matches.
 """
 import sys
 import time
-from binate import Binate
+from bothwire import Bothwire
 
-mt = Binate()
+mt = Bothwire()
 failures = 0
 total = 0
 

@@ -117,7 +117,7 @@ sudo usermod -a -G dialout $USER
 **Provide a udev rules file** for the installer:
 
 ```
-# /etc/udev/rules.d/99-binate.rules
+# /etc/udev/rules.d/99-bothwire.rules
 SUBSYSTEM=="tty", MODE="0666"
 ```
 
@@ -135,7 +135,7 @@ Foundation `Process` works on Swift for Linux (swift-corelibs-foundation). The `
 
 ### 1.5 IPC (Scripting Bridge)
 
-Unix domain sockets work identically on Linux. The `/tmp/binate-{id}.sock` path works without changes. The `poll()` system call is also identical.
+Unix domain sockets work identically on Linux. The `/tmp/bothwire-{id}.sock` path works without changes. The `poll()` system call is also identical.
 
 No changes needed to `ScriptServer` or `ScriptReceiveBuffer`.
 
@@ -374,7 +374,7 @@ func openPort(_ path: String) throws -> HANDLE {
 
 ```c
 HANDLE hPipe = CreateNamedPipe(
-    "\\\\.\\pipe\\binate-{session-id}",
+    "\\\\.\\pipe\\bothwire-{session-id}",
     PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE,
     1,           // Max instances
@@ -384,7 +384,7 @@ HANDLE hPipe = CreateNamedPipe(
 ConnectNamedPipe(hPipe, &overlapped);
 ```
 
-Named pipes are more idiomatic on Windows and don't have the path length limitation. The Python client would use `open("\\\\.\\pipe\\binate-{id}", "r+b")` or `win32pipe` module.
+Named pipes are more idiomatic on Windows and don't have the path length limitation. The Python client would use `open("\\\\.\\pipe\\bothwire-{id}", "r+b")` or `win32pipe` module.
 
 **Recommendation:** Support both. Try `AF_UNIX` first (simpler, cross-platform Python client code), fall back to named pipes.
 
@@ -430,9 +430,9 @@ Qt works on Windows with full native look-and-feel. `QSerialPort` handles serial
 | `.msi` | WiX Toolset | Traditional installer |
 | MSIX | MSIX Packaging Tool | Microsoft Store, sideload |
 | Portable `.exe` | N/A | No install, single executable |
-| winget | `winget` manifest | `winget install binate` |
-| Chocolatey | `.nuspec` | `choco install binate` |
-| Scoop | JSON manifest | `scoop install binate` |
+| winget | `winget` manifest | `winget install bothwire` |
+| Chocolatey | `.nuspec` | `choco install bothwire` |
+| Scoop | JSON manifest | `scoop install bothwire` |
 
 **Recommended:** Start with portable `.exe` (simplest) + `.msi` installer (corporate-friendly). Add winget manifest for discoverability.
 
@@ -569,9 +569,9 @@ jobs:
 
 All 5 CLI phases are done:
 - [x] CLI Phase 0: `AppControlServer` socket for session management
-- [x] CLI Phase 1: `binate` CLI binary with Swift Argument Parser (17 commands)
+- [x] CLI Phase 1: `bothwire` CLI binary with Swift Argument Parser (17 commands)
 - [x] CLI Phase 2: Extended per-session socket protocol (hex, decoder, log, config, script)
-- [x] CLI Phase 3: `HeadlessSession` + headless mode (`binate direct`)
+- [x] CLI Phase 3: `HeadlessSession` + headless mode (`bothwire direct`)
 - [x] CLI Phase 4: Streaming/follow mode (subscribe/unsubscribe, `StreamingSocketClient`)
 - [x] CLI Phase 5: Shell completions, CLI config, settings command
 
@@ -600,7 +600,7 @@ All major features ported from Swift to Rust + TypeScript:
 - [x] Multi-session support with per-session isolation
 - [x] SSH/Shell sessions via portable-pty crate
 - [x] Connection profiles with persistence
-- [x] Settings persistence (~/.config/binate/)
+- [x] Settings persistence (~/.config/bothwire/)
 - [x] ~300+ Rust tests, ~100+ TypeScript tests
 - [x] CI: 4 GitHub Actions jobs (Tauri Rust+TS, Linux Swift, macOS Build, macOS Tests)
 
@@ -619,15 +619,15 @@ Tested on Ubuntu 24.04 / Swift 6.0.3 with FTDI FT232R hardware.
 - [x] Verify Unix domain sockets work on Linux (ScriptServer, SocketClient, StreamingSocketClient)
 - [x] Verify modem signal control works on Linux (TIOCMGET/TIOCMBIS/TIOCMBIC)
 - [x] Run full test suite on Linux — 743 tests pass (`swift test`)
-- [x] Test `binate direct /dev/ttyUSB0 --baud 115200` end-to-end — TX/RX loopback verified
-- [x] Test `binate ports` — FTDI detected with manufacturer, product, VID/PID, driver via sysfs
+- [x] Test `bothwire direct /dev/ttyUSB0 --baud 115200` end-to-end — TX/RX loopback verified
+- [x] Test `bothwire ports` — FTDI detected with manufacturer, product, VID/PID, driver via sysfs
 - [x] Test socket protocol — session_info, send, hex_dump, decoder_list, modem_status, get_config all working
 
 **Lower-priority Swift CLI items not yet verified on Linux:**
-- [ ] `binate direct` interactive mode (without `--background`)
+- [ ] `bothwire direct` interactive mode (without `--background`)
 - [ ] `--reconnect` flag (USB hotplug re-enumeration)
-- [ ] `binate follow`, `binate hex dump --follow`, `binate decoders messages --follow`
-- [ ] Python scripting bridge on Linux (`binate script run/batch`)
+- [ ] `bothwire follow`, `bothwire hex dump --follow`, `bothwire decoders messages --follow`
+- [ ] Python scripting bridge on Linux (`bothwire script run/batch`)
 - [ ] Custom baud rates (`termios2` BOTHER — needs implementation)
 - [ ] Router engine with real dual-port hardware
 - [ ] HexDataStore timer-based flush (may need RunLoop on Linux)

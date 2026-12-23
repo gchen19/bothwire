@@ -1,12 +1,12 @@
-# Binate CLI — Planning Document
+# Bothwire CLI — Planning Document
 
 ## Motivation
 
-Binate currently operates as a GUI-only macOS application. Adding a CLI layer enables:
+Bothwire currently operates as a GUI-only macOS application. Adding a CLI layer enables:
 
 1. **Headless automation** — CI/CD pipelines, production test harnesses, device provisioning scripts
 2. **AI tool integration** — Claude Code, Copilot, and other AI agents can operate serial devices, run tests, and read buffers without a human clicking through UI
-3. **Power-user workflows** — chain serial operations with shell pipelines (`binate send "AT" | grep OK`)
+3. **Power-user workflows** — chain serial operations with shell pipelines (`bothwire send "AT" | grep OK`)
 4. **Remote access** — SSH into a Mac and use serial devices without screen sharing
 5. **Testability** — integration tests can exercise the full stack from the command line
 
@@ -18,7 +18,7 @@ Binate currently operates as a GUI-only macOS application. Adding a CLI layer en
 |-----------|-----------|
 | **Reuse existing infrastructure** | The Python scripting bridge (Unix socket + JSON protocol) already solves 70% of the problem. Extend it, don't reinvent. |
 | **Two-tier IPC** | App-level socket for session management; per-session sockets (already exist) for data I/O. |
-| **CLI-first, library-second** | Ship a `binate` CLI binary first; the Python library already exists and can be extended. |
+| **CLI-first, library-second** | Ship a `bothwire` CLI binary first; the Python library already exists and can be extended. |
 | **Headless-capable** | Some operations (direct serial I/O) should work without the GUI running at all. |
 | **Exit codes and structured output** | Every command returns 0/non-zero. JSON output mode (`--json`) for machine consumption. |
 | **Incremental delivery** | Each phase is independently useful. Don't block serial CLI on router CLI. |
@@ -29,12 +29,12 @@ Binate currently operates as a GUI-only macOS application. Adding a CLI layer en
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│                    binate CLI                       │
+│                    bothwire CLI                     │
 │  (Swift CLI binary, installed to /usr/local/bin)     │
 └───────────┬─────────────────────┬───────────────────┘
             │                     │
      App-level socket       Per-session socket
-  /tmp/binate-app.sock    /tmp/binate-{id}.sock
+  /tmp/bothwire-app.sock  /tmp/bothwire-{id}.sock
             │                     │
             ▼                     ▼
 ┌───────────────────┐   ┌─────────────────────┐
@@ -53,19 +53,19 @@ Binate currently operates as a GUI-only macOS application. Adding a CLI layer en
 
 ### Why two sockets?
 
-- **App-level socket** (`/tmp/binate-app.sock`) — manages the application itself: listing sessions, creating/closing connections, enumerating serial ports, loading profiles. Only one per running Binate instance.
-- **Per-session sockets** (`/tmp/binate-{session-id}.sock`) — already exist for the scripting bridge. Handle all data I/O for a specific session: send, receive, wait_for, modem control, buffer access.
+- **App-level socket** (`/tmp/bothwire-app.sock`) — manages the application itself: listing sessions, creating/closing connections, enumerating serial ports, loading profiles. Only one per running Bothwire instance.
+- **Per-session sockets** (`/tmp/bothwire-{session-id}.sock`) — already exist for the scripting bridge. Handle all data I/O for a specific session: send, receive, wait_for, modem control, buffer access.
 
-The CLI automatically routes commands to the right socket. `binate send "AT"` targets the active session's socket. `binate sessions list` targets the app socket.
+The CLI automatically routes commands to the right socket. `bothwire send "AT"` targets the active session's socket. `bothwire sessions list` targets the app socket.
 
 ### Why a Swift CLI binary (not Python)?
 
 - **Single binary, zero dependencies** — no Python version issues, no pip, no venv
-- **Shared code** — can import Binate's models directly (SerialPortConfig, ConnectionProfile, etc.)
+- **Shared code** — can import Bothwire's models directly (SerialPortConfig, ConnectionProfile, etc.)
 - **Swift Argument Parser** — excellent CLI framework, auto-generates help and shell completions
 - **Headless mode** — a Swift binary can directly open serial ports using the existing `SerialConnection` class without needing the GUI app running
 
-That said, the Python `binate` library will also be extended with the new commands, giving users a choice.
+That said, the Python `bothwire` library will also be extended with the new commands, giving users a choice.
 
 ---
 
@@ -74,78 +74,78 @@ That said, the Python `binate` library will also be extended with the new comman
 ### Top-level structure
 
 ```
-binate <subcommand> [options]
+bothwire <subcommand> [options]
 
 Session Management:
-  binate sessions list                       # List active sessions
-  binate sessions create serial <port> [opts] # Create a serial session
-  binate sessions create shell               # Create a local shell session
-  binate sessions close <session-id>         # Close a session
-  binate sessions select <session-id>        # Switch active session
+  bothwire sessions list                     # List active sessions
+  bothwire sessions create serial <port> [opts] # Create a serial session
+  bothwire sessions create shell             # Create a local shell session
+  bothwire sessions close <session-id>       # Close a session
+  bothwire sessions select <session-id>      # Switch active session
 
 Port Discovery:
-  binate ports list                          # List available serial ports
-  binate ports monitor                       # Watch for port connect/disconnect
+  bothwire ports list                        # List available serial ports
+  bothwire ports monitor                     # Watch for port connect/disconnect
 
 Connection Profiles:
-  binate profiles list                       # List saved profiles
-  binate profiles connect <name>             # Connect using a saved profile
-  binate profiles save <name> [opts]         # Save current session as profile
-  binate profiles delete <name>              # Delete a profile
+  bothwire profiles list                     # List saved profiles
+  bothwire profiles connect <name>           # Connect using a saved profile
+  bothwire profiles save <name> [opts]       # Save current session as profile
+  bothwire profiles delete <name>            # Delete a profile
 
 Serial I/O (operates on active session or --session <id>):
-  binate send <text>                         # Send string
-  binate send --hex "FF 01 03"               # Send hex bytes
-  binate send --file <path>                  # Send file contents
-  binate receive                             # Print received data (streaming)
-  binate receive --timeout 5                 # Read for N seconds
-  binate receive --wait-for "OK"             # Block until pattern seen
-  binate receive --wait-for-regex "\d+"      # Block until regex matches
-  binate buffer                              # Dump current receive buffer
-  binate buffer --clear                      # Dump and clear
+  bothwire send <text>                       # Send string
+  bothwire send --hex "FF 01 03"             # Send hex bytes
+  bothwire send --file <path>                # Send file contents
+  bothwire receive                           # Print received data (streaming)
+  bothwire receive --timeout 5               # Read for N seconds
+  bothwire receive --wait-for "OK"           # Block until pattern seen
+  bothwire receive --wait-for-regex "\d+"    # Block until regex matches
+  bothwire buffer                            # Dump current receive buffer
+  bothwire buffer --clear                    # Dump and clear
 
 Modem Control:
-  binate modem status                        # Show CTS/DSR/DCD/RI
-  binate modem dtr on|off                    # Set DTR
-  binate modem rts on|off                    # Set RTS
-  binate break                               # Send break signal
+  bothwire modem status                      # Show CTS/DSR/DCD/RI
+  bothwire modem dtr on|off                  # Set DTR
+  bothwire modem rts on|off                  # Set RTS
+  bothwire break                             # Send break signal
 
 Hex View:
-  binate hex dump                            # Dump hex store contents
-  binate hex dump --last 100                 # Last N bytes
-  binate hex clear                           # Clear hex store
+  bothwire hex dump                          # Dump hex store contents
+  bothwire hex dump --last 100               # Last N bytes
+  bothwire hex clear                         # Clear hex store
 
 Decoders:
-  binate decoders list                       # List available decoders
-  binate decoders enable <decoder-id>        # Enable a decoder
-  binate decoders disable <decoder-id>       # Disable a decoder
-  binate decoders messages                   # Dump decoded messages
-  binate decoders messages --follow          # Stream decoded messages
+  bothwire decoders list                     # List available decoders
+  bothwire decoders enable <decoder-id>      # Enable a decoder
+  bothwire decoders disable <decoder-id>     # Disable a decoder
+  bothwire decoders messages                 # Dump decoded messages
+  bothwire decoders messages --follow        # Stream decoded messages
 
 Logging:
-  binate log start <file> [--timestamped]    # Start session logging
-  binate log stop                            # Stop logging
+  bothwire log start <file> [--timestamped]  # Start session logging
+  bothwire log stop                          # Stop logging
 
 File Transfer:
-  binate xmodem send <file>                  # XMODEM send
-  binate xmodem receive <file>               # XMODEM receive
-  binate ymodem send <file>                  # YMODEM send
-  binate zmodem send <file>                  # ZMODEM send
+  bothwire xmodem send <file>                # XMODEM send
+  bothwire xmodem receive <file>             # XMODEM receive
+  bothwire ymodem send <file>                # YMODEM send
+  bothwire zmodem send <file>                # ZMODEM send
 
 Scripting:
-  binate script run <file.py>                # Run a Python script
-  binate script pause                        # Pause running script
-  binate script resume                       # Resume paused script
-  binate script step                         # Execute one command
-  binate script stop                         # Stop script
+  bothwire script run <file.py>              # Run a Python script
+  bothwire script pause                      # Pause running script
+  bothwire script resume                     # Resume paused script
+  bothwire script step                       # Execute one command
+  bothwire script stop                       # Stop script
 
 Router:
-  binate router create <portA> <portB> [opts] # Create router session
-  binate router start                        # Start forwarding
-  binate router pause                        # Pause forwarding
-  binate router stop                         # Stop forwarding
-  binate router traffic                      # Dump traffic log
-  binate router traffic --follow             # Stream traffic
+  bothwire router create <portA> <portB> [opts] # Create router session
+  bothwire router start                      # Start forwarding
+  bothwire router pause                      # Pause forwarding
+  bothwire router stop                       # Stop forwarding
+  bothwire router traffic                    # Dump traffic log
+  bothwire router traffic --follow           # Stream traffic
 
 Global Options:
   --session <id>         Target a specific session (default: active)
@@ -158,18 +158,18 @@ Global Options:
 ### Interactive mode
 
 ```
-binate interactive [--session <id>]
+bothwire interactive [--session <id>]
 ```
 
-Opens a raw terminal session — stdin goes to the serial port, serial output goes to stdout. Like `screen /dev/cu.usbserial 115200` but through Binate (so hex view, decoders, and logging all still work).
+Opens a raw terminal session — stdin goes to the serial port, serial output goes to stdout. Like `screen /dev/cu.usbserial 115200` but through Bothwire (so hex view, decoders, and logging all still work).
 
 ### Headless mode (no GUI required)
 
 ```
-binate direct <port> [--baud 115200] [--databits 8] [--stopbits 1] [--parity none]
+bothwire direct <port> [--baud 115200] [--databits 8] [--stopbits 1] [--parity none]
 ```
 
-Opens a serial port directly using `SerialConnection` without requiring the Binate GUI app to be running. Useful for:
+Opens a serial port directly using `SerialConnection` without requiring the Bothwire GUI app to be running. Useful for:
 - CI/CD environments (build servers, test farms)
 - SSH-only access to a Mac with serial devices
 - Docker containers (future)
@@ -186,7 +186,7 @@ In headless mode, the CLI creates its own `SerialConnection` instance and expose
 Commit: `53f5128` — Add app-level control socket for CLI/AI tool integration
 
 **Files created:**
-- `Binate/Models/AppControlServer.swift` — App-level Unix domain socket server at `/tmp/binate-app.sock`
+- `Binate/Models/AppControlServer.swift` — App-level Unix domain socket server at `/tmp/bothwire-app.sock`
 
 **Commands implemented:** `list_sessions`, `create_session` (serial/shell), `close_session`, `select_session`, `list_ports`, `list_profiles`, `connect_profile`, `app_status`
 
@@ -261,7 +261,7 @@ Commit: `b093ea0` — Add headless serial session and `binate direct` command (C
 **Files created:**
 - `Binate/Models/HexDataStore.swift` — Extracted from `HexView.swift` (Foundation/Combine only) for CLI sharing
 - `BinateCLI/HeadlessSession.swift` — Wires `SerialConnection` + `HexDataStore` + `DecoderEngine` + `DecoderStore` + `ScriptServer` + `ScriptReceiveBuffer` without SwiftUI
-- `BinateCLI/Commands/DirectCommand.swift` — `binate direct <port> [--baud N] [--data-bits N] [--stop-bits S] [--parity P] [--rts-cts] [--xon-xoff] [--echo] [--background]`
+- `BinateCLI/Commands/DirectCommand.swift` — `bothwire direct <port> [--baud N] [--data-bits N] [--stop-bits S] [--parity P] [--rts-cts] [--xon-xoff] [--echo] [--background]`
 
 **Modified files:**
 - `LogPalette.swift`, `ProtocolDecoder.swift`, `RouterTrafficStore.swift` — Added `#if BINATE_GUI` guards around SwiftUI `Color` usage
@@ -275,7 +275,7 @@ Commit: `b093ea0` — Add headless serial session and `binate direct` command (C
 - `BinateCLITests/HeadlessSessionTests.swift` — 10 PTY-based tests (data flow, socket lifecycle, send/receive, logging, shutdown)
 - `BinateCLITests/CommandTests.swift` — 4 new DirectCommand parsing tests
 
-**Deliverable:** `binate direct /dev/cu.usbserial-1420 --baud 115200` works without Binate.app running. Interactive mode (raw terminal) and background mode (socket-only) both supported.
+**Deliverable:** `bothwire direct /dev/cu.usbserial-1420 --baud 115200` works without Bothwire.app running. Interactive mode (raw terminal) and background mode (socket-only) both supported.
 
 ### Phase 4: Streaming & Follow Mode ✅ DONE
 
@@ -289,7 +289,7 @@ Commit: `72fdea0` — Add CLI streaming & follow mode (subscribe/unsubscribe, St
 
 **Files created:**
 - `BinateCLI/StreamingSocketClient.swift` — Persistent socket client with `DispatchSource.makeReadSource` for non-blocking reads; line-buffered JSON parsing; routes events vs responses via separate callbacks
-- `BinateCLI/Commands/FollowCommand.swift` — `binate follow [--hex] [--decoder] [--rx]` streams live data (all channels by default)
+- `BinateCLI/Commands/FollowCommand.swift` — `bothwire follow [--hex] [--decoder] [--rx]` streams live data (all channels by default)
 
 **Modified files:**
 - `HexDataStore.swift` — `linesFlushedObservers` dictionary (`[UUID: callback]`) for multi-observer support
@@ -301,19 +301,19 @@ Commit: `72fdea0` — Add CLI streaming & follow mode (subscribe/unsubscribe, St
 - `BinateCLITests/StreamingSocketClientTests.swift` — 4 tests: connect/receive, event vs response routing, disconnect handling, partial line buffering
 - `BinateCLITests/CommandTests.swift` — 7 new tests: follow command channels, `--follow` flags on hex/decoders/receive
 
-**Deliverable:** `binate follow --hex --decoder` streams hex and decoder data in real time. `binate hex dump --follow`, `binate decoders messages --follow`, and `binate receive --follow` also stream via subscribe/unsubscribe protocol.
+**Deliverable:** `bothwire follow --hex --decoder` streams hex and decoder data in real time. `bothwire hex dump --follow`, `bothwire decoders messages --follow`, and `bothwire receive --follow` also stream via subscribe/unsubscribe protocol.
 
 ### Phase 5: Shell Completions & Polish ✅ DONE
 
 Commit: `850728e` — Add CLI config, settings command, shell completions, and install scripts
 
 **Files created:**
-- `BinateCLI/CLIConfig.swift` — Persistent config at `~/.config/binate/cli.json` (Codable, snake_case JSON keys)
-- `BinateCLI/Commands/CLISettingsCommand.swift` — `binate settings show|set|reset|path` subcommands
+- `BinateCLI/CLIConfig.swift` — Persistent config at `~/.config/bothwire/cli.json` (Codable, snake_case JSON keys)
+- `BinateCLI/Commands/CLISettingsCommand.swift` — `bothwire settings show|set|reset|path` subcommands
 - `scripts/generate-manpage.sh` — Generates roff man page from `--experimental-dump-help` JSON (with static fallback)
 - `scripts/install-cli.sh` — Builds Release, installs binary + bash/zsh/fish completions + man page
-- `scripts/uninstall-cli.sh` — Removes binary + completions + man page (preserves `~/.config/binate/`)
-- `docs/binate.1` — Man page with all 17 commands, global options, configuration, examples
+- `scripts/uninstall-cli.sh` — Removes binary + completions + man page (preserves `~/.config/bothwire/`)
+- `docs/bothwire.1` — Man page with all 17 commands, global options, configuration, examples
 - `HomebrewFormula/binate-cli.rb` — Homebrew formula for source-based install
 
 **Modified files:**
@@ -324,7 +324,7 @@ Commit: `850728e` — Add CLI config, settings command, shell completions, and i
 - `BinateCLITests/CLIConfigTests.swift` — 8 tests: missing/corrupted file defaults, round-trip save/load, partial config, coding keys, effective value fallback, command-line override
 - `BinateCLITests/CommandTests.swift` — 7 new tests: settings show/set/reset/path parsing, parity/stopBits enum parsing, invalid value rejection
 
-**Deliverable:** `binate settings set output_format json` persists defaults. `binate direct --parity <TAB>` suggests `none`, `odd`, `even`. `scripts/install-cli.sh` builds + installs binary + completions + man page.
+**Deliverable:** `bothwire settings set output_format json` persists defaults. `bothwire direct --parity <TAB>` suggests `none`, `odd`, `even`. `scripts/install-cli.sh` builds + installs binary + completions + man page.
 
 ---
 
@@ -368,10 +368,10 @@ This table shows all commands the per-session socket will support after CLI work
 
 ### As an MCP Tool Server
 
-The most powerful integration path for Claude Code is exposing Binate as an **MCP (Model Context Protocol) tool server**. This would allow Claude Code to directly call Binate functions as tools.
+The most powerful integration path for Claude Code is exposing Bothwire as an **MCP (Model Context Protocol) tool server**. This would allow Claude Code to directly call Bothwire functions as tools.
 
 ```json
-// Example MCP tool definitions Binate would expose
+// Example MCP tool definitions Bothwire would expose
 {
   "tools": [
     {
@@ -403,9 +403,9 @@ The most powerful integration path for Claude Code is exposing Binate as an **MC
 }
 ```
 
-**Implementation:** A thin MCP server (Python or Node.js) that translates MCP tool calls into Binate socket commands. Could be:
-- A standalone `binate-mcp` process that connects to the Binate sockets
-- Built into the CLI: `binate mcp serve` starts an MCP stdio server
+**Implementation:** A thin MCP server (Python or Node.js) that translates MCP tool calls into Bothwire socket commands. Could be:
+- A standalone `bothwire-mcp` process that connects to the Bothwire sockets
+- Built into the CLI: `bothwire mcp serve` starts an MCP stdio server
 
 ### As CLI Tools for Claude Code
 
@@ -413,33 +413,33 @@ Even without MCP, Claude Code can use the CLI directly via Bash:
 
 ```bash
 # Claude Code can run these directly
-binate ports list --json
-binate send "AT\r\n"
-binate receive --wait-for "OK" --timeout 5 --json
-binate modem status --json
-binate decoders messages --last 10 --json
+bothwire ports list --json
+bothwire send "AT\r\n"
+bothwire receive --wait-for "OK" --timeout 5 --json
+bothwire modem status --json
+bothwire decoders messages --last 10 --json
 ```
 
 The `--json` flag is critical for AI consumption — structured output that Claude Code can parse reliably.
 
 ### CLAUDE.md Integration for AI Discoverability
 
-To make Binate's CLI discoverable by Claude Code when working in the Binate project or with serial devices, the project's CLAUDE.md should document available CLI commands. See the "CLAUDE.md Evolution Strategy" section below.
+To make Bothwire's CLI discoverable by Claude Code when working in the Bothwire project or with serial devices, the project's CLAUDE.md should document available CLI commands. See the "CLAUDE.md Evolution Strategy" section below.
 
 ---
 
 ## CLAUDE.md Evolution Strategy
 
-As Binate grows, the CLAUDE.md should evolve to document CLI capabilities so that Claude Code (and developers reading the file) can discover and use them. Here's the strategy:
+As Bothwire grows, the CLAUDE.md should evolve to document CLI capabilities so that Claude Code (and developers reading the file) can discover and use them. Here's the strategy:
 
 ### New Section: `## CLI Reference`
 
 Add after the existing `## Python Scripting Bridge` section:
 
 ```markdown
-## CLI Tool (`binate`)
+## CLI Tool (`bothwire`)
 
-Binate ships a CLI tool for automation, scripting, and AI agent integration.
+Bothwire ships a CLI tool for automation, scripting, and AI agent integration.
 
 ### Installation
 \`\`\`bash
@@ -451,14 +451,14 @@ cp build/Release/binate /usr/local/bin/
 ### Quick Reference
 | Command | Description |
 |---------|-------------|
-| `binate ports list` | List serial ports |
-| `binate sessions list` | List active sessions |
-| `binate send "text"` | Send to active session |
-| `binate receive --wait-for "OK"` | Wait for pattern |
-| `binate buffer` | Dump receive buffer |
-| `binate modem status` | Read CTS/DSR/DCD/RI |
-| `binate hex dump` | Dump hex view |
-| `binate decoders messages` | Get decoded messages |
+| `bothwire ports list` | List serial ports |
+| `bothwire sessions list` | List active sessions |
+| `bothwire send "text"` | Send to active session |
+| `bothwire receive --wait-for "OK"` | Wait for pattern |
+| `bothwire buffer` | Dump receive buffer |
+| `bothwire modem status` | Read CTS/DSR/DCD/RI |
+| `bothwire hex dump` | Dump hex view |
+| `bothwire decoders messages` | Get decoded messages |
 
 Use `--json` for machine-readable output (AI agents, scripts).
 Use `--session <id>` to target a specific session.
@@ -466,7 +466,7 @@ Use `--session <id>` to target a specific session.
 
 ### Rule: Every New Feature Gets a CLI Row
 
-When adding a new feature to Binate, the implementation checklist in CLAUDE.md should expand to include CLI exposure:
+When adding a new feature to Bothwire, the implementation checklist in CLAUDE.md should expand to include CLI exposure:
 
 ```markdown
 **After implementing a feature, always:**
@@ -475,7 +475,7 @@ When adding a new feature to Binate, the implementation checklist in CLAUDE.md s
 3. **Add CLI command(s)** for the new feature in `BinateCLI/Commands/`
 4. **Add socket protocol command(s)** in `ScriptServer.swift` or `AppControlServer.swift`
 5. **Update the CLI Reference table** in CLAUDE.md
-6. **Update the Python client** in `python/binate/client.py` if applicable
+6. **Update the Python client** in `python/bothwire/client.py` if applicable
 7. **Update the protocol table** in docs/CLI-Planning.md
 ```
 
@@ -487,8 +487,8 @@ Each roadmap phase item should note its CLI surface:
 ### Phase 5 — Modbus Client (TODO)
 - [ ] ModbusClient class (FC01-FC07, FC0F, FC10)
 - [ ] Modbus Client UI panel
-- [ ] **CLI: `binate modbus read <fc> <addr> <count>`**
-- [ ] **CLI: `binate modbus write <fc> <addr> <values>`**
+- [ ] **CLI: `bothwire modbus read <fc> <addr> <count>`**
+- [ ] **CLI: `bothwire modbus write <fc> <addr> <values>`**
 - [ ] **Socket: `modbus_read`, `modbus_write` commands**
 ```
 
@@ -509,7 +509,7 @@ When the MCP server is available, add to CLAUDE.md:
 ```markdown
 ## MCP Server (AI Agent Integration)
 
-Binate can act as an MCP tool server, allowing Claude Code to directly
+Bothwire can act as an MCP tool server, allowing Claude Code to directly
 interact with serial devices.
 
 ### Setup
@@ -517,8 +517,8 @@ Add to `~/.claude/claude_desktop_config.json`:
 \`\`\`json
 {
   "mcpServers": {
-    "binate": {
-      "command": "binate",
+    "bothwire": {
+      "command": "bothwire",
       "args": ["mcp", "serve"]
     }
   }
@@ -605,18 +605,18 @@ Start with **Option B** (source sharing) for Phase 1, using `#if canImport(Swift
 ### Integration Tests
 
 ```bash
-# Start Binate, create a loopback serial session, then:
-binate send "hello" && binate receive --wait-for "hello" --timeout 2
+# Start Bothwire, create a loopback serial session, then:
+bothwire send "hello" && bothwire receive --wait-for "hello" --timeout 2
 echo $?  # Should be 0
 
 # Test JSON output parsing
-binate ports list --json | python3 -c "import sys,json; print(json.load(sys.stdin))"
+bothwire ports list --json | python3 -c "import sys,json; print(json.load(sys.stdin))"
 
 # Test headless mode with socat
 socat -d -d pty,raw,echo=0 pty,raw,echo=0 &
-binate direct /dev/ttys001 --baud 115200 &
+bothwire direct /dev/ttys001 --baud 115200 &
 echo "test" > /dev/ttys002
-binate receive --wait-for "test" --timeout 2
+bothwire receive --wait-for "test" --timeout 2
 ```
 
 ---
@@ -626,7 +626,7 @@ binate receive --wait-for "test" --timeout 2
 | Risk | Mitigation |
 |------|-----------|
 | SwiftUI dependencies in model files block CLI compilation | ✅ Resolved: `#if BINATE_GUI` compilation condition (not `canImport(SwiftUI)` which is always true on macOS). 4 files guarded. |
-| Socket path collisions between headless and GUI instances | Use different socket naming: `/tmp/binate-app.sock` (GUI) vs `/tmp/binate-cli-{pid}.sock` (headless) |
+| Socket path collisions between headless and GUI instances | Use different socket naming: `/tmp/bothwire-app.sock` (GUI) vs `/tmp/bothwire-cli-{pid}.sock` (headless) |
 | CLI binary size bloat from SwiftTerm dependency | SwiftTerm is only needed for terminal emulation (views); CLI can exclude it if using framework target |
 | Backward compatibility of socket protocol | Version the protocol: `{"version": 2, "cmd": "..."}`. Server handles both v1 and v2. |
 | Race conditions in streaming mode | Use async/await with proper cancellation; test with concurrent readers |
@@ -656,34 +656,34 @@ Phase 0 ✅ ──→ Phase 1 ✅ ──→ Phase 2 ✅ ──→ Phase 3 ✅ �
 
 ## Appendix: Example AI Agent Session
 
-This shows how Claude Code would interact with Binate CLI to debug a serial device:
+This shows how Claude Code would interact with Bothwire CLI to debug a serial device:
 
 ```
 User: "The ESP32 on /dev/cu.usbserial-1420 isn't responding to AT commands. Debug it."
 
 Claude Code:
-$ binate ports list --json
+$ bothwire ports list --json
 {"ok": true, "ports": ["/dev/cu.usbserial-1420"]}
 
-$ binate sessions create serial /dev/cu.usbserial-1420 --baud 115200 --json
+$ bothwire sessions create serial /dev/cu.usbserial-1420 --baud 115200 --json
 {"ok": true, "session": {"id": "abc-123", "name": "cu.usbserial-1420", "connected": true}}
 
-$ binate send "AT\r\n"
-$ binate receive --wait-for "OK" --timeout 3 --json
+$ bothwire send "AT\r\n"
+$ bothwire receive --wait-for "OK" --timeout 3 --json
 {"ok": false, "error": "timeout", "buffer": ""}
 
 # No response — try different baud rate
-$ binate send "AT\r\n" --session abc-123
-$ binate receive --wait-for "OK" --timeout 3 --json
+$ bothwire send "AT\r\n" --session abc-123
+$ bothwire receive --wait-for "OK" --timeout 3 --json
 {"ok": false, "error": "timeout", "buffer": "garbled text here"}
 
 # Getting garbled data suggests wrong baud rate. Try 9600:
-$ binate sessions close abc-123
-$ binate sessions create serial /dev/cu.usbserial-1420 --baud 9600 --json
+$ bothwire sessions close abc-123
+$ bothwire sessions create serial /dev/cu.usbserial-1420 --baud 9600 --json
 {"ok": true, "session": {"id": "def-456", ...}}
 
-$ binate send "AT\r\n"
-$ binate receive --wait-for "OK" --timeout 3 --json
+$ bothwire send "AT\r\n"
+$ bothwire receive --wait-for "OK" --timeout 3 --json
 {"ok": true, "match": "OK", "buffer": "AT\r\nOK\r\n"}
 
 # Found it — device is at 9600 baud, not 115200.

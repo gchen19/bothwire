@@ -11,9 +11,9 @@ modify the expected response patterns.
 
 Requires: loopback adapter or socat virtual pair.
 """
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
-ser = Binate()
+ser = Bothwire()
 ser.log("=== Protocol Stress Test ===", "info")
 ser.log("Requires TX->RX loopback", "info")
 

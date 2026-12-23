@@ -11,7 +11,7 @@ set -euo pipefail
 
 [ $# -gt 0 ] || { echo "usage: $0 <binary>..." >&2; exit 2; }
 
-conf="$(cd "$(dirname "$0")/../.." && pwd)/binate-ui/src-tauri/tauri.linux.conf.json"
+conf="$(cd "$(dirname "$0")/../.." && pwd)/bothwire-ui/src-tauri/tauri.linux.conf.json"
 floor="${GLIBC_FLOOR:-$(sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p' "$conf")}"
 [ -n "$floor" ] || { echo "::error::no 'libc6 (>= X)' in $conf" >&2; exit 1; }
 

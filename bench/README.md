@@ -1,6 +1,6 @@
 # bench/ — the MCP-vs-scripts agent benchmark harness (gh #320)
 
-#168 and #261 rest on one claim: an agent does better with `binate-mcp` than by writing its
+#168 and #261 rest on one claim: an agent does better with `bothwire-mcp` than by writing its
 own `stty`/`dd`/pyserial scripts. Latency (~1 ms per MCP call) and observed defection are not
 that claim. The question is: **given the same model, prompt and device, which arm finishes more
 tasks correctly, faster and cheaper?** This directory is the part that makes that answerable:
@@ -31,7 +31,7 @@ baud rate only on Linux ptys, so `find-baud` reports `skipped` elsewhere. Gating
 
 ## How a trial runs
 
-1. Fresh fake device(s) (`binate-ui/e2e/fake-device.py`, gh #314) with `--seed N --randomize`
+1. Fresh fake device(s) (`bothwire-ui/e2e/fake-device.py`, gh #314) with `--seed N --randomize`
    and the task's overrides, in a short temp dir under `/tmp`.
 2. The prompt is rendered from the task, the seed's params, the port path(s) and the baud(s).
 3. The solver gets `solve(task, ports, baud, prompt_text)` and returns a JSON object.
@@ -88,7 +88,7 @@ profile is `sample_profile(seed)` from `fake-device.py`, with task overrides lay
 knows about their own board — and not even the baud for `find-baud`. Never line endings, echo,
 chunking, noise, timing or the prompt string. `test_bench.py` checks this for every task.
 
-Replay any trial: `python3 binate-ui/e2e/fake-device.py /tmp/x --seed N --randomize --profile '<overrides>'`.
+Replay any trial: `python3 bothwire-ui/e2e/fake-device.py /tmp/x --seed N --randomize --profile '<overrides>'`.
 
 ## Results schema
 
@@ -128,15 +128,15 @@ bytes with the `BEGIN n` … `END` check.
   It stands in for #320's "pyserial" reference, because the harness is stdlib-only and
   pyserial is not installed. It does what a careful pyserial script does. #321's arm B will
   have real pyserial preinstalled.
-- **`reference-cli`**: the same playbook through the `binate` CLI (`binate direct --background
+- **`reference-cli`**: the same playbook through the `bothwire` CLI (`bothwire direct --background
   --standalone`, `send --hex`, `hex dump --json`, `config update --baud`, `break`), with
-  `BINATE_SOCKET_DIR` pointed at a private temp dir. Pass `--binate PATH` or put `binate` on
+  `BOTHWIRE_SOCKET_DIR` pointed at a private temp dir. Pass `--bothwire PATH` or put `bothwire` on
   `PATH`; without one every trial is `skipped`. CI runs it on 5 seeds against the debug build
   that `cargo test` makes.
-- **`reference-mcp`**: the same playbook through `binate-mcp` over stdio: `direct_connect`,
+- **`reference-mcp`**: the same playbook through `bothwire-mcp` over stdio: `direct_connect`,
   `serial_send` in hex, `serial_receive` following `next_cursor`, `send_break`. It covers what
   an agent in arm A depends on, exact bytes and nothing missed between reads (gh #363). It
-  finds `binate-mcp` beside `binate`, and is run in CI the same way.
+  finds `bothwire-mcp` beside `bothwire`, and is run in CI the same way.
 
 ## Adding agent arms (#321)
 
@@ -147,7 +147,7 @@ from `bench/` or the current directory):
 class ArmA(solvers.Solver):
     arm = "A-mcp"
     def solve(self, task, ports, baud, prompt_text):
-        # claude -p "<prompt_text>" --output-format stream-json, binate-mcp (core profile) + Bash
+        # claude -p "<prompt_text>" --output-format stream-json, bothwire-mcp (core profile) + Bash
         # fill self.meta: tool_calls, tokens_in, tokens_out, cost_usd, retries
         return tasks.parse_answer(final_text)
 ```
@@ -159,8 +159,8 @@ wall-clock budget. Raise `SolverSkipped` when the arm can't run (no API key).
 **Fairness rules.** Both arms get the same model, system prompt, task prompt (byte-identical:
 it is a pure function of task, seed, ports and baud), max turns, wall-clock budget, a clean
 working dir outside `/tmp/bn.*`, and the same seed list, with arm order interleaved per seed.
-Arm A: Claude Code headless with `binate-mcp` registered (`core` profile) and Bash allowed.
-Arm B: the same without the Binate MCP; Bash and Python allowed, pyserial preinstalled so the
+Arm A: Claude Code headless with `bothwire-mcp` registered (`core` profile) and Bash allowed.
+Arm B: the same without the Bothwire MCP; Bash and Python allowed, pyserial preinstalled so the
 arm is not penalised for setup. Neither arm is told quirks. Grading is the same oracle for
 both, from the device's record. A fallback from arm A to Bash for serial I/O is recorded, not
 forbidden: it is the defection #168 wants measured.

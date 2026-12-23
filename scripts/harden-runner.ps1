@@ -6,7 +6,7 @@
 #      communication" drops. AC sleep is already "never," but hibernate has
 #      separate triggers (low-battery, lid close, group policy).
 #   2. Disable USB selective suspend: Windows can power-cycle USB devices
-#      automatically; on a serial-terminal project (binate) that's worse than
+#      automatically; on a serial-terminal project (bothwire) that's worse than
 #      idle CPU savings. Apply on both AC + DC for completeness.
 #   3. Disable network-adapter "allow computer to turn off this device to
 #      save power" on every active adapter. Common cause of intermittent

@@ -12,14 +12,14 @@ Typical AT firmware commands:
 
 Adapt the SSID/password below for your network.
 """
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
 # ── Configuration ───────────────────────────────────────────────
 WIFI_SSID = "YourNetwork"
 WIFI_PASS = "YourPassword"
 TIMEOUT = 10
 
-ser = Binate()
+ser = Bothwire()
 ser.log("=== ESP32 Wi-Fi Provisioning ===", "info")
 
 # Step 1: Verify basic connectivity

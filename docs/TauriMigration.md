@@ -133,7 +133,7 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 ### Phase 0: Scaffold (DONE)
 
-- [x] Tauri project created (`binate-ui/`)
+- [x] Tauri project created (`bothwire-ui/`)
 - [x] React + TypeScript + Vite configured
 - [x] xterm.js integrated with terminal rendering
 - [x] Basic toolbar (port picker, baud, connect/disconnect)
@@ -250,12 +250,12 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 - [x] `script_server.rs` — Unix domain socket server in Rust (Linux/macOS)
 - [x] JSON command protocol (same wire format as Swift version)
-- [x] Python `binate` client package — same API on every OS; the transport is
+- [x] Python `bothwire` client package — same API on every OS; the transport is
       a Unix domain socket on macOS/Linux and a named pipe on Windows (gh #46)
 - [x] Script panel UI — ScriptPanel component (output log with pass/fail, state indicator)
 - [x] Batch script runner
 - [x] Pause/resume/step execution control
-- [x] Named pipes for Windows — implemented in `ipc.rs` (via the `interprocess` crate, `\\.\pipe\binate-{name}`, `cfg(windows)`-gated) and tested. The Python bridge speaks the same JSON protocol on Windows but over the named pipe: `scripts.rs` resolves the interpreter via the `py`/`python` launcher (no `python3` on stock Windows) and `python/binate/client.py` opens the pipe instead of `AF_UNIX` (gh #46). Known constraint: Windows named pipes have no read timeout, so clients must disconnect before `server.stop()` joins the listener thread.
+- [x] Named pipes for Windows — implemented in `ipc.rs` (via the `interprocess` crate, `\\.\pipe\bothwire-{name}`, `cfg(windows)`-gated) and tested. The Python bridge speaks the same JSON protocol on Windows but over the named pipe: `scripts.rs` resolves the interpreter via the `py`/`python` launcher (no `python3` on stock Windows) and `python/bothwire/client.py` opens the pipe instead of `AF_UNIX` (gh #46). Known constraint: Windows named pipes have no read timeout, so clients must disconnect before `server.stop()` joins the listener thread.
 
 ### Phase 9: Advanced Features (MOSTLY DONE)
 
@@ -297,12 +297,12 @@ Replaces Apple's SF Symbols (macOS-only, license-restricted).
 
 **Goal:** Replace Swift CLI with Rust CLI using `clap`.
 
-- [x] `clap` command structure — **21 subcommands** in `bin/binate.rs`
+- [x] `clap` command structure — **21 subcommands** in `bin/bothwire.rs`
 - [x] Shares Rust backend library (serial, decoders, hex, transfers)
-- [x] `binate direct <port>` headless mode
+- [x] `bothwire direct <port>` headless mode
 - [x] All Swift CLI commands ported: ports, send, hex, decoders, config, settings, info, status, buffer, break, modem, receive, log, script, follow, sessions, profiles
 - [x] Plus extras beyond the Swift CLI: `router` (bridge/sniff) and `modbus` (client/server)
-- [x] Shell completions via `clap_complete` (`binate completions <shell>` — bash/zsh/fish/PowerShell/elvish)
+- [x] Shell completions via `clap_complete` (`bothwire completions <shell>` — bash/zsh/fish/PowerShell/elvish)
 - [x] JSON output mode (`--json`, per-command flag honored across commands)
 
 **Note:** The Rust CLI now matches the Swift CLI's full command set (and adds `router`/`modbus`). The Swift CLI continues to work independently on macOS and Linux.
@@ -331,7 +331,7 @@ Once the Tauri app reaches full UI polish, the SwiftUI app can optionally be ret
 ### Development
 
 ```bash
-cd binate-ui
+cd bothwire-ui
 npm install                    # Frontend deps (once)
 cargo tauri dev                # Dev mode with hot-reload
 ```

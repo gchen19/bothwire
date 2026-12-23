@@ -16,9 +16,9 @@
 set -euo pipefail
 
 REQUIRED=(
-    'Binate_*.dmg' 'Binate-macos-*.app.tar.gz' 'binate-macos-*' 'binate-mcp-macos-*'
-    'Binate_*-setup.exe' 'Binate_*.msi' 'binate-ui-windows-*.exe' 'binate-windows-*.exe' 'binate-mcp-windows-*.exe'
-    'Binate_*.deb' 'Binate-*.rpm' 'binate-ui-linux-*' 'binate-linux-*' 'binate-mcp-linux-*'
+    'Bothwire_*.dmg' 'Bothwire-macos-*.app.tar.gz' 'bothwire-macos-*' 'bothwire-mcp-macos-*'
+    'Bothwire_*-setup.exe' 'Bothwire_*.msi' 'bothwire-ui-windows-*.exe' 'bothwire-windows-*.exe' 'bothwire-mcp-windows-*.exe'
+    'Bothwire_*.deb' 'Bothwire-*.rpm' 'bothwire-ui-linux-*' 'bothwire-linux-*' 'bothwire-mcp-linux-*'
     LICENSE NOTICE THIRD-PARTY-NOTICES.txt
 )
 
@@ -75,7 +75,7 @@ cmd_publish() {
     case "$state" in
         published) refuse_published ;;
         absent)
-            local flags=(--draft --title "Binate $TAG" --notes-file "$notes")
+            local flags=(--draft --title "Bothwire $TAG" --notes-file "$notes")
             case "$TAG" in *-*) flags+=(--prerelease) ;; esac
             # In a separate downloads repository the tag does not exist yet.
             [ "$RELEASE_REPO" != "${GITHUB_REPOSITORY:-}" ] || flags+=(--verify-tag)

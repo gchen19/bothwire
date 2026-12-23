@@ -2,7 +2,7 @@
 # is a certificate, so without this its first run would be a signed release.
 $ErrorActionPreference = 'Stop'
 $sign = Join-Path $PSScriptRoot 'windows-sign.ps1'
-$work = Join-Path ([IO.Path]::GetTempPath()) "binate sign test $PID"
+$work = Join-Path ([IO.Path]::GetTempPath()) "bothwire sign test $PID"
 $log = Join-Path $work 'calls.txt'
 $failed = 0
 function Check($name, $ok) {

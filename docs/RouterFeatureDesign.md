@@ -2,10 +2,10 @@
 
 ## 1. Concept
 
-Binate connects to **two** interfaces (serial, SSH, or shell) and transparently forwards data between them:
+Bothwire connects to **two** interfaces (serial, SSH, or shell) and transparently forwards data between them:
 
 ```
-Device A  ←──TX/RX──→  Binate Router  ←──TX/RX──→  Device B
+Device A  ←──TX/RX──→  Bothwire Router  ←──TX/RX──→  Device B
                             │
                     ┌───────┴───────┐
                     │  Traffic Log  │
@@ -45,7 +45,7 @@ The router acts as a man-in-the-middle observer. Every byte that arrives from **
 **What goes wrong:**
 - Identical to baud rate mismatch at the byte level — the kernel buffer fills, writes block.
 - Unlike baud rate mismatch, this can happen even at identical baud rates if one device sends bursts while the other's UART is busy.
-- The device has no way to know Binate is overwhelmed — it has no CTS signal to check.
+- The device has no way to know Bothwire is overwhelmed — it has no CTS signal to check.
 
 **Graceful handling:**
 - **At connection time:** If neither port has CTS flow control enabled, show an informational note: "Hardware flow control is disabled on both ports. Burst traffic may cause data loss."
@@ -413,7 +413,7 @@ A "Router" tab in Preferences, or a gear menu in the router toolbar:
 | **CSV (.csv)** | `timestamp, direction, hex_bytes, ascii` — importable into spreadsheets |
 | **Raw binary A→B (.bin)** | Only the bytes forwarded from A to B, in order, no metadata |
 | **Raw binary B→A (.bin)** | Only the bytes forwarded from B to A |
-| **PCAP-like (.binate)** | Custom format preserving full metadata (timestamps, direction, byte counts, connection state changes, errors). Reloadable by Binate for offline analysis. |
+| **PCAP-like (.bothwire)** | Custom format preserving full metadata (timestamps, direction, byte counts, connection state changes, errors). Reloadable by Bothwire for offline analysis. |
 
 ---
 

@@ -37,8 +37,8 @@
 set -euo pipefail
 
 TMP="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-KEYCHAIN="$TMP/binate-release.keychain-db"
-SEARCH_LIST_SAVE="$TMP/binate-release.keychain-search-list"
+KEYCHAIN="$TMP/bothwire-release.keychain-db"
+SEARCH_LIST_SAVE="$TMP/bothwire-release.keychain-search-list"
 
 emit_env() { if [ -n "${GITHUB_ENV:-}" ]; then echo "$1=$2" >> "$GITHUB_ENV"; else echo "env $1=$2"; fi; }
 emit_out() { if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$1=$2" >> "$GITHUB_OUTPUT"; else echo "output $1=$2"; fi; }
@@ -65,7 +65,7 @@ cmd_setup() {
     umask 077 # the certificate and API key are written to disk below
     local kc_pass p12
     kc_pass="$(openssl rand -hex 24)"
-    p12="$TMP/binate-release.p12"
+    p12="$TMP/bothwire-release.p12"
     printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$p12"
 
     security list-keychains -d user | sed 's/^ *//; s/"//g' > "$SEARCH_LIST_SAVE"
@@ -94,7 +94,7 @@ cmd_setup() {
     # Tauri notarizes the .app itself when these are in its environment.
     # They are exported only when complete: Tauri treats a variable that is
     # present but empty as "notarize with nothing" and fails the build.
-    # BINATE_NOTARIZED makes sign-binaries keep the promise made here: the
+    # BOTHWIRE_NOTARIZED makes sign-binaries keep the promise made here: the
     # release notes drop the quarantine steps on the strength of it.
     case "$(notary_mode)" in
         api-key)
@@ -103,13 +103,13 @@ cmd_setup() {
             emit_env APPLE_API_ISSUER "$APPLE_API_ISSUER"
             emit_env APPLE_API_KEY "$APPLE_API_KEY"
             emit_env APPLE_API_KEY_PATH "$p8"
-            emit_env BINATE_NOTARIZED true
+            emit_env BOTHWIRE_NOTARIZED true
             emit_out notarized true ;;
         apple-id)
             emit_env APPLE_ID "$APPLE_ID"
             emit_env APPLE_PASSWORD "$APPLE_PASSWORD"
             emit_env APPLE_TEAM_ID "$APPLE_TEAM_ID"
-            emit_env BINATE_NOTARIZED true
+            emit_env BOTHWIRE_NOTARIZED true
             emit_out notarized true ;;
         none)
             echo "::warning::signed but NOT notarized: no notarization credentials. Gatekeeper will still block a downloaded copy."
@@ -131,7 +131,7 @@ cmd_sign_binaries() {
 
     local mode
     mode="$(notary_mode)"
-    if [ "$mode" = none ] && [ "${BINATE_NOTARIZED:-}" = true ]; then
+    if [ "$mode" = none ] && [ "${BOTHWIRE_NOTARIZED:-}" = true ]; then
         echo "::error::setup announced a notarized release, but the credentials did not reach sign-binaries" >&2
         exit 1
     elif [ "$mode" = none ]; then
@@ -139,7 +139,7 @@ cmd_sign_binaries() {
         return 0
     fi
     # notarytool takes one archive; ditto -c archives one source, so stage.
-    local stage="$TMP/binate-binaries-notarize" zip="$TMP/binate-binaries-notarize.zip"
+    local stage="$TMP/bothwire-binaries-notarize" zip="$TMP/bothwire-binaries-notarize.zip"
     rm -rf "$stage" "$zip"; mkdir -p "$stage"; cp "$@" "$stage/"
     ditto -c -k --keepParent "$stage" "$zip"
     local credentials result

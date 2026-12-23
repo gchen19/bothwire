@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in each Binate release, for the people who install it. The
+What changed in each Bothwire release, for the people who install it. The
 Release workflow copies a version's section into its GitHub Release, above
 GitHub's generated list of merged pull requests, and refuses to build a tag
 whose version has no section here.
@@ -10,11 +10,11 @@ follow [Semantic Versioning](https://semver.org/); before 1.0, a minor bump
 (0.x.0) may break things and a patch bump may not.
 
 Add entries under **Unreleased** as you merge. `npm run release:bump --
-<version>` in `binate-ui/` turns that heading into the new version.
+<version>` in `bothwire-ui/` turns that heading into the new version.
 
 ## [Unreleased]
 
-First public release. Binate is a serial terminal for embedded work, with a
+First public release. Bothwire is a serial terminal for embedded work, with a
 desktop app, a command-line tool and an MCP server that share one engine.
 
 ### Added
@@ -27,9 +27,9 @@ desktop app, a command-line tool and an MCP server that share one engine.
   it was lost and came back. Reconnect brings the session back with one press;
   Auto-reconnect does it for you, and finds the same device if it returns under
   another name.
-- `binate`, a command-line tool that drives the app's sessions or opens a port
-  on its own (`binate direct`).
-- `binate-mcp`, an MCP server so AI agents can work with serial devices.
+- `bothwire`, a command-line tool that drives the app's sessions or opens a port
+  on its own (`bothwire direct`).
+- `bothwire-mcp`, an MCP server so AI agents can work with serial devices.
 - Installers: `.dmg` (macOS, Apple Silicon and Intel), NSIS and MSI (Windows),
   `.deb` and `.rpm` (Linux with glibc 2.35 or later: Ubuntu 22.04, Debian 12,
   Fedora), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
@@ -37,6 +37,13 @@ desktop app, a command-line tool and an MCP server that share one engine.
   steps for the unsigned macOS and Windows builds (Open Anyway, SmartScreen).
 - Apache-2.0 licence. Every installer includes the licence and the notices for
   the third-party software in it; they are also attached to each release.
+
+### Changed
+- Binate is now Bothwire. The first start copies your Binate settings, profiles,
+  macros, decoders and Modbus clients, and leaves the old folder as it was. The
+  commands, the MCP server, the Python package and the `BOTHWIRE_*` variables
+  have new names, and the old ones no longer work: see
+  [Upgrading from Binate](docs/Upgrading.md) (#368).
 
 ### Fixed
 - With several sessions open, typing, Break, DTR/RTS, macros, file sends and

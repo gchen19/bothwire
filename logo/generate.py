@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Binate logo generator — the single source of truth for the mark.
+Bothwire logo generator — the single source of truth for the mark.
 
 Everything in this folder except this file is generated output. Edit the
 geometry and palette tables below, re-run, and every variant, raster and
@@ -35,9 +35,10 @@ DIST = HERE / "dist"
 # ---------------------------------------------------------------------------
 # THE BYTE
 #
-# The vertical axis is one byte rendered twice. 0x42 is ASCII 'B' — the high
-# nibble is drawn above the hub as the human sees it, the low nibble below as
-# the agent sees it. Change this and the column redraws; keep it to one byte.
+# The vertical axis is one byte in two notations. 0x42 is ASCII 'B', the initial
+# of Bothwire — the high nibble is drawn above the hub as the human sees it, the
+# low nibble below as the agent sees it. Change this and the column redraws;
+# keep it to one byte.
 # ---------------------------------------------------------------------------
 BYTE = 0x42
 
@@ -55,12 +56,12 @@ GEO = {
     "cursor":     {"x": 29.5, "y": 29.5, "w": 5.0, "h": 5.0, "rx": 1.1},
 
     # the wire: a serial square wave. Pulse rises on the left leg and falls on
-    # the right — full duplex, drawn.
+    # the right — one pulse per direction, TX and RX.
     "wire_left":   "M25 32 H22.5 V28.6 H19 V32 H15.5",
     "wire_right":  "M39 32 H41.5 V35.4 H45 V32 H48.5",
     "wire_stroke": 2.2,
 
-    # the paired endpoints. Hollow = the device under test, filled = Binate.
+    # the paired endpoints. Hollow = the device under test, filled = Bothwire.
     "node_r":       3.2,
     "node_left_x":  11.5,
     "node_right_x": 52.5,
@@ -78,7 +79,7 @@ GEO = {
 }
 
 # ---------------------------------------------------------------------------
-# PALETTE — pulled from binate-ui/src/styles.css. No new colours.
+# PALETTE — pulled from bothwire-ui/src/styles.css. No new colours.
 #
 #   wire   the serial link, nodes, hub frame      --accent
 #   human  the human's reading of the byte        --terminal-fg
@@ -111,7 +112,15 @@ WORDMARK_FONT_STACK = (
     "ui-monospace, 'SF Mono', SFMono-Regular, Menlo, "
     "'JetBrains Mono', Consolas, monospace"
 )
-TAGLINE = "IS NOT ANOTHER TERMINAL EMULATOR"
+WORDMARK = "bothwire"
+TAGLINE = "SERIAL TERMINAL FOR EMBEDDED WORK"
+# --fg-faint in styles.css, per theme.
+TAGLINE_FILL = {"dark": "#9b9b9b", "light": "#646464"}
+# The mark's ink starts 11.2 units in from the left edge. The tagline is the
+# wider line and ends about 11 units from the right edge at this width, so the
+# lockup sits centred in its box. Check it again if either line changes.
+WORDMARK_W = 282
+WORDMARK_MARGIN = 11
 
 
 # ---------------------------------------------------------------------------
@@ -231,18 +240,18 @@ def icon_svg(pal_name: str, desc: str, byte: int = BYTE) -> str:
     style = ADAPTIVE_STYLE if pal_name == "adaptive" else ""
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"'
-        ' role="img" aria-labelledby="binate-title binate-desc">\n'
-        "  <title id=\"binate-title\">Binate</title>\n"
-        f"  <desc id=\"binate-desc\">{desc}</desc>\n"
+        ' role="img" aria-labelledby="bothwire-title bothwire-desc">\n'
+        "  <title id=\"bothwire-title\">Bothwire</title>\n"
+        f"  <desc id=\"bothwire-desc\">{desc}</desc>\n"
         f"{style}"
         f"{mark_body(pal, byte)}"
         "</svg>\n"
     )
 
 
-SMALL_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-labelledby="binate-title binate-desc">
-  <title id="binate-title">Binate</title>
-  <desc id="binate-desc">Small-size Binate mark, simplified for 16 to 24 pixel rendering: favicons, tray icons, tab strips.</desc>
+SMALL_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-labelledby="bothwire-title bothwire-desc">
+  <title id="bothwire-title">Bothwire</title>
+  <desc id="bothwire-desc">Small-size Bothwire mark, simplified for 16 to 24 pixel rendering: favicons, tray icons, tab strips.</desc>
 
   <!-- Hand-tuned for <= 24px; NOT a scale of the full mark. The eight-bit
        column collapses to two cells per arm and the square wave to a single
@@ -296,9 +305,9 @@ def app_icon_svg(kind: str, body: str, desc: str) -> str:
     g = _fmt(grid)
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {g} {g}" width="{g}" height="{g}"'
-        ' role="img" aria-labelledby="binate-title binate-desc">\n'
-        "  <title id=\"binate-title\">Binate</title>\n"
-        f"  <desc id=\"binate-desc\">{desc}</desc>\n"
+        ' role="img" aria-labelledby="bothwire-title bothwire-desc">\n'
+        "  <title id=\"bothwire-title\">Bothwire</title>\n"
+        f"  <desc id=\"bothwire-desc\">{desc}</desc>\n"
         f'  <rect x="{_fmt(inset)}" y="{_fmt(inset)}" width="{_fmt(side)}" height="{_fmt(side)}"'
         f' rx="{_fmt(rx)}" fill="{APP_TILE_FILL}"/>\n'
         f'  <g transform="translate({_fmt(shift)} {_fmt(shift)}) scale({_fmt(scale)})">\n'
@@ -314,67 +323,82 @@ def _small_body(pal: dict) -> str:
     return "".join(f"  {ln}\n" if ln else "\n" for ln in inner.strip("\n").split("\n"))
 
 
-def wordmark_svg(byte: int = BYTE) -> str:
-    pal = PALETTES["dark"]
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 296 72" width="296" height="72" role="img" aria-labelledby="binate-title binate-desc">
-  <title id="binate-title">Binate</title>
-  <desc id="binate-desc">Horizontal Binate lockup: the plus mark, the wordmark, and the recursive tagline.</desc>
+def _lockup(theme: str, width: int, desc: str, notes: str, text: str, byte: int) -> str:
+    """The mark and its two lines of text, shared by the live and outlined files."""
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 72" width="{width}" height="72" role="img" aria-labelledby="bothwire-title bothwire-desc">
+  <title id="bothwire-title">Bothwire</title>
+  <desc id="bothwire-desc">{desc}</desc>
 
-  <!-- The text is live so it stays editable. Before shipping anywhere the
-       font is not guaranteed (GitHub social card, press kit), run:
-           ./generate.py wordmark-outline
-       which writes binate-wordmark-outlined.svg with the text as paths. -->
-
+{notes}
   <!-- ========== MARK ========== -->
   <g transform="translate(4,4)">
-{mark_body(pal, byte, indent="    ")}  </g>
+{mark_body(PALETTES[theme], byte, indent="    ")}  </g>
 
   <!-- ========== WORDMARK ==========
        Clear space left of the text = one node diameter. -->
-  <text x="84" y="39" font-family="{WORDMARK_FONT_STACK}"
-        font-size="29" font-weight="600" letter-spacing="1.4" fill="{pal['human']}">binate</text>
-
-  <text x="85" y="56" font-family="{WORDMARK_FONT_STACK}"
-        font-size="8" letter-spacing="0.85" fill="#8a8a8a">{TAGLINE}</text>
+{text}
 </svg>
 '''
 
 
+def _wordmark_name(theme: str, outlined: bool = False) -> str:
+    return ("bothwire-wordmark" + ("-light" if theme == "light" else "")
+            + ("-outlined" if outlined else "") + ".svg")
+
+
+def wordmark_svg(theme: str = "dark", byte: int = BYTE) -> str:
+    notes = f'''  <!-- The text is live so it stays editable. Before shipping anywhere the
+       font is not guaranteed (GitHub social card, press kit), run:
+           ./generate.py wordmark-outline
+       which writes {_wordmark_name(theme, True)} with the text as paths. -->
+'''
+    text = f'''  <text x="84" y="39" font-family="{WORDMARK_FONT_STACK}"
+        font-size="29" font-weight="600" letter-spacing="1.4" fill="{PALETTES[theme]['human']}">{WORDMARK}</text>
+
+  <text x="85" y="56" font-family="{WORDMARK_FONT_STACK}"
+        font-size="8" letter-spacing="0.85" fill="{TAGLINE_FILL[theme]}">{TAGLINE}</text>'''
+    return _lockup(
+        theme, WORDMARK_W,
+        f"Horizontal Bothwire lockup for {theme} backgrounds: the plus mark, the wordmark, "
+        "and the tagline.",
+        notes, text, byte)
+
+
 def build_svgs(byte: int = BYTE) -> list[Path]:
     files = {
-        "binate-icon.svg": icon_svg(
+        "bothwire-icon.svg": icon_svg(
             "dark",
             "A plus-shaped mark. The horizontal axis is a serial link: a hollow node and "
             "a filled node joined by a square-wave signal. The vertical axis is the byte "
             f"{byte:#04x} rendered twice — as terminal character cells above, as raw bits below.",
             byte,
         ),
-        "binate-icon-light.svg": icon_svg("light", "Light-theme variant of the Binate mark.", byte),
-        "binate-icon-mono.svg": icon_svg(
+        "bothwire-icon-light.svg": icon_svg("light", "Light-theme variant of the Bothwire mark.", byte),
+        "bothwire-icon-mono.svg": icon_svg(
             "mono",
-            "Single-colour Binate mark. Inherits currentColor. The human/agent distinction "
+            "Single-colour Bothwire mark. Inherits currentColor. The human/agent distinction "
             "survives without hue because it is carried by form: outlined cells above, "
             "solid bars below.",
             byte,
         ),
-        "binate-icon-adaptive.svg": icon_svg(
+        "bothwire-icon-adaptive.svg": icon_svg(
             "adaptive",
-            "Theme-adaptive Binate mark. Resolves the app's CSS custom properties when "
+            "Theme-adaptive Bothwire mark. Resolves the app's CSS custom properties when "
             "inlined; falls back to prefers-color-scheme when standalone.",
             byte,
         ),
-        "binate-icon-small.svg": SMALL_SVG.format(**PALETTES["dark"]),
-        "binate-icon-app.svg": app_icon_svg(
+        "bothwire-icon-small.svg": SMALL_SVG.format(**PALETTES["dark"]),
+        "bothwire-icon-app.svg": app_icon_svg(
             "full", mark_body(PALETTES["dark"], byte, indent="    "),
-            "Binate app icon: the dark-theme mark on a dark rounded-rect tile, so it "
+            "Bothwire app icon: the dark-theme mark on a dark rounded-rect tile, so it "
             "reads on any Dock, Finder or taskbar background.",
         ),
-        "binate-icon-app-small.svg": app_icon_svg(
+        "bothwire-icon-app-small.svg": app_icon_svg(
             "small", _small_body(PALETTES["dark"]),
-            "Small-size Binate app icon: the simplified mark on a dark tile, for 16 to "
+            "Small-size Bothwire app icon: the simplified mark on a dark tile, for 16 to "
             "24 pixel rendering.",
         ),
-        "binate-wordmark.svg": wordmark_svg(byte),
+        **{_wordmark_name(t): wordmark_svg(t, byte) for t in TAGLINE_FILL},
     }
     written = []
     for name, content in files.items():
@@ -414,12 +438,14 @@ def build_raster(byte: int = BYTE):
     out.mkdir(parents=True, exist_ok=True)
     for size in PNG_SIZES:
         # below 32px the simplified mark is the correct artwork, not a scale
-        src = HERE / ("binate-icon-small.svg" if size < 32 else "binate-icon.svg")
-        dst = out / f"binate-{size}.png"
+        src = HERE / ("bothwire-icon-small.svg" if size < 32 else "bothwire-icon.svg")
+        dst = out / f"bothwire-{size}.png"
         cairosvg.svg2png(url=str(src), write_to=str(dst), output_width=size, output_height=size)
         print(f"  wrote png/{dst.name}  (from {src.name})")
-    for name, src in (("binate-light", "binate-icon-light.svg"),
-                      ("binate-wordmark", "binate-wordmark.svg")):
+    for name, src in (("bothwire-light", "bothwire-icon-light.svg"),
+                      # outlined, so the PNG does not depend on installed fonts
+                      ("bothwire-wordmark", _wordmark_name("dark", True)),
+                      ("bothwire-wordmark-light", _wordmark_name("light", True))):
         dst = out / f"{name}.png"
         cairosvg.svg2png(url=str(HERE / src), write_to=str(dst), output_width=1024)
         print(f"  wrote png/{dst.name}")
@@ -453,7 +479,7 @@ TAURI = {
 
 def _render(size: int, path: Path):
     import cairosvg
-    src = HERE / ("binate-icon-app-small.svg" if size < 32 else "binate-icon-app.svg")
+    src = HERE / ("bothwire-icon-app-small.svg" if size < 32 else "bothwire-icon-app.svg")
     cairosvg.svg2png(url=str(src), write_to=str(path), output_width=size, output_height=size)
 
 
@@ -486,7 +512,7 @@ def build_icons(byte: int = BYTE):
         pngs[size] = p
 
     # --- .icns -------------------------------------------------------------
-    iconset = out / "Binate.iconset"
+    iconset = out / "Bothwire.iconset"
     iconset.mkdir(exist_ok=True)
     for name, size in ICONSET.items():
         (iconset / name).write_bytes(pngs[size].read_bytes())
@@ -515,7 +541,7 @@ def build_icons(byte: int = BYTE):
     _cleanup(tmp)
 
     print("\n  to adopt these as the app icon:")
-    print("    cp logo/dist/icons/{icon.icns,icon.ico,*.png} binate-ui/src-tauri/icons/")
+    print("    cp logo/dist/icons/{icon.icns,icon.ico,*.png} bothwire-ui/src-tauri/icons/")
 
 
 # ---------------------------------------------------------------------------
@@ -573,32 +599,22 @@ def _text_paths(text, font_path, size, x, y, tracking, fill):
 def build_wordmark_outline(font_arg: str | None, byte: int = BYTE):
     _need("fontTools", "fonttools")
     font = _find_font(font_arg)
-    pal = PALETTES["dark"]
-
-    word, word_end = _text_paths("binate", font, 29, 84, 39, 1.4, pal["human"])
-    tag, tag_end = _text_paths(TAGLINE, font, 8, 85, 56, 0.85, "#8a8a8a")
-    # the box has to clear whichever run is wider — with a wide font the
-    # tagline can outrun the wordmark
-    width = max(296, int(max(word_end, tag_end)) + 8)
-
-    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 72" width="{width}" height="72" role="img" aria-labelledby="binate-title binate-desc">
-  <title id="binate-title">Binate</title>
-  <desc id="binate-desc">Horizontal Binate lockup with the text converted to outlines. Font-independent.</desc>
-
-  <!-- GENERATED by generate.py wordmark-outline -->
+    notes = f'''  <!-- GENERATED by generate.py wordmark-outline -->
   <!-- Text outlined from: {font.name} -->
-
-  <g transform="translate(4,4)">
-{mark_body(pal, byte, indent="    ")}  </g>
-
-{word}
-
-{tag}
-</svg>
 '''
-    dst = HERE / "binate-wordmark-outlined.svg"
-    dst.write_text(svg)
-    print(f"  wrote {dst.name}  (outlined from {font.name})")
+    for theme, faint in TAGLINE_FILL.items():
+        word, word_end = _text_paths(WORDMARK, font, 29, 84, 39, 1.4, PALETTES[theme]["human"])
+        tag, tag_end = _text_paths(TAGLINE, font, 8, 85, 56, 0.85, faint)
+        # the box has to clear whichever run is wider — with a wide font the
+        # tagline can outrun the width chosen for the live text
+        width = max(WORDMARK_W, round(max(word_end, tag_end)) + WORDMARK_MARGIN)
+        dst = HERE / _wordmark_name(theme, True)
+        dst.write_text(_lockup(
+            theme, width,
+            f"Horizontal Bothwire lockup for {theme} backgrounds with the text converted to "
+            "outlines. Font-independent.",
+            notes, f"{word}\n\n{tag}", byte))
+        print(f"  wrote {dst.name}  (outlined from {font.name})")
     if "DejaVu" in font.name or "Liberation" in font.name:
         print("  note: that is a fallback font. For the intended look, re-run with")
         print("        --font /path/to/JetBrainsMono-SemiBold.ttf")
@@ -628,25 +644,23 @@ def build_sheet():
         s.paste(im, (x, y), im)
 
     d.text((30, 20), "DARK  #1e1e1e", fill=(160, 160, 160))
-    put("binate-icon.svg", 200, 30, 50)
+    put("bothwire-icon.svg", 200, 30, 50)
     for size, x, y in [(96, 270, 102), (64, 400, 118), (48, 490, 126), (32, 560, 134)]:
-        put("binate-icon.svg", size, x, y)
+        put("bothwire-icon.svg", size, x, y)
     d.text((270, 60), "primary  96 / 64 / 48 / 32", fill=(120, 120, 120))
     d.text((640, 60), "small variant  32 / 24 / 16", fill=(120, 120, 120))
     for size, x, y in [(32, 650, 134), (24, 700, 138), (16, 740, 142)]:
-        put("binate-icon-small.svg", size, x, y)
+        put("bothwire-icon-small.svg", size, x, y)
     d.text((820, 60), "mono", fill=(120, 120, 120))
-    put("binate-icon-mono.svg", 96, 850, 102)
+    put("bothwire-icon-mono.svg", 96, 850, 102)
 
-    wm = tmp / "wm.png"
-    cairosvg.svg2png(url=str(HERE / "binate-wordmark.svg"), write_to=str(wm), output_width=520)
-    im = Image.open(wm).convert("RGBA")
-    s.paste(im, (30, 300), im)
+    put(_wordmark_name("dark", True), 520, 30, 300, square=False)
 
     d.text((30, 580), "LIGHT #ffffff", fill=(90, 90, 90))
-    put("binate-icon-light.svg", 200, 30, 610)
+    put("bothwire-icon-light.svg", 200, 30, 610)
     for size, x, y in [(96, 270, 662), (64, 400, 678), (48, 490, 686), (32, 560, 694)]:
-        put("binate-icon-light.svg", size, x, y)
+        put("bothwire-icon-light.svg", size, x, y)
+    put(_wordmark_name("light", True), 520, 640, 644, square=False)
 
     dst = DIST / "contact-sheet.png"
     s.save(dst)
@@ -657,7 +671,7 @@ def build_sheet():
 # ---------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(
-        description="Binate logo generator.",
+        description="Bothwire logo generator.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__)
     ap.add_argument("step", nargs="?", default="all",

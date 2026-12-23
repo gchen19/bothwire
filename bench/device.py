@@ -24,7 +24,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-FAKE_DEVICE = os.path.join(REPO, "binate-ui", "e2e", "fake-device.py")
+FAKE_DEVICE = os.path.join(REPO, "bothwire-ui", "e2e", "fake-device.py")
 
 
 class DeviceError(RuntimeError):

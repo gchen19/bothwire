@@ -1,4 +1,4 @@
-# Releasing Binate
+# Releasing Bothwire
 
 How a version goes from `main` to something a person can download and
 install. The workflow that does the building is
@@ -12,7 +12,7 @@ is the process around it. Tracking epic: gh #148.
 2. On a branch, run the bump script, review the diff, open a PR titled
    `release: vX.Y.Z`, and merge it:
    ```bash
-   cd binate-ui && npm run release:bump -- 0.2.0
+   cd bothwire-ui && npm run release:bump -- 0.2.0
    ```
    For the first release the files already say 0.1.0; `release:bump -- 0.1.0`
    then only dates the changelog.
@@ -42,8 +42,8 @@ fetched.
 
 ## Versions
 
-- **One version, one place.** `binate-ui/src-tauri/Cargo.toml` is the source
-  of truth (gh #145). The app, `binate` and `binate-mcp` all report it;
+- **One version, one place.** `bothwire-ui/src-tauri/Cargo.toml` is the source
+  of truth (gh #145). The app, `bothwire` and `bothwire-mcp` all report it;
   `tauri.conf.json` has no version of its own and derives it. `package.json`
   is kept in lockstep. `npm run check-version` enforces both in CI, and the
   Release workflow refuses a tag that doesn't match.
@@ -60,9 +60,9 @@ fetched.
 
 | Platform | App | Standalone |
 |---|---|---|
-| macOS | `Binate_<ver>_universal.dmg`, `Binate-macos-universal.app.tar.gz` | `binate-macos-universal`, `binate-mcp-macos-universal` |
-| Windows | `Binate_<ver>_x64-setup.exe` (NSIS), `Binate_<ver>_x64_en-US.msi` | `binate-ui-windows-<arch>.exe` (portable), `binate-windows-<arch>.exe`, `binate-mcp-windows-<arch>.exe` |
-| Linux | `.deb`, `.rpm` | `binate-ui-linux-<arch>`, `binate-linux-<arch>`, `binate-mcp-linux-<arch>` |
+| macOS | `Bothwire_<ver>_universal.dmg`, `Bothwire-macos-universal.app.tar.gz` | `bothwire-macos-universal`, `bothwire-mcp-macos-universal` |
+| Windows | `Bothwire_<ver>_x64-setup.exe` (NSIS), `Bothwire_<ver>_x64_en-US.msi` | `bothwire-ui-windows-<arch>.exe` (portable), `bothwire-windows-<arch>.exe`, `bothwire-mcp-windows-<arch>.exe` |
+| Linux | `.deb`, `.rpm` | `bothwire-ui-linux-<arch>`, `bothwire-linux-<arch>`, `bothwire-mcp-linux-<arch>` |
 
 Plus `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`, and `SHA256SUMS` over
 every asset. If anything on this list is missing, the last job fails and no
@@ -71,7 +71,7 @@ draft is created. macOS is one universal build for Apple Silicon and Intel;
 
 **Linux floor.** Builds run on Ubuntu 22.04 so that they start on anything with
 glibc 2.35 or later. The number lives in
-[`tauri.linux.conf.json`](../binate-ui/src-tauri/tauri.linux.conf.json) as the
+[`tauri.linux.conf.json`](../bothwire-ui/src-tauri/tauri.linux.conf.json) as the
 package's `libc6` dependency; `scripts/release/check-glibc.sh` fails the build if
 a binary needs more, and the job then installs the `.deb` on Debian 12.
 
@@ -82,12 +82,12 @@ section fails before anything is built.
 
 ## Licences
 
-Binate is Apache-2.0. `THIRD-PARTY-NOTICES.txt` lists every shipped Rust crate
+Bothwire is Apache-2.0. `THIRD-PARTY-NOTICES.txt` lists every shipped Rust crate
 and npm package with its licence text; it is inside every installer and
 attached to each release. After any dependency change run `npm run notices` in
-`binate-ui/` and commit the result: CI fails if the file is stale, or if a
+`bothwire-ui/` and commit the result: CI fails if the file is stale, or if a
 dependency's licence is not on the allow list in
-[`third-party-notices.mjs`](../binate-ui/scripts/third-party-notices.mjs).
+[`third-party-notices.mjs`](../bothwire-ui/scripts/third-party-notices.mjs).
 
 ## Signing
 
@@ -120,15 +120,15 @@ summary says so.
 
 [`scripts/release/macos-signing.sh`](../scripts/release/macos-signing.sh)
 imports the certificate into a throwaway keychain, lets `tauri build` sign,
-notarize and staple the `.app`/`.dmg`, then signs and notarizes the `binate`
-and `binate-mcp` binaries itself, before they are staged and hashed. If
+notarize and staple the `.app`/`.dmg`, then signs and notarizes the `bothwire`
+and `bothwire-mcp` binaries itself, before they are staged and hashed. If
 notarization was announced and any part of it does not happen, the job fails. The
 keychain is deleted at the end of the job even when it fails.
 
 **Unsigned, what users see:** the `.app` is ad-hoc signed, so macOS blocks the
 first launch of a downloaded copy with "Apple could not verify…". The user
 opens it once from System Settings → Privacy & Security → *Open Anyway*. For
-the CLI, `xattr -d com.apple.quarantine binate`. Both are documented in
+the CLI, `xattr -d com.apple.quarantine bothwire`. Both are documented in
 [InstallingARelease.md](InstallingARelease.md).
 
 ### Windows (gh #140)
@@ -180,17 +180,17 @@ The notes are still generated from this repository's PRs.
 
 ## Clean-machine QA (gh #147)
 
-Before publishing, on a machine (or VM) that has never had Binate on it:
+Before publishing, on a machine (or VM) that has never had Bothwire on it:
 
 - [ ] macOS: open the `.dmg`, drag to Applications, launch. Signed: no
       warning. Unsigned: *Open Anyway* works, and nothing says "damaged".
 - [ ] Windows: run the NSIS installer and the MSI; the app launches and
       appears in *Installed apps*; uninstall removes it.
-- [ ] Linux: `sudo apt install ./Binate_*_amd64.deb` (and `dnf install` the rpm
+- [ ] Linux: `sudo apt install ./Bothwire_*_amd64.deb` (and `dnf install` the rpm
       on a Fedora box); the app launches from the menu. Include the oldest
       supported system, Ubuntu 22.04 or Debian 12.
-- [ ] Each platform: `binate --version` and `binate-mcp --version` print the
-      tag's version; `binate ports` lists ports.
+- [ ] Each platform: `bothwire --version` and `bothwire-mcp --version` print the
+      tag's version; `bothwire ports` lists ports.
 - [ ] Open a serial session against a device or a `socat` pair; send and
       receive.
 - [ ] `sha256sum -c SHA256SUMS` passes on the downloaded files.
@@ -203,7 +203,7 @@ Before publishing, on a machine (or VM) that has never had Binate on it:
   key pair (free; the public key is compiled into the app), and a public URL
   for `latest.json` — so it waits on the publishing decision above.
 - **Homebrew Cask and winget (gh #146).** Both need public download URLs. A
-  Cask in a `homebrew-binate` tap can point at the `.dmg`; winget needs a
+  Cask in a `homebrew-bothwire` tap can point at the `.dmg`; winget needs a
   manifest PR to `microsoft/winget-pkgs` per release. Both are much smoother
   with signed builds.
 - **AppImage / Flatpak (gh #141)** and **arm64 Linux / Windows builds (gh #143)**.

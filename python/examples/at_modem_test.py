@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Example: AT modem test suite.
 
-Run this from Binate's "Run Script" button while connected to an AT
+Run this from Bothwire's "Run Script" button while connected to an AT
 command-capable device (modem, cellular module, ESP32, etc.).
 
-All serial data flows through Binate's terminal view, hex view, and
+All serial data flows through Bothwire's terminal view, hex view, and
 logging — you see everything on screen while the script runs.
 """
 
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
-ser = Binate()
+ser = Bothwire()
 ser.log("=== AT Modem Test Suite ===", "info")
 
 # Test 1: Basic connectivity

@@ -28,7 +28,7 @@ section="$(awk -v v="$version" '
 section="$(printf '%s\n' "$section" | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}')"
 
 if [ -z "$section" ]; then
-    echo "::error::$file has no notes for $version. Add a '## [$version] - <date>' section (scripts: binate-ui/scripts/bump-version.mjs does this)." >&2
+    echo "::error::$file has no notes for $version. Add a '## [$version] - <date>' section (scripts: bothwire-ui/scripts/bump-version.mjs does this)." >&2
     exit 1
 fi
 printf '%s\n' "$section"

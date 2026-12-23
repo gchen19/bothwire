@@ -6,7 +6,7 @@
 >
 > **Related docs:** [CrossPlatformRoadmap.md](CrossPlatformRoadmap.md) | [CrossPlatformPAL.md](CrossPlatformPAL.md) | [CrossPlatformImplementation.md](CrossPlatformImplementation.md) | [TauriMigration.md](TauriMigration.md)
 
-This document covers the development infrastructure, CI/CD pipeline, icon licensing, and day-to-day workflow for building and maintaining Binate across macOS, Linux, and Windows.
+This document covers the development infrastructure, CI/CD pipeline, icon licensing, and day-to-day workflow for building and maintaining Bothwire across macOS, Linux, and Windows.
 
 ---
 
@@ -19,21 +19,21 @@ The project has three build paths: the macOS native app (xcodegen + Xcode), the 
 | macOS (native GUI + CLI) | `project.yml` | `xcodegen generate && xcodebuild build` | SwiftUI app + Swift CLI |
 | macOS (Swift CLI only) | `Package.swift` | `swift build` | Swift CLI + shared models |
 | Linux (Swift CLI only) | `Package.swift` | `swift build` | Swift CLI + shared models |
-| All platforms (Tauri app) | `binate-ui/src-tauri/Cargo.toml` | `cd binate-ui && cargo tauri build` | Rust backend + React frontend |
-| All platforms (Rust CLI) | `binate-ui/src-tauri/Cargo.toml` | `cd binate-ui/src-tauri && cargo build` | Rust CLI binary |
+| All platforms (Tauri app) | `bothwire-ui/src-tauri/Cargo.toml` | `cd bothwire-ui && cargo tauri build` | Rust backend + React frontend |
+| All platforms (Rust CLI) | `bothwire-ui/src-tauri/Cargo.toml` | `cd bothwire-ui/src-tauri && cargo build` | Rust CLI binary |
 
 ### Source sharing
 
 **Swift:** `Package.swift` and `project.yml` coexist in the repo root. Both include model files from `Binate/Models/`. `#if BINATE_GUI` guards SwiftUI references; `#if os(Linux)` / `#if os(macOS)` guards platform backends.
 
-**Rust/TypeScript:** The Tauri app in `binate-ui/` is self-contained with its own Cargo.toml and package.json. The Rust backend reimplements all features natively using the `serialport` crate for cross-platform serial I/O.
+**Rust/TypeScript:** The Tauri app in `bothwire-ui/` is self-contained with its own Cargo.toml and package.json. The Rust backend reimplements all features natively using the `serialport` crate for cross-platform serial I/O.
 
 ---
 
 ## 2. Repository Structure
 
 ```
-Binate/
+Bothwire/
 ├── Package.swift                  ← SwiftPM (Linux/macOS Swift CLI)
 ├── project.yml                    ← xcodegen (macOS native GUI + CLI)
 ├── .github/workflows/
@@ -48,11 +48,11 @@ Binate/
 ├── BinateTests/                  ← Swift model + GUI tests
 ├── BinateCLITests/               ← Swift CLI tests
 │
-└── binate-ui/                    ← Tauri cross-platform app
+└── bothwire-ui/                  ← Tauri cross-platform app
     ├── src/                       ← React + TypeScript frontend (13 components)
     ├── src-tauri/
     │   ├── src/                   ← Rust backend (serial, decoders, hex, logging, transfers, router, scripting, macros, profiles, settings)
-    │   ├── bin/binate.rs         ← Rust CLI (8 clap subcommands)
+    │   ├── bin/bothwire.rs       ← Rust CLI (8 clap subcommands)
     │   └── Cargo.toml
     ├── package.json
     └── vite.config.ts
@@ -68,7 +68,7 @@ The CI pipeline runs 4 jobs on every push/PR:
 
 | Job | Runner | What it does | Test count |
 |-----|--------|-------------|------------|
-| **Tauri Rust+TS** | ubuntu-24.04 | `cargo test` + `npm test` in `binate-ui/` | ~300+ Rust, ~100+ TS |
+| **Tauri Rust+TS** | ubuntu-24.04 | `cargo test` + `npm test` in `bothwire-ui/` | ~300+ Rust, ~100+ TS |
 | **Linux Swift** | ubuntu-24.04 (swift:6.0-noble) | `swift build` + `swift test` | 743 Swift tests |
 | **macOS Build** | macos-14 | `xcodegen generate` + `xcodebuild build` (app + CLI) | Build only |
 | **macOS Tests** | macos-14 | `xcodebuild test` (Binate + BinateCLI schemes) | Full Swift test suite |
@@ -83,9 +83,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Rust tests
-        run: cd binate-ui/src-tauri && cargo test
+        run: cd bothwire-ui/src-tauri && cargo test
       - name: TypeScript tests
-        run: cd binate-ui && npm ci && npm test
+        run: cd bothwire-ui && npm ci && npm test
 
   linux-swift:
     runs-on: ubuntu-24.04
@@ -140,7 +140,7 @@ jobs:
 ### Tauri development (cross-platform — primary path)
 
 ```bash
-cd binate-ui
+cd bothwire-ui
 npm install                    # Frontend deps (once)
 cargo tauri dev                # Dev mode with hot-reload
 cargo tauri build              # Release build for current platform
@@ -149,8 +149,8 @@ cargo tauri build              # Release build for current platform
 Run tests:
 
 ```bash
-cd binate-ui/src-tauri && cargo test    # Rust tests (~300+)
-cd binate-ui && npm test                # TypeScript tests (~100+)
+cd bothwire-ui/src-tauri && cargo test  # Rust tests (~300+)
+cd bothwire-ui && npm test              # TypeScript tests (~100+)
 ```
 
 ### macOS native app development
@@ -197,10 +197,10 @@ sudo usermod -a -G dialout $USER
 
 ### Windows development
 
-The Tauri app builds, tests, and ships on Windows. CI gates clippy + `cargo test` + `tauri build` + E2E (smoke) on every push/PR; release CD publishes NSIS, MSI, portable `.exe`, and the Rust `binate.exe` CLI. See [`WindowsBuildSetup.md`](WindowsBuildSetup.md) for full prerequisites and the named-pipe IPC backend in `src/ipc.rs`.
+The Tauri app builds, tests, and ships on Windows. CI gates clippy + `cargo test` + `tauri build` + E2E (smoke) on every push/PR; release CD publishes NSIS, MSI, portable `.exe`, and the Rust `bothwire.exe` CLI. See [`WindowsBuildSetup.md`](WindowsBuildSetup.md) for full prerequisites and the named-pipe IPC backend in `src/ipc.rs`.
 
 ```powershell
-cd binate-ui
+cd bothwire-ui
 npm install
 cargo clippy --all-targets -- -D warnings   # lints the Windows-only IPC code
 cargo test                                   # full Rust suite
@@ -218,7 +218,7 @@ The one outstanding gap is hardware-in-the-loop testing with a real USB serial a
 
 ### The problem
 
-Binate uses **67 unique SF Symbols** across 25 Swift files. Apple's license **explicitly restricts SF Symbols to Apple platforms only** — they cannot be extracted, redistributed, or rendered on Linux or Windows. The same restriction applies to SF Pro and SF Compact fonts.
+Bothwire uses **67 unique SF Symbols** across 25 Swift files. Apple's license **explicitly restricts SF Symbols to Apple platforms only** — they cannot be extracted, redistributed, or rendered on Linux or Windows. The same restriction applies to SF Pro and SF Compact fonts.
 
 Two model-layer files reference SF Symbol names directly:
 - `Binate/Models/Session.swift` — `ConnectionType.systemImage` (5 symbols)
@@ -252,7 +252,7 @@ All other usage is in `Binate/Views/` (SwiftUI views, macOS-only).
 | Lucide | ~1,500 | ISC | No | 1 |
 | Feather | ~287 | MIT | No | 1 |
 
-**Phosphor Icons is the best fit** for Binate because:
+**Phosphor Icons is the best fit** for Bothwire because:
 
 1. **Official SwiftUI package** — `phosphor-swift` provides native `Image` integration; only major icon set with this
 2. **7,000+ icons** — coverage for all 67 SF Symbols used, including domain-specific ones like terminal, waveform, cable
@@ -406,17 +406,17 @@ sudo cp .build/release/binate /usr/local/bin/
 
 ### Windows (shipping)
 
-Built and published by the `release-windows` job in `.github/workflows/release.yml` on every `v*` tag push. Tauri produces NSIS + MSI from `bundle.targets = "all"`; the `binate.exe` CLI and `binate-mcp.exe` are built explicitly via `cargo build --release --bin binate --bin binate-mcp`.
+Built and published by the `release-windows` job in `.github/workflows/release.yml` on every `v*` tag push. Tauri produces NSIS + MSI from `bundle.targets = "all"`; the `bothwire.exe` CLI and `bothwire-mcp.exe` are built explicitly via `cargo build --release --bin bothwire --bin bothwire-mcp`.
 
 | Format | Tool | Distribution | Status |
 |--------|------|-------------|--------|
-| NSIS installer (`.exe`) | Tauri bundle (NSIS) | Traditional installer, web-friendly | **Shipping** as `Binate_<version>_x64-setup.exe` |
-| MSI installer (`.msi`) | Tauri bundle (WiX) | Enterprise/MDM-friendly | **Shipping** as `Binate_<version>_x64_en-US.msi` |
-| Portable `.exe` (app) | `tauri build` | Manual / extract | **Shipping** as `binate-ui-windows-x86_64.exe` |
-| Portable `.exe` (CLI) | `cargo build --release` | Manual / extract | **Shipping** as `binate-windows-x86_64.exe` |
-| Portable `.exe` (MCP server) | `cargo build --release` | Manual / extract | **Shipping** as `binate-mcp-windows-x86_64.exe` (gh #142) |
-| winget | manifest | `winget install binate` | Future |
-| Scoop | JSON manifest | `scoop install binate` | Future |
+| NSIS installer (`.exe`) | Tauri bundle (NSIS) | Traditional installer, web-friendly | **Shipping** as `Bothwire_<version>_x64-setup.exe` |
+| MSI installer (`.msi`) | Tauri bundle (WiX) | Enterprise/MDM-friendly | **Shipping** as `Bothwire_<version>_x64_en-US.msi` |
+| Portable `.exe` (app) | `tauri build` | Manual / extract | **Shipping** as `bothwire-ui-windows-x86_64.exe` |
+| Portable `.exe` (CLI) | `cargo build --release` | Manual / extract | **Shipping** as `bothwire-windows-x86_64.exe` |
+| Portable `.exe` (MCP server) | `cargo build --release` | Manual / extract | **Shipping** as `bothwire-mcp-windows-x86_64.exe` (gh #142) |
+| winget | manifest | `winget install bothwire` | Future |
+| Scoop | JSON manifest | `scoop install bothwire` | Future |
 | Authenticode signing | Code-signing cert | Avoid SmartScreen warning | Future |
 
 ---
@@ -433,7 +433,7 @@ Built and published by the `release-windows` job in `.github/workflows/release.y
 6. ~~**FTDI FT232R hardware verified**~~ — loopback, port discovery via sysfs, modem signals (Linux)
 7. ~~**Windows support**~~ — Tauri app builds, tests, and ships on Windows. Cross-platform IPC abstraction (`src/ipc.rs`) routes through `interprocess` named pipes on Windows, std Unix sockets on Unix. See [`WindowsBuildSetup.md`](WindowsBuildSetup.md).
 8. ~~**CI pipeline**~~ — 7 GitHub Actions jobs: Tauri (Linux), Tauri (Windows), E2E (Linux), E2E (Windows), Linux Swift CLI, macOS CLI Build, macOS CLI Tests
-9. ~~**Release CD**~~ — Tag-triggered publishing for all three platforms (Linux `.deb` + binaries, macOS CLI + MCP server, Windows NSIS + MSI + portable .exe; the Rust `binate` CLI and `binate-mcp` on all three as `<name>-<os>-<arch>[.exe]`, gh #142) with unified `SHA256SUMS`
+9. ~~**Release CD**~~ — Tag-triggered publishing for all three platforms (Linux `.deb` + binaries, macOS CLI + MCP server, Windows NSIS + MSI + portable .exe; the Rust `bothwire` CLI and `bothwire-mcp` on all three as `<name>-<os>-<arch>[.exe]`, gh #142) with unified `SHA256SUMS`
 
 ### Next Steps
 

@@ -1,6 +1,6 @@
 # Modbus Client Testing Guide
 
-How to test the Modbus Client feature in Binate.
+How to test the Modbus Client feature in Bothwire.
 
 ## Unit Tests (No Hardware Required)
 
@@ -24,7 +24,7 @@ These tests use a `MockModbusTransport` — no serial port or network required.
 
 Use the built-in Decoder Simulator to verify the UI renders correctly:
 
-1. Build and run Binate
+1. Build and run Bothwire
 2. Click **+** → select **Modbus Client** tab
 3. Set Transport to **Serial RTU**
 4. If no serial port is available, use `socat` to create a virtual pair:
@@ -48,7 +48,7 @@ Use the built-in Decoder Simulator to verify the UI renders correctly:
 
 1. Connect the USB-to-RS485 adapter
 2. Wire A/B (or D+/D-) to the Modbus device's RS485 bus
-3. In Binate: **+** → **Modbus Client**
+3. In Bothwire: **+** → **Modbus Client**
 4. Configure:
    - Transport: **Serial RTU**
    - Port: select your USB adapter (e.g., `/dev/cu.usbserial-*`)
@@ -69,7 +69,7 @@ Use the built-in Decoder Simulator to verify the UI renders correctly:
 
 **Hardware needed:** Any Modbus TCP device (most modern PLCs, IoT gateways) or a software simulator
 
-1. In Binate: **+** → **Modbus Client**
+1. In Bothwire: **+** → **Modbus Client**
 2. Configure:
    - Transport: **Modbus TCP**
    - Host: device IP address (e.g., `192.168.1.100`)
@@ -96,7 +96,7 @@ If you don't have hardware, use a free Modbus server simulator:
 # Or as RTU server on a socat virtual port:
 socat -d -d pty,raw,echo=0,link=/tmp/modbus-server pty,raw,echo=0,link=/tmp/modbus-client
 ./diagslave -m rtu /tmp/modbus-server -b 9600
-# Connect Binate to /tmp/modbus-client
+# Connect Bothwire to /tmp/modbus-client
 ```
 
 ### Option 2: pymodbus (Python)
@@ -125,7 +125,7 @@ StartTcpServer(context=context, address=("0.0.0.0", 502))
 
 ```bash
 python modbus_server.py
-# Then connect Binate Modbus Client to localhost:502
+# Then connect Bothwire Modbus Client to localhost:502
 ```
 
 ### Option 3: socat loopback (quick & dirty)
@@ -134,7 +134,7 @@ For testing the transport layer without a real server — just verify frames are
 
 ```bash
 socat -d -d pty,raw,echo=0 pty,raw,echo=0
-# Connect Binate to one port
+# Connect Bothwire to one port
 # Use `screen` or `hexdump` on the other to see raw frames:
 hexdump -C < /dev/ttys.XXX
 ```

@@ -1,6 +1,6 @@
 # Keyboard Shortcut Customization
 
-Design document for user-customizable keyboard shortcuts in Binate.
+Design document for user-customizable keyboard shortcuts in Bothwire.
 
 ## Current Shortcut Inventory
 
@@ -144,7 +144,7 @@ macOS reserves certain key combinations at the system level. These are intercept
 | Ctrl+Left/Right Arrow | Switch Space left/right |
 | Ctrl+1–9 | Switch to Desktop 1–9 (alternate binding; conflicts if user has enabled this in System Settings) |
 
-**Impact:** Cmd+1–9 was originally used for macro shortcuts but proved unreliable because macOS intercepts these events before they reach the app. Binate switched to Ctrl+1–9, which works because fewer users have the Ctrl+N desktop-switching variant enabled. However, users who do use Ctrl+N for Spaces will experience conflicts.
+**Impact:** Cmd+1–9 was originally used for macro shortcuts but proved unreliable because macOS intercepts these events before they reach the app. Bothwire switched to Ctrl+1–9, which works because fewer users have the Ctrl+N desktop-switching variant enabled. However, users who do use Ctrl+N for Spaces will experience conflicts.
 
 ### Reserved by Spotlight / Siri
 
@@ -189,7 +189,7 @@ macOS reserves certain key combinations at the system level. These are intercept
 
 2. **Ctrl+digit is mostly safe** but not guaranteed. Users who have configured Ctrl+N for desktop switching in System Settings will experience conflicts. The customization UI should warn about potential conflicts when assigning Ctrl+digit.
 
-3. **Cmd+Shift+letter is the safest modifier combination** for app shortcuts. macOS reserves very few Cmd+Shift combinations (mainly Cmd+Shift+3/4/5 for screenshots). Binate already uses this pattern for most of its menu shortcuts.
+3. **Cmd+Shift+letter is the safest modifier combination** for app shortcuts. macOS reserves very few Cmd+Shift combinations (mainly Cmd+Shift+3/4/5 for screenshots). Bothwire already uses this pattern for most of its menu shortcuts.
 
 4. **Cmd+Option+letter** is another safe range with minimal system conflicts.
 
@@ -268,7 +268,7 @@ Based on the gaps identified above, these are suggested defaults for currently u
 ### Storage
 
 User-customized shortcuts should be persisted in a JSON file:
-- **Location:** `~/Library/Application Support/Binate/keybindings.json`
+- **Location:** `~/Library/Application Support/Bothwire/keybindings.json`
 - **Format:** Action ID → key combination mapping
 - **Fallback:** If no custom file exists, use built-in defaults
 
@@ -294,7 +294,7 @@ Allow exporting and importing keybinding files for:
 ### Preset Profiles
 
 Consider bundled presets:
-- **Binate Default** — the current default set
+- **Bothwire Default** — the current default set
 - **TeraTerm-like** — mapped to match TeraTerm conventions where possible
 - **PuTTY-like** — mapped to match PuTTY conventions where possible
 - **Minimal** — only essential shortcuts enabled, to minimize accidental triggers

@@ -3,10 +3,10 @@
 *Added by gh #324. Updated for the keyboard fixes in gh #322 and the
 reachability fixes in gh #340, #341 and #342.*
 
-A map of every user-facing feature in the Binate UI: how to reach it, how many
+A map of every user-facing feature in the Bothwire UI: how to reach it, how many
 steps it takes, whether a keyboard alone can get there, and how you get back.
-The map is data (`binate-ui/src/featureMap.ts`); a test
-(`binate-ui/src/__tests__/featureMap.test.tsx`) walks it against the real
+The map is data (`bothwire-ui/src/featureMap.ts`); a test
+(`bothwire-ui/src/__tests__/featureMap.test.tsx`) walks it against the real
 `<App />` on every `npm test`. This document is the review that came out of
 building it, brought up to date once #322's keyboard and accessibility fixes
 landed underneath it, and again for the three reachability fixes that

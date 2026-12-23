@@ -290,17 +290,17 @@ class Prompts(unittest.TestCase):
 
 
 class Registry(unittest.TestCase):
-    def test_pyserial_alias_is_reference_raw_and_cli_skips_without_binate(self):
+    def test_pyserial_alias_is_reference_raw_and_cli_skips_without_bothwire(self):
         self.assertEqual(type(solvers.load("reference-pyserial")).__name__, "ReferenceRaw")
-        cli = solvers.load("reference-cli", binate="/nonexistent/binate")
+        cli = solvers.load("reference-cli", bothwire="/nonexistent/bothwire")
         ok, reason = cli.available()
         if not ok:
-            self.assertIn("binate", reason)
+            self.assertIn("bothwire", reason)
 
-    def test_reference_mcp_skips_without_binate_mcp(self):
-        ok, reason = solvers.load("reference-mcp", binate="/nonexistent/binate").available()
+    def test_reference_mcp_skips_without_bothwire_mcp(self):
+        ok, reason = solvers.load("reference-mcp", bothwire="/nonexistent/bothwire").available()
         if not ok:
-            self.assertIn("binate-mcp", reason)
+            self.assertIn("bothwire-mcp", reason)
 
 
 class EndToEnd(unittest.TestCase):

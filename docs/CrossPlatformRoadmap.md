@@ -1,10 +1,10 @@
-# Cross-Platform Roadmap — Binate on Linux & Windows
+# Cross-Platform Roadmap — Bothwire on Linux & Windows
 
 > **Last updated:** 2026-05-29
 
 ## 1. Executive Summary
 
-Binate is a USB/serial terminal application. The original macOS version is built with SwiftUI, AppKit, and direct POSIX I/O. Cross-platform support is now achieved via a **Tauri migration** (Rust backend + React/TypeScript frontend) that produces native apps for Linux, Windows, and macOS from a single codebase.
+Bothwire is a USB/serial terminal application. The original macOS version is built with SwiftUI, AppKit, and direct POSIX I/O. Cross-platform support is now achieved via a **Tauri migration** (Rust backend + React/TypeScript frontend) that produces native apps for Linux, Windows, and macOS from a single codebase.
 
 The Tauri migration is **complete** across all three platforms as of May 2026: macOS, Linux, and Windows all build, test, and run; CI gates every platform on every push/PR; CD publishes release artifacts for all three. The Swift CLI also compiles and runs on Linux. Remaining work is UI polish, the Modbus active client, and hardware-in-the-loop testing on Windows with a real USB serial adapter.
 
@@ -14,13 +14,13 @@ This document lays out the phasing, key decisions, and trade-offs.
 
 The cross-platform rewrite to **Rust + TypeScript via Tauri** is feature-complete as of April 2026:
 
-- **Rust backend** (`binate-ui/src-tauri/`): serial.rs, pty_session.rs, session.rs, decoders/ (AT, NMEA, Modbus RTU/ASCII, Frame), hex_store.rs, logger.rs, transfer/ (XMODEM/YMODEM/ZMODEM + CRC), macros.rs, script_server.rs, profiles.rs, settings.rs, router.rs
-- **Rust CLI** (`binate-ui/src-tauri/bin/binate.rs`): 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
+- **Rust backend** (`bothwire-ui/src-tauri/`): serial.rs, pty_session.rs, session.rs, decoders/ (AT, NMEA, Modbus RTU/ASCII, Frame), hex_store.rs, logger.rs, transfer/ (XMODEM/YMODEM/ZMODEM + CRC), macros.rs, script_server.rs, profiles.rs, settings.rs, router.rs
+- **Rust CLI** (`bothwire-ui/src-tauri/bin/bothwire.rs`): 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
 - **React frontend**: 13 components (Sidebar, ConnectionDialog with Serial/SSH/Shell/Router tabs, StatusBar, HexView, DecoderPane, ScriptPanel, MacroEditor, MacroList, ProfileManager, SettingsPanel, RouterView, TransferProgress)
 - **Multi-session support** with per-session isolation (hex, decoder, logger, script server)
 - **SSH/Shell sessions** via portable-pty crate
 - **Connection profiles** with persistence
-- **Settings persistence** (~/.config/binate/)
+- **Settings persistence** (~/.config/bothwire/)
 - **~300+ Rust tests, ~100+ TypeScript tests**
 
 ### Swift CLI on Linux — Complete
@@ -120,7 +120,7 @@ These architectural decisions should be made before significant implementation b
 All 5 CLI phases are done. The foundation for cross-platform work is in place:
 
 - `AppControlServer` — app-level socket for session management
-- `binate` CLI binary — 17 commands, Swift Argument Parser (compiles on Linux/Windows)
+- `bothwire` CLI binary — 17 commands, Swift Argument Parser (compiles on Linux/Windows)
 - Extended socket protocol — hex, decoder, log, config, script commands over IPC
 - `HeadlessSession` — standalone serial session without GUI
 - Streaming/follow mode — real-time event streaming via subscribe/unsubscribe
@@ -143,13 +143,13 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 **Note:** The formal PAL protocols (`SerialPortEnumerator`, `PlatformFactory`, etc.) were bypassed in favor of `#if os()` guards for Swift and the `serialport` crate for Rust. The Tauri migration makes formal Swift PAL protocols unnecessary — Rust's `serialport` crate handles all platform abstraction natively.
 
 ### Phase 1: Linux Support (COMPLETE)
-**Goal:** Binate CLI builds and runs on Linux. Tauri GUI covers Linux.
+**Goal:** Bothwire CLI builds and runs on Linux. Tauri GUI covers Linux.
 
 #### 1a. CLI on Linux — COMPLETE
 **Achieved on Ubuntu 24.04 / Swift 6.0.3 (April 2026):**
 - [x] `swift build` compiles shared models + CLI (via `Package.swift`)
 - [x] All 19 CLI subcommands work
-- [x] `binate direct /dev/ttyUSB0 --baud 115200` — headless serial session
+- [x] `bothwire direct /dev/ttyUSB0 --baud 115200` — headless serial session
 - [x] Serial loopback verified with FTDI FT232R hardware (TX/RX byte counters correct)
 - [x] Socket protocol working (session_info, send, hex_dump, decoder_list, modem_status, get_buffer, get_config)
 - [x] Linux port discovery via sysfs — friendly names, VID/PID, driver info
@@ -159,10 +159,10 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] Modem signals readable (CTS/DSR/DCD/RI)
 
 **Lower-priority Swift CLI items not yet verified on Linux:**
-- [ ] `binate direct` interactive mode (without `--background`)
+- [ ] `bothwire direct` interactive mode (without `--background`)
 - [ ] `--reconnect` flag (USB hotplug re-enumeration)
-- [ ] `binate follow`, `binate hex dump --follow`, `binate decoders messages --follow`
-- [ ] Python scripting bridge (`binate script run/batch`)
+- [ ] `bothwire follow`, `bothwire hex dump --follow`, `bothwire decoders messages --follow`
+- [ ] Python scripting bridge (`bothwire script run/batch`)
 - [ ] Custom baud rates (needs `termios2` BOTHER implementation)
 - [ ] Router engine bidirectional forwarding with real hardware
 - [ ] HexDataStore flush (timer-based flush may need RunLoop on Linux)
@@ -178,7 +178,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] Temp paths work on Linux (`/tmp/`)
 - [ ] Write udev rules for serial port permissions (`dialout` group)
 - [x] `.deb` and `.AppImage` packaging via Tauri build
-- [ ] Homebrew formula for CLI: `brew install binate-cli` (Linuxbrew)
+- [ ] Homebrew formula for CLI: `brew install bothwire-cli` (Linuxbrew)
 
 ### Phase 2: Windows Support (COMPLETE — except hardware-in-the-loop testing)
 **Goal:** Tauri app builds, tests, and runs on Windows.
@@ -186,7 +186,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 #### 2a. Tauri Build for Windows — BUILDS + TESTED IN CI
 - [x] Tauri app compiles for Windows (produces `.msi` and `.exe`)
 - [x] Rust `serialport` crate handles Win32 serial abstraction (no manual Win32 code needed)
-- [x] Cross-platform local IPC: named pipes on Windows via the `interprocess` crate (see [`binate-ui/src-tauri/src/ipc.rs`](../binate-ui/src-tauri/src/ipc.rs))
+- [x] Cross-platform local IPC: named pipes on Windows via the `interprocess` crate (see [`bothwire-ui/src-tauri/src/ipc.rs`](../bothwire-ui/src-tauri/src/ipc.rs))
 - [x] `Tauri (Windows)` CI job: clippy + `cargo test` + `tauri build` on every push/PR
 - [x] `E2E (Windows)` CI job: drives the real `.exe` via tauri-driver + msedgedriver + WebView2 (smoke spec)
 - [ ] Hardware-in-the-loop testing with a real USB serial adapter on Windows
@@ -214,7 +214,7 @@ All 5 CLI phases are done. The foundation for cross-platform work is in place:
 - [x] E2E (Windows) job drives the real `.exe` via tauri-driver + msedgedriver + WebView2
 - [x] Linux Swift job runs `swift build` + `swift test` (743 tests)
 - [x] macOS jobs run xcodebuild for native app + CLI
-- [x] **Release CD** (`release.yml`) publishes artifacts for all three platforms: Linux `.deb` + binaries, Windows NSIS + MSI installers + portable `.exe`, and the Rust `binate` CLI + `binate-mcp` on Linux, macOS and Windows as `<name>-<os>-<arch>[.exe]` (gh #142; the Swift CLI is no longer a release asset), plus a unified `SHA256SUMS`
+- [x] **Release CD** (`release.yml`) publishes artifacts for all three platforms: Linux `.deb` + binaries, Windows NSIS + MSI installers + portable `.exe`, and the Rust `bothwire` CLI + `bothwire-mcp` on Linux, macOS and Windows as `<name>-<os>-<arch>[.exe]` (gh #142; the Swift CLI is no longer a release asset), plus a unified `SHA256SUMS`
 - [ ] Platform-specific code signing (macOS notarization, Windows Authenticode)
 
 ### Phase 4: Feature Parity & Polish (IN PROGRESS)
@@ -287,11 +287,11 @@ All 5 CLI phases are done (17 commands, headless mode, streaming, shell completi
 
 ### CLI Milestones
 
-- [x] `binate direct /dev/ttyUSB0 --baud 115200` works on Linux *(verified April 2026, FTDI FT232R)*
-- [x] `binate ports` enumerates serial devices on Linux with sysfs metadata *(verified)*
+- [x] `bothwire direct /dev/ttyUSB0 --baud 115200` works on Linux *(verified April 2026, FTDI FT232R)*
+- [x] `bothwire ports` enumerates serial devices on Linux with sysfs metadata *(verified)*
 - [x] `swift test` passes on Linux *(743 tests, verified)*
-- [x] Rust CLI (`binate`) with 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
-- [ ] `binate direct COM3 --baud 115200` works on Windows *(Tauri builds, untested)*
+- [x] Rust CLI (`bothwire`) with 8 clap subcommands (ports, direct, send, hex, decoders, settings, info, status)
+- [ ] `bothwire direct COM3 --baud 115200` works on Windows *(Tauri builds, untested)*
 - [ ] Windows end-to-end testing with real serial hardware
 
 ### Tauri GUI Milestones

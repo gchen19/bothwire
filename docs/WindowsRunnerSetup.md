@@ -37,7 +37,7 @@ Key points:
 - **windows-runner runs the runner interactively, not as a service.** `E2E (Windows)`
   needs WebView2, which cannot initialize in session 0 (a Windows service has no
   desktop — see §4). The same interactive runner also runs the build job, so both
-  land on one machine and E2E reuses the build's freshly-built `binate-ui.exe`
+  land on one machine and E2E reuses the build's freshly-built `bothwire-ui.exe`
   (`clean: false` + wdio mtime-skip) instead of a cold rebuild.
 
 - **Rust lives machine-level at `C:\rust\{cargo,rustup}`** on windows-runner, ACL'd for
@@ -126,7 +126,7 @@ cargo install tauri-driver
 # ~5-10 min on first install (compiles a couple dozen crates)
 
 # 2b. msedgedriver matching the box's WebView2 runtime
-powershell -ExecutionPolicy Bypass -File binate-ui\scripts\sync-msedgedriver.ps1
+powershell -ExecutionPolicy Bypass -File bothwire-ui\scripts\sync-msedgedriver.ps1
 ```
 
 ### 2b. Keeping msedgedriver in step (gh #216)
@@ -138,7 +138,7 @@ version — reported as the same opaque `session not created: DevToolsActivePort
 file doesn't exist` that every other E2E environment fault produces. That is the
 third distinct way gh #199's symptom has been reached.
 
-[`binate-ui/scripts/sync-msedgedriver.ps1`](../binate-ui/scripts/sync-msedgedriver.ps1)
+[`bothwire-ui/scripts/sync-msedgedriver.ps1`](../bothwire-ui/scripts/sync-msedgedriver.ps1)
 closes the loop: it reads the runtime version from the registry, resolves the
 matching driver (the exact build when Microsoft publishes one, else the newest in
 that major series via `LATEST_RELEASE_<major>_WINDOWS`), verifies the downloaded
@@ -148,10 +148,10 @@ the E2E job. The old driver is kept alongside as `msedgedriver.<major>.bak`.
 
 ```powershell
 # See what's out of step, change nothing:
-powershell -ExecutionPolicy Bypass -File binate-ui\scripts\sync-msedgedriver.ps1 -DryRun -PruneDuplicates
+powershell -ExecutionPolicy Bypass -File bothwire-ui\scripts\sync-msedgedriver.ps1 -DryRun -PruneDuplicates
 
 # Do it:
-powershell -ExecutionPolicy Bypass -File binate-ui\scripts\sync-msedgedriver.ps1 -PruneDuplicates
+powershell -ExecutionPolicy Bypass -File bothwire-ui\scripts\sync-msedgedriver.ps1 -PruneDuplicates
 ```
 
 Two things worth knowing:
@@ -193,8 +193,8 @@ real serial session, so they need a virtual serial port. POSIX uses a pty pair
 (`e2e/virtual-serial.py`); Windows has no ptys, so we use **com0com** — a
 signed, open-source null-modem driver that creates pairs of cross-wired,
 kernel-emulated COM ports the app can open like real hardware. The orchestrator
-([`binate-ui/scripts/e2e.ps1`](../binate-ui/scripts/e2e.ps1)) attaches a drainer
-to the B side of each pair ([`binate-ui/e2e/virtual-serial-win.ps1`](../binate-ui/e2e/virtual-serial-win.ps1))
+([`bothwire-ui/scripts/e2e.ps1`](../bothwire-ui/scripts/e2e.ps1)) attaches a drainer
+to the B side of each pair ([`bothwire-ui/e2e/virtual-serial-win.ps1`](../bothwire-ui/e2e/virtual-serial-win.ps1))
 — the Windows analogue of the pty master drain.
 
 Provisioning installs a kernel driver and needs Administrator, so it's a
@@ -234,8 +234,8 @@ Set-Location $com0com
 ```
 
 The A-side port names the harness uses are configurable via the
-`BINATE_E2E_COM_PAIRS` env var (`"A=B;A=B;..."`); the default matches the four
-pairs above. The serial specs index `BINATE_E2E_PORTS` 0..2, so at least three
+`BOTHWIRE_E2E_COM_PAIRS` env var (`"A=B;A=B;..."`); the default matches the four
+pairs above. The serial specs index `BOTHWIRE_E2E_PORTS` 0..2, so at least three
 pairs are required.
 
 ---
@@ -248,9 +248,9 @@ prints a readiness report. Run it **elevated** (com0com installs a driver):
 
 ```powershell
 # Elevated PowerShell, from a checkout of the repo:
-.\binate-ui\scripts\provision-e2e.ps1
+.\bothwire-ui\scripts\provision-e2e.ps1
 # add Python too (off by default):
-.\binate-ui\scripts\provision-e2e.ps1 -InstallPython
+.\bothwire-ui\scripts\provision-e2e.ps1 -InstallPython
 ```
 
 It ensures: the four com0com pairs (COM91..COM98), `tauri-driver` (via
@@ -278,11 +278,11 @@ Expand-Archive -Path runner.zip -DestinationPath .
 # 3b. Get a fresh registration token from the repo. Either:
 #   - Web UI: Settings → Actions → Runners → "New self-hosted runner"
 #   - gh CLI (one-liner):
-$token = (& gh api -X POST repos/gchen19/Binate/actions/runners/registration-token --jq .token)
+$token = (& gh api -X POST repos/gchen19/bothwire/actions/runners/registration-token --jq .token)
 
 # 3c. Register (no --runasservice — we'll set up interactive mode in §4).
 #     Pick a unique --name; this is how the runner appears in the repo UI.
-.\config.cmd --url https://github.com/gchen19/Binate --token $token `
+.\config.cmd --url https://github.com/gchen19/bothwire --token $token `
   --name "$env:COMPUTERNAME" --labels windows,binate-win,binate-win-e2e `
   --replace --unattended
 ```
@@ -307,7 +307,7 @@ does the full guide.
 Give **each** of `binate-win-build` and `binate-win-e2e` to **exactly one box**
 — jobs pin there, and a box carrying a label but missing that job's toolchain
 will fail whenever GitHub picks it. Consolidating both jobs onto one box (so
-E2E can reuse the build's prebuilt `binate-ui.exe` again) is tracked as a
+E2E can reuse the build's prebuilt `bothwire-ui.exe` again) is tracked as a
 follow-up; it requires provisioning the E2E toolchain + interactive mode on the
 build box first.
 
@@ -321,11 +321,11 @@ desktop). The fix is to run the runner in the logged-in desktop session
 instead of under the service account.
 
 One idempotent helper does the whole conversion —
-[`binate-ui/scripts/convert-runner-interactive.ps1`](../binate-ui/scripts/convert-runner-interactive.ps1).
+[`bothwire-ui/scripts/convert-runner-interactive.ps1`](../bothwire-ui/scripts/convert-runner-interactive.ps1).
 Run it **once, elevated**, from a checkout of the repo:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File <repo>\binate-ui\scripts\convert-runner-interactive.ps1
+powershell -ExecutionPolicy Bypass -File <repo>\bothwire-ui\scripts\convert-runner-interactive.ps1
 ```
 
 **What it does (mirrors this box's existing `other-project E2E Runner`
@@ -395,7 +395,7 @@ three 15-minute red runs.
 Two things now stand between that mistake and a red board:
 
 1. **The service is deleted on windows-runner**, not merely `Disabled` —
-   `binate-ui/scripts/remove-runner-service.ps1` (run elevated). `Disabled` only
+   `bothwire-ui/scripts/remove-runner-service.ps1` (run elevated). `Disabled` only
    made the wrong recovery a bad idea; deleting makes it unreachable. The script
    refuses to run unless the interactive task is Running with a live
    `Runner.Listener`, so it can't take the box offline, and it leaves the runner
@@ -446,7 +446,7 @@ loop; everything else only proves the runner is up *right now*.
 Confirm the new runner is registered and idle:
 
 ```powershell
-& gh api repos/gchen19/Binate/actions/runners --jq '.runners[] | "\(.name) [\(.status)] labels=\(.labels | map(.name) | join(\",\"))"'
+& gh api repos/gchen19/bothwire/actions/runners --jq '.runners[] | "\(.name) [\(.status)] labels=\(.labels | map(.name) | join(\",\"))"'
 ```
 
 You should see your new runner alongside any existing ones, with
@@ -456,10 +456,10 @@ Then trigger a CI run on `main` (or any branch) and watch where the
 Windows jobs land:
 
 ```powershell
-& gh workflow run "Build & Test" --repo gchen19/Binate --ref main
+& gh workflow run "Build & Test" --repo gchen19/bothwire --ref main
 # Wait a few seconds, then:
-& gh run list --repo gchen19/Binate --branch main --limit 1
-& gh run view <run-id> --repo gchen19/Binate --json jobs --jq '.jobs[] | select(.name | startswith("Tauri (Windows)") or startswith("E2E (Windows)")) | "\(.name) on \(.runner_name): \(.status)"'
+& gh run list --repo gchen19/bothwire --branch main --limit 1
+& gh run view <run-id> --repo gchen19/bothwire --json jobs --jq '.jobs[] | select(.name | startswith("Tauri (Windows)") or startswith("E2E (Windows)")) | "\(.name) on \(.runner_name): \(.status)"'
 ```
 
 A successful first run on the new box validates the full chain: toolchain
@@ -497,7 +497,7 @@ To remove a runner (e.g. when retiring an old box):
 
 ```powershell
 # On the runner box, in C:\actions-runner:
-$token = (& gh api -X POST repos/gchen19/Binate/actions/runners/remove-token --jq .token)
+$token = (& gh api -X POST repos/gchen19/bothwire/actions/runners/remove-token --jq .token)
 .\config.cmd remove --token $token
 ```
 

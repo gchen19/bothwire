@@ -1,11 +1,11 @@
 # Multi-Protocol Bus Support — Design Sketch (SPI / I²C / Modbus / SDIO)
 
-Status: **proposal**. Extends Binate beyond UART/RS-485 to clocked synchronous
-buses. Written against the current `binate-ui/src-tauri/` Rust structure.
+Status: **proposal**. Extends Bothwire beyond UART/RS-485 to clocked synchronous
+buses. Written against the current `bothwire-ui/src-tauri/` Rust structure.
 
 ## The core problem
 
-Everything Binate does today assumes an **async byte stream over a tty**:
+Everything Bothwire does today assumes an **async byte stream over a tty**:
 `SerialSession` (`src/serial.rs`) opens a `/dev/cu.*` path via the `serialport`
 crate, runs a background reader, and pushes `&[u8]` chunks to observers
 (`HexStore`, `DecoderEngine`, `ScriptServer`, logger). `SessionBackend`
@@ -158,10 +158,10 @@ script bridge all work without modification**, because they only ever see
 - `ports_list` (serial enumeration) is unchanged. Add a parallel
   `bus_devices_list` Tauri command backed by `bus::discovery` (libusb FTDI scan).
   The connection sheet gets a new "Bus (SPI/I²C)" tab alongside Serial/SSH/Shell/Router.
-- CLI: a new `binate bus` command group (`bus list`, `bus spi`, `bus i2c
-  read/write`) over the existing socket protocol — same shape as `binate direct`.
+- CLI: a new `bothwire bus` command group (`bus list`, `bus spi`, `bus i2c
+  read/write`) over the existing socket protocol — same shape as `bothwire direct`.
 - MCP: add `bus_spi_transfer` / `bus_i2c_read` / `bus_i2c_write` tools in
-  `binate_mcp.rs`, translating to the socket protocol like the serial tools do.
+  `bothwire_mcp.rs`, translating to the socket protocol like the serial tools do.
 
 ## Why this shape
 
@@ -188,7 +188,7 @@ script bridge all work without modification**, because they only ever see
 ## Reference test target — open-source bus-device emulator (planned)
 
 The FT2232H/FT232H adapters above are **master-only** (MPSSE cannot act as an
-I²C/SPI peripheral), so exercising Binate's `BusMaster` path end-to-end needs a
+I²C/SPI peripheral), so exercising Bothwire's `BusMaster` path end-to-end needs a
 *secondary* on the other end of the bus. Rather than relying only on fixed silicon
 (an EEPROM, an SPI flash), the plan is a small **open-source firmware emulator**
 that presents a programmable I²C/SPI peripheral — so the test target can emulate an
@@ -215,13 +215,13 @@ slave (driver-dependent, no in-tree SPI-target sample). So:
   callbacks before betting the lead board on it.
 - Keep the **device model HAL-agnostic** — the register map, SPI/I²C opcode decoder,
   and fault-injection hooks are pure logic behind a thin per-backend transport shim
-  (Zephyr `i2c_target` callbacks / SPI-slave buffers). This mirrors Binate's own
+  (Zephyr `i2c_target` callbacks / SPI-slave buffers). This mirrors Bothwire's own
   transactional-core-behind-a-seam shape, and lets any board fall back to the bare
   Pico SDK for the shim without rewriting the emulation.
 
-Ships as its **own repo** (permissively licensed), independent of Binate — the
+Ships as its **own repo** (permissively licensed), independent of Bothwire — the
 documented counterparty for the `BusMaster` tests in Phase 7. Keep a real 24LC256 /
-W25Q / 23LC1024 on the bench too, as a fidelity reference to confirm Binate behaves
+W25Q / 23LC1024 on the bench too, as a fidelity reference to confirm Bothwire behaves
 identically against actual silicon.
 
 ## Out of scope (for now): SDIO
@@ -233,7 +233,7 @@ can tunnel SDIO *transactions* over a slow link (USB CDC, a socket) but never SD
 Realistic paths:
 
 - **SBC with a native SDIO host** (Raspberry Pi / BeagleBone) running a **headless
-  Binate agent** against the Linux MMC/SDIO stack — lowest-effort first step; the
+  Bothwire agent** against the Linux MMC/SDIO stack — lowest-effort first step; the
   kernel does the hard real-time part. (This is the only role a full Linux SBC is
   good for here — it's the wrong tool for the *peripheral* role above.)
 - **MCU with USB + hardware SDMMC** (STM32H7, NXP i.MX RT, ESP32) bridging SDIO
@@ -272,9 +272,9 @@ transactional bus-master API mirroring the existing `ModbusTransport` pattern.
 - [x] `list_bus_devices` Tauri command (parallel to `list_ports`) — done
 - [ ] "Bus (SPI/I²C)" tab in the connection sheet (frontend; needs the MPSSE
       backend to actually connect)
-- [ ] CLI: `binate bus list | spi | i2c read | i2c write` (socket protocol, same
-      shape as `binate direct`)
-- [ ] MCP: `bus_spi_transfer`, `bus_i2c_read`, `bus_i2c_write` tools in `binate_mcp.rs`
+- [ ] CLI: `bothwire bus list | spi | i2c read | i2c write` (socket protocol, same
+      shape as `bothwire direct`)
+- [ ] MCP: `bus_spi_transfer`, `bus_i2c_read`, `bus_i2c_write` tools in `bothwire_mcp.rs`
 - [ ] Tests: PTY-style loopback against a real FT2232H + I²C EEPROM / SPI sensor;
       unit tests for transfer framing and observer fan-out
 
@@ -354,7 +354,7 @@ These are **not** in this PR — they require physical FTDI hardware
    research spike (VUB300 vs FPGA host). No cheap generic USB-SDIO bridge exists.
 5. **Connection-dialog adapter selection** — `bus_devices_list` Tauri command +
    a "Bus (SPI/I²C)" tab in the connection sheet (clock / mode / addressing).
-6. **CLI + MCP integration** — `binate bus list | spi | i2c read|write` and
+6. **CLI + MCP integration** — `bothwire bus list | spi | i2c read|write` and
    `bus_spi_transfer` / `bus_i2c_read` / `bus_i2c_write` MCP tools, both over the
    existing socket protocol.
 7. **Hardware-in-the-loop tests** — loopback against a real FT2232H + I²C EEPROM

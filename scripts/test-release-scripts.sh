@@ -25,19 +25,19 @@ STUB_PATH="$WORK/bin:$PATH"
 
 echo "== bump-version: the version the files already have =="
 tree="$WORK/tree"
-mkdir -p "$tree/binate-ui/scripts" "$tree/binate-ui/src-tauri" "$tree/scripts/release"
-cp "$ROOT"/binate-ui/scripts/{bump,check}-version.mjs "$tree/binate-ui/scripts/"
-cp "$ROOT"/binate-ui/package{,-lock}.json "$tree/binate-ui/"
-cp "$ROOT"/binate-ui/src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json} "$tree/binate-ui/src-tauri/"
+mkdir -p "$tree/bothwire-ui/scripts" "$tree/bothwire-ui/src-tauri" "$tree/scripts/release"
+cp "$ROOT"/bothwire-ui/scripts/{bump,check}-version.mjs "$tree/bothwire-ui/scripts/"
+cp "$ROOT"/bothwire-ui/package{,-lock}.json "$tree/bothwire-ui/"
+cp "$ROOT"/bothwire-ui/src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json} "$tree/bothwire-ui/src-tauri/"
 cp "$ROOT/scripts/release/changelog-section.sh" "$tree/scripts/release/"
 printf '# Changelog\n\n## [Unreleased]\n\n### Added\n- A thing.\n' > "$tree/CHANGELOG.md"
-current="$(node -p "require('$ROOT/binate-ui/package.json').version")"
-bump() { node "$tree/binate-ui/scripts/bump-version.mjs" "$@"; }
-snapshot() { (cd "$tree" && cat binate-ui/package*.json binate-ui/src-tauri/Cargo.*); }
+current="$(node -p "require('$ROOT/bothwire-ui/package.json').version")"
+bump() { node "$tree/bothwire-ui/scripts/bump-version.mjs" "$@"; }
+snapshot() { (cd "$tree" && cat bothwire-ui/package*.json bothwire-ui/src-tauri/Cargo.*); }
 before="$(snapshot)"
 bump "$current" > "$WORK/out" 2>&1
 check "is accepted while it has no changelog section" "[ $? -eq 0 ]"
-check "changes nothing but the changelog" '[ "$(snapshot)" = "$before" ] && grep -q "^updated CHANGELOG.md" "$WORK/out" && ! grep -q "^updated binate-ui" "$WORK/out"'
+check "changes nothing but the changelog" '[ "$(snapshot)" = "$before" ] && grep -q "^updated CHANGELOG.md" "$WORK/out" && ! grep -q "^updated bothwire-ui" "$WORK/out"'
 check "leaves a section the Release workflow accepts" '"$tree/scripts/release/changelog-section.sh" "v$current" | grep -q "A thing"'
 check "keeps an empty Unreleased heading above it" 'grep -q "^## \[Unreleased\]$" "$tree/CHANGELOG.md"'
 changelog="$(cat "$tree/CHANGELOG.md")"
@@ -52,7 +52,7 @@ check "and writes no file" '[ "$(snapshot)" = "$before" ]'
 printf '# Changelog\n\n## [Unreleased]\n\n### Fixed\n- Another.\n\n## [%s] - 2026-01-01\n\n- Old.\n' "$current" > "$tree/CHANGELOG.md"
 bump 98.7.6 > "$WORK/out" 2>&1
 check "is accepted" "[ $? -eq 0 ]"
-check "reaches every manifest" 'node "$tree/binate-ui/scripts/check-version.mjs" --tag v98.7.6 >/dev/null && grep -A1 "^name = \"binate-ui\"" "$tree/binate-ui/src-tauri/Cargo.lock" | grep -q 98.7.6'
+check "reaches every manifest" 'node "$tree/bothwire-ui/scripts/check-version.mjs" --tag v98.7.6 >/dev/null && grep -A1 "^name = \"bothwire-ui\"" "$tree/bothwire-ui/src-tauri/Cargo.lock" | grep -q 98.7.6'
 
 echo "== check-glibc =="
 stub objdump <<'S'
@@ -90,14 +90,14 @@ S
 # sees only what the first wrote to GITHUB_ENV.
 sign() {
     : > "$CALLS"; : > "$WORK/env"; : > "$WORK/output"
-    rm -rf "$WORK/tmp"; mkdir "$WORK/tmp"; echo bin > "$WORK/tmp/binate"
+    rm -rf "$WORK/tmp"; mkdir "$WORK/tmp"; echo bin > "$WORK/tmp/bothwire"
     env -i PATH="$STUB_PATH" CALLS="$CALLS" RUNNER_TEMP="$WORK/tmp" GITHUB_ENV="$WORK/env" GITHUB_OUTPUT="$WORK/output" \
         "$@" "$ROOT/scripts/release/macos-signing.sh" setup > "$WORK/out" 2>&1 || return 90
     local passed=()
     while IFS= read -r line; do passed+=("$line"); done < "$WORK/env"
     env -i PATH="$STUB_PATH" CALLS="$CALLS" RUNNER_TEMP="$WORK/tmp" NOTARY_STATUS="${NOTARY_STATUS:-}" \
-        ${DROP:+BINATE_NOTARIZED=true APPLE_SIGNING_IDENTITY=x} ${DROP:-"${passed[@]}"} \
-        "$ROOT/scripts/release/macos-signing.sh" sign-binaries "$WORK/tmp/binate" >> "$WORK/out" 2>&1
+        ${DROP:+BOTHWIRE_NOTARIZED=true APPLE_SIGNING_IDENTITY=x} ${DROP:-"${passed[@]}"} \
+        "$ROOT/scripts/release/macos-signing.sh" sign-binaries "$WORK/tmp/bothwire" >> "$WORK/out" 2>&1
 }
 CERT=(APPLE_CERTIFICATE=eA== APPLE_CERTIFICATE_PASSWORD=p)
 API=(APPLE_API_ISSUER=issuer APPLE_API_KEY=KEYID APPLE_API_KEY_P8=secret)
@@ -132,15 +132,15 @@ S
 export STATE="$WORK/state" TAG=v1.2.3 RELEASE_REPO=o/r GITHUB_REPOSITORY=o/r
 draft() { echo "$1" > "$STATE"; shift; : > "$CALLS"; PATH="$STUB_PATH" "$ROOT/scripts/release/draft-release.sh" "$@" > "$WORK/out" 2>&1; }
 dist="$WORK/dist"; mkdir "$dist"
-for f in Binate_1.2.3_universal.dmg Binate-macos-universal.app.tar.gz binate-macos-universal binate-mcp-macos-universal \
-    Binate_1.2.3_x64-setup.exe Binate_1.2.3_x64_en-US.msi binate-ui-windows-x86_64.exe binate-windows-x86_64.exe binate-mcp-windows-x86_64.exe \
-    Binate_1.2.3_amd64.deb Binate-1.2.3-1.x86_64.rpm binate-ui-linux-x86_64 binate-linux-x86_64 binate-mcp-linux-x86_64 \
+for f in Bothwire_1.2.3_universal.dmg Bothwire-macos-universal.app.tar.gz bothwire-macos-universal bothwire-mcp-macos-universal \
+    Bothwire_1.2.3_x64-setup.exe Bothwire_1.2.3_x64_en-US.msi bothwire-ui-windows-x86_64.exe bothwire-windows-x86_64.exe bothwire-mcp-windows-x86_64.exe \
+    Bothwire_1.2.3_amd64.deb Bothwire-1.2.3-1.x86_64.rpm bothwire-ui-linux-x86_64 bothwire-linux-x86_64 bothwire-mcp-linux-x86_64 \
     LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do echo "$f" > "$dist/$f"; done
 draft absent assemble "$dist"
 check "a full set of files is hashed" '[ $? -eq 0 ] && [ "$(wc -l < "$dist/SHA256SUMS")" -eq 17 ] && ! grep -q SHA256SUMS "$dist/SHA256SUMS"'
-rm "$dist/binate-mcp-windows-x86_64.exe"
+rm "$dist/bothwire-mcp-windows-x86_64.exe"
 draft absent assemble "$dist"
-check "a missing binary fails and is named" '[ $? -ne 0 ] && grep -q "binate-mcp-windows" "$WORK/out"'
+check "a missing binary fails and is named" '[ $? -ne 0 ] && grep -q "bothwire-mcp-windows" "$WORK/out"'
 draft absent assert-unpublished; check "assert-unpublished passes with no release" "[ $? -eq 0 ]"
 draft draft assert-unpublished; check "and with a draft" "[ $? -eq 0 ]"
 draft published assert-unpublished; check "but not once it is public" "[ $? -ne 0 ]"

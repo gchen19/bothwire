@@ -1,15 +1,17 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="logo/binate-icon-light.svg">
-    <img src="logo/binate-icon.svg" width="96" alt="Binate logo">
+    <source media="(prefers-color-scheme: light)" srcset="logo/bothwire-icon-light.svg">
+    <img src="logo/bothwire-icon.svg" width="96" alt="Bothwire logo">
   </picture>
 </p>
 
-# Binate
+# Bothwire
+
+*Bothwire* is both wires, TX and RX, and both users of a port, a person and an agent.
 
 A USB/Serial terminal — a TeraTerm-style tool for talking to embedded devices over serial. Cross-platform: **macOS, Linux, and Windows**.
 
-The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](binate-ui/) (Rust backend + React/TypeScript frontend). The `binate` CLI and `binate-mcp` server are Rust binaries built from the same crate. The original SwiftUI macOS app (MacTerm) and its Swift CLI are retired and frozen under [`legacy/swift/`](legacy/swift/) — nothing there is built, tested or released any more.
+The primary, actively-developed product is the **Tauri app** in [`bothwire-ui/`](bothwire-ui/) (Rust backend + React/TypeScript frontend). The `bothwire` CLI and `bothwire-mcp` server are Rust binaries built from the same crate. The original SwiftUI macOS app (MacTerm) and its Swift CLI are retired and frozen under [`legacy/swift/`](legacy/swift/) — nothing there is built, tested or released any more.
 
 ![macOS](https://img.shields.io/badge/macOS-supported-blue)
 ![Linux](https://img.shields.io/badge/Linux-supported-orange)
@@ -42,7 +44,7 @@ The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](b
 ### Scripting & Automation
 - **Python scripting bridge** — per-session Unix socket server with JSON command protocol
 - **Macro system** — define, edit, and run command sequences with delays (Cmd+1-9 shortcuts)
-- **CLI tool (`binate`)** — full command-line control of serial ports and sessions (see below)
+- **CLI tool (`bothwire`)** — full command-line control of serial ports and sessions (see below)
 
 ### Router/Sniffer
 - **Serial-to-serial bridge** — bidirectional forwarding between two serial ports
@@ -64,10 +66,10 @@ The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](b
 Prebuilt installers and standalone binaries come from the GitHub Releases page — see [docs/Install.md](docs/Install.md#prebuilt-downloads). To build from source:
 
 ```bash
-cd binate-ui
+cd bothwire-ui
 npm install
-npx tauri build                                    # the app, bundled for this OS
-cd src-tauri && cargo build --release --bin binate --bin binate-mcp   # CLI + MCP server
+npx tauri build                                                          # the app, bundled for this OS
+cd src-tauri && cargo build --release --bin bothwire --bin bothwire-mcp  # CLI + MCP server
 ```
 
 Then install the CLI (binary, completions, man page) and the MCP server:
@@ -77,30 +79,30 @@ Then install the CLI (binary, completions, man page) and the MCP server:
 ./scripts/install-mcp.sh
 ```
 
-Full guide, per-platform outputs and uninstall: [docs/Install.md](docs/Install.md).
+Full guide, per-platform outputs and uninstall: [docs/Install.md](docs/Install.md). Used it under its old name? See [Upgrading from Binate](docs/Upgrading.md).
 
-## CLI Tool (`binate`)
+## CLI Tool (`bothwire`)
 
-The `binate` CLI provides command-line control of serial ports — either by talking to the running Binate GUI app or standalone in headless mode.
+The `bothwire` CLI provides command-line control of serial ports — either by talking to the running Bothwire GUI app or standalone in headless mode.
 
 ### App-Connected Mode
 
-When the Binate GUI is running, the CLI can snoop on and interact with live sessions:
+When the Bothwire GUI is running, the CLI can snoop on and interact with live sessions:
 
 ```bash
-binate sessions list              # List active sessions
-binate ports                      # List available serial ports
-binate send "AT\r"                # Send data (escape sequences interpreted: \r \n \t \0 \xNN)
-binate send --raw "literal\r\n"   # Send without escape interpretation
-binate send --hex "FF 01 03"      # Send raw hex bytes
-binate buffer                     # Read receive buffer
-binate hex dump                   # Hex dump of session data
-binate hex dump --follow           # Live stream hex data
-binate follow --rx                # Stream raw RX data
-binate decoders messages          # View decoded protocol messages
-binate config get                 # Read serial port configuration
-binate modem get                  # Read modem signals
-binate info                       # Session info
+bothwire sessions list             # List active sessions
+bothwire ports                     # List available serial ports
+bothwire send "AT\r"               # Send data (escape sequences interpreted: \r \n \t \0 \xNN)
+bothwire send --raw "literal\r\n"  # Send without escape interpretation
+bothwire send --hex "FF 01 03"     # Send raw hex bytes
+bothwire buffer                    # Read receive buffer
+bothwire hex dump                  # Hex dump of session data
+bothwire hex dump --follow         # Live stream hex data
+bothwire follow --rx               # Stream raw RX data
+bothwire decoders messages         # View decoded protocol messages
+bothwire config get                # Read serial port configuration
+bothwire modem get                 # Read modem signals
+bothwire info                      # Session info
 ```
 
 All commands support `--session <id>` to target a specific session and `--json` for machine-readable output.
@@ -110,29 +112,29 @@ All commands support `--session <id>` to target a specific session and `--json` 
 Open a serial session from the command line:
 
 ```bash
-binate direct /dev/cu.usbserial-1420 --baud 115200              # Interactive
-binate direct /dev/cu.usbserial-1420 --baud 115200 --background # Background (socket-only)
+bothwire direct /dev/cu.usbserial-1420 --baud 115200               # Interactive
+bothwire direct /dev/cu.usbserial-1420 --baud 115200 --background  # Background (socket-only)
 ```
 
-If the Binate app is running, the session is created **inside the app** and this command proxies
+If the Bothwire app is running, the session is created **inside the app** and this command proxies
 stdio to it — so it shows up in the sidebar like any other session, and the app owns the port.
 With no app running, the port is opened in this process. `--standalone` forces the second
 behaviour; `--keep` leaves a delegated session open in the app after the command exits.
 
 ### Claude Code / AI Agent Integration
 
-The `binate` CLI enables AI agents (Claude Code, scripts, etc.) to interact with serial devices:
+The `bothwire` CLI enables AI agents (Claude Code, scripts, etc.) to interact with serial devices:
 
 ```bash
 # List ports to find devices
-binate ports
+bothwire ports
 
 # Snoop on a GUI session — send commands and read responses
-binate send "help\r"
-binate buffer
+bothwire send "help\r"
+bothwire buffer
 
 # Or open a headless session for standalone access
-binate direct /dev/cu.usbmodem201101 --baud 115200 --background
+bothwire direct /dev/cu.usbmodem201101 --baud 115200 --background
 ```
 
 When a CLI client connects to a GUI session, the terminal displays a green "Remote" badge and border to indicate external access.
@@ -140,10 +142,10 @@ When a CLI client connects to a GUI session, the terminal displays a green "Remo
 **Setup for Claude Code:**
 
 1. Build and install the CLI: `./scripts/install-cli.sh` (or `PREFIX=~/.local ./scripts/install-cli.sh`)
-2. Ensure `binate` is on PATH
-3. Add `Bash(binate:*)` to allowed permissions in `.claude/settings.local.json`:
+2. Ensure `bothwire` is on PATH
+3. Add `Bash(bothwire:*)` to allowed permissions in `.claude/settings.local.json`:
    ```json
-   { "permissions": { "allow": ["Bash(binate:*)"] } }
+   { "permissions": { "allow": ["Bash(bothwire:*)"] } }
    ```
 4. The CLI is now available to Claude Code for serial port interaction
 
@@ -151,7 +153,7 @@ When a CLI client connects to a GUI session, the terminal displays a green "Remo
 
 ### Opening a connection
 
-1. Launch Binate
+1. Launch Bothwire
 2. Click the **+** button in the toolbar (or press **Cmd+N**)
 3. Select a connection type:
    - **Serial** — pick a port from the dropdown, set baud rate. Expand "Advanced" for data bits, stop bits, parity, and flow control.
@@ -179,9 +181,9 @@ cd python && pip install -e .
 ```
 
 ```python
-from binate import Binate
+from bothwire import Bothwire
 
-mt = Binate()
+mt = Bothwire()
 mt.send("AT\r\n")
 response = mt.wait_for("OK", timeout=5)
 print(response)
@@ -192,10 +194,10 @@ See [docs/PythonScriptingBridge.md](docs/PythonScriptingBridge.md) for the full 
 ## Project Structure
 
 ```
-Binate/
-├── binate-ui/                       # The product: Tauri 2 app (React/TS frontend)
+Bothwire/
+├── bothwire-ui/                     # The product: Tauri 2 app (React/TS frontend)
 │   ├── src/                         #   frontend
-│   └── src-tauri/                   #   Rust backend + the `binate` CLI and `binate-mcp` bins
+│   └── src-tauri/                   #   Rust backend + the `bothwire` CLI and `bothwire-mcp` bins
 ├── python/                          # Python scripting client package
 ├── scripts/                         # Install / release helper scripts
 ├── logo/                            # The logo, and the script that generates it and the app icons
@@ -218,13 +220,13 @@ Binate/
 - Close other terminal apps (screen, minicom) that may hold the port
 
 **CLI can't connect to GUI session**
-- Ensure Binate GUI is running
+- Ensure Bothwire GUI is running
 - The per-session socket is created when a serial session is opened in the GUI
 
 ## Contributing
 
 1. Open (or find) an issue, then branch as `<type>/<issue>-<slug>`
-2. Build and test from `binate-ui/`: `npm run lint`, `npm run typecheck`, `npm test`, and `cargo test` in `src-tauri/`
+2. Build and test from `bothwire-ui/`: `npm run lint`, `npm run typecheck`, `npm test`, and `cargo test` in `src-tauri/`
 3. Submit a pull request
 
 ## Continuous Integration & Deployment
@@ -240,8 +242,8 @@ Runs on every push and pull request to `main`. A `concurrency` group cancels a s
 | **Tauri (Rust + TypeScript)** | `[self-hosted, binate]` | `cargo clippy -D warnings`, `cargo fmt --check`, dependency audit (gates on prod npm deps + cargo vulnerabilities), `cargo test`, `vitest`, `tauri build` |
 | **Tauri (Windows)** | `[self-hosted, windows, binate-win]` | `npm install`, `cargo clippy -D warnings`, `cargo test`, `tauri build --debug --no-bundle`. Its specific value is compiling + testing the Windows-only named-pipe IPC backend (`src/ipc.rs`), which no other job builds. vitest is intentionally skipped (the slow runner can't boot a worker inside vitest's hardcoded 60s budget; the TS tests are platform-agnostic and covered by the Linux job). See [docs/WindowsBuildSetup.md](docs/WindowsBuildSetup.md) |
 | **E2E (Windows)** | `[self-hosted, windows, binate-win]` | Drives the real app via `tauri-driver` + `msedgedriver` + WebView2; runs the `smoke.e2e.ts` spec (the other specs need the pty-backed virtual-serial harness, which is POSIX-only). Catches Windows-specific runtime regressions — WebView2 init, named-pipe IPC at runtime, the React app actually mounting — that compile + unit tests can't |
-| **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`binate-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
-| **macOS Rust CLI + MCP** | `[self-hosted, binate-mac]` | `cargo build` + `cargo test` for the `binate` and `binate-mcp` bins, including the MCP stdio handshake test. The only macOS coverage on push/PR; it replaced the Swift jobs when the Swift code was frozen under `legacy/swift/` (gh #307) |
+| **E2E (WebdriverIO)** | `[self-hosted, binate]` | Drives the real app via `tauri-driver` + `WebKitWebDriver` under `Xvfb`. The harness (`bothwire-ui/scripts/e2e.sh` + `e2e/virtual-serial.py`) creates per-spec virtual serial ports so the script-panel specs can open a session headlessly |
+| **macOS Rust CLI + MCP** | `[self-hosted, binate-mac]` | `cargo build` + `cargo test` for the `bothwire` and `bothwire-mcp` bins, including the MCP stdio handshake test. The only macOS coverage on push/PR; it replaced the Swift jobs when the Swift code was frozen under `legacy/swift/` (gh #307) |
 
 Clippy, rustfmt, the dependency audit, unit tests, and the E2E suite are all gating. (The audit gates on *production* npm deps and cargo *vulnerabilities*; dev-only test-runner advisories and Tauri's upstream "unmaintained" GTK3 warnings are reported but not gated, as they're not actionable.)
 
@@ -251,15 +253,15 @@ Triggered by pushing a `v*` tag (or *Run workflow* with a tag). Builds Linux, ma
 
 | Platform | Artifacts |
 |----------|-----------|
-| Linux | `Binate_<version>_amd64.deb` · `Binate-<version>-1.x86_64.rpm` (Tauri bundles) · `binate-ui-linux-x86_64` (Tauri app binary) · `binate-linux-x86_64` (`binate` CLI) · `binate-mcp-linux-x86_64` (MCP server) |
-| macOS | `Binate_<version>_universal.dmg` · `Binate-macos-universal.app.tar.gz` (app) · `binate-macos-universal` (`binate` CLI) · `binate-mcp-macos-universal` (MCP server) |
-| Windows | `Binate_<version>_x64-setup.exe` (NSIS installer) · `Binate_<version>_x64_en-US.msi` (MSI installer) · `binate-ui-windows-x86_64.exe` (portable Tauri app) · `binate-windows-x86_64.exe` (`binate` CLI) · `binate-mcp-windows-x86_64.exe` (MCP server) |
+| Linux | `Bothwire_<version>_amd64.deb` · `Bothwire-<version>-1.x86_64.rpm` (Tauri bundles) · `bothwire-ui-linux-x86_64` (Tauri app binary) · `bothwire-linux-x86_64` (`bothwire` CLI) · `bothwire-mcp-linux-x86_64` (MCP server) |
+| macOS | `Bothwire_<version>_universal.dmg` · `Bothwire-macos-universal.app.tar.gz` (app) · `bothwire-macos-universal` (`bothwire` CLI) · `bothwire-mcp-macos-universal` (MCP server) |
+| Windows | `Bothwire_<version>_x64-setup.exe` (NSIS installer) · `Bothwire_<version>_x64_en-US.msi` (MSI installer) · `bothwire-ui-windows-x86_64.exe` (portable Tauri app) · `bothwire-windows-x86_64.exe` (`bothwire` CLI) · `bothwire-mcp-windows-x86_64.exe` (MCP server) |
 
-Standalone binaries are named `<name>-<os>-<arch>[.exe]` (gh #142). `binate` here is the **Rust** CLI — the one `binate-mcp` shells out to; the legacy Swift CLI is no longer a release asset. Signing switches on when its secrets are set (gh #139, gh #140); until then builds are unsigned. How to install a downloaded binary and point an MCP client at it: [docs/Install.md](docs/Install.md#prebuilt-downloads).
+Standalone binaries are named `<name>-<os>-<arch>[.exe]` (gh #142). `bothwire` here is the **Rust** CLI — the one `bothwire-mcp` shells out to; the legacy Swift CLI is no longer a release asset. Signing switches on when its secrets are set (gh #139, gh #140); until then builds are unsigned. How to install a downloaded binary and point an MCP client at it: [docs/Install.md](docs/Install.md#prebuilt-downloads).
 
 ```bash
-cd binate-ui && npm run release:bump -- 0.1.0   # version + CHANGELOG; commit via a PR (at 0.1.0 already: CHANGELOG only)
-git tag v0.1.0 && git push origin v0.1.0         # → builds a draft release
+cd bothwire-ui && npm run release:bump -- 0.1.0  # version + CHANGELOG; commit via a PR (at 0.1.0 already: CHANGELOG only)
+git tag v0.1.0 && git push origin v0.1.0        # → builds a draft release
 ```
 
 ### Setting up a self-hosted runner
@@ -276,8 +278,8 @@ tar xzf actions-runner-linux-x64-2.334.0.tar.gz
 
 # 2. Register against the repo with the `binate` label. Get a token from
 #    Settings → Actions → Runners → New self-hosted runner, or via gh:
-#    gh api -X POST repos/<owner>/Binate/actions/runners/registration-token --jq .token
-./config.sh --url https://github.com/<owner>/Binate --token <TOKEN> --labels binate --unattended
+#    gh api -X POST repos/<owner>/bothwire/actions/runners/registration-token --jq .token
+./config.sh --url https://github.com/<owner>/bothwire --token <TOKEN> --labels binate --unattended
 
 # 3. Install + start as a service (survives reboot)
 sudo ./svc.sh install
@@ -296,8 +298,8 @@ curl -O -L https://github.com/actions/runner/releases/download/v2.334.0/actions-
 tar xzf actions-runner-osx-arm64-2.334.0.tar.gz
 
 # 2. Register with the `binate-mac` label
-TOKEN=$(gh api -X POST repos/<owner>/Binate/actions/runners/registration-token --jq .token)
-./config.sh --url https://github.com/<owner>/Binate --token "$TOKEN" \
+TOKEN=$(gh api -X POST repos/<owner>/bothwire/actions/runners/registration-token --jq .token)
+./config.sh --url https://github.com/<owner>/bothwire --token "$TOKEN" \
   --name "$(hostname -s)-binate-mac" --labels binate-mac --unattended --replace
 
 # 3. Install + start as a LaunchAgent (survives reboot; no sudo)
@@ -333,8 +335,8 @@ Expand-Archive -Path runner.zip -DestinationPath .
 
 # 2. Register against the repo with the binate-win label. Token via:
 #    Settings -> Actions -> Runners -> New self-hosted runner, or
-#    gh api -X POST repos/<owner>/Binate/actions/runners/registration-token --jq .token
-.\config.cmd --url https://github.com/<owner>/Binate --token <TOKEN> `
+#    gh api -X POST repos/<owner>/bothwire/actions/runners/registration-token --jq .token
+.\config.cmd --url https://github.com/<owner>/bothwire --token <TOKEN> `
   --name windows-runner-2 --labels windows,binate-win --replace --unattended
 
 # 3. Configure interactive mode (sets up AutoLogon + a Startup-folder shortcut

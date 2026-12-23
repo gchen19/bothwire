@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 282 72" width="282" height="72" role="img" aria-labelledby="bothwire-title bothwire-desc">
+  <title id="bothwire-title">Bothwire</title>
+  <desc id="bothwire-desc">Horizontal Bothwire lockup for dark backgrounds: the plus mark, the wordmark, and the tagline.</desc>
+
+  <!-- The text is live so it stays editable. Before shipping anywhere the
+       font is not guaranteed (GitHub social card, press kit), run:
+           ./generate.py wordmark-outline
+       which writes bothwire-wordmark-outlined.svg with the text as paths. -->
+
+  <!-- ========== MARK ========== -->
+  <g transform="translate(4,4)">
+
+    <!-- ================================================================
+         HORIZONTAL AXIS — the wire.
+         Two paired endpoints joined by a serial square wave. The pulse
+         rises on the left leg and falls on the right: full duplex.
+         ================================================================ -->
+    <g fill="none" stroke="#4ec9b0" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="miter">
+      <path d="M25 32 H22.5 V28.6 H19 V32 H15.5"/>
+      <path d="M39 32 H41.5 V35.4 H45 V32 H48.5"/>
+      <circle cx="11.5" cy="32" r="3.2"/>
+    </g>
+    <circle cx="52.5" cy="32" r="3.2" fill="#4ec9b0"/>
+    <!-- ================================================================
+         VERTICAL AXIS, UPPER — the human's reading.
+         Terminal character cells. Outlined = 0, filled = 1.
+         Top to bottom: 0 1 0 0  (high nibble of 0x42).
+         ================================================================ -->
+    <g stroke="#f0f0f0" stroke-width="1.4" fill="none">
+      <rect x="28.7" y="7" width="6.6" height="2.8" rx="0.4"/>
+      <rect x="28.7" y="16.4" width="6.6" height="2.8" rx="0.4"/>
+      <rect x="28.7" y="21.1" width="6.6" height="2.8" rx="0.4"/>
+    </g>
+    <rect x="28" y="11" width="8" height="4.2" rx="0.6" fill="#f0f0f0"/>
+
+    <!-- ================================================================
+         VERTICAL AXIS, LOWER — the agent's reading.
+         The same byte as raw bits. Narrow = 0, full = 1.
+         Top to bottom: 0 0 1 0  (low nibble of 0x42).
+         0x42 = 'B'.
+         ================================================================ -->
+    <g fill="#e0c050">
+      <rect x="30.5" y="39.4" width="3" height="4.2" rx="0.5"/>
+      <rect x="30.5" y="44.1" width="3" height="4.2" rx="0.5"/>
+      <rect x="28" y="48.8" width="8" height="4.2" rx="0.6"/>
+      <rect x="30.5" y="53.5" width="3" height="4.2" rx="0.5"/>
+    </g>
+
+    <!-- ================================================================
+         HUB — the cursor. Where wire, human and agent meet.
+         ================================================================ -->
+    <rect x="25.0" y="25.0" width="14.0" height="14.0" rx="3.4" fill="none" stroke="#4ec9b0" stroke-width="2.2"/>
+    <rect x="29.5" y="29.5" width="5.0" height="5.0" rx="1.1" fill="#e0c050"/>
+  </g>
+
+  <!-- ========== WORDMARK ==========
+       Clear space left of the text = one node diameter. -->
+  <text x="84" y="39" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'JetBrains Mono', Consolas, monospace"
+        font-size="29" font-weight="600" letter-spacing="1.4" fill="#f0f0f0">bothwire</text>
+
+  <text x="85" y="56" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'JetBrains Mono', Consolas, monospace"
+        font-size="8" letter-spacing="0.85" fill="#9b9b9b">SERIAL TERMINAL FOR EMBEDDED WORK</text>
+</svg>

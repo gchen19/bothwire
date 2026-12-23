@@ -1,6 +1,6 @@
 # Modbus HIL Device — Hardware & Firmware Spec
 
-A Zephyr RTOS-based hardware-in-the-loop Modbus server for testing Binate's Modbus client. Sits behind [ModbusClientTesting-Rust.md](ModbusClientTesting-Rust.md) as **Tier 4** — opt-in, requires physical hardware, runs on a dedicated CI runner or a developer bench.
+A Zephyr RTOS-based hardware-in-the-loop Modbus server for testing Bothwire's Modbus client. Sits behind [ModbusClientTesting-Rust.md](ModbusClientTesting-Rust.md) as **Tier 4** — opt-in, requires physical hardware, runs on a dedicated CI runner or a developer bench.
 
 ## What the device does
 
@@ -10,7 +10,7 @@ Exposes a Zephyr shell over USB CDC-ACM. Test code (or a human) sends shell comm
 ┌─── Test Host (Linux) ────────────────────────────────────────────┐
 │                                                                  │
 │   Rust test ──shell cmds──► /dev/ttyACM0 (HIL shell)             │
-│   Binate DUT ──Modbus──── /dev/ttyUSB0 (USB-RS485 adapter)      │
+│   Bothwire DUT ──Modbus──── /dev/ttyUSB0 (USB-RS485 adapter)     │
 │                                              │                   │
 └──────────────────────────────────────────────┼───────────────────┘
                                                │ A+/B-
@@ -32,7 +32,7 @@ Exposes a Zephyr shell over USB CDC-ACM. Test code (or a human) sends shell comm
 |------|------|-----|--------------|-------|
 | MCU dev board | Nordic **nRF52840-DK** (PCA10056) | 1 | $50 | First-class Zephyr support, onboard J-Link, native USB. Alternatives: nRF52840 Dongle ($10), ST Nucleo-F446RE ($15). |
 | RS485 transceiver | SN65HVD72 breakout (or MAX485) | 2 | $2 ea | 3.3V-compatible. MAX485 is 5V — use SN65HVD72 for direct nRF GPIO. |
-| USB-to-RS485 adapter (for DUT) | FTDI FT232RL + MAX485 | 1 | $10 | Any USB-RS485 adapter Binate can open. Already part of user's bench. |
+| USB-to-RS485 adapter (for DUT) | FTDI FT232RL + MAX485 | 1 | $10 | Any USB-RS485 adapter Bothwire can open. Already part of user's bench. |
 | Wiring | breadboard + jumpers, or custom carrier PCB | — | — | Prototype on breadboard first. |
 | Termination | 120Ω resistor | 1–2 | — | Across A/B at bus ends if runs are long. |
 | USB cables | USB-A to micro-USB | 2 | — | One for J-Link, one for USB CDC. |
@@ -453,7 +453,7 @@ Start with B; graduate to A when Modbus becomes high-churn.
 - Deterministic, reproducible, programmable Modbus server behavior — including pathological behavior
 - Wire-level ground truth (sniffer port) independent of the server — so you can assert "client interpreted the error correctly" *and* "the error really did go on the wire"
 - Persistent scenarios (LittleFS profiles) — "load scenario-7" replays a complex test setup in one command
-- A real second MCU vendor's Modbus-ish traffic — catches assumptions Binate's client might be making about its own decoder's framing
+- A real second MCU vendor's Modbus-ish traffic — catches assumptions Bothwire's client might be making about its own decoder's framing
 
 ## What this does NOT get you
 

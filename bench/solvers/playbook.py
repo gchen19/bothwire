@@ -1,7 +1,7 @@
 """Hand-written strategies for the ten tasks, shared by both reference solvers.
 
 Each takes the task view and one Shell per port and returns the answer dict.
-The transport (termios pty, or the binate CLI) is the Shell's link, so the two
+The transport (termios pty, or the bothwire CLI) is the Shell's link, so the two
 reference solvers differ only in how bytes move, which is the point: they prove
 the oracle and the device, and isolate the transport.
 """

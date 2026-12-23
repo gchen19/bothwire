@@ -3,21 +3,21 @@
 Mock device test — tests the scripting bridge using a virtual serial port.
 
 Run with:
-    binate script run --mock-echo python/examples/mock_test.py
+    bothwire script run --mock-echo python/examples/mock_test.py
 
 Or with the echo responder:
-    binate script run --mock-responder python/examples/mock_responder_echo.py python/examples/mock_test.py
+    bothwire script run --mock-responder python/examples/mock_responder_echo.py python/examples/mock_test.py
 
 Or dry-run (no echo, just tests send/buffer operations):
-    binate script run --mock python/examples/mock_test.py
+    bothwire script run --mock python/examples/mock_test.py
 
 No hardware required — uses a PTY pair as a virtual serial port.
 """
 import sys
 import time
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
-mt = Binate()
+mt = Bothwire()
 failures = 0
 total = 0
 

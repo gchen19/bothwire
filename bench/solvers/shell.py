@@ -20,7 +20,7 @@ nothing about the device is assumed beyond "it is a line-oriented shell".
 
 The link only has to provide write(bytes), read(timeout) -> bytes (b"" when
 nothing arrived), set_baud(rate) and close(). reference_raw.py gives it a
-termios pty; reference_cli.py gives it the `binate` CLI.
+termios pty; reference_cli.py gives it the `bothwire` CLI.
 """
 import re
 import time

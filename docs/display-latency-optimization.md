@@ -6,7 +6,7 @@ terminal, and session logging are all active — especially at extreme throughpu
 
 > **Scope note.** The original version of this document targeted the legacy
 > SwiftUI app, where every consumer ran synchronously on the main thread. The
-> **Tauri app (`binate-ui/`)** — now the primary product — has a fundamentally
+> **Tauri app (`bothwire-ui/`)** — now the primary product — has a fundamentally
 > different, already-async architecture (Rust backend + a polling React
 > frontend). This document describes that architecture, what is already in
 > place, the measured throughput, and the remaining opportunities. The Swift

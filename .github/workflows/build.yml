@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 40  # backstop: never let a hung test wedge the single self-hosted runner
     defaults:
       run:
-        working-directory: binate-ui
+        working-directory: bothwire-ui
     steps:
       - uses: actions/checkout@v5
 
@@ -46,6 +46,10 @@ jobs:
       - name: Repo hygiene (gating — nothing generated or machine-specific is tracked)
         run: node scripts/check-tracked-files.mjs
 
+      - name: Old name stays gone (gating — gh #368)
+        # Text and paths, outside an allowlist that gives each exception a reason.
+        run: node scripts/check-old-name.mjs
+
       - name: UI-to-Rust contract (gating — every invoke() matches its command)
         # A wrong argument name type-checks and passes mocked tests, but the
         # real app rejects the call: that is how settings were never saved
@@ -53,11 +57,11 @@ jobs:
         run: node scripts/check-invoke-args.mjs
 
       - name: Rust lint (clippy — gating, warnings are errors)
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Rust format check (gating)
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: cargo fmt --check
 
       - name: Install cargo-audit
@@ -89,7 +93,7 @@ jobs:
 
       - name: Release staging tests (gating)
         # release.yml runs only on a `v*` tag, so without this the asset naming
-        # (`<name>-<os>-<arch>`) and the "a missing binate-mcp fails the job"
+        # (`<name>-<os>-<arch>`) and the "a missing bothwire-mcp fails the job"
         # rule would first be exercised by a real release (gh #142). Stub
         # binaries, well under a second.
         working-directory: ${{ github.workspace }}
@@ -107,7 +111,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/pyclient"
           "$RUNNER_TEMP/pyclient/bin/pip" install --quiet ./python
-          (cd "$RUNNER_TEMP" && pyclient/bin/python -c "import binate; print('binate', binate.__version__)")
+          (cd "$RUNNER_TEMP" && pyclient/bin/python -c "import bothwire; print('bothwire', bothwire.__version__)")
           rm -rf "$RUNNER_TEMP/pyclient" python/build python/*.egg-info
 
       - name: Release install notes are intact (gating)
@@ -130,7 +134,7 @@ jobs:
         # (gh #320) are graded against, so it is tested before anything leans on
         # it. Stdlib only, real ptys, ~7 s (gh #314).
         working-directory: ${{ github.workspace }}
-        run: python3 binate-ui/e2e/test_fake_device.py -v
+        run: python3 bothwire-ui/e2e/test_fake_device.py -v
 
       - name: Benchmark harness self-test (gating)
         # bench/ grades the MCP-vs-scripts agent benchmark (gh #320). Its oracles
@@ -141,18 +145,18 @@ jobs:
         run: python3 bench/test_bench.py -v && python3 bench/run.py --solver reference-pyserial --seeds 20 --require-pass --jobs 8
 
       - name: Rust tests
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: cargo test
 
       - name: Benchmark CLI and MCP reference solvers (gating)
-        # The same tasks, driven through the `binate` CLI and `binate-mcp` that
+        # The same tasks, driven through the `bothwire` CLI and `bothwire-mcp` that
         # `cargo test` just built (gh #320, #363): if they can't do what a raw
         # pyserial script can, the benchmark's MCP arm is measuring a broken tool.
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: |
           target="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-          python3 ../../bench/run.py --solver reference-cli --binate "$target/debug/binate" --seeds 5 --require-pass --jobs 4
-          python3 ../../bench/run.py --solver reference-mcp --binate "$target/debug/binate" --seeds 5 --require-pass --jobs 4
+          python3 ../../bench/run.py --solver reference-cli --bothwire "$target/debug/bothwire" --seeds 5 --require-pass --jobs 4
+          python3 ../../bench/run.py --solver reference-mcp --bothwire "$target/debug/bothwire" --seeds 5 --require-pass --jobs 4
 
       - name: Lint (gating — ESLint errors + Stylelint)
         # Errors gate; warnings (jsx-a11y debt, exhaustive-deps) are reported and
@@ -189,7 +193,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: binate-ui
+        working-directory: bothwire-ui
     steps:
       - uses: actions/checkout@v5
 
@@ -216,7 +220,7 @@ jobs:
   # The only macOS coverage in CI. It used to build and test the Swift
   # BinateCLI; that code is frozen under legacy/swift/ now (gh #307), so the
   # self-hosted 'binate-mac' runner compiles what actually ships instead: the
-  # Rust `binate` CLI and `binate-mcp`. That is also the cheapest way to find out
+  # Rust `bothwire` CLI and `bothwire-mcp`. That is also the cheapest way to find out
   # the release job's macOS path still builds before a tag does (gh #298).
   # The MCP stdio test drives the real binary, so a macOS-only socket or
   # process-spawn regression shows up here rather than on a user's Mac.
@@ -226,18 +230,18 @@ jobs:
     timeout-minutes: 40  # backstop: never let a hung build wedge the single macOS runner
     defaults:
       run:
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
     steps:
       - uses: actions/checkout@v5
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build binate + binate-mcp
-        run: cargo build --bin binate --bin binate-mcp
+      - name: Build bothwire + bothwire-mcp
+        run: cargo build --bin bothwire --bin bothwire-mcp
 
-      - name: Test binate + binate-mcp (unit + MCP stdio handshake)
-        run: cargo test --bin binate --bin binate-mcp --test mcp_stdio
+      - name: Test bothwire + bothwire-mcp (unit + MCP stdio handshake)
+        run: cargo test --bin bothwire --bin bothwire-mcp --test mcp_stdio --test upgrade
 
       - name: Local shell sessions (macOS ptys)
         # Closing a busy shell hung only here, and only Linux ran these (gh #385).
@@ -252,13 +256,19 @@ jobs:
         # Same suite as the Linux job; macOS ptys differ in how a hang-up and
         # termios surface, and the fake device has to behave on both (gh #314).
         working-directory: ${{ github.workspace }}
-        run: python3 binate-ui/e2e/test_fake_device.py -v
+        run: python3 bothwire-ui/e2e/test_fake_device.py -v
+
+      - name: Installer tests
+        # Same suite as the Linux job. The installers are mostly used on macOS,
+        # where bash and the BSD tools differ (gh #382).
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/test-install.sh
 
   # ── Tauri on Windows (Rust + TypeScript) ──
   # Runs on the `binate-win-build` runner (windows-runner, a Windows 11
   # x64 box). Mirrors the Linux `tauri` job, but its real value is exercising the
   # Windows-only local IPC backend — named pipes via the `interprocess` crate in
-  # binate-ui/src-tauri/src/ipc.rs. That code is behind `#[cfg(windows)]`, so the
+  # bothwire-ui/src-tauri/src/ipc.rs. That code is behind `#[cfg(windows)]`, so the
   # Linux/macOS clippy + test jobs never compile it; only this job does.
   #
   # Topology: windows-runner is the one fully-provisioned Windows box and
@@ -268,7 +278,7 @@ jobs:
   # runner service at all — which E2E needs for WebView2: a session-0 service has
   # no window station, so every spec dies on "DevToolsActivePort file doesn't
   # exist" (gh #199; e2e.ps1 preflights this). Because both jobs land on the same
-  # single runner, E2E reuses this job's freshly-built binate-ui.exe
+  # single runner, E2E reuses this job's freshly-built bothwire-ui.exe
   # (clean:false + wdio mtime-skip)
   # rather than doing a cold rebuild. windows-runner-2 / windows-runner-3 no longer
   # run E2E — they carry `binate-win-smoke` and run only the non-gating
@@ -287,10 +297,10 @@ jobs:
     env:
       CARGO_HOME: C:\rust\cargo
       RUSTUP_HOME: C:\rust\rustup
-      # Pin the target dir to a Binate-specific tree. windows-runner is a shared box with
+      # Pin the target dir to a Bothwire-specific tree. windows-runner is a shared box with
       # a machine-level CARGO_TARGET_DIR (another project's) that would otherwise
       # capture our binaries; both the build and E2E jobs must agree on this path
-      # so E2E finds the binate-ui/binate/binate-mcp exes the build just produced.
+      # so E2E finds the bothwire-ui/bothwire/bothwire-mcp exes the build just produced.
       CARGO_TARGET_DIR: C:\cargo-target\binate
     defaults:
       run:
@@ -299,7 +309,7 @@ jobs:
         # runners pre-relax this; we do it per-invocation so no machine change is
         # needed. Mirrors GitHub's default powershell shell, plus -ExecutionPolicy.
         shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
-        working-directory: binate-ui
+        working-directory: bothwire-ui
     steps:
       - uses: actions/checkout@v5
         with:
@@ -330,11 +340,11 @@ jobs:
 
       # clippy on Windows is the only gate that lints the named-pipe IPC backend.
       - name: Rust lint (clippy — gating, warnings are errors)
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Rust tests
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: cargo test
 
       - name: Windows signing script test (gating)
@@ -364,7 +374,7 @@ jobs:
   # Windows, so scripts/e2e.ps1 provisions com0com null-modem COM pairs instead
   # and drains the B side of each (virtual-serial-win.ps1) — the Windows
   # equivalent of the pty pool in scripts/e2e.sh. It exports
-  # BINATE_EXTRA_PORTS / BINATE_E2E_PORTS the same way so the specs open a real
+  # BOTHWIRE_EXTRA_PORTS / BOTHWIRE_E2E_PORTS the same way so the specs open a real
   # session headlessly.
   #
   # The two script-bridge specs were previously excluded on Windows because the
@@ -377,7 +387,7 @@ jobs:
   # race is gone and all four specs run here.
   #
   # Prereqs on this runner (installed once, like Rust/Node) — provision them all
-  # idempotently with binate-ui/scripts/provision-e2e.ps1 (run elevated). On
+  # idempotently with bothwire-ui/scripts/provision-e2e.ps1 (run elevated). On
   # windows-runner everything lives under the machine-level C:\rust tree so
   # build + E2E share paths regardless of the runner account:
   #   - `cargo install tauri-driver`           → C:\rust\cargo\bin
@@ -390,25 +400,25 @@ jobs:
     runs-on: [self-hosted, windows, binate-win-e2e]
     needs: windows  # gate on clippy+cargo test; no point E2E'ing a broken build.
                     # Same single runner as `windows`, so this also serializes
-                    # after it and inherits the freshly-built binate-ui.exe.
+                    # after it and inherits the freshly-built bothwire-ui.exe.
     timeout-minutes: 45
     env:
       CARGO_HOME: C:\rust\cargo
       RUSTUP_HOME: C:\rust\rustup
-      # Pin the target dir to a Binate-specific tree. windows-runner is a shared box with
+      # Pin the target dir to a Bothwire-specific tree. windows-runner is a shared box with
       # a machine-level CARGO_TARGET_DIR (another project's) that would otherwise
       # capture our binaries; both the build and E2E jobs must agree on this path
-      # so E2E finds the binate-ui/binate/binate-mcp exes the build just produced.
+      # so E2E finds the bothwire-ui/bothwire/bothwire-mcp exes the build just produced.
       CARGO_TARGET_DIR: C:\cargo-target\binate
     defaults:
       run:
         shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
-        working-directory: binate-ui
+        working-directory: bothwire-ui
     steps:
       - uses: actions/checkout@v5
         with:
           # Persistent self-hosted runner: skip the default `git clean -ffdx` so
-          # the previously-built src-tauri/target/debug/binate-ui.exe survives.
+          # the previously-built src-tauri/target/debug/bothwire-ui.exe survives.
           # wdio.conf.ts (needsRebuild) then skips the cold tauri rebuild when the
           # binary is newer than the sources. `git reset --hard` still runs, so a
           # real source change correctly retriggers the rebuild via mtime.
@@ -458,7 +468,7 @@ jobs:
     defaults:
       run:
         shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
-        working-directory: binate-ui
+        working-directory: bothwire-ui
     steps:
       - uses: actions/checkout@v5
         with:
@@ -478,9 +488,9 @@ jobs:
         run: npm install
 
       - name: Rust lint (clippy — warnings are errors)
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Rust tests
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         run: cargo test

@@ -18,7 +18,7 @@ records; anything a solver cannot measure stays None:
 
     tool_calls, tokens_in, tokens_out, cost_usd, retries, notes
 
-Raise SolverSkipped when the solver cannot run here (no `binate` binary, no
+Raise SolverSkipped when the solver cannot run here (no `bothwire` binary, no
 API key): the trial is recorded as skipped, not failed.
 
 #321 plugs agents in the same way, e.g. `run.py --solver agents:ArmA`

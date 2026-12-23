@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       dut_port:
-        description: "DUT FTDI adapter (the one Binate's ModbusClient drives)"
+        description: "DUT FTDI adapter (the one Bothwire's ModbusClient drives)"
         required: true
         default: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_SERIAL-if00-port0
       server_port:
@@ -58,10 +58,10 @@ jobs:
       # Shared bus -> single-threaded. The `modbus_serial_hil_*` glob runs all
       # four suites (rtu, ascii, matrix, faults).
       - name: Run Modbus HIL suite
-        working-directory: binate-ui/src-tauri
+        working-directory: bothwire-ui/src-tauri
         env:
-          BINATE_HIL_PORT_DUT: ${{ inputs.dut_port }}
-          BINATE_HIL_PORT_SERVER: ${{ inputs.server_port }}
-          BINATE_HIL_PORT_SNIFFER: ${{ inputs.sniffer_port }}
-          BINATE_PYMODBUS_PYTHON: ${{ github.workspace }}/.venv-pymodbus/bin/python
+          BOTHWIRE_HIL_PORT_DUT: ${{ inputs.dut_port }}
+          BOTHWIRE_HIL_PORT_SERVER: ${{ inputs.server_port }}
+          BOTHWIRE_HIL_PORT_SNIFFER: ${{ inputs.sniffer_port }}
+          BOTHWIRE_PYMODBUS_PYTHON: ${{ github.workspace }}/.venv-pymodbus/bin/python
         run: cargo test --test 'modbus_serial_hil_*' -- --ignored --test-threads 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test: exercises every Binate scripting API that doesn't require
+"""Self-test: exercises every Bothwire scripting API that doesn't require
 a device to be responding.
 
 Works with ANY serial connection (including a disconnected port or a
@@ -7,16 +7,16 @@ socat virtual pair with nothing on the other end). Good for verifying
 the scripting bridge is wired up correctly.
 
 Usage:
-    1. Open any serial connection in Binate
+    1. Open any serial connection in Bothwire
     2. Click Run Script -> select this file
     3. Watch the Script Output panel for results
 """
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
-ser = Binate()
+ser = Bothwire()
 
 # ── Logging levels ──────────────────────────────────────────────
-ser.log("=== Binate Scripting Bridge Self-Test ===", "info")
+ser.log("=== Bothwire Scripting Bridge Self-Test ===", "info")
 ser.log("This is an info message", "info")
 ser.log("This is a warning message", "warning")
 ser.log("This is an error message", "error")
@@ -48,7 +48,7 @@ else:
 
 # ── Send data (will appear in terminal + hex view) ──────────────
 ser.log("Sending test string...", "info")
-ser.send("Hello from Binate script!\r\n")
+ser.send("Hello from Bothwire script!\r\n")
 ser.log("send() completed", "pass")
 
 ser.log("Sending hex bytes...", "info")

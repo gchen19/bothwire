@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stage standalone release binaries under their published asset names (gh #142).
 #
-#   <name>-<os>-<arch>        e.g. binate-linux-x86_64, binate-mcp-macos-aarch64
+#   <name>-<os>-<arch>        e.g. bothwire-linux-x86_64, bothwire-mcp-macos-aarch64
 #
 # Used by the Linux and macOS jobs of .github/workflows/release.yml; the Windows
 # job does the same thing inline in PowerShell (and appends `.exe`). It lives in
@@ -13,7 +13,7 @@
 #
 #   <cargo-release-dir>  where cargo left the binaries (…/src-tauri/target/release)
 #   <dist-dir>           where the renamed copies go (created if absent)
-#   [binary...]          which to stage (default: binate binate-mcp)
+#   [binary...]          which to stage (default: bothwire bothwire-mcp)
 #
 # Environment:
 #   RELEASE_ARCH   override the arch component. Unset, it is the arch of the Rust
@@ -44,7 +44,7 @@ shift 2
 if [ $# -gt 0 ]; then
     BINARIES=("$@")
 else
-    BINARIES=(binate binate-mcp)
+    BINARIES=(bothwire bothwire-mcp)
 fi
 
 case "$(uname -s)" in
@@ -73,7 +73,7 @@ for bin in "${BINARIES[@]}"; do
     src="$SRC_DIR/$bin"
     dst="$DIST_DIR/$bin-$OS-$ARCH"
     if [ ! -f "$src" ]; then
-        # Hard failure, not a skip: a release missing `binate-mcp` is the bug
+        # Hard failure, not a skip: a release missing `bothwire-mcp` is the bug
         # this script exists to end.
         echo "Error: $src not found — was it built?" >&2
         exit 1
@@ -104,17 +104,17 @@ check_version() {
 for bin in "${BINARIES[@]}"; do
     dst="$DIST_DIR/$bin-$OS-$ARCH"
     case "$bin" in
-        binate)
-            check_version binate "$dst"
+        bothwire)
+            check_version bothwire "$dst"
             ;;
-        binate-mcp)
-            check_version binate-mcp "$dst"
+        bothwire-mcp)
+            check_version bothwire-mcp "$dst"
             # And it has to serve: one `initialize` round-trip over stdio;
             # stdin EOF then ends it.
             REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"release-smoke","version":"0"}}}'
             RESP="$(printf '%s\n' "$REQ" | "$dst" 2>/dev/null || true)"
             case "$RESP" in
-                *'"name":"binate-mcp"'*) echo "binate-mcp answered initialize" ;;
+                *'"name":"bothwire-mcp"'*) echo "bothwire-mcp answered initialize" ;;
                 *)
                     echo "Error: $dst did not answer an MCP initialize. Got: ${RESP:-<nothing>}" >&2
                     exit 1

@@ -2,10 +2,10 @@
 
 *Added by gh #246.*
 
-Run the Binate UI in an ordinary browser, with hot reload and no Rust build.
+Run the Bothwire UI in an ordinary browser, with hot reload and no Rust build.
 
 ```bash
-cd binate-ui
+cd bothwire-ui
 npm run dev          # http://localhost:1421
 ```
 
@@ -42,14 +42,14 @@ parameter always wins over the remembered value.
 
 ## Driving it from the console
 
-`window.binateMock` is available in dev:
+`window.bothwireMock` is available in dev:
 
 ```js
-binateMock.list()                  // show fixtures, * marks the active one
-binateMock.use("modbus")           // switch fixture (reloads the page)
-binateMock.rx("OK\r\n")            // push synthetic RX into terminal/hex/decoder
-const stop = binateMock.chatter()  // repeating RX every 500 ms; call stop() to end
-binateMock.emit("session-status", { sessionId: "mock-serial-1", connected: false })
+bothwireMock.list()                // show fixtures, * marks the active one
+bothwireMock.use("modbus")         // switch fixture (reloads the page)
+bothwireMock.rx("OK\r\n")          // push synthetic RX into terminal/hex/decoder
+const stop = bothwireMock.chatter() // repeating RX every 500 ms; call stop() to end
+bothwireMock.emit("session-status", { sessionId: "mock-serial-1", connected: false })
 ```
 
 `chatter()` is the quickest way to get bytes into the hex and decoder panes
@@ -86,7 +86,7 @@ about a minute and gates in CI (gh #359).
 
 A feature added to the map is covered with no further work. A screen the map
 stops short of goes in `EXTRA` in `e2e/browser/reachable.pw.ts`. Screens that
-need data get it from `window.__BINATE_MOCK_SEED__` (`MockSeed` in
+need data get it from `window.__BOTHWIRE_MOCK_SEED__` (`MockSeed` in
 `src/devMocks.ts`), which `e2e/browser/app.ts` sets before the page loads.
 
 ## Adding a command
@@ -95,7 +95,7 @@ Only a fraction of the frontend's ~85 `invoke` commands are implemented. An
 unhandled one logs once:
 
 ```
-[binate-mock] no handler for "router_status" — returning null.
+[bothwire-mock] no handler for "router_status" — returning null.
 Add one in src/devMocks.ts if this screen needs it.
 ```
 

@@ -27,12 +27,12 @@ check the hash before installing:
 ### macOS
 
 The app is not notarized by Apple, so the first launch is blocked with
-"Apple could not verify "Binate" is free of malware".
+"Apple could not verify "Bothwire" is free of malware".
 
-1. Open the `.dmg` and drag **Binate** to **Applications**.
+1. Open the `.dmg` and drag **Bothwire** to **Applications**.
 2. Open it once. When macOS blocks it, click **Done**.
 3. Open **System Settings → Privacy & Security**, scroll to **Security**, and
-   click **Open Anyway** next to the message about Binate.
+   click **Open Anyway** next to the message about Bothwire.
 4. Click **Open Anyway** again and enter your password. macOS remembers the
    choice, so later launches open normally.
 
@@ -42,18 +42,18 @@ On macOS 14 and earlier, Control-click the app in Applications and choose
 From a terminal, this does the same thing:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/Binate.app
+xattr -dr com.apple.quarantine /Applications/Bothwire.app
 ```
 
-**Standalone binaries** (`binate-macos-universal`, `binate-mcp-macos-universal`):
+**Standalone binaries** (`bothwire-macos-universal`, `bothwire-mcp-macos-universal`):
 a file downloaded in a browser is quarantined and macOS refuses to run it,
 which an MCP client reports only as a server that failed to connect. Install
 them under their plain names, side by side, and clear the flag:
 
 ```bash
-sudo install -m 0755 binate-macos-universal     /usr/local/bin/binate
-sudo install -m 0755 binate-mcp-macos-universal /usr/local/bin/binate-mcp
-sudo xattr -d com.apple.quarantine /usr/local/bin/binate /usr/local/bin/binate-mcp
+sudo install -m 0755 bothwire-macos-universal     /usr/local/bin/bothwire
+sudo install -m 0755 bothwire-mcp-macos-universal /usr/local/bin/bothwire-mcp
+sudo xattr -d com.apple.quarantine /usr/local/bin/bothwire /usr/local/bin/bothwire-mcp
 ```
 
 Files fetched with `curl` or `gh release download` are not quarantined, and
@@ -71,12 +71,12 @@ The installers are not signed, so Microsoft Defender SmartScreen shows
 2. Run the `-setup.exe` or the `.msi`. When SmartScreen appears, click
    **More info**, then **Run anyway**.
 
-**Standalone binaries** (`binate-windows-x86_64.exe` and
-`binate-mcp-windows-x86_64.exe`): if Windows blocks one or warns when it runs,
+**Standalone binaries** (`bothwire-windows-x86_64.exe` and
+`bothwire-mcp-windows-x86_64.exe`): if Windows blocks one or warns when it runs,
 clear the downloaded-from-the-internet mark once:
 
 ```powershell
-Unblock-File .\binate.exe, .\binate-mcp.exe
+Unblock-File .\bothwire.exe, .\bothwire-mcp.exe
 ```
 
 Or right-click the file → **Properties** → tick **Unblock** → **OK**.
@@ -88,10 +88,10 @@ Or right-click the file → **Properties** → tick **Unblock** → **OK**.
 Linux packages are not signed; the `SHA256SUMS` check above is the integrity
 check.
 
-- Debian 12 / Ubuntu 22.04 or later: `sudo apt install ./Binate_*_amd64.deb`
-- Fedora: `sudo dnf install ./Binate-*.x86_64.rpm`
-- Standalone binaries: `sudo install -m 0755 binate-linux-x86_64 /usr/local/bin/binate`,
-  and the same for `binate-mcp`. They need glibc 2.35 or later (`ldd --version`)
+- Debian 12 / Ubuntu 22.04 or later: `sudo apt install ./Bothwire_*_amd64.deb`
+- Fedora: `sudo dnf install ./Bothwire-*.x86_64.rpm`
+- Standalone binaries: `sudo install -m 0755 bothwire-linux-x86_64 /usr/local/bin/bothwire`,
+  and the same for `bothwire-mcp`. They need glibc 2.35 or later (`ldd --version`)
   and `libudev`, but no desktop.
 
 Opening a serial port needs your user in the `dialout` group (`uucp` on

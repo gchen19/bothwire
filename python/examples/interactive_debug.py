@@ -6,12 +6,12 @@ device interaction. Each command pauses for inspection, so you can:
   - Check the terminal view for raw output
   - Check the hex view for byte-level detail
   - Manually type commands while paused
-  - Use Binate's Step button to advance one command at a time
+  - Use Bothwire's Step button to advance one command at a time
 
 This script works with any device that responds to text commands.
 Edit the COMMANDS list for your device.
 """
-from binate import Binate, TimeoutError
+from bothwire import Bothwire, TimeoutError
 
 # ── Commands to send ────────────────────────────────────────────
 # Edit these for your device. Each tuple is (command, expected_response).
@@ -23,7 +23,7 @@ COMMANDS = [
     ("AT+CREG?\r\n",   "OK"),
 ]
 
-ser = Binate()
+ser = Bothwire()
 ser.log("=== Interactive Debug Session ===", "info")
 ser.log("Use the Step button (forward-frame icon) to advance one command at a time.", "info")
 ser.log("Use Pause to halt, then type manually in the terminal.", "info")

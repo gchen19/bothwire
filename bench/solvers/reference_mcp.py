@@ -1,4 +1,4 @@
-"""Reference solver through `binate-mcp` (gh #363).
+"""Reference solver through `bothwire-mcp` (gh #363).
 
 The same playbook as the other two reference solvers, over a link that goes
 through the MCP tools an agent uses, called as a client calls them: JSON-RPC
@@ -15,9 +15,9 @@ over stdio.
 A failure here is a bug in the MCP or in this file: reference-cli passes the
 same tasks through the same sessions.
 
-Everything Binate writes goes to a private temp dir, so the trial neither sees
-nor touches a Binate that is already running. `binate-mcp` is looked for beside
-the `binate` that `--binate` or PATH names; without both, every trial reports
+Everything Bothwire writes goes to a private temp dir, so the trial neither sees
+nor touches a Bothwire that is already running. `bothwire-mcp` is looked for beside
+the `bothwire` that `--bothwire` or PATH names; without both, every trial reports
 `skipped`.
 """
 import json
@@ -29,7 +29,7 @@ import time
 
 from . import Solver, SolverSkipped
 from . import playbook
-from .reference_cli import find_binate
+from .reference_cli import find_bothwire
 from .shell import Shell
 
 
@@ -38,15 +38,15 @@ class McpError(RuntimeError):
 
 
 class Mcp:
-    """A `binate-mcp` child process and its JSON-RPC stdio."""
+    """A `bothwire-mcp` child process and its JSON-RPC stdio."""
 
-    def __init__(self, binate, workdir):
-        env = dict(os.environ, HOME=workdir, BINATE_BIN=binate, BINATE_SOCKET_DIR=workdir,
-                   BINATE_MCP_REGISTRY=os.path.join(workdir, "registry.json"),
-                   BINATE_MCP_APP_SOCKET=os.path.join(workdir, "no-app.sock"))
+    def __init__(self, bothwire, workdir):
+        env = dict(os.environ, HOME=workdir, BOTHWIRE_BIN=bothwire, BOTHWIRE_SOCKET_DIR=workdir,
+                   BOTHWIRE_MCP_REGISTRY=os.path.join(workdir, "registry.json"),
+                   BOTHWIRE_MCP_APP_SOCKET=os.path.join(workdir, "no-app.sock"))
         for name in ("CONFIG", "DATA", "CACHE", "STATE"):
             env[f"XDG_{name}_HOME"] = os.path.join(workdir, name.lower())
-        self.proc = subprocess.Popen([mcp_beside(binate)], stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen([mcp_beside(bothwire)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      env=env, text=True)
         self.calls = 0
@@ -68,7 +68,7 @@ class Mcp:
                 if "error" in resp:
                     raise McpError(f"{method}: {resp['error']}")
                 return resp["result"]
-        raise McpError(f"{method}: binate-mcp exited")
+        raise McpError(f"{method}: bothwire-mcp exited")
 
     def call(self, tool, **args):
         self.calls += 1
@@ -87,9 +87,9 @@ class Mcp:
             self.proc.wait()
 
 
-def mcp_beside(binate):
-    head, tail = os.path.split(binate)
-    return os.path.join(head, tail.replace("binate", "binate-mcp", 1))
+def mcp_beside(bothwire):
+    head, tail = os.path.split(bothwire)
+    return os.path.join(head, tail.replace("bothwire", "bothwire-mcp", 1))
 
 
 class McpLink:
@@ -139,10 +139,10 @@ class ReferenceMcp(Solver):
     arm = "reference"
 
     def available(self):
-        binate = find_binate(self.options.get("binate"))
-        if binate and find_binate(mcp_beside(binate)):
+        bothwire = find_bothwire(self.options.get("bothwire"))
+        if bothwire and find_bothwire(mcp_beside(bothwire)):
             return True, ""
-        return False, "no binate with binate-mcp beside it on PATH (pass --binate PATH)"
+        return False, "no bothwire with bothwire-mcp beside it on PATH (pass --bothwire PATH)"
 
     def solve(self, task, ports, baud, prompt_text):
         ok, reason = self.available()
@@ -151,7 +151,7 @@ class ReferenceMcp(Solver):
         workdir = tempfile.mkdtemp(prefix="bnm.", dir="/tmp")
         mcp, links, shells = None, [], []
         try:
-            mcp = Mcp(find_binate(self.options.get("binate")), workdir)
+            mcp = Mcp(find_bothwire(self.options.get("bothwire")), workdir)
             for i, (port, rate) in enumerate(zip(ports, baud)):
                 links.append(McpLink(mcp, port, rate))
                 shells.append(Shell(links[-1], name=f"port{i}"))

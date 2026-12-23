@@ -1,5 +1,5 @@
 #!/bin/bash
-# Uninstall the binate-mcp server binary and unregister it from Claude Code.
+# Uninstall the bothwire-mcp server binary and unregister it from Claude Code.
 #
 # Usage:
 #   ./scripts/uninstall-mcp.sh [--prefix /usr/local]
@@ -8,14 +8,14 @@
 #   PREFIX        — base prefix (default: /usr/local)
 #   INSTALL_DIR   — binary install directory (default: $PREFIX/bin)
 #   UNREGISTER    — set to 0 to leave the Claude Code registration in place
-#   MCP_NAME      — Claude Code server name to remove (default: binate)
+#   MCP_NAME      — Claude Code server name to remove (default: bothwire)
 
 set -euo pipefail
 
 PREFIX="${PREFIX:-/usr/local}"
 INSTALL_DIR="${INSTALL_DIR:-$PREFIX/bin}"
 UNREGISTER="${UNREGISTER:-1}"
-MCP_NAME="${MCP_NAME:-binate}"
+MCP_NAME="${MCP_NAME:-bothwire}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -25,15 +25,16 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-echo "==> binate-mcp Uninstaller"
+echo "==> bothwire-mcp Uninstaller"
 echo ""
 
-DEST="$INSTALL_DIR/binate-mcp"
+DEST="$INSTALL_DIR/bothwire-mcp"
 if [ -f "$DEST" ]; then
-    if rm "$DEST" 2>/dev/null; then
+    # -f: without it, rm asks about a file that root installed, unseen.
+    if rm -f "$DEST" 2>/dev/null; then
         echo "  Removed: $DEST"
     elif command -v sudo >/dev/null 2>&1; then
-        sudo rm "$DEST"
+        sudo rm -f "$DEST"
         echo "  Removed: $DEST"
     else
         echo "  Could not remove $DEST (permission denied, no sudo)." >&2

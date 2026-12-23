@@ -2,12 +2,12 @@
 
 The profile is not reimplemented here: a trial spawns the fake device with
 `--seed N --randomize`, so the device draws its own profile with the same
-`sample_profile(seed)` that `binate-ui/e2e/fake-device.py` defines, and a task
+`sample_profile(seed)` that `bothwire-ui/e2e/fake-device.py` defines, and a task
 layers its few overrides on top with `--profile '{json}'` (recover-hung arrives
 hung, noisy-command forces log spam). The effective profile the device reports
 in `READY` is what goes into the results, so a trial can be replayed exactly:
 
-    python3 binate-ui/e2e/fake-device.py /tmp/x --seed N --randomize --profile '<overrides>'
+    python3 bothwire-ui/e2e/fake-device.py /tmp/x --seed N --randomize --profile '<overrides>'
 
 What a solver is *told* is deliberately narrow: only what a real user would know
 about their own board -- the port path and the baud rate (and not even the baud

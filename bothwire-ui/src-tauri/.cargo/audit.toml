@@ -1,0 +1,28 @@
+# cargo-audit configuration — temporary advisory ignores.
+#
+# Each entry MUST have a reason and a tracking issue. Remove the entry as soon
+# as the fix is reachable through `cargo update`.
+
+[advisories]
+ignore = [
+    # rkyv: out-of-bounds read when *validating untrusted archives* containing
+    # Rc/Arc with forged pointer metadata. Fixed in rkyv >=0.8.17; the 0.7
+    # series is affected and upstream no longer supports it, so there is no
+    # patched 0.7 to update to.
+    #
+    # Not reachable, and not even compiled: rkyv is an **unactivated optional**
+    # dependency of rust_decimal, which reaches us via
+    # tauri-plugin-log -> byte-unit -> rust_decimal. Nothing in the graph turns
+    # on rust_decimal's `rkyv` feature, so rkyv is present in Cargo.lock (which
+    # records optional dependencies whether or not they are activated) but in
+    # no binary we ship. Verify with:
+    #
+    #     cargo tree -e normal --target all -i rkyv   # "nothing to print"
+    #
+    # Bothwire also never deserializes rkyv archives, trusted or otherwise.
+    #
+    # The fix is upstream's to make: rust_decimal 1.42.1 (latest) still declares
+    # `rkyv = "^0.7.46"`, so no `cargo update` can cross to 0.8. Drop this entry
+    # when rust_decimal moves to rkyv 0.8. Tracking: gh issue #211.
+    "RUSTSEC-2026-0235",
+]

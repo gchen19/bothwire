@@ -3,7 +3,7 @@
 # stress-test.sh — Virtual serial stress test for visual QA
 #
 # Creates a PTY pair, prints the slave device path so you can connect
-# Binate to it, then blasts configurable data patterns through the
+# Bothwire to it, then blasts configurable data patterns through the
 # master side. Use this to visually assess display fluidity of the
 # terminal, hex view, decoder view, etc.
 #
@@ -111,7 +111,7 @@ import pty, os, sys, signal, time, struct, random, math
 def main():
     master, slave = pty.openpty()
     slave_path = os.ttyname(slave)
-    os.close(slave)  # Binate will open it
+    os.close(slave)  # Bothwire will open it
 
     mode = sys.argv[1]
     total_size = int(sys.argv[2])
@@ -124,7 +124,7 @@ def main():
     ramp_time = int(sys.argv[9])
 
     print(f"\n{'='*60}", flush=True)
-    print(f"  BINATE STRESS TEST — VISUAL QA", flush=True)
+    print(f"  BOTHWIRE STRESS TEST — VISUAL QA", flush=True)
     print(f"{'='*60}", flush=True)
     print(f"  Mode:        {mode}", flush=True)
     print(f"  PTY device:  {slave_path}", flush=True)
@@ -133,7 +133,7 @@ def main():
     if write_delay > 0:
         print(f"  Write delay: {write_delay} us", flush=True)
     print(f"{'='*60}", flush=True)
-    print(f"\n  >>> Connect Binate to: {slave_path}\n", flush=True)
+    print(f"\n  >>> Connect Bothwire to: {slave_path}\n", flush=True)
     print(f"  Press ENTER when ready to start streaming...", flush=True)
 
     input()
@@ -163,7 +163,7 @@ def main():
                 except OSError:
                     return 0
             elif e.errno == 5:  # EIO — slave closed
-                print("\n  PTY slave closed (Binate disconnected?)")
+                print("\n  PTY slave closed (Bothwire disconnected?)")
                 return -1
             else:
                 raise
@@ -197,7 +197,7 @@ def main():
         line_num = 0
         words = ["the", "quick", "brown", "fox", "jumps", "over", "a", "lazy", "dog",
                  "hello", "world", "serial", "port", "test", "data", "stream", "bytes",
-                 "Binate", "stress", "visual", "QA", "terminal", "buffer", "check"]
+                 "Bothwire", "stress", "visual", "QA", "terminal", "buffer", "check"]
         while sent < total_size:
             line_num += 1
             # Generate a readable line with timestamp

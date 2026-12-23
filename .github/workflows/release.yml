@@ -63,9 +63,9 @@ jobs:
       - name: The tag, the manifests and the changelog agree
         id: version
         run: |
-          echo "version=$(node -p "require('./binate-ui/package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./bothwire-ui/package.json').version")" >> "$GITHUB_OUTPUT"
           if [ -z "$TAG" ]; then
-            node binate-ui/scripts/check-version.mjs
+            node bothwire-ui/scripts/check-version.mjs
             echo "Rehearsal on a branch: no release will be created." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -74,7 +74,7 @@ jobs:
             echo "::error::$TAG: use v<x.y.z>, or v<x.y.z>-<N> with digits only for a pre-release"
             exit 1
           fi
-          node binate-ui/scripts/check-version.mjs --tag "$TAG"
+          node bothwire-ui/scripts/check-version.mjs --tag "$TAG"
           scripts/release/changelog-section.sh "$TAG" >/dev/null
 
       - name: The release is not public yet
@@ -109,7 +109,7 @@ jobs:
           sudo apt-get install -y libpango1.0-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-dev libudev-dev
 
       - name: Build the app, CLI, MCP server, .deb and .rpm
-        working-directory: binate-ui
+        working-directory: bothwire-ui
         # deb and rpm come from Tauri's own bundler; no distro tools needed.
         # One build makes all three binaries, so the packaged and the standalone
         # copies are the same files.
@@ -118,16 +118,16 @@ jobs:
           npx tauri build --bundles deb,rpm -- --locked
 
       - name: Check the glibc floor (gh #364)
-        working-directory: binate-ui/src-tauri/target/release
-        run: ../../../../scripts/release/check-glibc.sh binate-ui binate binate-mcp
+        working-directory: bothwire-ui/src-tauri/target/release
+        run: ../../../../scripts/release/check-glibc.sh bothwire-ui bothwire bothwire-mcp
 
       - name: Stage
         env:
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           mkdir -p dist
-          cp binate-ui/src-tauri/target/release/bundle/deb/*.deb binate-ui/src-tauri/target/release/bundle/rpm/*.rpm dist/
-          scripts/stage-release-binaries.sh binate-ui/src-tauri/target/release dist binate-ui binate binate-mcp
+          cp bothwire-ui/src-tauri/target/release/bundle/deb/*.deb bothwire-ui/src-tauri/target/release/bundle/rpm/*.rpm dist/
+          scripts/stage-release-binaries.sh bothwire-ui/src-tauri/target/release dist bothwire-ui bothwire bothwire-mcp
           ls -la dist
 
       - name: Try them on this Ubuntu and on Debian 12
@@ -135,14 +135,14 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           sudo apt-get install -y ./dist/*.deb
-          [ "$(/usr/bin/binate --version)" = "binate $VERSION" ]
-          [ "$(/usr/bin/binate-mcp --version)" = "binate-mcp $VERSION" ]
+          [ "$(/usr/bin/bothwire --version)" = "bothwire $VERSION" ]
+          [ "$(/usr/bin/bothwire-mcp --version)" = "bothwire-mcp $VERSION" ]
           docker run --rm -v "$PWD/dist:/dist:ro" debian:12 sh -ec '
             apt-get update -qq
             apt-get install -y -qq /dist/*.deb >/dev/null
-            binate --version
-            binate-mcp --version
-            ! ldd /usr/bin/binate-ui | grep "not found"'
+            bothwire --version
+            bothwire-mcp --version
+            ! ldd /usr/bin/bothwire-ui | grep "not found"'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -174,7 +174,7 @@ jobs:
       - name: Install npm deps
         # Before the signing setup: package install scripts have no business
         # with a certificate.
-        working-directory: binate-ui
+        working-directory: bothwire-ui
         run: npm ci
 
       - name: Signing setup (gh #139)
@@ -199,22 +199,22 @@ jobs:
         run: scripts/release/build-macos.sh
 
       - name: Sign and notarize the standalone CLI and MCP server (gh #139)
-        working-directory: binate-ui/src-tauri/target/universal-apple-darwin/release
+        working-directory: bothwire-ui/src-tauri/target/universal-apple-darwin/release
         # Before staging, so what is uploaded and hashed is the signed file. A
         # no-op on an unsigned build.
-        run: ../../../../../scripts/release/macos-signing.sh sign-binaries binate binate-mcp
+        run: ../../../../../scripts/release/macos-signing.sh sign-binaries bothwire bothwire-mcp
 
       - name: Stage
         env:
           RELEASE_ARCH: universal
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          out=binate-ui/src-tauri/target/universal-apple-darwin/release
+          out=bothwire-ui/src-tauri/target/universal-apple-darwin/release
           mkdir -p dist
           cp "$out"/bundle/dmg/*.dmg dist/
           # The .app as a tarball too, for people who don't want a disk image
           # (and the format a future updater, gh #144, would ship).
-          tar -C "$out/bundle/macos" -czf dist/Binate-macos-universal.app.tar.gz Binate.app
+          tar -C "$out/bundle/macos" -czf dist/Bothwire-macos-universal.app.tar.gz Bothwire.app
           scripts/stage-release-binaries.sh "$out" dist
           ls -la dist
           echo "macOS: Developer ID signed ${{ steps.sign.outputs.signed }}, notarized ${{ steps.sign.outputs.notarized }}" >> "$GITHUB_STEP_SUMMARY"
@@ -252,11 +252,11 @@ jobs:
           node-version: 22
 
       - name: Install npm deps
-        working-directory: binate-ui
+        working-directory: bothwire-ui
         run: npm ci
 
       - name: Build the app, CLI, MCP server, NSIS and MSI installers
-        working-directory: binate-ui
+        working-directory: bothwire-ui
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -283,13 +283,13 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          $out = 'binate-ui/src-tauri/target/release'
+          $out = 'bothwire-ui/src-tauri/target/release'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "$out/bundle/nsis/*.exe", "$out/bundle/msi/*.msi" dist
           # <name>-windows-<arch>.exe, the scheme stage-release-binaries.sh uses.
           $arch = ((rustc -vV) -like 'host: *' -replace '^host: ', '').Split('-')[0]
           if (-not $arch) { throw "could not derive the architecture from 'rustc -vV'" }
-          foreach ($name in 'binate-ui', 'binate', 'binate-mcp') {
+          foreach ($name in 'bothwire-ui', 'bothwire', 'bothwire-mcp') {
             Copy-Item "$out/$name.exe" "dist/$name-windows-$arch.exe"
           }
           if ($env:WINDOWS_SIGN_COMMAND) {
@@ -304,7 +304,7 @@ jobs:
             }
           }
           # They have to start, and be this version.
-          foreach ($name in 'binate', 'binate-mcp') {
+          foreach ($name in 'bothwire', 'bothwire-mcp') {
             $got = & "dist/$name-windows-$arch.exe" --version
             if ($LASTEXITCODE -ne 0 -or $got -ne "$name $env:VERSION") { throw "$name --version printed '$got'" }
           }
