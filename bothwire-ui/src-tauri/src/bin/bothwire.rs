@@ -405,7 +405,7 @@ enum Commands {
     Break(BreakArgs),
     /// Modem signal control (status, DTR, RTS)
     Modem(ModemArgs),
-    /// Wait for data from the active serial session
+    /// Wait for an answer in a session, or print what it received
     Receive(ReceiveArgs),
     /// Session logging control
     Log(LogArgs),
@@ -413,7 +413,7 @@ enum Commands {
     Script(ScriptArgs),
     /// Stream live data from a serial session (like tail -f)
     Follow(FollowArgs),
-    /// Manage sessions via the app control socket
+    /// List, create, close and select sessions
     Sessions(SessionsArgs),
     /// Manage saved connection profiles
     Profiles(ProfilesArgs),
@@ -1487,7 +1487,8 @@ struct DirectArgs {
     #[arg(long, value_enum, default_value_t = FlowControlOption::None)]
     flow_control: FlowControlOption,
 
-    /// Run in background (socket-only, no interactive terminal)
+    /// Run in background (socket-only, no interactive terminal). Close the
+    /// session with `bothwire sessions close <port>`
     #[arg(long)]
     background: bool,
 
@@ -1899,9 +1900,8 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
                 Ok(0) => break,
                 Ok(n) => {
                     let data = &buf[..n];
-                    if let Err(e) =
-                        stdin_client.send(&json!({"cmd": "send_hex", "data": hex_for_send(data)}))
-                    {
+                    let cmd = json!({"cmd": "send_hex", "data": hex_for_send(data), "typed": true});
+                    if let Err(e) = stdin_client.send(&cmd) {
                         status!("\r\nWrite error: {}\r\n", e);
                         break;
                     }
@@ -2124,6 +2124,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         let session_write = session_holder.clone();
         let hex_tx = hex_store.clone();
         let dec_tx = decoder_engine.clone();
+        let answers = receive_buffer.clone();
         let r2 = running.clone();
 
         // Stdin reader thread
@@ -2138,6 +2139,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
                     Ok(0) => break,
                     Ok(n) => {
                         let data = &buf[..n];
+                        answers.note_typed(data);
                         let write_result = {
                             let guard = session_write.lock().unwrap();
                             if let Some(ref session) = *guard {
@@ -2189,19 +2191,20 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         drop(stdin_handle);
     }
 
-    // Cleanup
-    script_server.stop();
+    // The port first: `sessions close` takes the end of the socket as the sign
+    // that the port is free (gh #410).
     let session = session_holder.lock().unwrap().take();
     if let Some(s) = session {
         s.close();
     }
+    script_server.stop();
 }
 
 // ── Send ─────────────────────────────────────────────────────────────────────
 
 #[derive(clap::Args)]
 struct SendArgs {
-    /// Text to send. Supports escape sequences: \r \n \t \0 \\ \xNN
+    /// Text to send, as UTF-8. Escapes: \r \n \t \0 \\, and \xNN for any one byte
     text: String,
 
     /// Send as hex bytes (e.g., "48 45 4C 4C 4F")
@@ -2232,13 +2235,10 @@ fn run_send(args: &SendArgs) {
 
     let cmd = if args.hex {
         json!({ "cmd": "send_hex", "data": args.text })
+    } else if args.raw {
+        json!({ "cmd": "send", "data": args.text })
     } else {
-        let text = if args.raw {
-            args.text.clone()
-        } else {
-            app_lib::escapes::interpret_escapes(&args.text)
-        };
-        json!({ "cmd": "send", "data": text })
+        app_lib::escapes::send_command(&args.text)
     };
 
     match send_socket_command(&socket_path, &cmd) {
@@ -3664,13 +3664,23 @@ fn run_modem(args: &ModemArgs) {
 
 #[derive(clap::Args)]
 struct ReceiveArgs {
-    /// Wait for this literal pattern in received data
+    /// Wait for this text in what arrived since the last send
+    ///
+    /// The last send of any client counts: this command, the app, an agent or a
+    /// script. An answer that arrived before the wait started is found too. If
+    /// nothing was sent yet, all received data is searched.
     #[arg(long)]
     wait_for: Option<String>,
 
-    /// Wait for this regex pattern in received data
+    /// Wait for a match of this regular expression, in the same data
+    ///
+    /// `^` is the start of all received data. Use `(?m)^` for the start of a line.
     #[arg(long)]
     wait_for_regex: Option<String>,
+
+    /// Also find what arrived before the last send
+    #[arg(long)]
+    whole_buffer: bool,
 
     /// Timeout in seconds (default: 10)
     #[arg(long, default_value_t = 10.0)]
@@ -3711,10 +3721,16 @@ fn run_receive(args: &ReceiveArgs) {
         }
     };
 
+    let wait = |cmd: &str, pattern: &str| {
+        json!({
+            "cmd": cmd, "pattern": pattern, "timeout": args.timeout,
+            "since_send": !args.whole_buffer,
+        })
+    };
     let cmd = if let Some(pattern) = &args.wait_for {
-        json!({ "cmd": "wait_for", "pattern": pattern, "timeout": args.timeout })
+        wait("wait_for", pattern)
     } else if let Some(pattern) = &args.wait_for_regex {
-        json!({ "cmd": "wait_for_regex", "pattern": pattern, "timeout": args.timeout })
+        wait("wait_for_regex", pattern)
     } else {
         // Default: dump current buffer
         json!({ "cmd": "get_buffer", "clear": false })
@@ -3914,15 +3930,17 @@ struct SessionsArgs {
 
 #[derive(Subcommand)]
 enum SessionsAction {
-    /// List active sessions (default)
+    /// List active sessions (default): the app's, or the background sessions
+    /// if the app is not running
     List,
     /// Create a new session (serial or shell). Requires the GUI app running
     /// at `/tmp/bothwire-app.sock`. The new session appears in the sidebar
     /// immediately; the window keeps showing the session it was on. Pass the
     /// printed id as `--session` to use it.
     Create(SessionsCreateArgs),
-    /// Close a session by id. Shuts down subsystems and clears the active
-    /// pointer if the closed session was active.
+    /// Close a session, given its port or id. A background session (`bothwire
+    /// direct`) needs no app: it is asked to stop, and the command returns once
+    /// its port is free. A session of the app is closed by the app.
     Close(SessionsCloseArgs),
     /// Make a session the default for commands given no `--session`. The
     /// window keeps showing the session it was on.
@@ -3962,8 +3980,9 @@ struct SessionsCreateArgs {
 
 #[derive(clap::Args)]
 struct SessionsCloseArgs {
-    /// Session ID to close
-    session_id: String,
+    /// Port (e.g., /dev/ttyUSB0) or session ID
+    #[arg(value_name = "PORT_OR_ID")]
+    session: String,
 }
 
 #[derive(clap::Args)]
@@ -4080,12 +4099,110 @@ fn run_sessions_create(args: &SessionsCreateArgs, json: bool) {
     app_socket_write_op(cmd, json, "session created");
 }
 
+/// How long a background session gets to stop.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn run_sessions_close(args: &SessionsCloseArgs, json: bool) {
-    let cmd = json!({
-        "cmd": "close_session",
-        "session_id": args.session_id,
+    let target = args.session.as_str();
+    let candidates = if ipc::looks_like_session_id(target) {
+        vec![target.to_string()]
+    } else {
+        ipc::list_session_ids()
+    };
+    let probe = |ids| discovery::discover_from(ids, &HashSet::new(), discovery::PROBE_TIMEOUT);
+    let (found, mut others): (Vec<_>, Vec<_>) = probe(candidates)
+        .sessions
+        .into_iter()
+        .partition(|s| s.id == target || s.port == target);
+
+    let closed = match found.as_slice() {
+        [s] if s.host == "direct" => stop_background_session(s).map(|()| &s.id),
+        // Without the app nobody can say whose it is, so it is left alone.
+        [s] if s.unresponsive && !app_socket_available() => Err(format!(
+            "Session {target} is not answering. Nothing was closed."
+        )),
+        [_, _, ..] => Err(format!(
+            "Several sessions are on {target}; pass an ID. Open: {}",
+            discovery::describe(&found)
+        )),
+        // A session that is busy, with a stuck send for example, can't say which
+        // port it has.
+        [] if others.iter().any(|s| s.unresponsive) => {
+            others.retain(|s| s.unresponsive);
+            Err(format!(
+                "No session answers for {target}. It may be {}. Nothing was closed; \
+                 try again in a few seconds.",
+                discovery::describe(&others)
+            ))
+        }
+        [] if !app_socket_available() => {
+            let open = probe(ipc::list_session_ids()).sessions;
+            Err(if open.is_empty() {
+                format!("There is no session {target}. No session is open.")
+            } else {
+                let open = discovery::describe(&open);
+                format!("There is no session {target}. Open: {open}")
+            })
+        }
+        // The app's, or one that only the app knows, such as a shell.
+        rest => {
+            let id = rest.first().map_or(target, |s| &s.id);
+            let cmd = json!({ "cmd": "close_session", "session_id": id });
+            return app_socket_write_op(cmd, json, "session closed");
+        }
+    };
+    match closed {
+        Ok(id) if json => {
+            let out = json!({ "ok": true, "closed": id });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        }
+        Ok(_) => println!("session closed"),
+        Err(e) => {
+            if json {
+                let out = json!({ "ok": false, "error": e });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("Error: {}", e);
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Ask a background session to stop, and wait until it has. It closes its port
+/// before its socket, so once the socket is gone the port is free.
+fn stop_background_session(session: &discovery::ExternalSession) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let asked =
+        send_socket_command_within(&session.socket, &json!({"cmd": "shutdown"}), CLOSE_TIMEOUT);
+    if let Ok(answer) = &asked {
+        if answer["ok"] != true {
+            let why = answer["error"].as_str().unwrap_or("shutdown failed");
+            return Err(format!("Session {} did not stop: {why}", session.id));
+        }
+    }
+    // It may be gone before its answer got out, so an error is no verdict yet.
+    // On a thread, because a connect to a Windows pipe can block.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let socket = session.socket.clone();
+    std::thread::spawn(move || {
+        while !matches!(LocalStream::connect(&socket), Err(e) if ipc::error_means_not_running(e.kind()))
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = tx.send(());
     });
-    app_socket_write_op(cmd, json, "session closed");
+    let left = CLOSE_TIMEOUT.saturating_sub(started.elapsed());
+    rx.recv_timeout(left.max(Duration::from_millis(200)))
+        .map_err(|_| {
+            let pid = session.pid.map_or("?".into(), |p| p.to_string());
+            let why = asked.err().map_or(String::new(), |e| format!(" ({e})"));
+            format!(
+                "Session {} (pid {pid}) is still open after {} s{why}",
+                session.id,
+                CLOSE_TIMEOUT.as_secs()
+            )
+        })
 }
 
 fn run_sessions_select(args: &SessionsSelectArgs, json: bool) {
@@ -4097,88 +4214,79 @@ fn run_sessions_select(args: &SessionsSelectArgs, json: bool) {
 }
 
 fn run_sessions_list(json: bool) {
-    // Prefer the app socket (richer data). Fall back to socket discovery
-    // when the GUI app isn't running.
-    if app_socket_available() {
-        let cmd = json!({ "cmd": "list_sessions" });
-        match send_app_command(&cmd) {
-            Ok(resp) => {
-                if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                    let err = resp
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Unknown error");
-                    eprintln!("Error: {}", err);
-                    std::process::exit(1);
-                }
-
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&resp).unwrap());
-                    return;
-                }
-
-                let empty = Vec::new();
-                let sessions = resp
-                    .get("sessions")
-                    .and_then(|v| v.as_array())
-                    .unwrap_or(&empty);
-                if sessions.is_empty() {
-                    println!("No active sessions.");
-                    return;
-                }
-
-                println!("{:<3} {:<8} {:<10} NAME", " ", "ID", "TYPE");
-                for s in sessions {
-                    let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let kind = s.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    let selected = s.get("selected").and_then(|v| v.as_bool()) == Some(true);
-                    let marker = if selected { "->" } else { "  " };
-                    let short = if id.len() > 8 { &id[..8] } else { id };
-                    println!("{:<3} {:<8} {:<10} {}", marker, short, kind, name);
-                }
-                return;
-            }
-            Err(e) => {
-                eprintln!(
-                    "Warning: app socket query failed ({}); falling back to socket discovery.",
-                    e
-                );
-            }
-        }
+    // Prefer the app. Without it, ask the background sessions themselves.
+    let from_app = app_socket_available()
+        .then(|| send_app_command(&json!({ "cmd": "list_sessions" })))
+        .and_then(|answer| {
+            answer
+                .map_err(|e| {
+                    eprintln!(
+                        "Warning: app socket query failed ({}); falling back to socket discovery.",
+                        e
+                    )
+                })
+                .ok()
+        });
+    let resp = from_app.unwrap_or_else(list_sessions_without_app);
+    if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let err = resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown error");
+        eprintln!("Error: {}", err);
+        std::process::exit(1);
     }
 
-    // Headless discovery fallback — enumerate active session sockets.
-    let sessions: Vec<String> = ipc::list_session_ids();
-
     if json {
-        let arr: Vec<serde_json::Value> = sessions
-            .iter()
-            .map(|id| {
-                json!({
-                    "id": id,
-                    "type": "headless",
-                    "socket_path": ipc::session_socket_path(id),
-                })
-            })
-            .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({"ok": true, "sessions": arr})).unwrap()
-        );
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
         return;
     }
 
+    let empty = Vec::new();
+    let sessions = resp
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
     if sessions.is_empty() {
         println!("No active sessions.");
         return;
     }
 
     println!("{:<3} {:<8} {:<10} NAME", " ", "ID", "TYPE");
-    for id in &sessions {
-        let short = if id.len() > 8 { &id[..8] } else { id.as_str() };
-        println!("{:<3} {:<8} {:<10} direct", "  ", short, "headless");
+    for s in sessions {
+        let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let kind = s.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let selected = s.get("selected").and_then(|v| v.as_bool()) == Some(true);
+        let marker = if selected { "->" } else { "  " };
+        let short = if id.len() > 8 { &id[..8] } else { id };
+        println!("{:<3} {:<8} {:<10} {}", marker, short, kind, name);
     }
+}
+
+/// The app's answer to `list_sessions`, put together from the sessions' own
+/// sockets, plus which process each is in (`host`, `pid`).
+fn list_sessions_without_app() -> serde_json::Value {
+    let found = discovery::discover(&HashSet::new(), discovery::PROBE_TIMEOUT).sessions;
+    let sessions: Vec<_> = found
+        .iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "type": "serial",
+                "name": if s.unresponsive { "(not answering)" } else { &s.port },
+                "port": s.port,
+                "baud": s.baud,
+                "connected": s.connected,
+                // The one a command without --session uses.
+                "selected": found.len() == 1,
+                "socket_path": s.socket,
+                "host": s.host,
+                "pid": s.pid,
+            })
+        })
+        .collect();
+    json!({ "ok": true, "sessions": sessions })
 }
 
 // ── Profiles ─────────────────────────────────────────────────────────────────
@@ -6429,7 +6537,7 @@ mod tests {
         let cli = Cli::parse_from(["bothwire", "sessions", "close", "sid-1"]);
         match cli.command {
             Commands::Sessions(args) => match args.action {
-                Some(SessionsAction::Close(c)) => assert_eq!(c.session_id, "sid-1"),
+                Some(SessionsAction::Close(c)) => assert_eq!(c.session, "sid-1"),
                 _ => panic!("Expected Close"),
             },
             _ => panic!("Expected Sessions command"),

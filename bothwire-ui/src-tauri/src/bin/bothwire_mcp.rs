@@ -1997,7 +1997,7 @@ fn probe_io(session_id: &str, args: &SerialProbeArgs, owned: bool) -> Result<Pro
         let cmd = if args.hex {
             json!({"cmd": "send_hex", "data": data})
         } else {
-            json!({"cmd": "send", "data": app_lib::escapes::interpret_escapes(data)})
+            app_lib::escapes::send_command(data)
         };
         let resp = send_session_cmd(session_id, cmd)?;
         ensure_ok(&resp)?;
@@ -2559,13 +2559,10 @@ impl BothwireTools {
         };
         let cmd = if args.hex {
             json!({"cmd": "send_hex", "data": args.data})
+        } else if args.raw {
+            json!({"cmd": "send", "data": args.data})
         } else {
-            let text = if args.raw {
-                args.data
-            } else {
-                app_lib::escapes::interpret_escapes(&args.data)
-            };
-            json!({"cmd": "send", "data": text})
+            app_lib::escapes::send_command(&args.data)
         };
         json_tool_result(send_session_cmd(&id, cmd))
     }

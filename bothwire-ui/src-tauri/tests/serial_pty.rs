@@ -43,6 +43,16 @@ fn rx_lines(dev: &FakeDevice) -> Vec<String> {
         .collect()
 }
 
+/// `bothwire <args>` against session `s`.
+fn cli(s: &Session, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_bothwire"))
+        .args(args)
+        .args(["--session", &s.id])
+        .env("BOTHWIRE_SOCKET_DIR", s.socket_dir())
+        .output()
+        .expect("run bothwire")
+}
+
 /// Poll `cond` for up to `timeout`.
 fn eventually(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + timeout;
@@ -134,11 +144,7 @@ fn tx_line_endings(eol_in: &str) {
         // The CLI's escape handling, end to end: `bothwire send 'echo …\r\n'`
         // must put a real CR LF on the wire, not backslashes.
         dev.rx_raw(true);
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_bothwire"))
-            .args(["send", "--session", &s.id, r"echo cli-esc\r\n"])
-            .env("BOTHWIRE_SOCKET_DIR", s.socket_dir())
-            .output()
-            .expect("run bothwire send");
+        let out = cli(&s, &["send", r"echo cli-esc\r\n"]);
         assert!(out.status.success(), "bothwire send: {out:?}");
         sent.extend_from_slice(b"echo cli-esc\r\n");
         assert_eq!(wire_bytes(&dev, 14), b"echo cli-esc\r\n");
@@ -169,6 +175,32 @@ fn tx_line_endings_reach_the_wire_unchanged_eol_in_lf() {
 #[test]
 fn tx_line_endings_reach_the_wire_unchanged_eol_in_crlf() {
     tx_line_endings("crlf");
+}
+
+// ── `bothwire send`, then `bothwire receive` ─────────────────────────────────
+
+/// Each `receive --wait-for` is for the answer to the last `send`, however quick
+/// the device was, and not for an older one (gh #408).
+#[test]
+fn cli_receive_waits_for_the_answer_to_the_last_send() {
+    let dev = device(&["--no-echo"]);
+    let s = Session::start(&dev.link, &[]);
+    let wait = |args: &[&str]| cli(&s, &[&["receive", "--timeout", "0.5"], args].concat());
+
+    for (flag, pattern) in [("--wait-for", "one"), ("--wait-for-regex", "o.e")] {
+        assert!(cli(&s, &["send", r"echo one\r"]).status.success());
+        // Long enough for the answer to be there before the wait starts.
+        std::thread::sleep(Duration::from_millis(300));
+        let out = wait(&[flag, pattern]);
+        assert!(out.status.success(), "{flag}: {out:?}");
+
+        // This one gets no answer with `one` in it.
+        assert!(cli(&s, &["send", r"echo two\r"]).status.success());
+        let out = wait(&[flag, pattern]);
+        assert_eq!(out.status.code(), Some(1), "{flag}: {out:?}");
+        let out = wait(&[flag, pattern, "--whole-buffer"]);
+        assert!(out.status.success(), "{flag}: {out:?}");
+    }
 }
 
 // ── RX line endings ──────────────────────────────────────────────────────────
@@ -311,6 +343,21 @@ fn binary_every_byte_value_goes_out_through_send_hex_unaltered() {
     expected.extend_from_slice(&payload);
     assert_eq!(dev.rx_raw(false), expected, "wire bytes");
     assert_eq!(s.hex_bytes("TX"), expected, "hex view TX");
+}
+
+/// `bothwire send` puts one byte on the wire for each `\xNN` (gh #409).
+#[test]
+fn cli_send_hex_escapes_go_out_as_single_bytes() {
+    let dev = device(&["--no-echo"]);
+    let mut s = Session::start(&dev.link, &[]);
+    dev.rx_raw(true);
+    let high: String = (0x80..=0xFF).map(|b| format!(r"\x{b:02X}")).collect();
+    let out = cli(&s, &["send", &format!("é{high}")]);
+    assert!(out.status.success(), "bothwire send: {out:?}");
+    let expected: Vec<u8> = [0xC3, 0xA9].into_iter().chain(0x80..=0xFF).collect();
+    assert_eq!(wire_bytes(&dev, expected.len()), expected);
+    assert_eq!(s.hex_bytes("TX"), expected);
+    assert_eq!(s.session_info()["bytes_sent"], expected.len());
 }
 
 /// A `send_hex` with a token that isn't hex is rejected whole, with an error

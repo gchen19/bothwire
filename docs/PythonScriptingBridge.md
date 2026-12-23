@@ -53,7 +53,8 @@ bothwire script run my_test.py
 ```
 
 Add `--session <id>` if there are several. `bothwire sessions list` shows the
-app's sessions and `bothwire status` all of them.
+app's sessions (the background ones if the app is closed) and `bothwire status` all
+of them. `bothwire sessions close <port>` ends one.
 
 **On your own.** Set the address yourself:
 
@@ -82,9 +83,9 @@ stops at the first failure unless you turn that off (`--no-stop-on-failure`).
 
 | Method | What it does |
 |---|---|
-| `send("AT\r\n")` | Sends text. |
+| `send("AT\r\n")` | Sends text as UTF-8, so `"\xff"` goes out as two bytes. |
 | `send_hex("FF 01 03")` | Sends hex bytes. |
-| `send_bytes(b"\xff\x01")` | Sends bytes. |
+| `send_bytes(b"\xff\x01")` | Sends bytes, exactly as given. |
 
 ### Wait for an answer
 
@@ -96,9 +97,10 @@ stops at the first failure unless you turn that off (`--no-stop-on-failure`).
 | `send_and_expect("AT\r\n", "OK")` | Clears the buffer, sends, then waits. |
 | `assert_response("AT\r\n", "OK")` | Like `send_and_expect`, and logs pass or fail. |
 
-`wait_for` matches anywhere in the buffer, including text from before you sent
-something. Use `send_and_expect`, or call `clear_buffer()` first, when an older
-answer could match.
+`wait_for` and `wait_for_regex` match anywhere in the buffer, including text from
+before you sent something. Use `send_and_expect`, or call `clear_buffer()` first,
+when an older answer could match. (`bothwire receive --wait-for` is different: it
+looks only at what came after the last send.)
 
 ### Buffer
 
@@ -195,10 +197,22 @@ Several clients can be connected at once.
 {"cmd": "activity_log", "limit": 50}
 ```
 
-`wait_for` and `wait_for_regex` take an optional `"new_only": true`. Then only data
-after the session's last send and last match counts, so a prompt left over from the
-previous command cannot end the wait. A reply that arrived before the wait started
-still counts. Either way `buffer` in the answer is the whole buffer.
+`send` sends its text as UTF-8. Use `send_hex` for any other bytes: JSON has no way to
+write a single byte above 7F.
+
+`wait_for` and `wait_for_regex` search the whole buffer. Two options leave out old text,
+so that a prompt left over from the previous command cannot end the wait:
+
+- `"since_send": true` searches what came after the session's last send, or everything if
+  nothing was sent yet. `bothwire receive` uses it.
+- `"new_only": true` searches what came after the last send and the last match. The MCP
+  server uses it.
+
+A reply that arrived before the wait started still counts. The last send is that of any
+client, or of someone typing in the app. What the terminal answers by itself, such as the
+cursor position a shell asks for, is not a send. `buffer` in the answer is always the
+whole buffer. In a regular expression `^` is the start of the whole buffer; use `(?m)^`
+for the start of a line.
 
 ### Reading exact bytes
 

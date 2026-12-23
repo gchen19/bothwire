@@ -34,6 +34,7 @@ pub struct ExternalSession {
     pub socket: String,
     /// Serial port path, or empty if the owner reports no open port.
     pub port: String,
+    pub baud: Option<u32>,
     pub connected: bool,
     /// `"direct"` for a headless `bothwire direct` session, `"gui"` for one owned
     /// by an app process (this one or another).
@@ -151,6 +152,7 @@ pub fn discover_from(
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .to_string(),
+                    baud: info.get("baud").and_then(|v| v.as_u64()).map(|b| b as u32),
                     connected: info
                         .get("connected")
                         .and_then(|v| v.as_bool())
@@ -179,6 +181,7 @@ pub fn discover_from(
                     id,
                     socket,
                     port: String::new(),
+                    baud: None,
                     connected: false,
                     host: "unknown".to_string(),
                     pid: None,
@@ -213,22 +216,25 @@ pub fn only_session(sessions: &[ExternalSession], how: &str) -> Result<String, S
     match sessions {
         [] => Err(format!("No active session; {how}")),
         [only] => Ok(only.id.clone()),
-        several => {
-            let list: Vec<String> = several
-                .iter()
-                .map(|s| match s.port.as_str() {
-                    "" => format!("{} (not answering)", s.id),
-                    port => format!("{} ({})", s.id, port),
-                })
-                .collect();
-            Err(format!(
-                "{} sessions are open; {}. Open: {}",
-                several.len(),
-                how,
-                list.join(", ")
-            ))
-        }
+        several => Err(format!(
+            "{} sessions are open; {}. Open: {}",
+            several.len(),
+            how,
+            describe(several)
+        )),
     }
+}
+
+/// `sessions` as a list of ids and ports, for a message.
+pub fn describe(sessions: &[ExternalSession]) -> String {
+    let list: Vec<String> = sessions
+        .iter()
+        .map(|s| match s.port.as_str() {
+            "" => format!("{} (not answering)", s.id),
+            port => format!("{} ({})", s.id, port),
+        })
+        .collect();
+    list.join(", ")
 }
 
 /// True if `error` is the OS refusing an open because someone else holds the
@@ -299,13 +305,15 @@ pub fn explain_open_failure_from(
             // the app's registry, so telling the user to close it there would
             // send them somewhere it doesn't exist.
             let (who, fix) = match (holder.host.as_str(), holder.pid) {
-                ("direct", Some(pid)) => (
-                    format!("a headless session (pid {})", pid),
-                    format!("Stop it (kill {}), or pick another port.", pid),
-                ),
-                ("direct", None) => (
-                    "a headless session".to_string(),
-                    "Stop that process, or pick another port.".to_string(),
+                ("direct", pid) => (
+                    match pid {
+                        Some(pid) => format!("a headless session (pid {})", pid),
+                        None => "a headless session".to_string(),
+                    },
+                    format!(
+                        "Stop it (bothwire sessions close {}), or pick another port.",
+                        holder.id
+                    ),
                 ),
                 ("gui", _) => (
                     "another Bothwire window".to_string(),
@@ -338,6 +346,7 @@ mod tests {
             id: id.into(),
             socket: String::new(),
             port: port.into(),
+            baud: None,
             connected: true,
             host: "gui".into(),
             pid: None,
@@ -552,7 +561,10 @@ mod tests {
             &owned(&[]),
         );
         assert!(msg.contains("pid 4242"), "{msg}");
-        assert!(msg.contains("kill 4242"), "{msg}");
+        assert!(
+            msg.contains(&format!("bothwire sessions close {id}")),
+            "{msg}"
+        );
 
         let _ = std::fs::remove_file(&socket);
     }

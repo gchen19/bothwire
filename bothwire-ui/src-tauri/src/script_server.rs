@@ -1023,7 +1023,7 @@ fn handle_send(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
         Some(d) => d,
         None => return error_response("Missing or invalid 'data' field"),
     };
-    write_and_record(data.as_bytes(), deps)
+    write_and_record(data.as_bytes(), false, deps)
 }
 
 /// Write `bytes` to the session's port and record in the hex store exactly
@@ -1034,14 +1034,21 @@ fn handle_send(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
 /// session (status polls, modem lines, the GUI) must not wait with it. On a
 /// failure part-way, the bytes the driver did take are still recorded, since
 /// they did go out, and the error says how many.
-fn write_and_record(bytes: &[u8], deps: &ScriptDeps) -> String {
+///
+/// `typed` is for bytes that come from a terminal, which also answers the device
+/// by itself.
+fn write_and_record(bytes: &[u8], typed: bool, deps: &ScriptDeps) -> String {
     let writer = match deps.session.lock().unwrap().as_ref() {
         Some(s) => SessionWriter::Serial(s.writer()),
         None => return error_response("No serial connection"),
     };
     // What is buffered now can't be the reply to this send (gh #328). `cursor`
     // is where that reply starts, for `read` and `wait_for`.
-    let cursor = deps.receive_buffer.note_send();
+    let cursor = if typed {
+        deps.receive_buffer.note_typed(bytes)
+    } else {
+        deps.receive_buffer.note_send()
+    };
     match writer.write_and_record_tx(&deps.hex_store, bytes) {
         Ok(()) => serde_json::json!({"ok": true, "cursor": cursor}).to_string(),
         Err(e) => error_response(&e),
@@ -1093,7 +1100,8 @@ fn handle_send_hex(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
         return error_response("Invalid hex data");
     }
 
-    write_and_record(&bytes, deps)
+    let typed = parsed["typed"] == true;
+    write_and_record(&bytes, typed, deps)
 }
 
 fn handle_send_break(deps: &ScriptDeps) -> String {
@@ -1117,16 +1125,20 @@ struct WaitRequest<'a> {
     pattern: &'a str,
     timeout: Duration,
     /// Where a match may start. By default anywhere in the buffer, as always;
-    /// the CLI and the Python client rely on that. `new_only` limits it to
-    /// data past the session's last send and last match, so a stale prompt
-    /// can't end the wait (gh #328); `cursor` to data from that position on.
+    /// the Python client relies on that. `new_only` limits it to data past the
+    /// session's last send and last match, so a stale prompt can't end the
+    /// wait (gh #328); `since_send` to data past the last send (gh #408);
+    /// `cursor` to data from that position on.
     from: WaitFrom,
     /// `"buffer": false` leaves the buffer snapshot out of the answer, for a
     /// caller that reads what it wants with `read` (gh #363).
     snapshot: bool,
 }
 
-fn wait_request(parsed: &serde_json::Value) -> Result<WaitRequest<'_>, String> {
+fn wait_request<'a>(
+    parsed: &'a serde_json::Value,
+    buffer: &ReceiveBuffer,
+) -> Result<WaitRequest<'a>, String> {
     let pattern = parsed
         .get("pattern")
         .and_then(|v| v.as_str())
@@ -1143,6 +1155,9 @@ fn wait_request(parsed: &serde_json::Value) -> Result<WaitRequest<'_>, String> {
     let from = match optional_u64(parsed, "cursor")? {
         Some(cursor) => WaitFrom::At(cursor),
         None if flag("new_only").unwrap_or(false) => WaitFrom::Unconsumed,
+        // Settled now: what arrives during the wait counts, even if someone
+        // else sends meanwhile.
+        None if flag("since_send").unwrap_or(false) => WaitFrom::At(buffer.last_send()),
         None => WaitFrom::Start,
     };
     Ok(WaitRequest {
@@ -1180,7 +1195,7 @@ fn wait_response(waited: Waited) -> String {
 }
 
 fn handle_wait_for(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
-    match wait_request(parsed) {
+    match wait_request(parsed, &deps.receive_buffer) {
         Ok(w) => wait_response(
             deps.receive_buffer
                 .wait_literal(w.pattern, w.from, w.timeout, w.snapshot),
@@ -1190,7 +1205,7 @@ fn handle_wait_for(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
 }
 
 fn handle_wait_for_regex(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
-    let waited = wait_request(parsed).and_then(|w| {
+    let waited = wait_request(parsed, &deps.receive_buffer).and_then(|w| {
         deps.receive_buffer
             .wait_regex(w.pattern, w.from, w.timeout, w.snapshot)
     });
@@ -3166,6 +3181,150 @@ mod tests {
             serde_json::from_str(&dispatch_command(&req.to_string(), &deps)).unwrap();
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["buffer"], "OK\r\nOK\r\n", "{v}");
+    }
+
+    /// Run `cmd` with `args` added, and return the answer.
+    fn run(deps: &ScriptDeps, cmd: &str, args: serde_json::Value) -> serde_json::Value {
+        let mut req = args;
+        req["cmd"] = cmd.into();
+        serde_json::from_str(&dispatch_command(&req.to_string(), deps)).unwrap()
+    }
+
+    const WAITS: [&str; 2] = ["wait_for", "wait_for_regex"];
+
+    fn since_send() -> serde_json::Value {
+        serde_json::json!({"pattern": "OK", "timeout": 0.1, "since_send": true})
+    }
+
+    #[test]
+    fn test_wait_since_send_ignores_an_old_answer() {
+        // gh #408: the device answered once and then hung.
+        let deps = make_deps();
+        let (session, _) = crate::test_port::session(|_| {});
+        *deps.session.lock().unwrap() = Some(session);
+        deps.receive_buffer.feed(b"OK\r\n");
+        for (send, data) in [("send", "AT\r"), ("send_hex", "41 54 0D")] {
+            assert_eq!(
+                run(&deps, send, serde_json::json!({"data": data}))["ok"],
+                true
+            );
+            for wait in WAITS {
+                let v = run(&deps, wait, since_send());
+                assert_eq!(v["error"], "timeout", "{wait} after {send}: {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_client_send_counts_even_if_it_looks_like_a_terminals_answer() {
+        // Someone asked for it, so what came before is old.
+        let deps = make_deps();
+        let (session, _) = crate::test_port::session(|_| {});
+        *deps.session.lock().unwrap() = Some(session);
+        for data in ["\x1b[24;80R", "\x1b[6n", "\x1bPhello\r", "\x1b]0;x\x07"] {
+            let hex: Vec<_> = data.bytes().map(|b| format!("{b:02X}")).collect();
+            for (send, data) in [("send", data), ("send_hex", &hex.join(" "))] {
+                deps.receive_buffer.feed(b"OK\r\n");
+                run(&deps, send, serde_json::json!({"data": data}));
+                for option in ["since_send", "new_only"] {
+                    let mut args = serde_json::json!({"pattern": "OK", "timeout": 0});
+                    args[option] = true.into();
+                    let v = run(&deps, "wait_for", args);
+                    assert_eq!(v["error"], "timeout", "{option} after {send} {data:?}: {v}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_terminals_answer_passed_on_by_direct_is_not_a_send() {
+        let deps = make_deps();
+        let (session, _) = crate::test_port::session(|_| {});
+        *deps.session.lock().unwrap() = Some(session);
+        deps.receive_buffer.feed(b"OK\r\n# \x1b[6n");
+        for (hex, found) in [("1B 5B 32 34 3B 33 52", true), ("41", false)] {
+            run(
+                &deps,
+                "send_hex",
+                serde_json::json!({"data": hex, "typed": true}),
+            );
+            let v = run(&deps, "wait_for", since_send());
+            assert_eq!(v["ok"] == true, found, "{hex}: {v}");
+        }
+    }
+
+    #[test]
+    fn test_wait_since_send_counts_an_answer_that_was_quicker_than_the_wait() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"OK\r\n");
+        let buffer = deps.receive_buffer.clone();
+        // Answers inside the write, before it returns.
+        let (session, _) = crate::test_port::session(move |_| buffer.feed(b"temp 21\r\nOK\r\n"));
+        *deps.session.lock().unwrap() = Some(session);
+        let sent = run(&deps, "send", serde_json::json!({"data": "read\r"}));
+        for wait in WAITS {
+            // Twice: a match uses nothing up, so a second look finds it too.
+            for _ in 0..2 {
+                let v = run(&deps, wait, since_send());
+                assert_eq!(v["ok"], true, "{wait}: {v}");
+                assert_eq!(v["cursor"], sent["cursor"], "{wait}: {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_wait_since_send_before_any_send_looks_at_the_whole_buffer() {
+        let deps = make_deps();
+        deps.receive_buffer.feed(b"boot OK\r\n");
+        for wait in WAITS {
+            let v = run(&deps, wait, since_send());
+            assert_eq!(v["ok"], true, "{wait}: {v}");
+        }
+    }
+
+    #[test]
+    fn test_wait_since_send_keeps_what_arrived_before_another_send() {
+        // Someone types in the app while a client is waiting.
+        let deps = Arc::new(make_deps());
+        let waiting = deps.clone();
+        let wait = std::thread::spawn(move || {
+            let mut args = since_send();
+            args["timeout"] = 5.into();
+            args["pattern"] = "DONE".into();
+            run(&waiting, "wait_for", args)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        deps.receive_buffer.feed(b"DONE");
+        deps.receive_buffer.note_send();
+        assert_eq!(wait.join().unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn test_an_escaped_byte_reaches_the_port_and_the_records_unchanged() {
+        // gh #409, from the command `bothwire send` and `serial_send` build.
+        let deps = make_deps();
+        let (session, sent) = crate::test_port::session(|_| {});
+        *deps.session.lock().unwrap() = Some(session);
+        let high: String = (0x80..=0xFF).map(|b| format!("\\x{b:02X}")).collect();
+        let mut expected = Vec::new();
+        for (text, bytes) in [
+            (high.as_str(), (0x80..=0xFF).collect::<Vec<u8>>()),
+            ("é\\xC6\\r", b"\xC3\xA9\xC6\r".to_vec()),
+            ("é", b"\xC3\xA9".to_vec()),
+        ] {
+            let command = crate::escapes::send_command(text).to_string();
+            let v: serde_json::Value =
+                serde_json::from_str(&dispatch_command(&command, &deps)).unwrap();
+            assert_eq!(v["ok"], true, "{v}");
+            expected.extend(bytes);
+        }
+        assert_eq!(*sent.lock().unwrap(), expected);
+        let info = run(&deps, "session_info", serde_json::json!({}));
+        assert_eq!(info["bytes_sent"], expected.len());
+        let mut hex = deps.hex_store.lock().unwrap();
+        hex.flush_pending();
+        let shown: Vec<u8> = hex.entries().iter().flat_map(|e| e.bytes.clone()).collect();
+        assert_eq!(shown, expected);
     }
 
     // ── log_start / log_stop Tests ────────────────────────────────────

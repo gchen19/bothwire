@@ -29,6 +29,9 @@ desktop app, a command-line tool and an MCP server that share one engine.
   another name.
 - `bothwire`, a command-line tool that drives the app's sessions or opens a port
   on its own (`bothwire direct`).
+- `bothwire sessions close <port>` closes a session by its port as well as by its
+  ID, and stops a background session without the app. `sessions list` without the
+  app shows the same fields as with it (#410).
 - `bothwire-mcp`, an MCP server so AI agents can work with serial devices.
 - Installers: `.dmg` (macOS, Apple Silicon and Intel), NSIS and MSI (Windows),
   `.deb` and `.rpm` (Linux with glibc 2.35 or later: Ubuntu 22.04, Debian 12,
@@ -57,6 +60,11 @@ desktop app, a command-line tool and an MCP server that share one engine.
   during a save. One value that can't be read no longer resets the others, and a
   damaged file is kept as a copy: the app, the CLI and the MCP server say where
   (#384).
+- `bothwire receive --wait-for` and `--wait-for-regex` look only at what arrived since
+  the last send, so an old `OK` no longer counts as the answer to a new command.
+  `--whole-buffer` also searches what came before (#408).
+- `\xNN` above 7F in `bothwire send`, `serial_send` and `serial_probe` goes out as that
+  one byte. It was sent as the two bytes of a UTF-8 character (#409).
 
 ### Known limits
 - XMODEM works only with CRC. A device that knows only the older checksum mode does not

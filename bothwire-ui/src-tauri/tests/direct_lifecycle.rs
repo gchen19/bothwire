@@ -16,8 +16,10 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::CStr;
-use std::io::{BufRead, BufReader};
-use std::os::fd::FromRawFd;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -84,7 +86,6 @@ fn spawn_direct(port: &str) -> (Child, String) {
 
 /// Whatever the exited child wrote to stderr, for failure messages.
 fn drain_stderr(child: &mut Child) -> String {
-    use std::io::Read;
     let mut text = String::new();
     if let Some(mut err) = child.stderr.take() {
         let _ = err.read_to_string(&mut text);
@@ -226,4 +227,121 @@ fn direct_session_shuts_down_cleanly_on_sighup() {
 #[test]
 fn direct_session_shuts_down_cleanly_on_sigint() {
     assert_clean_shutdown_on(libc::SIGINT, "SIGINT");
+}
+
+/// gh #410: `sessions close` stops the session without the app. The port must be
+/// free when it returns, so that the next `direct` can have it.
+#[test]
+fn sessions_close_returns_once_the_port_is_free() {
+    let sockets = tempfile::tempdir_in("/tmp").unwrap();
+    let bothwire = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bothwire"));
+        cmd.args(args)
+            .env("BOTHWIRE_SOCKET_DIR", sockets.path())
+            .env("BOTHWIRE_MCP_REGISTRY", "/dev/null");
+        cmd
+    };
+    let (_master, port) = create_pty_pair();
+    // The second round opens the same port again at once, and closes it by id.
+    for by_id in [false, true] {
+        let mut child = bothwire(&["direct", &port, "--background"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn bothwire direct");
+        let mut listed = serde_json::Value::Null;
+        let up = wait_until(Duration::from_secs(20), || {
+            let out = bothwire(&["sessions", "list", "--json"]).output().unwrap();
+            listed = serde_json::from_slice(&out.stdout).unwrap_or_default();
+            listed["sessions"][0]["connected"] == true
+        });
+        let id = listed["sessions"][0]["id"].as_str().unwrap_or_default();
+        let closed = up.then(|| {
+            let target = if by_id { id } else { &port };
+            let out = bothwire(&["sessions", "close", target]).output().unwrap();
+            // At once: the process may still be on its way out. `serialport` holds
+            // a lock on the port for as long as it has it open.
+            let port = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOCTTY)
+                .open(&port)
+                .expect("open the port");
+            let lock = libc::LOCK_EX | libc::LOCK_NB;
+            (out, unsafe { libc::flock(port.as_raw_fd(), lock) } == 0)
+        });
+        let mut status = None;
+        let exited = wait_until(SHUTDOWN_TIMEOUT, || {
+            status = child.try_wait().unwrap();
+            status.is_some()
+        });
+        if !exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let err = drain_stderr(&mut child);
+        let (closed, free) = closed.unwrap_or_else(|| panic!("never listed: {listed}; {err}"));
+        assert!(closed.status.success(), "{closed:?}; child stderr: {err}");
+        assert!(free, "returned while the session still had the port");
+        assert!(status.is_some_and(|s| s.success()), "{status:?}: {err}");
+        assert_eq!(listed["sessions"][0]["port"], port.as_str());
+    }
+}
+
+/// gh #408: typing in `bothwire direct` is a send, so an older `OK` doesn't end a
+/// wait after it. What the terminal answers by itself is not.
+#[test]
+fn typing_in_a_foreground_session_is_a_send() {
+    let sockets = tempfile::tempdir_in("/tmp").unwrap();
+    let bothwire = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bothwire"));
+        cmd.args(args)
+            .env("BOTHWIRE_SOCKET_DIR", sockets.path())
+            .env("BOTHWIRE_MCP_REGISTRY", "/dev/null");
+        cmd
+    };
+    let (mut device, port) = create_pty_pair();
+    let mut direct = bothwire(&["direct", &port]);
+    direct
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // No controlling terminal: raw mode is not for the one that runs the tests.
+    unsafe {
+        direct.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    };
+    let mut child = direct.spawn().expect("spawn bothwire direct");
+    let mut keyboard = child.stdin.take().unwrap();
+    let finds_ok = |timeout: &str| {
+        let out = bothwire(&["receive", "--wait-for", "OK", "--timeout", timeout]).output();
+        out.unwrap().status.success()
+    };
+
+    let up = wait_until(Duration::from_secs(20), || {
+        let out = bothwire(&["sessions", "list"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&port)
+    });
+    device.write_all(b"OK\r\n# \x1b[6n").unwrap();
+    let before = up && finds_ok("5");
+
+    // Whatever is typed has been counted once the device has it.
+    let mut type_in = |text: &[u8]| {
+        keyboard.write_all(text).unwrap();
+        let mut got = vec![0; text.len()];
+        device.read_exact(&mut got).unwrap();
+        assert_eq!(got, text);
+    };
+    let results = up.then(|| {
+        type_in(b"\x1b[24;3R");
+        let after_answer = finds_ok("0.2");
+        type_in(b"AT\r");
+        (after_answer, finds_ok("0.2"))
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(before, "never saw the first OK (listed: {up})");
+    assert_eq!(results, Some((true, false)));
 }

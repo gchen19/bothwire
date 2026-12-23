@@ -106,8 +106,8 @@ the call fails and lists them; the server never picks one for you.
 | `ports_list` | Lists the serial ports of this computer. |
 | `serial_probe` | Does everything in one call: opens `port`, sends `data` if you give it (escapes such as `\r\n` work; `hex: true` for hex), and collects the answer until `wait_for` appears or `read_ms` passes (default 1000, at most 30000). Closes the port again unless `keep_open: true`. If the port is already open, it uses that session and leaves it open. If it is open at a different baud rate than you ask for, the call fails and sends nothing. |
 | `serial_connect` | Opens a session. Arguments: `port`, `baud` (default 115200). Uses the app if it is running, otherwise the background CLI. |
-| `serial_send` | Sends text, or hex bytes with `hex: true`. Returns `cursor`, the position where the reply starts. |
-| `serial_receive` | Returns what arrived since your last read, or since `cursor`. With `wait_for` it first waits for that text, up to `timeout_sec` (default 5, at most 120). Only data that came after the last send, or after `cursor`, can match, so waiting for a prompt does not find the previous one. |
+| `serial_send` | Sends text, or hex bytes with `hex: true`. In text, `\xNN` is that one byte and anything else is UTF-8. Returns `cursor`, the position where the reply starts. |
+| `serial_receive` | Returns what arrived since your last read, or since `cursor`. With `wait_for` it first waits for that text, up to `timeout_sec` (default 5, at most 120). Only data that came after the last send (yours, or anyone's in that session), or after `cursor`, can match, so waiting for a prompt does not find the previous one. |
 | `session_info` | Port, baud rate, byte counters and connection state. |
 | `session_disconnect` | Closes a session. Needs `session_id`. |
 | `direct_connect` | Opens a session with `bothwire direct`. If the app is running, the session appears there. Arguments: `port`, `baud`, `reconnect`. |

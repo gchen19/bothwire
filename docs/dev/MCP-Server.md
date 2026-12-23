@@ -167,9 +167,11 @@ plus endpoints generating traffic.
 - **`wait_for` starts at the last send or match**, not at the call. A fast device
   has usually answered before the agent's next call arrives, and that answer must
   count. A wait with no send since the last match, for example for a boot log
-  after a reset, sees everything after that match. `bothwire receive --wait-for`
-  and the Python client still match anywhere in the buffer, because they do not
-  send `new_only` (gh #328).
+  after a reset, sees everything after that match (gh #328).
+  `bothwire receive --wait-for` sends `since_send`: it starts at the last send, and
+  a match does not move it (gh #408). The Python client sends neither, and matches
+  anywhere in the buffer. A send is one by any client, or by the app: typing, a
+  macro, a file.
 - **Only "nothing is listening" falls back.** With the app closed, `sessions_list`
   and `app_status` answer from the background sessions, so an agent's first call
   works. A timeout or a wedged app is still an error: hiding it would make it

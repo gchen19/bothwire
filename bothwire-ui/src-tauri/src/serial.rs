@@ -296,13 +296,28 @@ impl SerialSession {
     /// without a serial device or PTY (PTYs don't exist on Windows).
     #[cfg(test)]
     pub(crate) fn disconnected_for_test(port_path: &str, config: &SerialConfig) -> Self {
+        Self::for_test(None, port_path, config)
+    }
+
+    /// Test-only: a session on a port that is already open (see `test_port`).
+    #[cfg(test)]
+    pub(crate) fn on_port_for_test(
+        port: Box<dyn SerialPort>,
+        port_path: &str,
+        config: &SerialConfig,
+    ) -> Self {
+        Self::for_test(Some(port), port_path, config)
+    }
+
+    #[cfg(test)]
+    fn for_test(port: Option<Box<dyn SerialPort>>, port_path: &str, config: &SerialConfig) -> Self {
         Self {
-            port: Arc::new(Mutex::new(None)),
+            running: Arc::new(AtomicBool::new(port.is_some())),
+            port: Arc::new(Mutex::new(port)),
             write_lock: Arc::new(Mutex::new(())),
             write_timeout: Mutex::new(DEFAULT_WRITE_TIMEOUT),
             port_path: port_path.to_string(),
             config: Mutex::new(config.clone()),
-            running: Arc::new(AtomicBool::new(false)),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             bytes_received: Arc::new(AtomicU64::new(0)),
             read_thread: Mutex::new(None),

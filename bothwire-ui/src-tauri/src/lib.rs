@@ -28,6 +28,8 @@ pub mod session;
 pub mod settings;
 pub mod stream;
 #[cfg(test)]
+mod test_port;
+#[cfg(test)]
 mod test_rng;
 pub mod transfer;
 pub mod upgrade;
@@ -1302,10 +1304,40 @@ fn send_to_session(
     not_found: &str,
     record_tx: bool,
 ) -> Result<(), String> {
+    write_to_session(sessions, sid, bytes, not_found, record_tx, false)
+}
+
+/// [`send_to_session`] for what the terminal sends: typing, but also its own
+/// answers to the device, which are not a send to wait after (gh #408).
+fn send_typed(
+    sessions: &Mutex<HashMap<String, SessionEntry>>,
+    sid: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    write_to_session(sessions, sid, bytes, "Session not found", true, true)
+}
+
+fn write_to_session(
+    sessions: &Mutex<HashMap<String, SessionEntry>>,
+    sid: &str,
+    bytes: &[u8],
+    not_found: &str,
+    record_tx: bool,
+    typed: bool,
+) -> Result<(), String> {
     let (writer, hex_store) = {
         let sessions = sessions.lock().unwrap();
         let entry = sessions.get(sid).ok_or(not_found)?;
-        (entry.writer()?, entry.hex_store.clone())
+        let writer = entry.writer()?;
+        // Before the write: a quick device answers during it (gh #408).
+        if let Some(buffer) = &entry.receive_buffer {
+            if typed {
+                buffer.note_typed(bytes);
+            } else {
+                buffer.note_send();
+            }
+        }
+        (writer, entry.hex_store.clone())
     };
     if record_tx {
         writer.write_and_record_tx(&hex_store, bytes)
@@ -1321,13 +1353,7 @@ fn send_data(
     state: State<AppState>,
 ) -> Result<(), String> {
     let sid = resolve_session_id(&state, session_id)?;
-    send_to_session(
-        &state.sessions,
-        &sid,
-        data.as_bytes(),
-        "Session not found",
-        true,
-    )
+    send_typed(&state.sessions, &sid, data.as_bytes())
 }
 
 #[tauri::command]
@@ -2431,6 +2457,19 @@ fn transfer_cancel(state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// The port of `entry`, to run a file transfer on. What arrives meanwhile goes to
+/// the protocol, so one mark covers everything the transfer sends (gh #408).
+fn transfer_port(entry: &SessionEntry) -> Result<Box<dyn serialport::SerialPort>, String> {
+    let port = entry
+        .with_serial(|s| s.try_clone_port())
+        .flatten()
+        .ok_or("Failed to acquire serial port for transfer")?;
+    if let Some(buffer) = &entry.receive_buffer {
+        buffer.note_send();
+    }
+    Ok(port)
+}
+
 /// Start an XMODEM/YMODEM/ZMODEM file transfer over a serial session.
 ///
 /// - `protocol`: `"xmodem"` | `"ymodem"` | `"zmodem"`
@@ -2476,12 +2515,8 @@ fn transfer_start(
         if entry.transfer_active.load(Ordering::Relaxed) {
             return Err("A file transfer is already in progress on this session".into());
         }
-        let writer = entry
-            .with_serial(|s| s.try_clone_port())
-            .flatten()
-            .ok_or("Failed to acquire serial port for transfer")?;
         (
-            writer,
+            transfer_port(entry)?,
             entry.transfer_rx_buffer.clone(),
             entry.transfer_active.clone(),
         )
@@ -4923,6 +4958,88 @@ mod tests {
             |name| dir.path().join(name),
             dir.path().join("settings.json"),
         )
+    }
+
+    /// An open session on a pretend port that never answers, and what it is sent.
+    fn add_silent_session(state: &AppState) -> (Arc<ReceiveBuffer>, Arc<Mutex<Vec<u8>>>) {
+        let (serial, sent) = test_port::session(|_| {});
+        let mut entry = SessionEntry::new("a".into(), "/dev/fake".into(), 115200, serial);
+        let buffer = Arc::new(ReceiveBuffer::new());
+        entry.receive_buffer = Some(buffer.clone());
+        state.sessions.lock().unwrap().insert("a".into(), entry);
+        (buffer, sent)
+    }
+
+    /// Run a macro in that session that sends `text`.
+    fn run_macro(state: &AppState, text: &str) {
+        state.macro_store.lock().unwrap().add(macros::Macro {
+            id: "m".into(),
+            name: "m".into(),
+            actions: vec![macros::MacroAction {
+                action_type: "send".into(),
+                text: Some(text.into()),
+                delay_ms: None,
+            }],
+            shortcut_number: None,
+        });
+        run_macro_by_id(state, "m", Some("a".into())).unwrap();
+    }
+
+    /// Whether `OK` is in what arrived since the last send.
+    fn answered(buffer: &ReceiveBuffer) -> bool {
+        let from = receive_buffer::WaitFrom::At(buffer.last_send());
+        let waited = buffer.wait_literal("OK", from, Duration::ZERO, false);
+        waited.matched.is_some()
+    }
+
+    #[test]
+    fn what_the_app_sends_counts_as_the_sessions_last_send() {
+        // gh #408: hex and files go through `send_to_session`.
+        let (state, _dir) = make_test_state();
+        let (buffer, _) = add_silent_session(&state);
+
+        buffer.feed(b"OK");
+        assert!(answered(&buffer), "nothing was sent yet");
+        send_to_session(&state.sessions, "a", b"AT\r", "gone", true).unwrap();
+        assert!(!answered(&buffer));
+
+        buffer.feed(b"OK");
+        run_macro(&state, r"AT\r");
+        assert!(!answered(&buffer));
+
+        buffer.feed(b"OK");
+        send_typed(&state.sessions, "a", b"A").unwrap();
+        assert!(!answered(&buffer));
+
+        buffer.feed(b"OK");
+        transfer_port(&state.sessions.lock().unwrap()["a"]).unwrap();
+        assert!(!answered(&buffer));
+    }
+
+    #[test]
+    fn a_hex_escape_in_a_macro_is_one_byte() {
+        // gh #409
+        let (state, _dir) = make_test_state();
+        let (_, sent) = add_silent_session(&state);
+        let high: String = (0x80..=0xFF).map(|b| format!(r"\x{b:02X}")).collect();
+        run_macro(&state, &format!("é{high}"));
+        let expected: Vec<u8> = [0xC3, 0xA9].into_iter().chain(0x80..=0xFF).collect();
+        assert_eq!(*sent.lock().unwrap(), expected);
+        let hex_store = state.sessions.lock().unwrap()["a"].hex_store.clone();
+        assert_eq!(hex_store.lock().unwrap().tx_bytes(), 130);
+    }
+
+    #[test]
+    fn an_automatic_answer_of_the_terminal_is_not_a_send() {
+        // A busybox shell asks for the cursor position after every prompt.
+        let (state, _dir) = make_test_state();
+        let (buffer, _) = add_silent_session(&state);
+        buffer.feed(b"OK\r\n# \x1b[6n");
+        send_typed(&state.sessions, "a", b"\x1b[24;3R").unwrap();
+        assert!(answered(&buffer));
+        // The same bytes from a macro are somebody's send.
+        run_macro(&state, r"\x1b[24;3R");
+        assert!(!answered(&buffer));
     }
 
     #[test]

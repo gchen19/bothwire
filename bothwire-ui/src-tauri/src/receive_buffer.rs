@@ -31,7 +31,8 @@ const WAIT_POLL: Duration = Duration::from_millis(50);
 /// `wait_for` with `new_only` matches only from there, so the previous
 /// command's prompt can't satisfy the wait for this one's (gh #328) — while a
 /// reply that arrived before the wait was issued still counts, because it is
-/// past the send.
+/// past the send. `since_send` goes by the send alone: a match uses nothing up
+/// (gh #408).
 pub struct ReceiveBuffer {
     ring: Mutex<Ring>,
 }
@@ -43,6 +44,8 @@ struct Ring {
     base: u64,
     /// Absolute position where data past the last send and match starts.
     unconsumed: u64,
+    /// Absolute position where data past the last send starts; 0 before any.
+    sent: u64,
     /// Bytes dropped by overflow since the last clear.
     lost: u64,
 }
@@ -214,6 +217,7 @@ impl ReceiveBuffer {
                 cap,
                 base: 0,
                 unconsumed: 0,
+                sent: 0,
                 lost: 0,
             }),
         }
@@ -283,12 +287,30 @@ impl ReceiveBuffer {
     }
 
     /// Mark everything received so far as not being the reply to what is
-    /// about to be sent: a `new_only` wait after this sees only later data.
-    /// Returns the absolute position where that reply will start.
+    /// about to be sent: a `new_only` or `since_send` wait after this sees only
+    /// later data. Returns the absolute position where that reply will start.
     pub fn note_send(&self) -> u64 {
         let mut ring = self.ring.lock().unwrap();
         ring.unconsumed = ring.end();
-        ring.unconsumed
+        ring.sent = ring.unconsumed;
+        ring.sent
+    }
+
+    /// [`Self::note_send`] for `data` that comes from a terminal. What the
+    /// terminal answers by itself doesn't count: it comes after the text a
+    /// client is waiting for, and would hide it.
+    pub fn note_typed(&self, data: &[u8]) -> u64 {
+        if is_terminal_reply(data) {
+            self.ring.lock().unwrap().end()
+        } else {
+            self.note_send()
+        }
+    }
+
+    /// Where data past the session's last send starts, or 0 if nothing was
+    /// sent yet.
+    pub fn last_send(&self) -> u64 {
+        self.ring.lock().unwrap().sent
     }
 
     /// Wait for a literal pattern to appear in the buffer.
@@ -402,6 +424,31 @@ impl ReceiveBuffer {
             }
             std::thread::sleep(WAIT_POLL);
         }
+    }
+}
+
+/// Whether `data` is what a terminal sends without anybody typing: its answer
+/// to a device that asks for the cursor position, the terminal type, a mode or
+/// a colour, or its report that the window got or lost the focus. The questions
+/// themselves look much the same, but somebody has to send those.
+fn is_terminal_reply(data: &[u8]) -> bool {
+    match data {
+        b"\x1b[I" | b"\x1b[O" | b"\x1b[0n" => true,
+        [0x1b, b'[', params @ .., last] => {
+            let several = params.contains(&b';');
+            params.iter().all(|b| b"0123456789;?>$".contains(b))
+                && match last {
+                    b'R' | b'n' | b't' => several,
+                    b'c' => params.starts_with(b"?") || (params.starts_with(b">") && several),
+                    b'y' => params.ends_with(b"$"),
+                    _ => false,
+                }
+        }
+        // Up to its end mark and no further.
+        [0x1b, b']', text @ .., 0x07] | [0x1b, b']' | b'P', text @ .., 0x1b, b'\\'] => {
+            !text.is_empty() && text.iter().all(|b| *b >= b' ')
+        }
+        _ => false,
     }
 }
 
@@ -575,6 +622,55 @@ mod tests {
         let chunk = buf.read(Some(waited.from), 99, false).unwrap();
         assert!(chunk.lost > 0);
         assert!(chunk.bytes.ends_with(b"READY"));
+    }
+
+    #[test]
+    fn typing_is_a_send_and_an_automatic_answer_is_not() {
+        for reply in [
+            "\x1b[24;80R",
+            "\x1b[?1;2c",
+            "\x1b[?6c",
+            "\x1b[>0;276;0c",
+            "\x1b[0n",
+            "\x1b[?997;1n",
+            "\x1b[?2004;1$y",
+            "\x1b[8;24;80t",
+            "\x1b[I",
+            "\x1b]11;rgb:0000/0000/0000\x1b\\",
+            "\x1b]11;rgb:0000/0000/0000\x07",
+            "\x1bP1$r0m\x1b\\",
+        ] {
+            assert!(is_terminal_reply(reply.as_bytes()), "{reply:?}");
+        }
+        for typed in [
+            "",
+            "a",
+            "AT\r",
+            "\x1b",
+            "\x1b[",
+            "\x1b[A",
+            "\x1b[R",
+            "\x1b[1;5C",
+            "\x1b[3~",
+            "\x1bP",
+            "\x1b]",
+            "\x1b[200~24R\x1b[201~",
+            // What a terminal is asked, not what it answers.
+            "\x1b[5n",
+            "\x1b[6n",
+            "\x1b[?6n",
+            "\x1b[c",
+            "\x1b[0c",
+            "\x1b[>0c",
+            "\x1b[18t",
+            // Not one whole string: never ended, or with more after it.
+            "\x1bPhello\r",
+            "\x1b]0;x",
+            "\x1b]11;x\x07AT\r",
+            "\x1b]11;x\x07AT\x1b]11;x\x07",
+        ] {
+            assert!(!is_terminal_reply(typed.as_bytes()), "{typed:?}");
+        }
     }
 
     #[test]

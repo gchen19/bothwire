@@ -119,7 +119,9 @@ standalone in headless mode.
 .SH COMMANDS
 .TP
 .B sessions
-Manage GUI sessions (list, create, close, select).
+List, create, close and select sessions. "sessions close" takes a port or a
+session ID. It also stops a background session (bothwire direct) without the
+app, and returns once the port is free.
 .TP
 .B ports
 List available serial ports.
@@ -128,10 +130,13 @@ List available serial ports.
 Manage connection profiles (list, connect, delete).
 .TP
 .B send
-Send data to active session.
+Send text to a session. Text goes out as UTF-8 and \\\\xNN as that one byte.
+With --hex, send hex bytes ("48 45 4C").
 .TP
 .B receive
-Wait for pattern match or stream raw RX data.
+Wait for an answer (--wait-for, --wait-for-regex) or stream raw RX data. A wait
+looks at what arrived since the last send, or at everything if nothing was sent
+yet; with --whole-buffer it also finds older text.
 .TP
 .B buffer
 Receive buffer operations (get, clear).

@@ -79,7 +79,7 @@ While a session is open, here or in the app, use it from another terminal:
 
 ```bash
 bothwire send 'AT\r\n'
-bothwire receive --wait-for OK --timeout 5
+bothwire receive --wait-for OK --timeout 5            # in what came after the send
 bothwire hex dump
 ```
 
