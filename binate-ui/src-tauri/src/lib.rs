@@ -2543,14 +2543,14 @@ fn transfer_start(
             }
         };
 
-        // Write a received payload into the destination directory.
-        let write_received = |name: &str, data: &[u8]| -> Result<(), String> {
-            let out = std::path::Path::new(&dest_dir).join(name);
-            std::fs::write(&out, data)
-                .map_err(|e| format!("Failed to write {}: {e}", out.display()))
+        // Write a received payload into the destination directory. Gives the
+        // name it was saved under, which may not be the one the sender chose.
+        let write_received = |name: &str, fallback: &str, data: &[u8]| {
+            transfer::received::save(std::path::Path::new(&dest_dir), name, fallback, data)
+                .map(Some)
         };
 
-        let result: Result<(), String> = match (proto, dir) {
+        let result: Result<Option<String>, String> = match (proto, dir) {
             (TransferProtocol::Xmodem, TransferDirection::Send) => transfer::xmodem::send_xmodem(
                 &send_data,
                 transfer::xmodem::XmodemMode::Crc,
@@ -2558,6 +2558,7 @@ fn transfer_start(
                 recv_fn,
                 block_progress,
             )
+            .map(|()| None)
             .map_err(|e| e.to_string()),
             (TransferProtocol::Xmodem, TransferDirection::Receive) => {
                 transfer::xmodem::receive_xmodem(
@@ -2567,7 +2568,7 @@ fn transfer_start(
                     block_progress,
                 )
                 .map_err(|e| e.to_string())
-                .and_then(|data| write_received("xmodem-received.bin", &data))
+                .and_then(|data| write_received("", "xmodem-received.bin", &data))
             }
             (TransferProtocol::Ymodem, TransferDirection::Send) => transfer::ymodem::send_ymodem(
                 &send_data,
@@ -2576,17 +2577,13 @@ fn transfer_start(
                 recv_fn,
                 block_progress,
             )
+            .map(|()| None)
             .map_err(|e| e.to_string()),
             (TransferProtocol::Ymodem, TransferDirection::Receive) => {
                 transfer::ymodem::receive_ymodem(send_fn, recv_fn, block_progress)
                     .map_err(|e| e.to_string())
                     .and_then(|(data, name, _size)| {
-                        let name = if name.is_empty() {
-                            "ymodem-received.bin".to_string()
-                        } else {
-                            name
-                        };
-                        write_received(&name, &data)
+                        write_received(&name, "ymodem-received.bin", &data)
                     })
             }
             (TransferProtocol::Zmodem, TransferDirection::Send) => transfer::zmodem::send_zmodem(
@@ -2596,17 +2593,13 @@ fn transfer_start(
                 recv_fn,
                 byte_progress,
             )
+            .map(|()| None)
             .map_err(|e| e.to_string()),
             (TransferProtocol::Zmodem, TransferDirection::Receive) => {
                 transfer::zmodem::receive_zmodem(send_fn, recv_fn, byte_progress)
                     .map_err(|e| e.to_string())
                     .and_then(|(data, name, _size)| {
-                        let name = if name.is_empty() {
-                            "zmodem-received.bin".to_string()
-                        } else {
-                            name
-                        };
-                        write_received(&name, &data)
+                        write_received(&name, "zmodem-received.bin", &data)
                     })
             }
         };
@@ -2619,7 +2612,7 @@ fn transfer_start(
             TransferState::Cancelled
         } else {
             match &result {
-                Ok(()) => TransferState::Complete,
+                Ok(_) => TransferState::Complete,
                 Err(e) => TransferState::Failed(e.clone()),
             }
         };
@@ -2634,7 +2627,7 @@ fn transfer_start(
                 total_bytes: total_bytes_send,
                 block_number: 0,
                 total_blocks: None,
-                file_name: file_name.clone(),
+                file_name: result.ok().flatten().or(file_name),
             },
         );
     });

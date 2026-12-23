@@ -60,7 +60,8 @@ pub fn parse_block0(data: &[u8]) -> Option<(String, usize)> {
 
     // Find filename (null-terminated)
     let first_null = block.iter().position(|&b| b == 0x00)?;
-    let file_name = std::str::from_utf8(&block[..first_null]).ok()?;
+    // Lossy: `None` means end of batch, which a Latin-1 name is not.
+    let file_name = String::from_utf8_lossy(&block[..first_null]);
     if file_name.is_empty() {
         return None;
     }
@@ -69,13 +70,16 @@ pub fn parse_block0(data: &[u8]) -> Option<(String, usize)> {
     let after_null = first_null + 1;
     if after_null < BLOCK_SIZE {
         let remaining = &block[after_null..];
-        // Find next null or take until non-null
+        // The size ends at a space or a null. lrzsz and others add the date,
+        // mode and more after it: "5 14737562271 100644 0 1 5" (gh #361).
         let size_end = remaining
             .iter()
-            .position(|&b| b == 0x00)
+            .position(|&b| b == b' ' || b == 0x00)
             .unwrap_or(remaining.len());
-        let size_str = std::str::from_utf8(&remaining[..size_end]).ok()?;
-        let size = size_str.parse::<usize>().unwrap_or(0);
+        let size = std::str::from_utf8(&remaining[..size_end])
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
         return Some((file_name.to_string(), size));
     }
 
@@ -788,6 +792,37 @@ mod prop_tests {
         let (got, size) = parse_block0(&build_block0(&name, 7)).unwrap();
         assert_eq!(size, 7);
         assert_eq!(got, "é".repeat(62));
+    }
+
+    /// Block 0 as lrzsz sends it, with the date, mode and counters after the
+    /// size. The whole field used to be parsed as one number, which gave 0, so
+    /// the padding of the last block stayed in the file (gh #361).
+    #[test]
+    fn lrzsz_metadata_gives_the_exact_length() {
+        let packet = |payload: &[u8], seq: u8| build_packet(payload, seq, false);
+        let mut block0 = b"hello.txt\x005 14737562271 100644 0 1 5".to_vec();
+        block0.resize(BLOCK_SIZE, 0);
+        let mut data = b"hello".to_vec();
+        data.resize(BLOCK_SIZE, SUB);
+
+        let mut wire = packet(&block0, 0);
+        wire.extend(packet(&data, 1));
+        wire.extend([EOT, EOT]);
+        wire.extend(packet(&[0; BLOCK_SIZE], 0));
+
+        let (got, name, size) = receive(&mut Script::new(wire)).unwrap();
+        assert_eq!((name.as_str(), size), ("hello.txt", 5));
+        assert_eq!(got, b"hello");
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_not_the_end_of_the_batch() {
+        let mut block = b"caf\xE9.txt\x0012".to_vec();
+        block.resize(BLOCK_SIZE, 0);
+        assert_eq!(
+            parse_block0(&block),
+            Some(("caf\u{FFFD}.txt".to_string(), 12))
+        );
     }
 
     #[test]

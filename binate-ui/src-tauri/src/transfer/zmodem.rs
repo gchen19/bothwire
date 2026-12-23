@@ -325,7 +325,7 @@ pub fn build_file_info(file_name: &str, file_size: usize) -> Vec<u8> {
 /// Parse ZMODEM file metadata.
 pub fn parse_file_info(data: &[u8]) -> Option<(String, usize)> {
     let first_null = data.iter().position(|&b| b == 0x00)?;
-    let file_name = std::str::from_utf8(&data[..first_null]).ok()?;
+    let file_name = String::from_utf8_lossy(&data[..first_null]);
     if file_name.is_empty() {
         return None;
     }

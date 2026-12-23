@@ -4,6 +4,7 @@
 //! making them testable without hardware.
 
 pub mod crc;
+pub mod received;
 pub mod xmodem;
 pub mod ymodem;
 pub mod zmodem;
