@@ -267,4 +267,41 @@ describe("HexView", () => {
     expect(byText("FF").style.color).toBe("rgb(255, 255, 85)"); // high → yellow
     expect(byText("41").style.color).toBe("rgb(85, 212, 255)"); // printable → cyan
   });
+
+  // gh #305. The cursor only advances when a response lands, so a tick that
+  // fires mid-request asks for the same rows again. A large backlog makes the
+  // response slower than the 200 ms interval, the duplicates each cost another
+  // large parse, and the requests pile up until the webview stops answering.
+  it("does not start another poll while one is still in flight", async () => {
+    let release: (v: unknown) => void = () => {};
+    const dumps: unknown[] = [];
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd !== "hex_dump") return {};
+      dumps.push(args);
+      // The first response is slow — longer than several poll intervals.
+      if (dumps.length === 1) await new Promise((res) => (release = res));
+      const since = (args as { sinceIndex: number }).sinceIndex;
+      return {
+        entries: since === 0 ? [{ direction: "RX", offset: 0, hex: "41", ascii: "|A|", timestamp: 0 }] : [],
+        total_entries: 1,
+        rx_bytes: 1,
+        tx_bytes: 0,
+      };
+    });
+
+    render(<HexView visible={true} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000); // five ticks' worth
+    });
+    // Unguarded, this is six requests, all for `sinceIndex: 0`.
+    expect(dumps).toEqual([{ sinceIndex: 0 }]);
+
+    await act(async () => {
+      release(undefined);
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    // Polling resumes, from the advanced cursor, and the row appears once.
+    expect(dumps.at(-1)).toEqual({ sinceIndex: 1 });
+    expect(screen.getAllByTestId("hex-bytes")).toHaveLength(1);
+  });
 });

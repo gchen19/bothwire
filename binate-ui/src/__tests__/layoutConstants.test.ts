@@ -126,3 +126,22 @@ describe("layout constants: viewer sizing (gh #237)", () => {
     expect(block![0]).toContain("var(--hex-row-height, 20px)");
   });
 });
+
+/**
+ * Scroll areas inside a splitter pane must be bounded by the pane (gh #304).
+ * Without these the area grows to its content, the pane clips it, and it can
+ * never scroll — while the virtual list, reading that height as its viewport,
+ * mounts every row. jsdom has no layout, so this pins the rules;
+ * `pane-overflow.e2e.ts` measures the serial panes in the real app.
+ */
+describe("layout constants: bounded scroll areas (gh #304)", () => {
+  it.each([
+    [".right-panels", /min-height:\s*0;/],
+    // `.resizable-splitter__pane` is a block box here, so `flex: 1` does nothing.
+    [".router-log", /height:\s*100%;/],
+  ])("%s cannot outgrow its pane", (cls, rule) => {
+    const block = css.match(new RegExp(`^\\${cls}\\s*\\{[^}]*\\}`, "m"));
+    expect(block, `${cls} rule not found`).not.toBeNull();
+    expect(block![0]).toMatch(rule);
+  });
+});

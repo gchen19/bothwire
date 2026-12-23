@@ -132,7 +132,18 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
   useEffect(() => {
     if (!visible) return;
 
+    // One request at a time. The cursor only advances when a response lands,
+    // so a tick that fires while one is still in flight would ask for the same
+    // rows again — and a response slower than the 200 ms interval is exactly
+    // what a large backlog produces (opening the pane on a long session, or a
+    // burst). Each duplicate response then appends the same rows and costs
+    // another multi-megabyte parse, which makes the next one slower still: the
+    // requests pile up faster than they drain and the webview stops answering
+    // (gh #305).
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const cmd = routerMode ? "router_hex_dump" : "hex_dump";
         const resp = await invoke<HexDumpResponse>(cmd, {
@@ -153,6 +164,8 @@ export default function HexView({ visible, routerMode }: HexViewProps) {
         }
       } catch {
         // Not connected or command not available — ignore
+      } finally {
+        inFlight = false;
       }
     };
 

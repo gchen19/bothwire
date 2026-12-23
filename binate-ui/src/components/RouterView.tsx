@@ -99,7 +99,12 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
     ? getRouterStateName(status.state) === "Idle"
     : true;
 
+  // One request at a time — a tick that fires mid-request would fetch the same
+  // traffic again. See the same guard in HexView (gh #305).
+  const pollInFlightRef = useRef(false);
   const pollTraffic = useCallback(async () => {
+    if (pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const [newTraffic, newStatus] = await Promise.all([
         invoke<TrafficEntry[]>("router_traffic", {
@@ -121,6 +126,8 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
       }
     } catch {
       // Ignore poll errors
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, []);
 
@@ -138,8 +145,6 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
   }, [visible, pollTraffic]);
 
   // Track the scroll viewport height so we can window the traffic table.
-  // The `.router-log` element remounts when the hex/decoder side panes toggle
-  // (different JSX branch), so re-attach the observer on those props too.
   useEffect(() => {
     const el = logRef.current;
     if (!el) return;
@@ -148,7 +153,7 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [visible, showHex, showDecoder]);
+  }, [visible]);
 
   // Auto-scroll.
   //
@@ -219,7 +224,6 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
   const visibleTraffic = filteredTraffic.slice(slice.start, slice.end);
   const spacerStyle = (height: number) => ({ height, padding: 0, border: "none" });
 
-  // Single definition used by both layout branches (with/without side panes).
   const trafficLog = (
     <div
       className="router-log"
@@ -325,38 +329,38 @@ export default function RouterView({ visible, showHex, showDecoder }: RouterView
         </button>
       </div>
 
-      {/* Traffic log + optional hex/decoder side panes */}
+      {/* Traffic log + optional hex/decoder side panes. One splitter, collapsed
+          when no pane is open, so the log's DOM node never moves: a remount
+          loses its scroll position while `scrollTop` keeps the old one, and the
+          virtual list then renders rows that are off screen (gh #304). */}
       <div className="router-content-area">
-        {(showHex || showDecoder) ? (
-          <ResizableSplitter
-            direction="horizontal"
-            minFirstPane={200}
-            minSecondPane={200}
-            defaultFirstPaneSize={500}
-            label={t("app.routerTrafficSplitter")}
-          >
-            {trafficLog}
-            <div className="router-side-panes">
-              {showHex && showDecoder ? (
-                <ResizableSplitter
-                  direction="horizontal"
-                  minFirstPane={150}
-                  minSecondPane={150}
-                  label={t("app.hexAndDecoderSplitter")}
-                >
-                  <HexView visible={true} routerMode />
-                  <DecoderPane routerMode />
-                </ResizableSplitter>
-              ) : showHex ? (
+        <ResizableSplitter
+          direction="horizontal"
+          minFirstPane={200}
+          minSecondPane={200}
+          defaultFirstPaneSize={500}
+          label={t("app.routerTrafficSplitter")}
+          collapsed={!showHex && !showDecoder}
+        >
+          {trafficLog}
+          <div className="router-side-panes">
+            {showHex && showDecoder ? (
+              <ResizableSplitter
+                direction="horizontal"
+                minFirstPane={150}
+                minSecondPane={150}
+                label={t("app.hexAndDecoderSplitter")}
+              >
                 <HexView visible={true} routerMode />
-              ) : (
                 <DecoderPane routerMode />
-              )}
-            </div>
-          </ResizableSplitter>
-        ) : (
-          trafficLog
-        )}
+              </ResizableSplitter>
+            ) : showHex ? (
+              <HexView visible={true} routerMode />
+            ) : (
+              <DecoderPane routerMode />
+            )}
+          </div>
+        </ResizableSplitter>
       </div>
 
       {/* 3-row status bar */}

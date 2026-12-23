@@ -45,6 +45,7 @@ function mockTraffic(all: ReturnType<typeof makeTraffic>) {
       const since = (args as { since?: number })?.since ?? 0;
       return all.filter((e) => e.index >= since);
     }
+    if (cmd === "router_decoder_list" || cmd === "router_decoder_messages") return [];
     return null;
   });
 }
@@ -184,6 +185,50 @@ describe("RouterView", () => {
     });
     expect(screen.getByTestId("hex-view")).toBeInTheDocument();
     expect(screen.getByTestId("decoder-pane")).toBeInTheDocument();
+  });
+
+  // gh #305. Same shape as HexView's poll: the cursor only moves when a response
+  // lands, so a tick that fires mid-request fetches the same traffic again and
+  // every row of it is listed twice.
+  it("does not start another poll while one is still in flight", async () => {
+    let release: (v: unknown) => void = () => {};
+    const polls: unknown[] = [];
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd !== "router_traffic") return null;
+      polls.push(args);
+      // The first response is slow — longer than several poll intervals.
+      if (polls.length === 1) await new Promise((res) => (release = res));
+      return (args as { since: number }).since === 0 ? makeTraffic(1) : [];
+    });
+
+    const { container } = render(<RouterView visible={true} showHex={false} showDecoder={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1250); // five ticks' worth
+    });
+    expect(polls).toEqual([{ since: 0 }]);
+
+    await act(async () => {
+      release(undefined);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    // Polling resumes, from the advanced cursor, and the row appears once.
+    expect(polls.at(-1)).toEqual({ since: 1 });
+    expect(container.querySelectorAll(".traffic-row")).toHaveLength(1);
+  });
+
+  // gh #304. Opening a side pane used to swap JSX branches, which gave the log a
+  // new DOM node scrolled to 0 while the component still held the old offset, so
+  // the window it mounted was thousands of pixels below the view: a blank log.
+  it("keeps the same log element when the side panes open and close", async () => {
+    mockTraffic(makeTraffic(300));
+    const { rerender } = render(<RouterView visible={true} showHex={false} showDecoder={false} />);
+    const log = await screen.findByTestId("router-traffic-log");
+    for (const [hex, decoder] of [[true, false], [true, true], [false, true], [false, false]]) {
+      await act(async () => {
+        rerender(<RouterView visible={true} showHex={hex} showDecoder={decoder} />);
+      });
+      expect(screen.getByTestId("router-traffic-log")).toBe(log);
+    }
   });
 
   describe("virtualization", () => {

@@ -114,7 +114,12 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
 
   // Poll for decoded messages
   useEffect(() => {
+    // One request at a time — a tick that fires mid-request would fetch the
+    // same messages again. See the same guard in HexView (gh #305).
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const decCmd = routerMode ? "router_decoder_messages" : "decoder_messages";
         const msgs = await invoke<DecodedMessage[]>(decCmd, {
@@ -132,6 +137,8 @@ export default function DecoderPane({ routerMode }: DecoderPaneProps) {
         }
       } catch {
         // not connected
+      } finally {
+        inFlight = false;
       }
     };
 

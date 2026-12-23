@@ -150,6 +150,79 @@ suite("pane toolbars stay inside their panes (gh #235)", () => {
     }
   });
 
+  // ── Vertical containment (gh #304) ─────────────────────────────────────────
+  //
+  // Everything above measures width. This is the same question asked of height,
+  // and it has to be asked with *data in the pane*: `.right-panels` had the
+  // default `min-height: auto` inside a flex column, so it grew to the height of
+  // every hex row and the pane clipped it. The hex view then never scrolled,
+  // never showed new data, lost its footer, and — because the virtual list reads
+  // the scroll area's height as its viewport — mounted every row it had, which
+  // took the webview to a few frames per second at 115200 baud.
+  //
+  // None of that is visible with a handful of rows, which is all a silent pty
+  // ever gives this spec. So transmit enough to overflow: TX rows land in the
+  // hex pane exactly as RX rows do.
+  it("keeps the hex pane scrollable and virtualised once it has more rows than fit", async () => {
+    await browser.setWindowRect(null, null, 1400, 900);
+    const ROWS = 256;
+    const sent = (await browser.executeAsync(
+      `var done = arguments[arguments.length - 1];
+       window.__TAURI_INTERNALS__.invoke("send_data", { data: new Array(${ROWS * 16} + 1).join("U") })
+         .then(function () { done("ok"); }, function (e) { done(String(e)); });`,
+    )) as string;
+    assert.strictEqual(sent, "ok", `send_data failed: ${sent}`);
+
+    const measure = () =>
+      browser.execute(
+        `var c = document.querySelector('[data-testid="hex-view-content"]');
+         var rows = c.getElementsByClassName("hex-row");
+         var last = rows[rows.length - 1];
+         var footer = document.querySelector(".hex-view-footer");
+         return {
+           client: c.clientHeight, scroll: c.scrollHeight, win: window.innerHeight,
+           mounted: rows.length,
+           lastOffset: last ? last.children[1].textContent : "",
+           lastTop: last ? last.getBoundingClientRect().top : -1,
+           paneBottom: c.getBoundingClientRect().bottom,
+           footerBottom: footer ? footer.getBoundingClientRect().bottom : -1
+         };`,
+      ) as Promise<{
+        client: number; scroll: number; win: number; mounted: number;
+        lastOffset: string; lastTop: number; paneBottom: number; footerBottom: number;
+      }>;
+
+    // The pane polls every 200 ms; wait until the last transmitted row is in.
+    const lastRow = ((ROWS - 1) * 16).toString(16).toUpperCase().padStart(8, "0");
+    await browser.waitUntil(async () => (await measure()).scroll >= ROWS * 16, {
+      timeout: 10_000,
+      timeoutMsg: "the hex pane never received the transmitted rows",
+    });
+    await browser.pause(500); // one more poll + the auto-scroll's re-render
+    const m = await measure();
+
+    assert.ok(
+      m.client < m.win,
+      `the hex scroll area is ${m.client}px tall in a ${m.win}px window — it has grown to its ` +
+        `content instead of scrolling (an ancestor is missing min-height: 0)`,
+    );
+    assert.ok(m.scroll > m.client, `expected ${ROWS} rows to overflow a ${m.client}px scroll area`);
+    assert.ok(
+      m.mounted < ROWS,
+      `${m.mounted} hex rows are mounted for ${ROWS} rows of data — the virtual list is not windowing`,
+    );
+    assert.strictEqual(m.lastOffset, lastRow, "auto-scroll did not bring the newest row into the list");
+    assert.ok(
+      m.lastTop < m.paneBottom && m.paneBottom <= m.win,
+      `the newest row is at y=${Math.round(m.lastTop)} but the pane ends at ${Math.round(m.paneBottom)} ` +
+        `in a ${m.win}px window — it is not on screen`,
+    );
+    assert.ok(
+      m.footerBottom > 0 && m.footerBottom <= m.win,
+      `the hex pane's footer ends at y=${Math.round(m.footerBottom)}, outside the ${m.win}px window`,
+    );
+  });
+
   // ── The top toolbar (gh #239) ──────────────────────────────────────────────
   //
   // Same argument as the panes, one level up. `flex-wrap: wrap` was the whole

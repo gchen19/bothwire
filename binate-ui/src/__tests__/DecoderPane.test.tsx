@@ -179,6 +179,36 @@ describe("DecoderPane", () => {
     expect(screen.queryByText("valA")).toBeNull();
   });
 
+  // gh #305. Same shape as HexView's poll: the cursor only moves when a response
+  // lands, so a tick that fires mid-request fetches the same messages again and
+  // every one of them is listed twice.
+  it("does not start another poll while one is still in flight", async () => {
+    let release: (v: unknown) => void = () => {};
+    const polls: unknown[] = [];
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "decoder_list") return [];
+      if (cmd !== "decoder_messages") return undefined;
+      polls.push(args);
+      // The first response is slow — longer than several poll intervals.
+      if (polls.length === 1) await new Promise((res) => (release = res));
+      return (args as { since: number }).since === 0 ? makeMessages(1) : [];
+    });
+
+    render(<DecoderPane />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500); // five ticks' worth
+    });
+    expect(polls).toEqual([{ since: 0, limit: 200 }]);
+
+    await act(async () => {
+      release(undefined);
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    // Polling resumes, from the advanced cursor, and the message appears once.
+    expect(polls.at(-1)).toEqual({ since: 1700000000001, limit: 200 });
+    expect(screen.getAllByText("MSG 0")).toHaveLength(1);
+  });
+
   describe("virtualization", () => {
     // COLLAPSED_ROW_HEIGHT = 24, OVERSCAN = 20 (DecoderPane.tsx)
 
