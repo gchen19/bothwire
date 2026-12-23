@@ -54,6 +54,9 @@ jobs:
         working-directory: binate-ui/src-tauri
         run: cargo fmt --check
 
+      - name: Install cargo-audit
+        run: ../scripts/ci-cargo-tool.sh cargo-audit 0.22.1
+
       - name: Dependency audit (gating on prod npm deps + cargo vulnerabilities)
         run: |
           # Gates on production npm deps and cargo *vulnerabilities*. The residual
@@ -161,10 +164,14 @@ jobs:
       - name: Install npm deps
         run: npm install
 
+      - name: Install tauri-driver
+        run: ../scripts/ci-cargo-tool.sh tauri-driver 2.0.5
+
       # Drives the real app via tauri-driver + WebKitWebDriver under Xvfb.
-      # tauri-driver/WebKitWebDriver/xvfb are pre-installed on the self-hosted
-      # 'binate' runner. The harness (scripts/e2e.sh) creates per-spec virtual
-      # serial ports so the script-panel specs can open a real session headlessly.
+      # WebKitWebDriver/xvfb are pre-installed on the self-hosted 'binate'
+      # runner; tauri-driver comes from the step above (gh #369). The harness
+      # (scripts/e2e.sh) creates per-spec virtual serial ports so the
+      # script-panel specs can open a real session headlessly.
       - name: E2E (headless, all specs)
         run: npm run e2e
 
