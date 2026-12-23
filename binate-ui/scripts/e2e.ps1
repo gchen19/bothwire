@@ -187,7 +187,7 @@ Write-Host "BINATE_WDIO_PORT=$($env:BINATE_WDIO_PORT) BINATE_WDIO_NATIVE_PORT=$(
 # bundle identifier. We delete just those dirs rather than redirecting %APPDATA%
 # wholesale -- the latter would also relocate the tauri build cache and
 # msedgedriver, forcing re-downloads and risking breakage.
-$appId = "com.georgechen.binate"
+$appId = "io.github.gchen19.bothwire"
 function Reset-AppState {
     foreach ($base in @($env:APPDATA, $env:LOCALAPPDATA)) {
         if ($base) {

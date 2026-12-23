@@ -56,7 +56,7 @@ The primary, actively-developed product is the **Tauri app** in [`binate-ui/`](b
 
 ## Requirements
 
-- **macOS**, **Linux** (x86_64; Debian/Ubuntu tested) or **Windows 10/11** (x64)
+- **macOS** 12.3 or later, **Linux** (x86_64; Debian/Ubuntu tested) or **Windows 10/11** (x64)
 - To build from source: **Rust** (stable), **Node.js 22**, and the platform's WebView build deps — see [docs/Install.md](docs/Install.md#1-prerequisites)
 
 ## Quick Start

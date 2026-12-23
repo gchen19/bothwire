@@ -17,7 +17,10 @@ export default defineConfig({
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
-    target: "esnext",
+    // The oldest engine the packages claim to run on: Safari 15.4, the system
+    // WebKit of macOS 12.3 (bundle.macOS.minimumSystemVersion in
+    // tauri.conf.json). Move the two together (gh #366).
+    target: "safari15.4",
     minify: !process.env.TAURI_DEBUG ? "esbuild" : false,
     sourcemap: !!process.env.TAURI_DEBUG,
   },
