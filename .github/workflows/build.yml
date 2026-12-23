@@ -239,6 +239,10 @@ jobs:
       - name: Test binate + binate-mcp (unit + MCP stdio handshake)
         run: cargo test --bin binate --bin binate-mcp --test mcp_stdio
 
+      - name: Local shell sessions (macOS ptys)
+        # Closing a busy shell hung only here, and only Linux ran these (gh #385).
+        run: cargo test --lib pty_session
+
       - name: Native menu (macOS only)
         # Cmd+C, Cmd+V and Cmd+Q come from this menu on macOS (gh #362), and
         # no other job can build it.

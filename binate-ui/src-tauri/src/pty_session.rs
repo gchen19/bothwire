@@ -3,11 +3,12 @@
 //! Uses the `portable-pty` crate for cross-platform pseudo-terminal support.
 //! SSH spawns the system `ssh` binary (same approach as the Swift app).
 
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Writes to a PTY session's stdin without borrowing the session. Taken under
 /// whatever lock guards the session and used after it is released.
@@ -38,6 +39,8 @@ pub struct PtySession {
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     reader_handle: Mutex<Option<JoinHandle<()>>>,
     running: Arc<AtomicBool>,
+    /// The child has exited, so the terminal no longer needs emptying.
+    child_gone: Arc<AtomicBool>,
     bytes_sent: Arc<AtomicU64>,
     bytes_received: Arc<AtomicU64>,
     child: Mutex<Option<Box<dyn portable_pty::Child + Send>>>,
@@ -57,6 +60,30 @@ impl std::fmt::Debug for PtySession {
     }
 }
 
+/// Open an 80x24 terminal.
+///
+/// macOS fails with a made-up error (-6) when another terminal is closing at
+/// the same moment, so a failure is retried briefly (gh #385).
+fn open_pty() -> Result<PtyPair, String> {
+    let size = PtySize {
+        rows: 24,
+        cols: 80,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let mut attempts = 0;
+    loop {
+        match native_pty_system().openpty(size) {
+            Ok(pair) => return Ok(pair),
+            Err(e) if attempts == 5 => return Err(format!("Failed to open PTY: {}", e)),
+            Err(_) => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
 impl PtySession {
     /// Open a local shell session using the user's default shell
     /// ($SHELL, else `/bin/bash` on Unix / `%COMSPEC%` (cmd.exe) on Windows).
@@ -69,15 +96,7 @@ impl PtySession {
             }
         });
 
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("Failed to open PTY: {}", e))?;
+        let pair = open_pty()?;
 
         let mut cmd = CommandBuilder::new(&shell);
         // Set TERM for proper terminal emulation
@@ -97,6 +116,7 @@ impl PtySession {
             writer: Arc::new(Mutex::new(Some(writer))),
             reader_handle: Mutex::new(None),
             running: Arc::new(AtomicBool::new(true)),
+            child_gone: Arc::new(AtomicBool::new(false)),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             bytes_received: Arc::new(AtomicU64::new(0)),
             child: Mutex::new(Some(child)),
@@ -111,15 +131,7 @@ impl PtySession {
         username: &str,
         identity_file: Option<&str>,
     ) -> Result<Self, String> {
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("Failed to open PTY: {}", e))?;
+        let pair = open_pty()?;
 
         let mut cmd = CommandBuilder::new("ssh");
         cmd.env("TERM", "xterm-256color");
@@ -157,6 +169,7 @@ impl PtySession {
             writer: Arc::new(Mutex::new(Some(writer))),
             reader_handle: Mutex::new(None),
             running: Arc::new(AtomicBool::new(true)),
+            child_gone: Arc::new(AtomicBool::new(false)),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             bytes_received: Arc::new(AtomicU64::new(0)),
             child: Mutex::new(Some(child)),
@@ -180,11 +193,15 @@ impl PtySession {
         };
 
         let running = self.running.clone();
+        let child_gone = self.child_gone.clone();
         let bytes_received = self.bytes_received.clone();
 
         let handle = std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
-            while running.load(Ordering::Relaxed) {
+            // Read until the child is gone, not until `running` is cleared: a
+            // process cannot finish exiting on macOS while its terminal holds
+            // unread output, and close() waits for that exit (gh #385).
+            while !child_gone.load(Ordering::Relaxed) {
                 match std::io::Read::read(&mut reader, &mut buf) {
                     Ok(0) => {
                         // EOF — child process exited
@@ -193,8 +210,11 @@ impl PtySession {
                         break;
                     }
                     Ok(n) => {
-                        bytes_received.fetch_add(n as u64, Ordering::Relaxed);
-                        on_data(&buf[..n]);
+                        // Closing: only empty the terminal, nobody wants the data.
+                        if running.load(Ordering::Relaxed) {
+                            bytes_received.fetch_add(n as u64, Ordering::Relaxed);
+                            on_data(&buf[..n]);
+                        }
                     }
                     Err(e) => {
                         if running.load(Ordering::Relaxed) {
@@ -278,32 +298,39 @@ impl PtySession {
     pub fn close(&self) {
         self.running.store(false, Ordering::Relaxed);
 
-        // Kill child process
-        {
-            let mut guard = self.child.lock().unwrap();
-            if let Some(ref mut child) = *guard {
-                let _ = child.kill();
-                let _ = child.wait();
+        let child = self.child.lock().unwrap().take();
+        let reader = self.reader_handle.lock().unwrap().take();
+
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            // The child's exit needs its output taken (gh #385). The reader
+            // does that; without one, hang up before waiting.
+            if reader.is_none() {
+                self.hang_up();
             }
-            *guard = None;
+            let _ = child.wait();
         }
+        self.child_gone.store(true, Ordering::Relaxed);
+        self.hang_up();
 
-        // Drop writer to unblock reader
-        {
-            let mut guard = self.writer.lock().unwrap();
-            *guard = None;
+        // A background job can outlive the shell and keep the terminal open, so
+        // the reader may be stuck in a read. Leave it: it delivers nothing more
+        // and ends with the job.
+        if let Some(handle) = reader {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
+    }
 
-        // Drop master to close PTY
-        {
-            let mut guard = self.master.lock().unwrap();
-            *guard = None;
-        }
-
-        // Wait for reader thread
-        if let Some(handle) = self.reader_handle.lock().unwrap().take() {
-            let _ = handle.join();
-        }
+    /// Close our end of the terminal.
+    fn hang_up(&self) {
+        *self.writer.lock().unwrap() = None;
+        *self.master.lock().unwrap() = None;
     }
 }
 
@@ -316,13 +343,87 @@ impl Drop for PtySession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn test_open_shell() {
         let session = PtySession::open_shell().expect("Failed to open shell");
         assert!(session.is_running(), "Shell should be running after open");
         session.close();
+    }
+
+    /// Close on another thread, so a hang fails the test instead of the run.
+    fn closes_in_time(session: PtySession) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            session.close();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("close() did not return within 10 s");
+    }
+
+    // gh #385: on macOS a process cannot finish exiting while its terminal
+    // holds unread output, so close() waited for it forever.
+    #[test]
+    fn closing_a_shell_that_is_printing_returns() {
+        for _ in 0..5 {
+            let session = PtySession::open_shell().expect("Failed to open shell");
+            session.start_reader(|_| {});
+            session.write(b"yes\n").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(session.bytes_received() > 0, "the shell printed nothing");
+            closes_in_time(session);
+        }
+    }
+
+    #[test]
+    fn closing_a_shell_nobody_reads_returns() {
+        for _ in 0..5 {
+            let session = PtySession::open_shell().expect("Failed to open shell");
+            session.write(b"yes\n").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            closes_in_time(session);
+        }
+    }
+
+    // Jobs that outlive the shell keep the terminal open on Linux.
+    fn closes_despite_background_job(command: &str) {
+        let session = PtySession::open_shell().expect("Failed to open shell");
+        session.start_reader(|_| {});
+        session.write(command.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        closes_in_time(session);
+    }
+
+    #[test]
+    fn a_printing_background_job_does_not_block_close() {
+        closes_despite_background_job(
+            "sh -c 'trap \"\" HUP; i=0; while [ $i -lt 15 ]; do echo x; sleep 1; i=$((i+1)); done' &\n",
+        );
+    }
+
+    #[test]
+    fn a_silent_background_job_does_not_block_close() {
+        closes_despite_background_job("sh -c 'trap \"\" HUP; sleep 15' &\n");
+    }
+
+    #[test]
+    fn no_output_is_delivered_after_close() {
+        let session = PtySession::open_shell().expect("Failed to open shell");
+        let closed = Arc::new(AtomicBool::new(false));
+        let late = Arc::new(AtomicBool::new(false));
+        let (c, l) = (closed.clone(), late.clone());
+        session.start_reader(move |_| {
+            if c.load(Ordering::SeqCst) {
+                l.store(true, Ordering::SeqCst);
+            }
+        });
+        session.write(b"yes\n").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        closes_in_time(session);
+        closed.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!late.load(Ordering::SeqCst), "output arrived after close()");
     }
 
     #[test]
