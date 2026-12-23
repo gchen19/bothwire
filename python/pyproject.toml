@@ -1,14 +1,19 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.backends._legacy:_Backend"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "binate"
 version = "0.1.0"
 description = "Python scripting client for Binate serial terminal"
 readme = "README.md"
-requires-python = ">=3.8"
-license = {text = "MIT"}
+requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{name = "George Chen"}]
 
 [project.urls]
-Homepage = "https://github.com/gchen19/binate"
+Homepage = "https://github.com/gchen19/Binate"
+
+[tool.setuptools]
+packages = ["binate"]

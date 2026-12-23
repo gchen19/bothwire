@@ -80,6 +80,15 @@ GitHub's generated list of merged PRs (grouped by label, see
 [`.github/release.yml`](../.github/release.yml)). A tag with no changelog
 section fails before anything is built.
 
+## Licences
+
+Binate is Apache-2.0. `THIRD-PARTY-NOTICES.txt` lists every shipped Rust crate
+and npm package with its licence text; it is inside every installer and
+attached to each release. After any dependency change run `npm run notices` in
+`binate-ui/` and commit the result: CI fails if the file is stale, or if a
+dependency's licence is not on the allow list in
+[`third-party-notices.mjs`](../binate-ui/scripts/third-party-notices.mjs).
+
 ## Signing
 
 **Releases ship unsigned for now** (decided November 2026: no Apple Developer

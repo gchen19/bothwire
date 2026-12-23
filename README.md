@@ -377,4 +377,7 @@ ever lands on the OS it's built for.
 
 ## License
 
-Proprietary. All rights reserved.
+Copyright 2026 George Chen. Licensed under the [Apache License 2.0](LICENSE).
+
+Release binaries contain third-party software under its own licences; see
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which is also inside every installer.

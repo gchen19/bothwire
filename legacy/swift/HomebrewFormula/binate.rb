@@ -1,7 +1,7 @@
 class Binate < Formula
   desc "Command-line interface for Binate serial terminal"
   homepage "https://github.com/gchen19/binate"
-  license "MIT"
+  license "Apache-2.0"
   head "https://github.com/gchen19/binate.git", branch: "main"
 
   depends_on xcode: ["16.0", :build]

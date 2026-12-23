@@ -27,6 +27,11 @@
   },
   "bundle": {
     "active": true,
+    "resources": {
+      "../../LICENSE": "LICENSE",
+      "../../NOTICE": "NOTICE",
+      "../../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+    },
     "targets": "all",
     "publisher": "George Chen",
     "homepage": "https://github.com/gchen19/Binate",

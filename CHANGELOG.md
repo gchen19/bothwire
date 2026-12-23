@@ -35,6 +35,8 @@ desktop app, a command-line tool and an MCP server that share one engine.
   Fedora), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
 - Install steps in every release's notes: checksum checks, and the first-launch
   steps for the unsigned macOS and Windows builds (Open Anyway, SmartScreen).
+- Apache-2.0 licence. Every installer includes the licence and the notices for
+  the third-party software in it; they are also attached to each release.
 
 ### Fixed
 - With several sessions open, typing, Break, DTR/RTS, macros, file sends and

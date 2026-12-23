@@ -95,6 +95,21 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./scripts/test-stage-release.sh
 
+      - name: Licences and third-party notices (gating)
+        # Fails when a dependency change left THIRD-PARTY-NOTICES.txt stale, or
+        # brought in a licence that is not on the allow list (gh #365). Fix a
+        # stale file with `npm run notices`.
+        run: npm run notices:check
+
+      - name: Python client installs (gating)
+        # Its build backend was wrong for months and nothing tried it (gh #365).
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pyclient"
+          "$RUNNER_TEMP/pyclient/bin/pip" install --quiet ./python
+          (cd "$RUNNER_TEMP" && pyclient/bin/python -c "import binate; print('binate', binate.__version__)")
+          rm -rf "$RUNNER_TEMP/pyclient" python/build python/*.egg-info
+
       - name: Release install notes are intact (gating)
         # Every release's notes are assembled from marked sections of
         # docs/InstallingARelease.md; a doc edit that drops a marker fails here

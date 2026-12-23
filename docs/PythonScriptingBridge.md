@@ -39,7 +39,7 @@ cd /path/to/Binate/python
 pip install -e .
 ```
 
-This installs the `binate` package (pure Python, no dependencies). Requires Python 3.8+.
+This installs the `binate` package (pure Python, no dependencies). Requires Python 3.9+.
 
 ## Quick Start
 

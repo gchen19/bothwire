@@ -44,7 +44,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
-        NSHumanReadableCopyright: "Copyright © 2025 George Chen. All rights reserved."
+        NSHumanReadableCopyright: "Copyright © 2025 George Chen. Licensed under Apache-2.0."
 
   BinateCLI:
     type: tool

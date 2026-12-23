@@ -21,6 +21,7 @@ legacy/swift/Binate/Info.plist
 # Claude
 .claude/
 __pycache__/
+*.egg-info/
 
 # Python virtualenvs (local test fixtures only — see
 # binate-ui/src-tauri/tests/modbus_integration.rs)
