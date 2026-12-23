@@ -294,7 +294,7 @@ python3 bench/agents.py --bothwire PATH --out bench/runs/opus --model claude-opu
 - *A small toolset helps* if `mcp-min` beats `mcp-core-loaded` by the same test; *loading up front
   helps* if `mcp-core-loaded` is a first choice more often than `mcp-core`.
 
-[What has been collected of it so far](results/2026-12-sonnet-partial.md): 57 Sonnet trials, no Opus.
+[The result of the Sonnet run](results/2026-12-sonnet.md): all 350 trials. The Opus sample has not been run.
 
 Not covered: reset lines (a pty has none), real hardware (#319), permission prompts, other
 agent programs, and hosts without a shell, where MCP is the only way in.
