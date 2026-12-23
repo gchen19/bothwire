@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import type { ConnectionProfile } from "./ProfileManager";
 import type { AppSettings } from "./SettingsPanel";
+import { baudOptions } from "../baudRates";
 import FormField, { FormFieldGroup } from "./FormField";
 import useModalDialog from "../hooks/useModalDialog";
 
@@ -58,8 +59,6 @@ export interface ConnectionConfig {
   flowControlA?: string;
   flowControlB?: string;
 }
-
-const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
 /** The 8-N-1, no-flow-control framing essentially every device uses. */
 export function serialFramingIsDefault(
@@ -491,7 +490,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                   className="form-select"
                   data-testid="serial-baud-select"
                 >
-                  {BAUD_RATES.map((rate) => (
+                  {baudOptions(baudRate).map((rate) => (
                     <option key={rate} value={rate}>
                       {rate}
                     </option>
@@ -684,7 +683,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                 </FormField>
                 <FormField label={t("connectionDialog.labelBaudRate")} htmlFor="router-baud-a">
                   <select id="router-baud-a" value={routerBaudA} onChange={(e) => setRouterBaudA(Number(e.target.value))} className="form-select">
-                    {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
+                    {baudOptions(routerBaudA).map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
                 </FormField>
                 {routerAdvancedA && (
@@ -746,7 +745,7 @@ function ConnectionDialog({ open, onClose, onConnect, onOpenModbus }: Connection
                 </FormField>
                 <FormField label={t("connectionDialog.labelBaudRate")} htmlFor="router-baud-b">
                   <select id="router-baud-b" value={routerBaudB} onChange={(e) => setRouterBaudB(Number(e.target.value))} className="form-select">
-                    {BAUD_RATES.map((r) => <option key={r} value={r}>{r}</option>)}
+                    {baudOptions(routerBaudB).map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
                 </FormField>
                 {routerAdvancedB && (

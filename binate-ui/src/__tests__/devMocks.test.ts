@@ -99,7 +99,7 @@ describe("installDevMocks", () => {
     // A partial write must not silently keep the old fields — that would hide
     // exactly the clobbering bug the real backend's replace-everything contract
     // exists to make visible.
-    await invoke("update_settings", { settings: { font_size: 20 } });
+    await invoke("update_settings", { newSettings: { font_size: 20 } });
     const after = await invoke<{ font_size: number; layout?: string }>("get_settings");
     expect(after.font_size).toBe(20);
     expect(after.layout).toBeUndefined();

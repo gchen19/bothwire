@@ -51,6 +51,14 @@ describe("ConnectionDialog", () => {
     expect(screen.getByText("Select port...")).toBeInTheDocument();
   });
 
+  // gh #356: Settings offered rates the dialog did not. The select then showed
+  // its first option while the port opened at the real rate.
+  it.each([4800, 250000])("shows a default rate of %i as it is", async (rate) => {
+    settingsMock({ default_baud: rate });
+    render(<ConnectionDialog {...defaultProps} />);
+    await waitFor(() => expect(screen.getByTestId("serial-baud-select")).toHaveValue(String(rate)));
+  });
+
   it("shows baud rate options", () => {
     render(<ConnectionDialog {...defaultProps} />);
     expect(screen.getByText("Baud rate")).toBeInTheDocument();

@@ -78,7 +78,12 @@ import {
 } from "./utils/externalSessions";
 import ResizableSplitter from "./components/ResizableSplitter";
 import SettingsPanel, { AppSettings } from "./components/SettingsPanel";
-import { persistSettings } from "./settingsSync";
+import {
+  dismissSettingsSaveError,
+  persistSettings,
+  settingsFromBroadcast,
+  useSettingsSaveError,
+} from "./settingsSync";
 import {
   applyTheme,
   resolveMode,
@@ -109,6 +114,7 @@ import { FONT_SIZE_EVENT } from "./hooks/useViewerMetrics";
 import ActivityPanel from "./components/ActivityPanel";
 import ToolbarOverflow, { ToolbarOverflowRow } from "./components/ToolbarOverflow";
 import HomeLauncher from "./components/HomeLauncher";
+import AlertBanner from "./components/AlertBanner";
 import ProfileManager, {
   configFromProfile,
   type ConnectionProfile,
@@ -250,6 +256,7 @@ function App() {
   const [routerShowDecoder, setRouterShowDecoder] = useState(false);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const settingsSaveError = useSettingsSaveError();
   const [showTransferDialog, setShowTransferDialog] = useState(false);
   const [layout, setLayout] = useState<string>("sidebar");
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
@@ -365,6 +372,8 @@ function App() {
     if (s) {
       setAppSettings(s);
       setRecents(s.recent_connections ?? []);
+      setKeybindings(resolveKeybindings(s.keybindings));
+      setLanguage(s.language);
     }
     echoTxGrayRef.current = s.echo_tx_gray;
     // Drive the live terminal + keep the toolbar's source-of-truth state in sync
@@ -553,7 +562,8 @@ function App() {
   // change made elsewhere has to be pulled in or the windows drift (gh #178).
   useEffect(() => {
     const unlisten = listen<AppSettings>("settings-changed", (event) => {
-      if (event.payload) handleSettingsChanged(event.payload);
+      const changed = event.payload && settingsFromBroadcast(event.payload);
+      if (changed) handleSettingsChanged(changed);
     });
     return () => {
       unlisten.then((f) => f());
@@ -1737,6 +1747,17 @@ function App() {
         </div>
         )}
 
+        {/* Settings shows the error itself while it is open. */}
+        {settingsSaveError !== null && !showSettings && (
+          <div role="alert">
+            <AlertBanner
+              message={t("settings.saveFailed", { error: settingsSaveError })}
+              severity="error"
+              onDismiss={dismissSettingsSaveError}
+            />
+          </div>
+        )}
+
         <div className="content-area">
           {sessions.length === 0 && !showModbusPanel && (
             <HomeLauncher
@@ -1930,10 +1951,7 @@ function App() {
       <SettingsPanel
         open={showSettings}
         onClose={() => setShowSettings(false)}
-        onSettingsChanged={(s) => {
-          handleSettingsChanged(s);
-          setKeybindings(resolveKeybindings(s.keybindings));
-        }}
+        onSettingsChanged={handleSettingsChanged}
       />
     </div>
   );

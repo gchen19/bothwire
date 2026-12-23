@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next";
 import { defaultThemeFor, resolveMode, themesFor } from "../theme";
 import { ArrowCounterClockwise, Plus, Trash, X, Warning } from "@phosphor-icons/react";
 import { SUPPORTED_LOCALES, setLanguage } from "../i18n";
-import { flushSettings, setCachedSettings } from "../settingsSync";
+import { baudOptions } from "../baudRates";
+import { flushSettings, saveSettings, setCachedSettings, useSettingsSaveError } from "../settingsSync";
 import type { RecentConnection } from "../recents";
 import {
   KEY_ACTIONS,
@@ -113,8 +114,6 @@ const FONT_FAMILIES = [
   "monospace",
 ];
 
-const BAUD_RATES = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
-
 export default function SettingsPanel({ open, onClose, onSettingsChanged }: SettingsPanelProps) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -128,6 +127,8 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   // is when there is a dialog to move focus into.
   const dialog = useModalDialog(open && settings !== null, onClose);
   const titleId = useId();
+  const saveError = useSettingsSaveError();
+  const [resetError, setResetError] = useState<string | null>(null);
 
   const refreshPlugins = useCallback(() => {
     invoke<JSONPluginInfo[]>("json_plugins_list")
@@ -149,6 +150,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
 
   useEffect(() => {
     if (open) {
+      setResetError(null);
       // Flush any debounced write (e.g. a panel toggle from a keybinding a
       // moment ago) before reading, so the panel never loads a stale struct and
       // then saves it back over the newer values (gh #193).
@@ -210,12 +212,12 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   const save = useCallback(
     (updated: AppSettings) => {
       setSettings(updated);
-      // Keep the shared write cache in step, so a later toolbar/panel write
-      // merges onto what the panel just saved instead of an older struct.
-      setCachedSettings(updated);
-      invoke("update_settings", { settings: updated })
-        .then(() => onSettingsChanged(updated))
-        .catch(() => {});
+      setResetError(null);
+      // Through the shared writer, so a later toolbar/panel write merges onto
+      // what the panel just saved instead of an older struct. Applied even if
+      // the save failed: the change holds until the app closes, and the panel
+      // says it was not saved.
+      void saveSettings(updated).then(() => onSettingsChanged(updated));
     },
     [onSettingsChanged]
   );
@@ -254,12 +256,13 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
   const handleReset = async () => {
     try {
       const defaults = await invoke<AppSettings>("reset_settings");
+      setResetError(null);
       setSettings(defaults);
       setCachedSettings(defaults);
       setLanguage(defaults.language);
       onSettingsChanged(defaults);
-    } catch {
-      // ignore
+    } catch (e: unknown) {
+      setResetError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -315,6 +318,14 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
             <X size={16} />
           </button>
         </div>
+
+        {(saveError ?? resetError) !== null && (
+          <p className="settings-error" role="alert" data-testid="settings-save-error">
+            {saveError !== null
+              ? t("settings.saveFailed", { error: saveError })
+              : t("settings.resetFailed", { error: resetError })}
+          </p>
+        )}
 
         <div className="settings-body">
           {/* -- Appearance -- */}
@@ -536,7 +547,7 @@ export default function SettingsPanel({ open, onClose, onSettingsChanged }: Sett
                 id="settings-baud"
                 data-testid="settings-baud"
               >
-                {BAUD_RATES.map((b) => (
+                {baudOptions(settings.default_baud).map((b) => (
                   <option key={b} value={b}>{b}</option>
                 ))}
               </select>

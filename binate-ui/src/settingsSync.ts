@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSettings } from "./components/SettingsPanel";
 
@@ -25,6 +26,13 @@ import type { AppSettings } from "./components/SettingsPanel";
 /** Debounce window for coalescing rapid toggles into one disk write. */
 export const SETTINGS_WRITE_DEBOUNCE_MS = 200;
 
+/**
+ * Names this page as the writer. The backend broadcasts every save to every
+ * window with its writer's origin on it, so the page can tell its own saves
+ * from another window's.
+ */
+const ORIGIN = Math.random().toString(36).slice(2);
+
 let cache: AppSettings | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -47,15 +55,51 @@ function merge(patch: Partial<AppSettings>): AppSettings | null {
   return cache;
 }
 
+/** The error of the latest save, or null if it worked. */
+let saveError: string | null = null;
+const saveErrorListeners = new Set<() => void>();
+
+function setSaveError(error: string | null): void {
+  if (error === saveError) return;
+  saveError = error;
+  saveErrorListeners.forEach((notify) => notify());
+}
+
+/** Why the latest save failed, or null if it worked. */
+export function useSettingsSaveError(): string | null {
+  return useSyncExternalStore(
+    (notify) => {
+      saveErrorListeners.add(notify);
+      return () => saveErrorListeners.delete(notify);
+    },
+    () => saveError,
+  );
+}
+
+/** Put the current save error away. The next failed save shows again. */
+export function dismissSettingsSaveError(): void {
+  setSaveError(null);
+}
+
+/** Send the cache to the backend. Never rejects: see {@link useSettingsSaveError}. */
 function write(): Promise<void> {
   if (timer !== null) {
     clearTimeout(timer);
     timer = null;
   }
   if (!cache) return Promise.resolve();
-  return invoke("update_settings", { settings: cache })
-    .then(() => undefined)
-    .catch(() => undefined);
+  return invoke("update_settings", { newSettings: cache, origin: ORIGIN })
+    .then(() => setSaveError(null))
+    .catch((e: unknown) => {
+      console.error("Failed to save settings:", e);
+      setSaveError(e instanceof Error ? e.message : String(e));
+    });
+}
+
+/** Persist a whole struct immediately, replacing the cached one. */
+export function saveSettings(s: AppSettings): Promise<void> {
+  cache = s;
+  return write();
 }
 
 /**
@@ -82,6 +126,19 @@ export function persistSettingsDebounced(patch: Partial<AppSettings>): void {
   }, SETTINGS_WRITE_DEBOUNCE_MS);
 }
 
+/**
+ * The settings in a `settings-changed` broadcast, or null when this page wrote
+ * them. Its own changes are already applied, and by the time the broadcast
+ * arrives a newer one may be waiting to be written: applying the older struct
+ * would undo it.
+ */
+export function settingsFromBroadcast(
+  payload: AppSettings & { origin?: string | null },
+): AppSettings | null {
+  const { origin, ...settings } = payload;
+  return origin === ORIGIN ? null : settings;
+}
+
 /** Write any pending debounced change right now. */
 export function flushSettings(): Promise<void> {
   if (timer === null) return Promise.resolve();
@@ -93,4 +150,5 @@ export function __resetSettingsSync(): void {
   if (timer !== null) clearTimeout(timer);
   timer = null;
   cache = null;
+  setSaveError(null);
 }

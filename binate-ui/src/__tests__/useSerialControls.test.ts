@@ -103,9 +103,9 @@ describe("useSerialControls — settings as single source of truth", () => {
 
     expect(result.current.fontSize).toBe(19);
     expect(termRef.current.options.fontSize).toBe(19);
-    expect(mockInvoke).toHaveBeenCalledWith("update_settings", {
-      settings: { ...baseSettings, font_size: 19 },
-    });
+    expect(mockInvoke).toHaveBeenCalledWith("update_settings", expect.objectContaining({
+      newSettings: { ...baseSettings, font_size: 19 },
+    }));
   });
 
   it("line-ending change updates state and persists", async () => {
@@ -117,9 +117,9 @@ describe("useSerialControls — settings as single source of truth", () => {
     await act(async () => result.current.handleLineEndingChange("cr_to_lf"));
 
     expect(result.current.lineEnding).toBe("cr_to_lf");
-    expect(mockInvoke).toHaveBeenCalledWith("update_settings", {
-      settings: { ...baseSettings, line_ending: "cr_to_lf" },
-    });
+    expect(mockInvoke).toHaveBeenCalledWith("update_settings", expect.objectContaining({
+      newSettings: { ...baseSettings, line_ending: "cr_to_lf" },
+    }));
   });
 
   it("echo toggle flips state/ref and persists", async () => {
@@ -132,9 +132,9 @@ describe("useSerialControls — settings as single source of truth", () => {
 
     expect(result.current.localEcho).toBe(false);
     expect(result.current.localEchoRef.current).toBe(false);
-    expect(mockInvoke).toHaveBeenCalledWith("update_settings", {
-      settings: { ...baseSettings, local_echo: false },
-    });
+    expect(mockInvoke).toHaveBeenCalledWith("update_settings", expect.objectContaining({
+      newSettings: { ...baseSettings, local_echo: false },
+    }));
   });
 
   it("font-size change clamps to the 6..72 range", async () => {

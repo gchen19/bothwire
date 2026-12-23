@@ -441,7 +441,7 @@ describe("App", () => {
       expect(invoke).toHaveBeenCalledWith(
         "update_settings",
         expect.objectContaining({
-          settings: expect.objectContaining({ sidebar_mode: "rail" }),
+          newSettings: expect.objectContaining({ sidebar_mode: "rail" }),
         })
       );
     });
@@ -519,7 +519,7 @@ describe("App", () => {
         .mock.calls.filter((c) => c[0] === "update_settings")
         .pop();
       expect(write).toBeDefined();
-      expect((write![1] as any).settings.show_script).toBe(true);
+      expect((write![1] as any).newSettings.show_script).toBe(true);
     });
   });
 
@@ -805,6 +805,68 @@ describe("App", () => {
       render(<App />);
       const listened = vi.mocked(listen).mock.calls.map((c) => c[0]);
       expect(listened).toContain("settings-changed");
+    });
+
+    describe("settings writes (gh #356)", () => {
+      const settingsChanged = (payload: object) =>
+        act(() =>
+          (vi.mocked(listen).mock.calls.filter((c) => c[0] === "settings-changed").at(-1)![1] as (
+            e: unknown
+          ) => void)({ payload })
+        );
+      const writes = () =>
+        vi
+          .mocked(invoke)
+          .mock.calls.filter((c) => c[0] === "update_settings")
+          .map((c) => c[1] as { newSettings: Record<string, unknown>; origin: string });
+
+      const start = async (save: () => Promise<unknown>) => {
+        vi.mocked(invoke).mockImplementation((cmd: string) => {
+          if (cmd === "get_settings") return Promise.resolve({ ...PERSISTED_SETTINGS } as any);
+          if (cmd === "update_settings") return save() as any;
+          return Promise.resolve([] as any);
+        });
+        render(<App />);
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_settings"));
+        await act(async () => {});
+        fireEvent.keyDown(window, { key: "s", metaKey: true, shiftKey: true });
+        await waitFor(() => expect(writes()).toHaveLength(1));
+      };
+
+      it("shows a failed save until it is dismissed", async () => {
+        await start(() => Promise.reject("disk full"));
+        expect(await screen.findByRole("alert")).toHaveTextContent(/disk full/);
+        fireEvent.click(screen.getByTestId("alert-banner-dismiss"));
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      it("does not undo a newer change when its own save comes back", async () => {
+        await start(() => Promise.resolve(null));
+        const saved = writes()[0];
+        expect(saved.newSettings.sidebar_mode).toBe("rail");
+
+        // Hide the pane, then hear about the save that made it a rail.
+        fireEvent.keyDown(window, { key: "s", metaKey: true, shiftKey: true });
+        settingsChanged({ ...saved.newSettings, origin: saved.origin });
+        await waitFor(() => expect(writes()).toHaveLength(2));
+        expect(writes()[1].newSettings.sidebar_mode).toBe("hidden");
+        expect(screen.queryByTestId("sidebar-rail")).not.toBeInTheDocument();
+      });
+
+      it("takes another window's change, and keeps it in the next save", async () => {
+        await start(() => Promise.resolve(null));
+        settingsChanged({
+          ...writes()[0].newSettings,
+          batch_folder_path: "/scripts",
+          sidebar_mode: "expanded",
+          origin: null,
+        });
+        expect(await screen.findByTestId("sidebar")).toBeInTheDocument();
+        fireEvent.keyDown(window, { key: "s", metaKey: true, shiftKey: true });
+        await waitFor(() => expect(writes()).toHaveLength(2));
+        expect(writes()[1].newSettings.batch_folder_path).toBe("/scripts");
+        expect(writes()[1].newSettings).not.toHaveProperty("origin");
+      });
     });
   });
 
@@ -1343,7 +1405,7 @@ describe("App", () => {
       vi
         .mocked(invoke)
         .mock.calls.filter((c) => c[0] === "update_settings")
-        .map((c) => (c[1] as any).settings);
+        .map((c) => (c[1] as any).newSettings);
 
     it("shows the launcher instead of a one-button void when there are no sessions", async () => {
       homeMock();

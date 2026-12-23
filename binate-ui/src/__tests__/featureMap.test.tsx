@@ -130,7 +130,7 @@ async function boot(id: StartId): Promise<User> {
   const devInvoke = internals().invoke;
   if (start.settings) {
     const current = (await devInvoke("get_settings", {})) as Record<string, unknown>;
-    await devInvoke("update_settings", { settings: { ...current, ...start.settings } });
+    await devInvoke("update_settings", { newSettings: { ...current, ...start.settings } });
   }
   // A start state with its own session list owns it for the whole walk, so a
   // close has to edit that list (and announce it) rather than the fixture's.

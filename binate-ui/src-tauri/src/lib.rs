@@ -1561,20 +1561,24 @@ fn close_session(session_id: String, state: State<AppState>, app: AppHandle) -> 
     disconnect(Some(session_id), state, app)
 }
 
+fn parse_line_ending(mode: &str) -> Option<LineEnding> {
+    match mode {
+        "raw" => Some(LineEnding::Raw),
+        "cr_to_crlf" => Some(LineEnding::CrToLfCr),
+        "cr_to_lf" => Some(LineEnding::CrToLf),
+        "lf_to_crlf" => Some(LineEnding::LfToCrLf),
+        _ => None,
+    }
+}
+
 #[tauri::command]
 fn set_line_ending(mode: String, state: State<AppState>) -> Result<(), String> {
-    let le = match mode.as_str() {
-        "raw" => LineEnding::Raw,
-        "cr_to_crlf" => LineEnding::CrToLfCr,
-        "cr_to_lf" => LineEnding::CrToLf,
-        "lf_to_crlf" => LineEnding::LfToCrLf,
-        _ => {
-            return Err(format!(
-                "Invalid line ending mode: {}. Options: raw, cr_to_crlf, cr_to_lf, lf_to_crlf",
-                mode
-            ))
-        }
-    };
+    let le = parse_line_ending(&mode).ok_or_else(|| {
+        format!(
+            "Invalid line ending mode: {}. Options: raw, cr_to_crlf, cr_to_lf, lf_to_crlf",
+            mode
+        )
+    })?;
     *state.line_ending.lock().unwrap() = le;
     Ok(())
 }
@@ -2479,65 +2483,106 @@ fn get_settings(state: State<AppState>) -> settings::AppSettings {
     state.settings_store.lock().unwrap().get().clone()
 }
 
-#[tauri::command]
-fn update_settings(
-    new_settings: settings::AppSettings,
-    state: State<AppState>,
-    app: AppHandle,
-) -> Result<(), String> {
-    let mut store = state.settings_store.lock().unwrap();
-    // SettingsStore::update already persists to disk; no extra save() needed.
-    store
-        .update(new_settings.clone())
-        .map_err(|e| e.to_string())?;
-    // Apply to live state
-    *state.line_ending.lock().unwrap() = match new_settings.line_ending.as_str() {
-        "raw" => LineEnding::Raw,
-        "cr_to_lf" => LineEnding::CrToLf,
-        "lf_to_crlf" => LineEnding::LfToCrLf,
-        _ => LineEnding::CrToLfCr,
-    };
+/// What `settings-changed` carries: the whole settings struct, plus who wrote it.
+#[derive(Clone, serde::Serialize)]
+struct SettingsChanged {
+    #[serde(flatten)]
+    settings: settings::AppSettings,
+    /// The `origin` the writing window passed to `update_settings`, so that
+    /// window can skip its own broadcast. By the time it arrives the user may
+    /// have changed something else, and re-applying the older struct would undo
+    /// that. `None` when every window has to apply it.
+    origin: Option<String>,
+}
+
+/// Settings are process-wide but each window keeps its own copy, so a change
+/// made in one window has to be broadcast or the others drift — most visibly
+/// theme and layout (gh #178).
+fn broadcast_settings<R: Runtime>(
+    app: &AppHandle<R>,
+    settings: settings::AppSettings,
+    origin: Option<String>,
+) {
+    let _ = app.emit("settings-changed", SettingsChanged { settings, origin });
+}
+
+/// Copy the settings the backend acts on itself into live state. Runs on
+/// startup as well as on every change: the state is built from hardcoded
+/// defaults, so without the startup call a saved line ending showed in the
+/// toolbar but was not applied to the data (gh #356).
+fn apply_live_settings(state: &AppState, settings: &settings::AppSettings) {
+    *state.line_ending.lock().unwrap() =
+        parse_line_ending(&settings.line_ending).unwrap_or(LineEnding::CrToLfCr);
     state
         .local_echo
-        .store(new_settings.local_echo, Ordering::Relaxed);
-    state
-        .font_size
-        .store(new_settings.font_size, Ordering::Relaxed);
+        .store(settings.local_echo, Ordering::Relaxed);
+    state.font_size.store(settings.font_size, Ordering::Relaxed);
     state
         .scrollback
-        .store(new_settings.scrollback, Ordering::Relaxed);
-    // Settings are process-wide but each window keeps its own copy, so a change
-    // made in one window has to be broadcast or the others drift — most visibly
-    // theme and layout (gh #178). The originating window re-applies idempotently.
-    let _ = app.emit("settings-changed", new_settings);
-    Ok(())
+        .store(settings.scrollback, Ordering::Relaxed);
 }
 
 #[tauri::command]
-fn reset_settings(state: State<AppState>) -> Result<settings::AppSettings, String> {
-    let mut store = state.settings_store.lock().unwrap();
+fn update_settings<R: Runtime>(
+    new_settings: settings::AppSettings,
+    origin: Option<String>,
+    state: State<AppState>,
+    app: AppHandle<R>,
+) -> Result<(), String> {
+    // SettingsStore::update already persists to disk; no extra save() needed.
+    let (settings, saved) = {
+        let mut store = state.settings_store.lock().unwrap();
+        let saved = store.update(new_settings);
+        (store.get(), saved)
+    };
+    // Even when the write failed: the settings hold for this run, and the
+    // caller gets the error to show (gh #356).
+    apply_live_settings(&state, &settings);
+    broadcast_settings(&app, settings, origin);
+    saved
+}
+
+#[tauri::command]
+fn reset_settings<R: Runtime>(
+    state: State<AppState>,
+    app: AppHandle<R>,
+) -> Result<settings::AppSettings, String> {
     // SettingsStore::reset already persists to disk; no extra save() needed.
-    store.reset().map_err(|e| e.to_string())?;
-    Ok(store.get().clone())
+    let settings = {
+        let mut store = state.settings_store.lock().unwrap();
+        store.reset()?;
+        store.get()
+    };
+    apply_live_settings(&state, &settings);
+    broadcast_settings(&app, settings.clone(), None);
+    Ok(settings)
 }
 
 /// Narrow updater for the ScriptPanel batch config. Merges just the three
 /// batch fields into the stored settings so concurrent UI surfaces (e.g. the
-/// SettingsPanel) don't overwrite each other via full-struct updates.
+/// SettingsPanel) don't overwrite each other via full-struct updates. Broadcast
+/// like any other change: every window writes the whole struct back from its own
+/// copy, so one that missed this would restore the old batch config with its
+/// next write.
 #[tauri::command]
-fn update_batch_config(
+fn update_batch_config<R: Runtime>(
     folder_path: Option<String>,
     stop_on_failure: bool,
     delay_sec: u32,
     state: State<AppState>,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
-    let mut store = state.settings_store.lock().unwrap();
-    let mut s = store.get();
-    s.batch_folder_path = folder_path;
-    s.batch_stop_on_failure = stop_on_failure;
-    s.batch_delay_sec = delay_sec;
-    store.update(s).map_err(|e| e.to_string())?;
-    Ok(())
+    let (settings, saved) = {
+        let mut store = state.settings_store.lock().unwrap();
+        let mut s = store.get();
+        s.batch_folder_path = folder_path;
+        s.batch_stop_on_failure = stop_on_failure;
+        s.batch_delay_sec = delay_sec;
+        let saved = store.update(s);
+        (store.get(), saved)
+    };
+    broadcast_settings(&app, settings, None);
+    saved
 }
 
 // ── Script commands ──────────────────────────────────────────────────────────
@@ -4266,10 +4311,16 @@ pub fn run() {
         .join("profiles.json");
     let profile_store = ProfileStore::load(profiles_path);
 
-    let settings_path = dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("binate")
-        .join("settings.json");
+    // The e2e suite sets this, so that each spec starts from defaults and no
+    // run touches the settings of the person running it.
+    let settings_path = std::env::var_os("BINATE_SETTINGS_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::config_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("binate")
+                .join("settings.json")
+        });
     let settings_store = SettingsStore::load(settings_path);
 
     let modbus_profile_store = ModbusProfileStore::load(modbus::config::default_profile_path());
@@ -4457,6 +4508,8 @@ pub fn run() {
             // AppHandle-requiring reader setup and status poller) without
             // duplicating logic.
             let state: State<AppState> = app.state();
+            let saved_settings = state.settings_store.lock().unwrap().get();
+            apply_live_settings(&state, &saved_settings);
             let sessions = state.sessions.clone();
             let active = state.active_session_id.clone();
             let line_ending = state.line_ending.clone();
@@ -5138,6 +5191,196 @@ mod tests {
     fn test_send_file_nonexistent() {
         let result = std::fs::read_to_string("/tmp/binate_nonexistent_file_xyz.txt");
         assert!(result.is_err());
+    }
+
+    // ── Settings over the real IPC (gh #356) ─────────────────────────────
+    //
+    // Every settings save used to be rejected because the page and the command
+    // disagreed about an argument's name, which a test calling the Rust
+    // function directly cannot see. These send the JSON the page sends through
+    // Tauri's own argument parsing, and then read the file with a new store.
+    //
+    // Not on Windows: a mock app links code that needs the common-controls
+    // manifest, which a test executable doesn't have, so it fails to start.
+    #[cfg(not(windows))]
+    mod settings_ipc {
+        use super::*;
+        use serde_json::{json, Value};
+        use std::sync::mpsc;
+        use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime};
+        use tauri::{Listener, WebviewWindow};
+
+        struct Page {
+            window: WebviewWindow<MockRuntime>,
+            tmp: TempDir,
+        }
+
+        impl Page {
+            fn open() -> Self {
+                let (mut state, tmp) = make_test_state();
+                state.settings_store = Arc::new(Mutex::new(SettingsStore::load(
+                    tmp.path().join("settings.json"),
+                )));
+                let app = mock_builder()
+                    .manage(state)
+                    .invoke_handler(tauri::generate_handler![
+                        super::super::get_settings,
+                        super::super::update_settings,
+                        super::super::reset_settings,
+                        super::super::update_batch_config,
+                    ])
+                    .build(mock_context(noop_assets()))
+                    .unwrap();
+                let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                    .build()
+                    .unwrap();
+                Page { window, tmp }
+            }
+
+            fn invoke(&self, cmd: &str, args: Value) -> Result<Value, Value> {
+                get_ipc_response(
+                    &self.window,
+                    tauri::webview::InvokeRequest {
+                        cmd: cmd.into(),
+                        callback: tauri::ipc::CallbackFn(0),
+                        error: tauri::ipc::CallbackFn(1),
+                        url: "tauri://localhost".parse().unwrap(),
+                        body: tauri::ipc::InvokeBody::Json(args),
+                        headers: Default::default(),
+                        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                    },
+                )
+                .map(|body| body.deserialize::<Value>().unwrap())
+            }
+
+            /// The current settings as the page holds them, with `patch` on top.
+            fn settings_with(&self, patch: Value) -> Value {
+                let mut s = self.invoke("get_settings", json!({})).unwrap();
+                for (k, v) in patch.as_object().unwrap() {
+                    s[k] = v.clone();
+                }
+                s
+            }
+
+            /// What the next launch would load.
+            fn on_disk(&self) -> settings::AppSettings {
+                SettingsStore::load(self.tmp.path().join("settings.json")).get()
+            }
+
+            fn state(&self) -> State<'_, AppState> {
+                self.window.state()
+            }
+        }
+
+        #[test]
+        fn a_save_is_read_back_by_a_new_store() {
+            let page = Page::open();
+            let new = page.settings_with(json!({
+                "mode": "light",
+                "line_ending": "raw",
+                "local_echo": true,
+                "default_baud": 4800,
+                "layout": "tabs",
+                "recent_connections": [{
+                    "kind": "serial", "label": "port", "port": "/dev/ttyUSB0",
+                    "baud_rate": 4800, "last_used": "2026-01-01T00:00:00Z",
+                }],
+            }));
+            page.invoke("update_settings", json!({ "newSettings": new }))
+                .unwrap();
+
+            let saved = page.on_disk();
+            assert_eq!(saved.mode, "light");
+            assert_eq!(saved.line_ending, "raw");
+            assert!(saved.local_echo);
+            assert_eq!(saved.default_baud, 4800);
+            assert_eq!(saved.layout, "tabs");
+            assert_eq!(saved.recent_connections[0].baud_rate, Some(4800));
+            // Applied now as well as saved.
+            assert_eq!(*page.state().line_ending.lock().unwrap(), LineEnding::Raw);
+        }
+
+        #[test]
+        fn reset_reaches_the_file_and_the_live_state() {
+            let page = Page::open();
+            let new = page.settings_with(json!({ "line_ending": "raw", "local_echo": true }));
+            page.invoke("update_settings", json!({ "newSettings": new }))
+                .unwrap();
+            page.invoke("reset_settings", json!({})).unwrap();
+
+            assert_eq!(page.on_disk(), settings::AppSettings::default());
+            let state = page.state();
+            assert_eq!(*state.line_ending.lock().unwrap(), LineEnding::CrToLfCr);
+            assert!(!state.local_echo.load(Ordering::Relaxed));
+        }
+
+        #[test]
+        fn a_failed_write_is_an_error_but_still_applies() {
+            let page = Page::open();
+            // A directory where the file goes: no write can succeed.
+            std::fs::create_dir(page.tmp.path().join("settings.json")).unwrap();
+            let new = page.settings_with(json!({ "line_ending": "raw" }));
+            let err = page
+                .invoke("update_settings", json!({ "newSettings": new }))
+                .unwrap_err();
+            assert!(err.as_str().unwrap().contains("Failed to write settings"));
+            assert_eq!(*page.state().line_ending.lock().unwrap(), LineEnding::Raw);
+        }
+
+        #[test]
+        fn a_change_is_broadcast_with_its_origin() {
+            let page = Page::open();
+            let (tx, rx) = mpsc::channel();
+            page.window.listen_any("settings-changed", move |e| {
+                tx.send(serde_json::from_str::<Value>(e.payload()).unwrap())
+                    .unwrap();
+            });
+            let new = page.settings_with(json!({ "font_size": 20 }));
+            page.invoke(
+                "update_settings",
+                json!({ "newSettings": new, "origin": "window-a" }),
+            )
+            .unwrap();
+            let event = rx.recv().unwrap();
+            assert_eq!(event["font_size"], 20);
+            assert_eq!(event["origin"], "window-a");
+
+            // The batch config bypasses `update_settings`, but every window
+            // still has to hear about it.
+            page.invoke(
+                "update_batch_config",
+                json!({ "folderPath": "/scripts", "stopOnFailure": false, "delaySec": 3 }),
+            )
+            .unwrap();
+            let event = rx.recv().unwrap();
+            assert_eq!(event["batch_folder_path"], "/scripts");
+            assert_eq!(event["font_size"], 20);
+            assert_eq!(event["origin"], Value::Null);
+        }
+    }
+
+    #[test]
+    fn saved_settings_are_applied_to_live_state() {
+        // What `setup` does on launch.
+        let (state, _tmp) = make_test_state();
+        for (saved, live) in [
+            ("raw", LineEnding::Raw),
+            ("cr_to_lf", LineEnding::CrToLf),
+            ("lf_to_crlf", LineEnding::LfToCrLf),
+            ("cr_to_crlf", LineEnding::CrToLfCr),
+            ("not a mode", LineEnding::CrToLfCr),
+        ] {
+            apply_live_settings(
+                &state,
+                &settings::AppSettings {
+                    line_ending: saved.into(),
+                    local_echo: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(*state.line_ending.lock().unwrap(), live, "{saved}");
+        }
+        assert!(state.local_echo.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -47,7 +47,10 @@ i18n.use(initReactI18next).init({
  */
 export function setLanguage(code: string | undefined | null): void {
   const known = SUPPORTED_LOCALES.some((l) => l.value === code);
-  void i18n.changeLanguage(known ? (code as string) : DEFAULT_LOCALE);
+  const next = known ? (code as string) : DEFAULT_LOCALE;
+  // Every settings change comes through here, and i18next re-renders the whole
+  // UI even when the language is the one it already has.
+  if (next !== i18n.language) void i18n.changeLanguage(next);
 }
 
 export default i18n;

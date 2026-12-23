@@ -44,11 +44,11 @@ function mockSettings(overrides: Partial<AppSettings> = {}) {
   return settings;
 }
 
-/** The `settings` payload of the last `update_settings` call. */
+/** The `newSettings` payload of the last `update_settings` call. */
 function lastWrite(): AppSettings | undefined {
   const calls = mockInvoke.mock.calls.filter((c) => c[0] === "update_settings");
   return calls.length
-    ? ((calls[calls.length - 1][1] as { settings: AppSettings }).settings)
+    ? ((calls[calls.length - 1][1] as { newSettings: AppSettings }).newSettings)
     : undefined;
 }
 
@@ -87,6 +87,21 @@ describe("usePanelVisibility — persisted panel layout (gh #193)", () => {
     await new Promise((r) => setTimeout(r, 300));
 
     expect(writeCount()).toBe(0);
+  });
+
+  it("saves whole pixels, since the backend rejects a fraction (gh #356)", async () => {
+    mockSettings();
+    const { result } = renderHook(() => usePanelVisibility());
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_settings"));
+
+    // What a drag gives on a display scaled to 125%.
+    act(() => {
+      result.current.setTerminalPaneWidth(512.4);
+      result.current.setScriptPanelHeight(259.6);
+    });
+
+    await waitFor(() => expect(lastWrite()?.terminal_pane_width).toBe(512));
+    expect(lastWrite()?.script_panel_height).toBe(260);
   });
 
   it("persists a hex toggle (as a toolbar button or keybinding would fire it)", async () => {

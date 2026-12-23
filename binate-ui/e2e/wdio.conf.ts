@@ -1,6 +1,7 @@
 import { spawn, spawnSync, ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { browser } from "@wdio/globals";
@@ -29,6 +30,13 @@ const WDIO_PORT = Number(process.env.BINATE_WDIO_PORT) || 4444;
 // fixed 4445 default. scripts/e2e.{sh,ps1} allocate it; otherwise derive it.
 const WDIO_NATIVE_PORT =
   Number(process.env.BINATE_WDIO_NATIVE_PORT) || WDIO_PORT + 1;
+
+// Where the app under test keeps its settings. Each spec starts with the file
+// absent: a panel one spec left open would otherwise be open in the next one,
+// whose click on the toggle then closes it (gh #356). Workers inherit the path
+// from the launcher through the environment, and so does the app.
+process.env.BINATE_SETTINGS_FILE ??= join(tmpdir(), `binate-e2e-settings-${process.pid}.json`);
+const settingsFile = process.env.BINATE_SETTINGS_FILE;
 
 // Poll until tauri-driver is actually accepting TCP connections on `port`,
 // instead of a fixed sleep. The old `await delay(1500)` raced the driver's
@@ -246,6 +254,11 @@ export const config: Options.Testrunner = {
     }
   },
 
+  // Runs once per spec file, before its app starts.
+  beforeSession: () => {
+    rmSync(settingsFile, { force: true });
+  },
+
   // On Windows, msedgedriver attaches the WebDriver session to the WebView2
   // context while it's still on the initial `about:blank`, *before* Tauri
   // navigates the window to the app — and it never follows that navigation, so
@@ -263,5 +276,6 @@ export const config: Options.Testrunner = {
 
   onComplete: () => {
     tauriDriver?.kill();
+    rmSync(settingsFile, { force: true });
   },
 };

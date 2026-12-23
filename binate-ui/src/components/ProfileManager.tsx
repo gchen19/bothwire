@@ -11,6 +11,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import type { ConnectionConfig } from "./ConnectionDialog";
+import { baudOptions } from "../baudRates";
 
 export interface ConnectionProfile {
   id: string;
@@ -371,7 +372,6 @@ function ProfileManager({
   );
 }
 
-const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
 function ProfileEditForm({
   profile,
@@ -427,7 +427,7 @@ function ProfileEditForm({
               onChange({ ...profile, baud_rate: Number(e.target.value) })
             }
           >
-            {BAUD_RATES.map((r) => (
+            {baudOptions(profile.baud_rate).map((r) => (
               <option key={r} value={r}>
                 {r}
               </option>

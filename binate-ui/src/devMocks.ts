@@ -414,8 +414,8 @@ const HANDLERS: Record<string, Handler> = {
     // `update_settings` replaces the whole struct (see CLAUDE.md / gh #193),
     // so mirror that: take what was sent rather than merging, or the mock
     // would hide exactly the clobbering bug that rule exists to prevent.
-    settings = (args.settings as AppSettings) ?? settings;
-    void emit("settings-changed", settings);
+    settings = (args.newSettings as AppSettings) ?? settings;
+    void emit("settings-changed", { ...settings, origin: args.origin });
     return null;
   },
   reset_settings: () => {

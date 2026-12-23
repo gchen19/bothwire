@@ -606,7 +606,7 @@ describe("pane splitters from the keyboard (gh #238, #322)", () => {
       expect(invoke).toHaveBeenCalledWith(
         "update_settings",
         expect.objectContaining({
-          settings: expect.objectContaining({ sidebar_width: 236 }),
+          newSettings: expect.objectContaining({ sidebar_width: 236 }),
         }),
       ),
     );

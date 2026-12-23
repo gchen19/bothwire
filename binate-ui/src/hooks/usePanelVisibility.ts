@@ -122,6 +122,12 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       });
   }, [applyPanelSettings]);
 
+  // Whole pixels, 0 for unset: the backend's fields are integers and it rejects
+  // the whole struct over a fractional one. A drag on a scaled display gives
+  // fractions (gh #356).
+  const savedTerminalWidth = Math.round(terminalPaneWidth ?? 0);
+  const savedScriptHeight = Math.round(scriptPanelHeight ?? 0);
+
   // Write back whenever visibility changes. Living in an effect rather than in
   // each toggle means toolbar buttons, keybindings and direct `setShowX` calls
   // are all covered by one code path — the toggles are driven from several
@@ -140,8 +146,8 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       cached.show_hex_view === showHexView &&
       cached.show_decoder === showDecoder &&
       cached.show_activity === showActivity &&
-      cached.terminal_pane_width === (terminalPaneWidth ?? 0) &&
-      cached.script_panel_height === (scriptPanelHeight ?? 0) &&
+      cached.terminal_pane_width === savedTerminalWidth &&
+      cached.script_panel_height === savedScriptHeight &&
       cached.show_script === showScript
     ) {
       return; // already on disk (seed / Settings save) — nothing to write
@@ -152,8 +158,8 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
       show_decoder: showDecoder,
       show_activity: showActivity,
       show_script: showScript,
-      terminal_pane_width: terminalPaneWidth ?? 0,
-      script_panel_height: scriptPanelHeight ?? 0,
+      terminal_pane_width: savedTerminalWidth,
+      script_panel_height: savedScriptHeight,
     });
   }, [
     sidebarMode,
@@ -161,8 +167,8 @@ export default function usePanelVisibility(): PanelVisibility & PanelActions {
     showDecoder,
     showActivity,
     showScript,
-    terminalPaneWidth,
-    scriptPanelHeight,
+    savedTerminalWidth,
+    savedScriptHeight,
   ]);
 
   const toggleHexView = useCallback(() => setShowHexView((v) => !v), []);

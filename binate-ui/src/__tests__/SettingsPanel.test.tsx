@@ -126,8 +126,41 @@ describe("SettingsPanel", () => {
     const calls = (invoke as unknown as { mock: { calls: unknown[][] } }).mock.calls;
     const updateCall = calls.find((c) => c[0] === "update_settings");
     expect(updateCall).toBeTruthy();
-    const settingsArg = (updateCall as any[])[1].settings;
+    const settingsArg = (updateCall as any[])[1].newSettings;
     expect(settingsArg.keybindings.toggle_hex).toBe("Cmd+Alt+J");
+  });
+
+  // gh #356: every save was rejected for months and nobody was told.
+  it("says so when a save fails, and still applies the change", async () => {
+    const working = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((cmd, args) =>
+      cmd === "update_settings" ? Promise.reject("disk full") : working(cmd, args)
+    );
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    fireEvent.change(await screen.findByTestId("settings-layout"), { target: { value: "tabs" } });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/disk full/);
+    expect(onSettingsChanged).toHaveBeenCalledWith(expect.objectContaining({ layout: "tabs" }));
+
+    // The next save that works takes the message away.
+    vi.mocked(invoke).mockImplementation(working);
+    fireEvent.change(screen.getByTestId("settings-layout"), { target: { value: "sidebar" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("says so when Reset to Defaults fails", async () => {
+    const working = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((cmd, args) =>
+      cmd === "reset_settings" ? Promise.reject("disk full") : working(cmd, args)
+    );
+    render(
+      <SettingsPanel open={true} onClose={onClose} onSettingsChanged={onSettingsChanged} />
+    );
+    fireEvent.click(await screen.findByTestId("settings-reset"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/reset.*disk full/);
+    vi.mocked(invoke).mockImplementation(working);
   });
 
   it("shows empty state when no decoder plugins are loaded", async () => {
@@ -204,7 +237,7 @@ describe("SettingsPanel", () => {
     expect(invoke).toHaveBeenCalledWith(
       "update_settings",
       expect.objectContaining({
-        settings: expect.objectContaining({ echo_tx_gray: true }),
+        newSettings: expect.objectContaining({ echo_tx_gray: true }),
       })
     );
     await waitFor(() =>
@@ -286,7 +319,7 @@ describe("SettingsPanel", () => {
     await user.selectOptions(select, "tabs");
     expect(invoke).toHaveBeenCalledWith(
       "update_settings",
-      expect.objectContaining({ settings: expect.objectContaining({ layout: "tabs" }) })
+      expect.objectContaining({ newSettings: expect.objectContaining({ layout: "tabs" }) })
     );
     expect(onSettingsChanged).toHaveBeenCalledWith(
       expect.objectContaining({ layout: "tabs" })
@@ -308,7 +341,7 @@ describe("SettingsPanel", () => {
     expect(invoke).toHaveBeenCalledWith(
       "update_settings",
       expect.objectContaining({
-        settings: expect.objectContaining({
+        newSettings: expect.objectContaining({
           sidebar_mode: "rail",
           sidebar_width: 260,
         }),
@@ -339,7 +372,7 @@ describe("SettingsPanel", () => {
     fireEvent.change(select, { target: { value: "es" } });
     expect(invoke).toHaveBeenCalledWith(
       "update_settings",
-      expect.objectContaining({ settings: expect.objectContaining({ language: "es" }) })
+      expect.objectContaining({ newSettings: expect.objectContaining({ language: "es" }) })
     );
   });
 
@@ -365,7 +398,7 @@ describe("SettingsPanel", () => {
       expect(invoke).toHaveBeenCalledWith(
         "update_settings",
         expect.objectContaining({
-          settings: expect.objectContaining({ mode: "system", theme: "system" }),
+          newSettings: expect.objectContaining({ mode: "system", theme: "system" }),
         })
       );
     });
@@ -381,7 +414,7 @@ describe("SettingsPanel", () => {
       expect(invoke).toHaveBeenCalledWith(
         "update_settings",
         expect.objectContaining({
-          settings: expect.objectContaining({ theme_light: "light" }),
+          newSettings: expect.objectContaining({ theme_light: "light" }),
         })
       );
     });

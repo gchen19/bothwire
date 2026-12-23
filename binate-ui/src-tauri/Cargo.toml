@@ -65,3 +65,5 @@ insta = "1"
 mockall = "0.13"
 libc = "0.2"
 tempfile = "3"
+# `test`: the mock runtime, to send commands through the real IPC (gh #356).
+tauri = { version = "2.10.3", features = ["test"] }
