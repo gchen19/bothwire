@@ -214,11 +214,20 @@ suite("pane toolbars stay inside their panes (gh #235)", () => {
       "expected Send File to have left the toolbar row at 900px",
     );
 
+    // Reachable means clickable, not present: this once checked only that the
+    // controls existed, and passed while the toolbar clipped the whole menu
+    // (gh #359). Hit-tested here rather than with `isClickable()`, which scrolls
+    // the control into view first — even inside a container nobody can scroll.
     await tap('[data-testid="toolbar-overflow"]');
     for (const id of ["send-file-btn", "transfer-btn", "line-ending-select", "log-format-select"]) {
-      const el = await $(`[data-testid="${id}"]`);
-      await el.waitForExist({ timeout: 5_000 });
-      assert.ok(await el.isExisting(), `expected [data-testid="${id}"] inside the overflow`);
+      await $(`[data-testid="${id}"]`).then((el) => el.waitForExist({ timeout: 5_000 }));
+      const topmost = await browser.execute((testId) => {
+        const el = document.querySelector(`[data-testid="${testId}"]`)!;
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        return el.contains(hit);
+      }, id);
+      assert.ok(topmost, `[data-testid="${id}"] is in the overflow but cannot be clicked there`);
     }
   });
 });

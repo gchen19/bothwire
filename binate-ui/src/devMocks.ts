@@ -569,16 +569,32 @@ function buildApi(): BinateMockApi {
 }
 
 /**
+ * State a browser test layers over the fixture, set on `window` before the page
+ * loads (gh #359): settings overrides, the session list, and fixed answers for
+ * commands the fixtures don't cover. `e2e/browser/` uses it to reach screens
+ * that need data.
+ */
+export interface MockSeed {
+  settings?: Partial<AppSettings>;
+  sessions?: BackendSession[];
+  responses?: Record<string, unknown>;
+}
+
+/**
  * Install the mock transport. Call before React mounts — the first `invoke`
  * happens in App's mount effect, and a late install would let it throw.
  */
 export function installDevMocks(): void {
   loadFixture(initialFixture());
+  const seed = (window as unknown as { __BINATE_MOCK_SEED__?: MockSeed }).__BINATE_MOCK_SEED__;
+  settings = { ...settings, ...seed?.settings };
+  if (seed?.sessions) currentFixture().sessions = seed.sessions;
 
   // `shouldMockEvents` routes `plugin:event|listen` / `|emit` through the mock's
   // own listener registry, which is what makes `emit()` above reach the app's
   // `listen()` handlers. Without it every event-driven pane stays dead.
   mockIPC((cmd, args) => {
+    if (seed?.responses && cmd in seed.responses) return seed.responses[cmd];
     const handler = HANDLERS[cmd];
     if (handler) return handler((args ?? {}) as Record<string, unknown>);
 

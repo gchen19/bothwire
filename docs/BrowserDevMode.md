@@ -70,6 +70,25 @@ reachable, nothing more:
   differently, so this is the wrong place to judge pixel-level type. Visual
   baselines are still captured through the real binary.
 
+## Browser checks
+
+```bash
+npx playwright install --only-shell chromium   # once
+npm run test:browser
+```
+
+Runs dev mode in headless Chromium and walks the feature map
+(`src/featureMap.ts`) at 800x600, 1024x768 and 1400x900. Wherever a walk ends —
+a menu, popover, dialog or pane — every control must be the topmost element at
+its own centre, which is what "can be clicked" means. Containers that are meant
+to scroll are scrolled to the control first; clipped ones are not. It takes
+about a minute and gates in CI (gh #359).
+
+A feature added to the map is covered with no further work. A screen the map
+stops short of goes in `EXTRA` in `e2e/browser/reachable.pw.ts`. Screens that
+need data get it from `window.__BINATE_MOCK_SEED__` (`MockSeed` in
+`src/devMocks.ts`), which `e2e/browser/app.ts` sets before the page loads.
+
 ## Adding a command
 
 Only a fraction of the frontend's ~85 `invoke` commands are implemented. An

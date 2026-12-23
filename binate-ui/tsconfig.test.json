@@ -16,6 +16,6 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["src"],
+  "include": ["src", "e2e/browser", "playwright.config.ts"],
   "exclude": []
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DotsThree } from "@phosphor-icons/react";
+import useAnchoredPopover from "../hooks/useAnchoredPopover";
 
 interface ToolbarOverflowProps {
   /** Rows to show inside the menu. Wrap each in `<ToolbarOverflowRow>`. */
@@ -36,6 +37,7 @@ export default function ToolbarOverflow({
   const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const name = label ?? t("toolbar.moreControls");
+  useAnchoredPopover(open, buttonRef, panelRef, "end");
 
   const close = useCallback(
     (returnFocus: boolean) => {

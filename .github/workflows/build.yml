@@ -146,6 +146,14 @@ jobs:
       - name: TypeScript tests
         run: npm run test
 
+      - name: Browser checks (gating — every control can be clicked, at 800 to 1400 px)
+        # jsdom has no layout, so the tests above passed while two toolbar menus
+        # were clipped out of reach (gh #359). Dev mode in headless Chromium, no
+        # Rust build, about a minute. The browser is cached between runs.
+        run: |
+          npx playwright install --only-shell chromium
+          npm run test:browser
+
       # --no-bundle: skip deb/rpm/AppImage. This step was taking 25-28 min and
       # nothing here reads them; release.yml builds the real packages (gh #352).
       - name: Tauri build (debug, no bundle)

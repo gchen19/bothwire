@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Play, Pencil } from "@phosphor-icons/react";
+import useAnchoredPopover from "../hooks/useAnchoredPopover";
 
 interface Macro {
   id: string;
@@ -30,6 +31,7 @@ export default function MacroList({
   const [macros, setMacros] = useState<Macro[]>([]);
   const [running, setRunning] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  useAnchoredPopover(open, anchorRef, popoverRef);
 
   useEffect(() => {
     if (open) {

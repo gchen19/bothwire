@@ -3,7 +3,7 @@
 // checkbox, per-row run status, plus a toolbar (folder / run-selected /
 // options / rescan) and a Select-All bar.
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -15,6 +15,7 @@ import {
   FileText,
   X,
 } from "@phosphor-icons/react";
+import useAnchoredPopover from "../hooks/useAnchoredPopover";
 
 export type BatchRowStatus =
   | "pending"
@@ -85,6 +86,7 @@ export default function BatchScriptList({
   onScriptDoubleClick,
 }: BatchScriptListProps) {
   const [showOptions, setShowOptions] = useState(false);
+  const optionsButtonRef = useRef<HTMLButtonElement>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { t } = useTranslation();
@@ -201,6 +203,7 @@ export default function BatchScriptList({
         </button>
         <div className="batch-options-wrapper">
           <button
+            ref={optionsButtonRef}
             className="toolbar-btn"
             onClick={() => setShowOptions((v) => !v)}
             title={t("batchScriptList.batchOptions")}
@@ -211,6 +214,7 @@ export default function BatchScriptList({
           </button>
           {showOptions && (
             <BatchOptionsPopover
+              anchorRef={optionsButtonRef}
               options={options}
               onChange={onOptionsChange}
               onClose={() => setShowOptions(false)}
@@ -324,17 +328,21 @@ function StatusDot({ status }: { status: BatchRowStatus }) {
 }
 
 function BatchOptionsPopover({
+  anchorRef,
   options,
   onChange,
   onClose,
 }: {
+  anchorRef: React.RefObject<HTMLButtonElement | null>;
   options: BatchOptions;
   onChange: (o: BatchOptions) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const popoverRef = useRef<HTMLDivElement>(null);
+  useAnchoredPopover(true, anchorRef, popoverRef);
   return (
-    <div className="batch-options-popover" data-testid="batch-options-popover">
+    <div ref={popoverRef} className="batch-options-popover" data-testid="batch-options-popover">
       <div className="batch-options-header">
         <strong>{t("batchScriptList.batchOptionsHeading")}</strong>
         <button onClick={onClose} title={t("common.close")} aria-label={t("batchScriptList.closeOptions")}>

@@ -824,8 +824,8 @@ html, body, #root {
 .toolbar-group > :first-child > .toolbar-btn {
   box-shadow: none;
 }
-/* The macro button is wrapped for its popover's positioning context, so it is
-   the wrapper that has to stretch or the button sits short of the group edge. */
+/* The macro button is wrapped together with its popover, so it is the wrapper
+   that has to stretch or the button sits short of the group edge. */
 .toolbar-group > .macro-toolbar-wrapper {
   display: flex;
   align-self: stretch;
@@ -863,7 +863,6 @@ html, body, #root {
 
 /* ⋯ menu */
 .toolbar-overflow {
-  position: relative;
   flex-shrink: 0;
   /* Pinned to the end of the row so it doesn't move as tiers collapse into
      it — a control that changes position while you are reaching for it is
@@ -873,11 +872,12 @@ html, body, #root {
 .toolbar-overflow-btn {
   padding: 2px 6px;
 }
+/* Popovers opened from a toolbar are `fixed`, and placed by
+   `useAnchoredPopover`: the toolbar and its groups clip, so an `absolute` one
+   is cut to the toolbar's single row (gh #359). */
 .toolbar-overflow-panel {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  margin-top: 4px;
+  position: fixed;
+  overflow-y: auto;
   min-width: 240px;
   padding: 6px;
   background: var(--surface-4);
@@ -2371,15 +2371,13 @@ html, body, #root {
 }
 
 .batch-options-wrapper {
-  position: relative;
   display: inline-block;
 }
 
 .batch-options-popover {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  z-index: 20;
+  position: fixed;
+  overflow-y: auto;
+  z-index: 50;
   background: var(--surface-4);
   border: 1px solid var(--surface-5);
   border-radius: 6px;
@@ -3103,17 +3101,10 @@ select.form-select {
   cursor: default;
 }
 
-/* ── Macro Toolbar Wrapper ── */
-.macro-toolbar-wrapper {
-  position: relative;
-}
-
 /* ── Macro List Popover ── */
 .macro-list-popover {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  margin-top: 4px;
+  position: fixed;
+  overflow-y: auto;
   background: var(--surface-4);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
