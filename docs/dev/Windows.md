@@ -65,6 +65,9 @@ powershell -ExecutionPolicy Bypass -File scripts\e2e.ps1 -NoSerial   # what CI r
   others in `BOTHWIRE_E2E_COM_PAIRS`.
 - Run them in a logged-in desktop session. In a Windows service or over SSH,
   WebView2 has no desktop and fails with "DevToolsActivePort file doesn't exist".
+- Do not run them from an administrator prompt: WebView2 150 and later ignores the
+  driver's settings for an elevated app, and fails with the same message. CI has to
+  run as administrator and sets a machine-wide policy for it (`build.yml`).
 
 How the harness gets around two Windows problems (`e2e/wdio.conf.ts`):
 

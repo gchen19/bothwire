@@ -415,5 +415,14 @@ jobs:
           scripts\sync-msedgedriver.ps1 -TargetDir $dir -InstallRuntime
           Add-Content -Path $env:GITHUB_PATH -Value $dir
 
+      - name: Let the driver reach the app's web view
+        # Steps run as administrator here, and WebView2 150 and later ignores the
+        # environment variable msedgedriver uses to open the debugging port of an
+        # elevated app. It still honours this machine-wide policy (gh #425).
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $key -Force | Out-Null
+          Set-ItemProperty -Path $key -Name 'bothwire-ui.exe' -Value '--remote-debugging-port=0'
+
       - name: E2E (specs that need no serial port)
         run: scripts\e2e.ps1 -NoSerial
