@@ -271,7 +271,7 @@ killed the digital read.
 
 | File | Use |
 |------|-----|
-| `generate.py` | **Source of truth.** Regenerates everything below. |
+| `generate.py` | **Source of truth.** Regenerates everything below, except the social preview. |
 | `bothwire-icon.svg` | Primary mark, dark theme. 64×64 grid. |
 | `bothwire-icon-light.svg` | Light theme. |
 | `bothwire-icon-adaptive.svg` | Themes itself. Resolves the app's CSS custom properties when inlined; falls back to `prefers-color-scheme` standalone. |
@@ -283,6 +283,7 @@ killed the digital read.
 | `bothwire-wordmark-light.svg` | The same for light backgrounds. |
 | `bothwire-wordmark-outlined.svg`, `bothwire-wordmark-light-outlined.svg` | The same two lockups, text as paths. Font-independent. |
 | `bothwire-icon-animated.gif`, `bothwire-icon-animated-light.gif` | The moving mark for the project README, on GitHub's dark and light pages. |
+| `bothwire-social-preview.png` | The repository's link preview, 1280 × 640. Not built by `generate.py`. GitHub does not read this file: after changing it, upload it under Settings → General → Social preview. |
 | `dist/png/` | PNG set, 16–1024 px. Below 32 px these come from the small variant. |
 | `dist/icons/` | `icon.icns`, `icon.ico`, and the Tauri bundle PNGs. |
 | `dist/contact-sheet.png` | Every variant at every size, on both backgrounds. |
@@ -294,7 +295,8 @@ killed the digital read.
 - Anywhere inside the Tauri UI → `bothwire-icon-adaptive.svg`
 - Favicon, tab strip, tray, ≤24 px → `bothwire-icon-small.svg`
 - macOS menu bar, any template-image slot → `bothwire-icon-mono.svg`
-- Site header, social card, docs → `bothwire-wordmark-outlined.svg` / `-light-outlined`
+- Link preview of the repository → `bothwire-social-preview.png`
+- Site header, other social cards, docs → `bothwire-wordmark-outlined.svg` / `-light-outlined`
 
 ---
 
