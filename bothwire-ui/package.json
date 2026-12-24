@@ -34,8 +34,8 @@
   "type": "commonjs",
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
-    "@tauri-apps/api": "^2.10.1",
-    "@tauri-apps/plugin-dialog": "^2.7.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
@@ -45,10 +45,10 @@
     "react-i18next": "^18.0.3"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.5",
     "@axe-core/webdriverio": "^4.13.0",
+    "@eslint/js": "^9.39.5",
     "@playwright/test": "^1.66.1",
-    "@tauri-apps/cli": "^2.10.1",
+    "@tauri-apps/cli": "~2.12.6",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
