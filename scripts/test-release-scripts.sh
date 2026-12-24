@@ -116,9 +116,14 @@ DROP=A=1 sign "${CERT[@]}" "${API[@]}"
 check "notarization announced but not possible fails" "[ $? -ne 0 ]"
 
 echo "== draft release =="
-# STATE holds absent, draft, published or broken.
+# STATE holds absent, draft, published or broken; PREVIOUS the last release's tag.
 stub gh <<'S'
 case "$1 $2" in
+    'release list')
+        [ "$(cat "$STATE")" != broken ] || exit 1
+        echo "gh $*" >> "$CALLS"
+        echo "${PREVIOUS:-}" ;;
+    'api '*) echo "gh $*" >> "$CALLS"; echo "* a merged pull request" ;;
     'release view')
         case "$(cat "$STATE"):$*" in
             absent:*) echo 'release not found' >&2; exit 1 ;;
@@ -145,6 +150,13 @@ draft absent assert-unpublished; check "assert-unpublished passes with no releas
 draft draft assert-unpublished; check "and with a draft" "[ $? -eq 0 ]"
 draft published assert-unpublished; check "but not once it is public" "[ $? -ne 0 ]"
 draft broken assert-unpublished; check "nor when GitHub cannot be asked" "[ $? -ne 0 ]"
+draft absent merged-prs
+check "the first release: no list of pull requests" '[ $? -eq 0 ] && ! grep -q "gh api" "$CALLS" && ! grep -q "merged pull request" "$WORK/out"'
+PREVIOUS=v1.2.2 draft absent merged-prs
+check "later: the list starts at the last full release" '[ $? -eq 0 ] && grep -q "release list .*--exclude-drafts --exclude-pre-releases" "$CALLS" && grep -q "tag_name=v1.2.3 .*previous_tag_name=v1.2.2" "$CALLS" && grep -q "merged pull request" "$WORK/out"'
+PREVIOUS=v1.2.2-1 TAG=v1.2.3-1 draft absent merged-prs
+check "for a pre-release, at the last one of any kind" 'grep -q "previous_tag_name=v1.2.2-1" "$CALLS" && ! grep -q exclude-pre-releases "$CALLS"'
+draft broken merged-prs; check "a failed look-up is not a first release" "[ $? -ne 0 ]"
 draft absent publish "$dist" notes.md
 check "no release: creates a draft of an existing tag" '[ $? -eq 0 ] && grep -q "release create v1.2.3 .*--draft .*--verify-tag" "$CALLS" && ! grep -q prerelease "$CALLS"'
 TAG=v1.2.3-1 draft absent publish "$dist" notes.md

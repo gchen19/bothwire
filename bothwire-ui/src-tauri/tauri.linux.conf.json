@@ -3,10 +3,12 @@
   "bundle": {
     "linux": {
       "deb": {
-        "depends": ["libc6 (>= 2.35)", "libudev1"]
+        "depends": ["libc6 (>= 2.35)", "libudev1"],
+        "files": { "/usr/share/man/man1/bothwire.1": "../../docs/bothwire.1" }
       },
       "rpm": {
-        "depends": ["libc.so.6(GLIBC_2.35)(64bit)", "libudev.so.1()(64bit)"]
+        "depends": ["libc.so.6(GLIBC_2.35)(64bit)", "libudev.so.1()(64bit)"],
+        "files": { "/usr/share/man/man1/bothwire.1": "../../docs/bothwire.1" }
       }
     }
   }

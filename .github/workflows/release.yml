@@ -1,8 +1,14 @@
 name: Release
 
-# Builds every platform and leaves a DRAFT GitHub Release. Nothing is public
-# until a person has run the clean-machine checks (gh #147) and pressed Publish.
-# The process around it is in docs/dev/RELEASING.md; read that first.
+# Builds every platform and leaves a DRAFT GitHub Release, for a person to check
+# (gh #147) and publish. The process around it is in docs/dev/RELEASING.md; read
+# that first.
+#
+# The draft is hidden, but the run is not: in a public repository anybody who is
+# signed in to GitHub can download its workflow artifacts, unchecked builds
+# included. So they are kept for one day, which is enough to run a failed job
+# again. The checks use the draft's files, which stay. Only a rehearsal's result
+# is kept for a week, because it is nowhere else.
 #
 #   push a v* tag            the release build
 #   run it by hand on a tag  the same again; replaces the draft's files
@@ -137,6 +143,7 @@ jobs:
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
+          dpkg-deb --contents ./dist/*.deb | grep usr/share/man/man1/bothwire.1
           sudo apt-get install -y ./dist/*.deb
           [ "$(/usr/bin/bothwire --version)" = "bothwire $VERSION" ]
           [ "$(/usr/bin/bothwire-mcp --version)" = "bothwire-mcp $VERSION" ]
@@ -152,7 +159,7 @@ jobs:
           name: dist-linux
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   macos:
     name: macOS (universal)
@@ -229,7 +236,7 @@ jobs:
           name: dist-macos
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
       - name: Signing cleanup
         if: always()
@@ -325,7 +332,7 @@ jobs:
           name: dist-windows
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   checksums:
     name: Checksums
@@ -356,7 +363,7 @@ jobs:
           name: ${{ github.ref_type == 'tag' && 'release-files' || 'rehearsal' }}
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.ref_type == 'tag' && 1 || 7 }}
 
   draft:
     name: Draft release
@@ -385,7 +392,8 @@ jobs:
           MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
           WINDOWS_SIGNED: ${{ needs.windows.outputs.signed }}
         # The changelog section, the install steps from
-        # docs/InstallingARelease.md, then GitHub's list of merged PRs.
+        # docs/InstallingARelease.md, then, unless this is the first release,
+        # GitHub's list of merged PRs.
         run: |
           notes="$RUNNER_TEMP/notes.md"
           {
@@ -394,8 +402,8 @@ jobs:
             scripts/release/install-notes.sh
             echo
           } > "$notes"
-          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body >> "$notes" ||
-            echo "::warning::GitHub's generated notes are unavailable; the draft has the changelog only"
+          scripts/release/draft-release.sh merged-prs >> "$notes" ||
+            echo "::warning::GitHub's list of merged pull requests is unavailable; the notes go without it"
 
       - name: Create or update the draft
         env:
@@ -404,5 +412,5 @@ jobs:
           scripts/release/draft-release.sh publish dist "$RUNNER_TEMP/notes.md"
           {
             echo "### Draft release $TAG is ready for QA"
-            echo "It is a **draft**: nothing is public yet. Run the checks in docs/dev/RELEASING.md (gh #147), then publish it from $RELEASE_REPO's Releases page."
+            echo "Run the checks in docs/dev/RELEASING.md (gh #147) on its files, then publish it from $RELEASE_REPO's Releases page."
           } >> "$GITHUB_STEP_SUMMARY"

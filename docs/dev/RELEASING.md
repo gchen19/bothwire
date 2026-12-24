@@ -21,24 +21,55 @@ is the process around it. Tracking epic: gh #148.
    git tag v0.2.0 && git push origin v0.2.0
    ```
 4. The Release workflow builds every platform and creates a **draft** GitHub
-   Release with all installers, standalone binaries and `SHA256SUMS`. Nothing
-   is public yet.
+   Release with all installers, standalone binaries and `SHA256SUMS`. Only
+   people with write access see the draft, but
+   [the run's files are not secret](#who-can-download-a-build-before-it-is-published).
 5. Run the clean-machine checks below (gh #147) against the draft's assets.
-6. Publish the draft from the Releases page. Publishing is the moment users
-   can see it; everything before it can be redone.
+6. Publish the draft from the Releases page. Only then is it on that page for
+   everybody. Up to here everything can be redone, and after it nothing can.
 
 To try the pipeline without releasing anything, run the workflow by hand on a
 branch (Actions → Release → *Run workflow*, or
 `gh workflow run release.yml --ref <branch>`). It builds and checks every
-platform and keeps the files as a workflow artifact named `rehearsal`.
+platform and keeps the files for a week as a workflow artifact named `rehearsal`.
 
 If a tag's build fails for a reason outside the code, run the workflow again
 **on the tag**: it builds that tag and replaces the draft's files. A release
 that is already published is refused, not changed.
 
-If QA fails: delete the draft and the tag, fix on `main`, and start again from
-step 2 with the next patch number. Don't move a tag that anyone may have
-fetched.
+If QA fails:
+
+1. Delete the draft on the Releases page.
+2. Delete the run's artifacts, [as shown below](#who-can-download-a-build-before-it-is-published).
+3. Delete the tag: `git push origin :refs/tags/v0.2.0 && git tag -d v0.2.0`. The
+   tag rules allow that to the repository's admin only.
+4. Fix on `main`, with a line under `## [Unreleased]`, and start again from step 2
+   with the next patch number. Never use the old number again: somebody may have
+   fetched the tag. In the same pull request, move the failed version's changelog
+   lines into the new section, because nobody ever got that version.
+
+## Who can download a build before it is published
+
+In a public repository, anybody who is signed in to GitHub can open the Release run
+and download its artifacts. That goes for a release's files before QA, for files that
+failed QA, and for a rehearsal's. The draft itself, and its files, are visible only to
+people with write access.
+
+So the workflow keeps the artifacts of a tag's build for one day. QA does not need
+them, however long it takes: it uses the draft's files, which stay until you delete the
+draft. The day is for *Re-run failed jobs*, whose later jobs read what the earlier ones
+uploaded. After more than a day, use *Re-run all jobs* instead. The same goes if the
+`release` environment has a required reviewer who takes longer than that.
+
+To delete the artifacts of a run at once, press the bin beside each one on the run's
+page, or:
+
+```bash
+GH_REPO=gchen19/bothwire
+gh run list -R $GH_REPO --workflow release.yml          # the run's ID
+gh api "repos/$GH_REPO/actions/runs/<run-id>/artifacts" --jq '.artifacts[].id' |
+  while read -r id; do gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"; done
+```
 
 ## Versions
 
@@ -75,10 +106,11 @@ glibc 2.35 or later. The number lives in
 package's `libc6` dependency; `scripts/release/check-glibc.sh` fails the build if
 a binary needs more, and the job then installs the `.deb` on Debian 12.
 
-The release notes are the version's `CHANGELOG.md` section followed by
-GitHub's generated list of merged PRs (grouped by label, see
-[`.github/release.yml`](../../.github/release.yml)). A tag with no changelog
-section fails before anything is built.
+The release notes are the version's `CHANGELOG.md` section, the install steps, and
+GitHub's list of the PRs merged since the last release (grouped by label, see
+[`.github/release.yml`](../../.github/release.yml)). The first release has no such
+list, because it would hold every PR since the project began. A tag with no
+changelog section fails before anything is built.
 
 ## Licences
 
@@ -158,14 +190,40 @@ it (minisign or GPG) is part of gh #141.
 Every release job runs on a GitHub-hosted runner, built with the Rust version in
 [`rust-toolchain.toml`](../../rust-toolchain.toml), `npm ci` and `cargo --locked`.
 Every job has read access only, except the last one, which creates the draft and
-runs only on a tag. Set up once in
-the repository's settings:
+runs only on a tag.
 
-- an **environment named `release`**, limited to `v*` tags, holding the signing
-  secrets above; required reviewers are optional. Branch runs use
-  `release-rehearsal`, which must stay empty.
-- a **tag ruleset for `v*`** that only maintainers can create and nobody can move.
-- **release immutability**, so a published release cannot be edited at all.
+Set up once in the repository's settings. Some of these can only be set while the
+repository is public. Read each one back afterwards.
+
+- **Private vulnerability reporting: on.** `SECURITY.md`, the code of conduct and the
+  issue forms send people there, and name no other private contact.
+- **Actions → General:**
+  - Allow only selected actions: those created by GitHub, and `Swatinem/rust-cache@*`.
+    Require actions to be pinned to a full-length commit.
+  - Require approval for fork pull requests from **all external contributors**. Before
+    approving, read what the pull request changes under `.github/`, and do not approve
+    one while a release is building.
+  - Workflow permissions: read only.
+- **Environment `release`:** choose *Selected branches and tags* and add `v*` with the
+  type **Tag**. The same pattern as a branch rule matches no tag, and the macOS, Windows
+  and draft jobs would be refused. It holds the signing secrets above. Required reviewers
+  are optional.
+- **Environment `release-rehearsal`:** no secrets, no variables and no rules. Runs on a
+  branch use it.
+- **Two tag rulesets for `v*`:**
+  - *Restrict updates*, with an empty bypass list: nobody moves a tag. Untick *Restrict
+    deletions* here, which GitHub ticks by default, or a failed release cannot be removed.
+  - *Restrict creations* and *Restrict deletions*, with the repository admin on the
+    bypass list: only the admin starts a release or removes a failed one.
+- **A branch ruleset for `main`:** require a pull request, block force pushes, restrict
+  deletions. Leave the status checks out until
+  [`build.yml`](../../.github/workflows/build.yml) has passed once on `main`; before that
+  they would block the fixes it needs. Start it by hand (*Run workflow*) if no push did.
+  Then require these six, with GitHub Actions as their source: `Linux build and test`,
+  `Linux E2E`, `Linux screenshots`, `macOS CLI and MCP`, `Windows build and test` and
+  `Windows E2E`.
+- **Release immutability: on**, so that a published release's files and tag cannot be
+  changed.
 
 ## Where releases are published
 
@@ -175,7 +233,9 @@ fine-grained token with *Contents: write* on that repository.
 
 ## Clean-machine QA (gh #147)
 
-Before publishing, on a machine (or VM) that has never had Bothwire on it:
+Before publishing, on a machine (or VM) that has never had Bothwire on it. Download the
+files from the draft with a browser, as users do: macOS and Windows do not warn about a
+file that `gh` or `curl` fetched.
 
 - [ ] macOS: open the `.dmg`, drag to Applications, launch. Signed: no
       warning. Unsigned: *Open Anyway* works, and nothing says "damaged".
@@ -189,8 +249,8 @@ Before publishing, on a machine (or VM) that has never had Bothwire on it:
 - [ ] Open a serial session against a device or a `socat` pair; send and
       receive.
 - [ ] `sha256sum -c SHA256SUMS` passes on the downloaded files.
-- [ ] The notes end with an **Installing** section listing the warning steps
-      for exactly the platforms that are unsigned.
+- [ ] The notes have an **Installing** section with the warning steps for exactly
+      the platforms that are unsigned. In the first release nothing follows it.
 
 ## Not done yet
 

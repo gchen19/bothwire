@@ -24,11 +24,15 @@ If your change needs one of them, say so in the pull request.
 
 ## Rules for workflows
 
-`node scripts/check-workflows.mjs`, part of the Linux job, enforces the first five.
+`node scripts/check-workflows.mjs`, part of the Linux job, checks the first five. It knows
+the usual ways to write a workflow, not all of them, so a reviewer still reads every change
+under `.github/`.
 
 - **GitHub-hosted machines only**, by exact image name. A pull request can run any code
   on the machine a workflow names.
-- **Actions are pinned to a full commit**, with the version in a comment.
+- **Actions are pinned to a full commit**, with the version in a comment. Dependabot
+  proposes newer ones once a month
+  ([`dependabot.yml`](../../.github/dependabot.yml)).
 - **Read-only, no secrets, no `pull_request_target`.** The release workflow is the
   exception: it has the signing secrets, and its `draft` job can write.
 - **No text from outside in a script**, such as a pull request's title or branch name.
@@ -50,4 +54,5 @@ archive. `npm run e2e:visual` runs the same container on your machine.
 
 [`release.yml`](../../.github/workflows/release.yml) starts only from a `v*` tag, or by
 hand by someone with write access. By hand on a branch it is a rehearsal: it builds
-everything and publishes nothing. It holds no token that could.
+everything and publishes nothing. It holds no token that could. Its files can be downloaded
+from the run by anybody who is signed in to GitHub.

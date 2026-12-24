@@ -63,7 +63,7 @@ fn hex_encode_upper(data: &[u8]) -> String {
 /// Hex-decode a string of `2N` upper/lower case hex chars. Returns `None` on
 /// odd length or any non-hex character. An empty string returns `Some(vec![])`.
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let bytes = s.as_bytes();

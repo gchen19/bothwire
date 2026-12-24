@@ -1,7 +1,7 @@
 #!/bin/bash
 # Print the CHANGELOG.md section for one version — the human-written half of a
-# GitHub Release's notes (the Release workflow appends GitHub's generated list
-# of merged PRs below it).
+# GitHub Release's notes. The Release workflow puts the install steps below it, and
+# from the second release on GitHub's list of merged PRs.
 #
 #   scripts/release/changelog-section.sh v0.2.0 [CHANGELOG.md]
 #

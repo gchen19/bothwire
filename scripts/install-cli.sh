@@ -106,10 +106,9 @@ if [ "$RC" -ge 126 ]; then
     exit 1
 fi
 
-# Temp files for generated completions / man page (cleaned on exit).
+# Temp file for generated completions (cleaned on exit).
 TMP_COMP="$(mktemp)"
-TMP_MAN="$(mktemp)"
-trap 'rm -f "$TMP_COMP" "$TMP_MAN"' EXIT
+trap 'rm -f "$TMP_COMP"' EXIT
 
 # 3. Shell completions (best-effort). The Rust CLI emits them via
 #    `bothwire completions <shell>`.
@@ -142,14 +141,9 @@ if [ -n "$FISH_COMP_DIR" ] && "$DEST" completions fish > "$TMP_COMP" 2>/dev/null
     install_file "$TMP_COMP" "$FISH_COMP_DIR/bothwire.fish" 644 && echo "  fish: $FISH_COMP_DIR/bothwire.fish" || true
 fi
 
-# 4. Man page (best-effort): prefer the checked-in page, else generate one.
+# 4. Man page (best-effort).
 echo "Installing man page..."
-if [ -f "$PROJECT_DIR/docs/bothwire.1" ]; then
-    cp "$PROJECT_DIR/docs/bothwire.1" "$TMP_MAN"
-    install_file "$TMP_MAN" "$MAN_DIR/bothwire.1" 644 && echo "  man:  $MAN_DIR/bothwire.1" || true
-elif "$SCRIPT_DIR/generate-manpage.sh" "$DEST" > "$TMP_MAN" 2>/dev/null && [ -s "$TMP_MAN" ]; then
-    install_file "$TMP_MAN" "$MAN_DIR/bothwire.1" 644 && echo "  man:  $MAN_DIR/bothwire.1 (generated)" || true
-fi
+install_file "$PROJECT_DIR/docs/bothwire.1" "$MAN_DIR/bothwire.1" 644 && echo "  man:  $MAN_DIR/bothwire.1" || true
 
 # 5. Summary
 echo ""

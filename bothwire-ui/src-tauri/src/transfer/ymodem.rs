@@ -833,7 +833,7 @@ mod prop_tests {
     /// The sender's replies a receiver gives when all goes well.
     fn happy_responses(blocks: usize) -> Vec<u8> {
         let mut r = vec![CRC_INIT, ACK, CRC_INIT];
-        r.extend(std::iter::repeat(ACK).take(blocks));
+        r.extend(std::iter::repeat_n(ACK, blocks));
         r.extend_from_slice(&[NAK, ACK, CRC_INIT, ACK]);
         r
     }

@@ -1,185 +1,684 @@
-.TH BOTHWIRE 1 "March 01, 2026" "0.1.0" "Bothwire CLI Manual"
+.\" The manual page of the bothwire command. Written by hand: there is no generator.
+.\"
+.\" The documentation tests in bothwire-ui/src-tauri/src/bin/bothwire.rs compare it with
+.\" the parser. They read the synopsis lines (".B bothwire ...", up to the next
+.\" macro), the tag after each ".TP", and the commands under EXAMPLES. "\fICONNECTION\fR"
+.\" in a synopsis stands for the options under "Modbus connection".
+.TH BOTHWIRE 1 "" "Bothwire" "User Commands"
+.\" Do not hyphenate: it would break names such as modbus\-rtu.
+.nh
 .SH NAME
-bothwire \- Bothwire CLI \(em control serial ports, sessions, and profiles
+bothwire \- talk to serial devices from the command line
 .SH SYNOPSIS
 .B bothwire
-.IR command
-[options]
+.I command
+.RI [ options ]
 .SH DESCRIPTION
-The bothwire CLI provides command-line control of serial ports, either by
-talking to the running Bothwire GUI app (via Unix domain sockets) or
-standalone in headless mode.
+.B bothwire
+opens serial ports, sends to them, and shows, waits for and decodes what comes back.
+.PP
+Most commands work on a
+.IR session ,
+which is one open port. A session belongs either to the Bothwire app or to a
+.B bothwire direct
+process, and most commands work with both. The commands
+.BR "sessions create" ,
+.BR "sessions select" ,
+.BR profiles ,
+.BR "router status" ,
+.B router traffic
+and
+.B router clear
+need the app. The
+.B modbus
+and
+.B router start
+commands open ports themselves and need neither.
+.PP
+.B bothwire help
+.I command
+and
+.B bothwire
+.I command
+.B \-\-help
+describe one command.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Print help, for any command.
+.TP
+.B \-V, \-\-version
+Print the version. Only without a command.
+.TP
+.B \-\-session ID
+The session to use, for the commands whose synopsis shows it. Without it, the
+command uses the session selected in the app. If the app is not running or has
+none selected, it uses the only session there is, and fails if there are several.
+.B bothwire status
+lists the IDs.
+.TP
+.B \-\-json
+Print JSON, for the commands whose synopsis shows it.
 .SH COMMANDS
+.SS direct
+.B bothwire direct
+PORT [\-\-baud N] [\-\-data\-bits N] [\-\-stop\-bits N] [\-\-parity P]
+[\-\-flow\-control F] [\-\-echo] [\-\-background] [\-\-standalone] [\-\-keep]
+[\-\-reconnect] [\-\-reconnect\-timeout SECONDS]
+.PP
+Open a port and connect it to this terminal: what you type goes to the device,
+and what the device sends is printed. To end the session, run
+.B bothwire sessions close
+.I PORT
+in another terminal.
+.PP
+If the Bothwire app is running, the session is created in the app, which then
+owns the port and shows it in its window. Otherwise this process opens the port
+itself. The other commands work the same way with both.
 .TP
-.B sessions
-List, create, close and select sessions. "sessions close" takes a port or a
-session ID. It also stops a background session (bothwire direct) without the
-app, and returns once the port is free.
+.B \-b, \-\-baud N
+Baud rate. The default is 115200.
 .TP
-.B ports
-List available serial ports.
+.B \-\-data\-bits N
+5, 6, 7 or 8. The default is 8.
 .TP
-.B profiles
-Manage connection profiles (list, connect, delete).
+.B \-\-stop\-bits N
+1 or 2. The default is 1.
 .TP
-.B send
-Send text to a session. Text goes out as UTF-8 and \\xNN as that one byte.
-With --hex, send hex bytes ("48 45 4C").
+.B \-\-parity P
+none, odd or even. The default is none.
 .TP
-.B receive
-Wait for an answer (--wait-for, --wait-for-regex) or stream raw RX data. A wait
-looks at what arrived since the last send, or at everything if nothing was sent
-yet; with --whole-buffer it also finds older text.
+.B \-\-flow\-control F
+none, hardware (RTS/CTS) or software (XON/XOFF). The default is none.
 .TP
-.B buffer
-Receive buffer operations (get, clear).
+.B \-\-echo
+Also print what you type.
 .TP
-.B modem
-Read/write modem signals (DTR/RTS/CTS/DSR/DCD).
+.B \-\-background
+Do not use the terminal. The command prints the session's ID and keeps the port open for
+other commands, until
+.B bothwire sessions close
+.I PORT
+ends it. The shell still waits for it, so add
+.B &
+to get the prompt back.
 .TP
-.B break
-Send break signal.
+.B \-\-standalone
+Open the port in this process even if the app is running.
+.TP
+.B \-\-keep
+When this command ends, leave the session open in the app. It has no effect on a
+session that this process owns.
+.TP
+.B \-\-reconnect
+Only with \-\-background: when the device goes away, wait for it and open it again, also
+under a new port name. Without \-\-background the command ends when the device goes away.
+In the app, its own Auto-reconnect setting applies instead.
+.TP
+.B \-\-reconnect\-timeout SECONDS
+How long to wait for the device. The default is 30.
+.SS sessions
+.B bothwire sessions list
+[\-\-json]
+.br
+.B bothwire sessions create
+[\-\-kind K] [\-\-port PORT] [\-\-baud N] [\-\-data\-bits N] [\-\-stop\-bits N]
+[\-\-parity P] [\-\-flow\-control F] [\-\-json]
+.br
+.B bothwire sessions close
+PORT|ID [\-\-json]
+.br
+.B bothwire sessions select
+ID [\-\-json]
+.PP
+.B bothwire sessions
+alone is the same as
+.BR "sessions list" .
+.TP
+.B list
+List the app's sessions, or the background sessions if the app is not running.
+.TP
+.B create
+Open a session in the app. To get its ID, use \-\-json: it is the answer's session_id.
+.TP
+.B close
+Close a session. A background session is asked to stop, and the command returns
+once the port is free.
+.TP
+.B select
+Make a session the one that commands without \-\-session use.
+.TP
+.B \-\-kind K
+serial or shell. The default is serial, which needs \-\-port.
+.TP
+.B \-\-port PORT
+The serial port.
+.TP
+.B \-\-baud N, \-\-data\-bits N, \-\-stop\-bits N, \-\-parity P, \-\-flow\-control F
+As for
+.BR "bothwire direct" .
+.SS status
+.B bothwire status
+[\-\-json]
+.PP
+List the serial sessions on this machine: the app's and the background ones.
+.SS ports
+.B bothwire ports
+[\-\-json]
+.PP
+List the serial ports.
+.SS send
+.B bothwire send
+TEXT [\-\-hex] [\-\-raw] [\-\-json] [\-\-session ID]
+.PP
+Send text, as UTF-8. The escapes \\r, \\n, \\t, \\0, \\\\ and \\xNN (any one byte) are
+replaced. Nothing is added at the end, so most devices need a \\r.
+.TP
+.B \-\-hex
+TEXT is bytes in hexadecimal, such as "48 45 4C".
+.TP
+.B \-\-raw
+Send TEXT as it is, without replacing escapes.
+.SS receive
+.B bothwire receive
+[\-\-wait\-for TEXT] [\-\-wait\-for\-regex REGEX] [\-\-whole\-buffer]
+[\-\-timeout SECONDS] [\-\-follow] [\-\-json] [\-\-session ID]
+.PP
+Without options, print everything received so far that is still held. With
+\-\-wait\-for or \-\-wait\-for\-regex, wait for an answer. A wait looks at what arrived
+since the last send, by whichever program, or at everything if nothing was sent
+yet. An answer that came before the wait started is found too.
+.TP
+.B \-\-wait\-for TEXT
+Wait for this text.
+.TP
+.B \-\-wait\-for\-regex REGEX
+Wait for a match. ^ is the start of everything received; use (?m)^ for the start
+of a line.
+.TP
+.B \-\-whole\-buffer
+Also find what arrived before the last send.
+.TP
+.B \-\-timeout SECONDS
+Give up after this long, with exit status 1. The default is 10.
+.TP
+.B \-\-follow
+Print data as it arrives, until Ctrl+C.
+.SS buffer
+.B bothwire buffer
+[\-\-clear] [\-\-json] [\-\-session ID]
+.PP
+Print the received data that is still held.
+.TP
+.B \-\-clear
+Empty the buffer afterwards.
+.SS follow
+.B bothwire follow
+[\-\-hex] [\-\-decoder] [\-\-rx] [\-\-json] [\-\-session ID]
+.PP
+Print live data until Ctrl+C. Without an option that chooses, print all three.
+.TP
+.B \-\-hex
+Rows of the hex view, for both directions.
+.TP
+.B \-\-decoder
+Decoded messages.
+.TP
+.B \-\-rx
+Received data as text.
+.SS hex
+.B bothwire hex dump
+[\-\-follow] [\-\-json] [\-\-session ID]
+.br
+.B bothwire hex clear
+[\-\-json] [\-\-session ID]
+.TP
+.B dump
+Print the hex view: what was sent and received, byte by byte.
+.TP
+.B clear
+Empty it.
+.TP
+.B \-\-follow
+Print new rows as they arrive, until Ctrl+C.
+.SS decoders
+.B bothwire decoders list
+[\-\-json] [\-\-session ID]
+.br
+.B bothwire decoders enable
+DECODER [\-\-json] [\-\-session ID]
+.br
+.B bothwire decoders disable
+DECODER [\-\-json] [\-\-session ID]
+.br
+.B bothwire decoders messages
+[\-\-limit N] [\-\-follow] [\-\-json] [\-\-session ID]
+.TP
+.B list
+List the protocol decoders and whether each is on.
+.TP
+.B enable
+Turn a decoder on. The built\-in ones are:
+at\-commands, nmea\-0183, modbus\-rtu, modbus\-ascii, frame\-decoder
+.TP
+.B disable
+Turn it off.
+.TP
+.B messages
+Print the decoded messages.
+.TP
+.B \-\-limit N
+Print at most N messages.
+.TP
+.B \-\-follow
+Print new messages as they arrive, until Ctrl+C.
+.SS log
+.B bothwire log start
+FILE [\-\-timestamped] [\-\-json] [\-\-session ID]
+.br
+.B bothwire log stop
+[\-\-json] [\-\-session ID]
+.TP
+.B start
+Write the session's data to a file from now on.
+.TP
+.B stop
+Stop writing.
+.TP
+.B \-\-timestamped
+Put the time before each line. The default is the data as it is.
+.SS info
+.B bothwire info
+[\-\-json] [\-\-session ID]
+.PP
+Print the session's port, state and byte counts.
+.SS config
+.B bothwire config get
+[\-\-json] [\-\-session ID]
+.br
+.B bothwire config update
+[\-\-baud N] [\-\-data\-bits N] [\-\-stop\-bits N] [\-\-parity P] [\-\-rts\-cts]
+[\-\-xon\-xoff] [\-\-no\-flow\-control] [\-\-json] [\-\-session ID]
+.PP
+.B bothwire config
+alone is the same as
+.BR "config get" .
+.TP
+.B get
+Print the port's settings.
+.TP
+.B update
+Change them while the session stays open. What you leave out stays as it is.
+.TP
+.B \-\-baud N, \-\-data\-bits N, \-\-stop\-bits N, \-\-parity P
+As for
+.BR "bothwire direct" .
+.TP
+.B \-\-rts\-cts
+Turn hardware flow control on.
+.TP
+.B \-\-xon\-xoff
+Turn software flow control on.
+.TP
+.B \-\-no\-flow\-control
+Turn both off.
+.SS modem
+.B bothwire modem status
+[\-\-json] [\-\-session ID]
+.br
+.B bothwire modem dtr
+on|off [\-\-json] [\-\-session ID]
+.br
+.B bothwire modem rts
+on|off [\-\-json] [\-\-session ID]
+.PP
+.B bothwire modem
+alone is the same as
+.BR "modem status" .
 .TP
 .B status
-App status.
+Print the lines that the device sets: CTS, DSR, DCD and RI.
 .TP
-.B hex
-Hex view data (dump, clear).
+.B dtr
+Set the DTR line.
 .TP
-.B decoders
-Protocol decoder control (list, enable, disable, messages).
-.TP
-.B follow
-Stream live data (hex, decoder, rx).
-.TP
-.B log
-Session logging (start, stop).
-.TP
-.B config
-Serial port configuration (get, update).
-.TP
-.B info
-Session info.
-.TP
-.B direct
-Open a headless serial session (no GUI required).
-.TP
-.B settings
-Manage CLI configuration (show, set, reset, path).
-.SH GLOBAL OPTIONS
-.TP
-.B --session <id>
-Target a specific session by ID.
-.TP
-.B --json
-Machine-readable JSON output.
-.TP
-.B --app-socket <path>
-Override app socket path (default: /tmp/bothwire-app.sock).
-.TP
-.B --version
-Show version.
-.TP
-.B -h, --help
-Show help information.
-.SH HEADLESS MODE
-.B bothwire direct
-.I port
-.RB [ --baud
-.IR N ]
-.RB [ --data-bits
-.IR N ]
-.RB [ --stop-bits
-.IR N ]
-.RB [ --parity
-.IR P ]
-.RB [ --rts-cts ]
-.RB [ --xon-xoff ]
-.RB [ --echo ]
-.RB [ --background ]
-.RB [ --standalone ]
-.RB [ --keep ]
+.B rts
+Set the RTS line.
+.SS break
+.B bothwire break
+[\-\-json] [\-\-session ID]
 .PP
-Opens a serial session from the command line. In interactive mode, stdin is
-sent to the serial port and received data is written to stdout. Use Ctrl+C to
-disconnect.
+Send a break.
+.SS script
+.B bothwire script run
+FILE [\-\-json] [\-\-session ID]
+.br
+.B bothwire script batch
+FILE... [\-\-no\-stop\-on\-failure] [\-\-delay SECONDS] [\-\-json] [\-\-session ID]
 .PP
-In background mode (--background), the session is accessible only via
-its Unix domain socket. "bothwire sessions close PORT" ends it.
+Run Python scripts that use the
+.B bothwire
+package. They find the session in the environment variable BOTHWIRE_SOCKET.
+.TP
+.B run
+Run one script. The exit status is 0 if the script's was 0, and otherwise 1.
+.TP
+.B batch
+Run several, one after the other. The exit status is 0 if every script passed.
+.TP
+.B \-\-no\-stop\-on\-failure
+Go on after a script that failed. The default is to stop there.
+.TP
+.B \-\-delay SECONDS
+Wait this long between two scripts.
+.SS profiles
+.B bothwire profiles list
+[\-\-json]
+.br
+.B bothwire profiles connect
+NAME|ID [\-\-json]
+.br
+.B bothwire profiles delete
+NAME|ID [\-\-json]
 .PP
-If the Bothwire app is running, the session is created \fBinside the app\fR and
-this process proxies stdio to it, so the session appears in the app's sidebar
-and the app owns the port. If the app is not running, the port is opened in
-this process instead. Either way the reported session ID and socket path work
-with every other bothwire command.
+The connections saved in the app.
+.B bothwire profiles
+alone is the same as
+.BR "profiles list" .
 .TP
-.B --standalone
-Always open the port in this process, even when the app is running.
+.B list
+List them.
 .TP
-.B --keep
-Leave a delegated session open in the app on exit (by default, exiting closes
-the session it created). Ignored with --standalone.
-.SH CONFIGURATION
-CLI configuration is stored in ~/.config/bothwire/cli.json.
-Use "bothwire settings" to manage configuration.
+.B connect
+Open a session from one.
+.TP
+.B delete
+Delete one.
+.SS router
+.B bothwire router start
+PORT_A PORT_B [\-\-baud\-a N] [\-\-baud\-b N] [\-\-data\-bits N] [\-\-stop\-bits N]
+[\-\-parity P] [\-\-flow\-control F] [\-\-follow] [\-\-json]
+.br
+.B bothwire router status
+[\-\-json]
+.br
+.B bothwire router traffic
+[\-\-limit N] [\-\-direction a2b|b2a] [\-\-follow] [\-\-json]
+.br
+.B bothwire router clear
+[\-\-json]
+.br
+.B bothwire router stop
+[\-\-json]
+.br
+.B bothwire router pause
+[\-\-json]
+.br
+.B bothwire router resume
+[\-\-json]
+.br
+.B bothwire router emergency\-stop
+[\-\-json]
 .PP
-Valid configuration keys:
+Connect two ports, so that each gets what the other receives, and record the traffic.
 .TP
-.B default_session
-Default session ID (overrides active session lookup).
+.B start
+Open both ports in this process and forward until Ctrl+C.
 .TP
-.B output_format
-Default output format: "text" or "json".
+.B status
+Print the state of the app's router.
 .TP
-.B app_socket
-Override app socket path.
+.B traffic
+Print the traffic that the app's router recorded.
+.TP
+.B clear
+Empty that record.
+.TP
+.B stop, pause, resume, emergency\-stop
+See BUGS.
+.TP
+.B \-\-baud\-a N, \-\-baud\-b N
+The baud rate of each port. The default is 115200.
+.TP
+.B \-\-data\-bits N, \-\-stop\-bits N, \-\-parity P, \-\-flow\-control F
+For both ports, as for
+.BR "bothwire direct" .
+.TP
+.B \-\-follow
+With
+.BR "router start" ,
+print the traffic as it passes.
+.TP
+.B \-\-limit N
+Print at most N entries.
+.TP
+.B \-\-direction a2b|b2a
+Print one direction.
+.SS modbus
+.B bothwire modbus read\-holding
+ADDRESS [\-\-count N] \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus read\-input
+ADDRESS [\-\-count N] \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus read\-coils
+ADDRESS [\-\-count N] \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus read\-discrete
+ADDRESS [\-\-count N] \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus read\-exception
+\fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus write\-register
+ADDRESS VALUE \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus write\-registers
+ADDRESS VALUE,VALUE... \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus write\-coil
+ADDRESS on|off \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus write\-coils
+ADDRESS on|off,on|off... \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus poll
+holding|input|coils|discrete ADDRESS [\-\-count N] [\-\-interval\-ms N]
+[\-\-max\-ticks N] \fICONNECTION\fR [\-\-json]
+.br
+.B bothwire modbus serve
+[\-\-bind HOST:PORT] [\-\-seed\-holding ADDRESS=VALUES] [\-\-seed\-input ADDRESS=VALUES]
+[\-\-seed\-coils ADDRESS=VALUES] [\-\-seed\-discrete ADDRESS=VALUES]
+[\-\-log\-requests] [\-\-json]
+.PP
+Read and write a Modbus device, or be one. Addresses start at 0. Values are decimal, or
+hexadecimal with 0x.
+.TP
+.B read\-holding, read\-input, read\-coils, read\-discrete
+Read holding registers (function 03), input registers (04), coils (01) or
+discrete inputs (02).
+.TP
+.B read\-exception
+Read the exception status (07).
+.TP
+.B write\-register, write\-registers, write\-coil, write\-coils
+Write one register (06), several (10 hex), one coil (05) or several (0F hex).
+.TP
+.B poll
+Read again and again, until Ctrl+C.
+.TP
+.B serve
+Run a simulated Modbus TCP device until Ctrl+C.
+.TP
+.B \-c, \-\-count N
+How many to read. The default is 1.
+.TP
+.B \-\-interval\-ms N
+Time between two reads, in milliseconds. The default is 1000.
+.TP
+.B \-\-max\-ticks N
+Stop after N reads.
+.TP
+.B \-\-bind HOST:PORT
+Where the simulated device listens. The default is 127.0.0.1:1502.
+.TP
+.B \-\-seed\-holding, \-\-seed\-input, \-\-seed\-coils, \-\-seed\-discrete ADDRESS=VALUES
+Values to start with, separated by commas, such as 0=100,200. Can be given more
+than once.
+.TP
+.B \-\-log\-requests
+Print every request.
+.SS Modbus connection
+One of \-\-rtu, \-\-tcp and \-\-tcp\-tunnel is needed.
+.TP
+.B \-\-rtu PORT
+Modbus RTU on a serial port.
+.TP
+.B \-\-tcp HOST[:PORT]
+Modbus TCP. The default port is 502.
+.TP
+.B \-\-tcp\-tunnel HOST[:PORT]
+RTU frames over TCP, for Ethernet-to-serial gateways. The default port is 502.
+.TP
+.B \-\-baud N, \-\-data\-bits N, \-\-stop\-bits N, \-\-parity P
+For \-\-rtu, as for
+.BR "bothwire direct" .
+.TP
+.B \-u, \-\-unit N
+The device's unit ID. The default is 1.
+.TP
+.B \-\-timeout N
+How long to wait for an answer, in milliseconds. The default is 1000.
+.TP
+.B \-\-retries N
+How often to try again. The default is 0.
+.SS settings
+.B bothwire settings show
+[\-\-json]
+.br
+.B bothwire settings set
+KEY VALUE [\-\-json]
+.br
+.B bothwire settings reset
+[\-\-json]
+.br
+.B bothwire settings path
+[\-\-json]
+.PP
+Defaults for this command, apart from the app's settings. See BUGS.
+.TP
+.B show
+Print them, always as JSON.
+.TP
+.B set
+Change one. The keys are under SETTINGS.
+.TP
+.B reset
+Remove them all.
+.TP
+.B path
+Print where they are stored.
+.SS completions
+.B bothwire completions
+bash|elvish|fish|powershell|zsh
+.PP
+Print a script that completes bothwire commands in that shell.
+.SH SETTINGS
 .TP
 .B default_baud
-Default baud rate for headless mode.
+Baud rate.
+.TP
+.B default_data_bits
+5, 6, 7 or 8.
+.TP
+.B default_stop_bits
+1 or 2.
+.TP
+.B default_parity
+none, odd or even.
+.TP
+.B default_flow_control
+none, hardware or software.
+.TP
+.B json_output
+true or false.
+.SH EXIT STATUS
+0 if the command worked, 1 if it failed, and 2 if the command line was wrong.
 .SH FILES
 .TP
-.I ~/.config/bothwire/cli.json
-CLI configuration file.
+.I cli.json
+What
+.B bothwire settings
+stores. It is in ~/.config/bothwire on Linux, ~/Library/Application Support/bothwire
+on macOS and %APPDATA%\\bothwire on Windows.
 .TP
-.I /tmp/bothwire-app.sock
-App control socket (created by the Bothwire GUI app).
+.I /tmp/bothwire\-app.sock
+Where the running app listens. On Windows it is the named pipe
+\\\\.\\pipe\\bothwire\-app.
 .TP
-.I /tmp/bothwire-<session-id>.sock
-Per-session socket for serial sessions.
+.I /tmp/bothwire\-ID.sock
+Where a session listens. On Windows it is \\\\.\\pipe\\bothwire\-ID.
 .SH EXAMPLES
+Find the port, open it in the background, ask something and close it:
 .PP
-List available serial ports:
 .RS
-.B bothwire ports
+.nf
+bothwire ports
+bothwire direct /dev/ttyUSB0 \-\-baud 9600 \-\-background &
+bothwire send "AT\\r\\n"
+bothwire receive \-\-wait\-for OK \-\-timeout 5
+bothwire sessions close /dev/ttyUSB0
+.fi
 .RE
 .PP
-Connect to a serial port in headless mode:
+Watch the bytes go by:
+.PP
 .RS
-.B bothwire direct /dev/cu.usbserial-1420 --baud 9600
+.nf
+bothwire follow \-\-hex
+.fi
 .RE
 .PP
-Send data to the active session:
+Run every test script in a folder, also after one fails:
+.PP
 .RS
-.B bothwire send "AT\\r\\n"
+.nf
+bothwire script batch tests/*.py \-\-no\-stop\-on\-failure
+.fi
 .RE
 .PP
-Wait for the answer to it:
-.RS
-.B bothwire receive --wait-for OK --timeout 5
-.RE
+Read two holding registers of unit 5:
 .PP
-Stream live hex data:
 .RS
-.B bothwire follow --hex
+.nf
+bothwire modbus read\-holding 0 \-\-count 2 \-\-rtu /dev/ttyUSB0 \-\-baud 9600 \-\-unit 5
+.fi
 .RE
+.SH BUGS
+.B bothwire direct
+says that Ctrl+C ends the session, but without \-\-background it sends Ctrl+C to the
+device like any other key.
 .PP
-Set default output format to JSON:
-.RS
-.B bothwire settings set output_format json
-.RE
-.SH AUTHORS
+The values of
+.B bothwire settings
+are stored, but no command uses them yet.
+.PP
+.BR "router stop" ,
+.BR "router pause" ,
+.B router resume
+and
+.B router emergency\-stop
+only print how to do it. Press Ctrl+C where
+.B router start
+runs, or use the app.
+.PP
+.B router traffic
+accepts \-\-follow but does not follow, and \-\-direction a2b prints both directions.
+.PP
+Report others at https://github.com/gchen19/bothwire/issues.
+.SH AUTHOR
 George Chen
 .SH SEE ALSO
-.BR screen (1),
 .BR minicom (1),
-.BR picocom (1)
+.BR picocom (1),
+.BR screen (1)

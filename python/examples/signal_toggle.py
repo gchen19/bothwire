@@ -1,91 +1,65 @@
 #!/usr/bin/env python3
-"""DTR/RTS signal toggling for hardware reset and boot mode control.
+"""Resets a board with the DTR and RTS lines, and shows CTS, DSR, DCD and RI.
 
-Many microcontrollers use DTR and RTS to control reset and boot mode:
-  - ESP32/ESP8266: DTR=reset, RTS=GPIO0 (boot mode)
-  - Arduino: DTR toggles reset via capacitor
-  - STM32: BOOT0 pin for bootloader entry
+What the two lines do depends on how the board is wired:
+  - Arduino Uno and similar: setting DTR resets the board, through a capacitor.
+  - ESP32 and ESP8266 boards with the usual auto-reset circuit: RTS pulls EN low
+    (reset) and DTR pulls GPIO0 low (download mode). Two transistors make the lines
+    cancel out, so setting both, as many programs do on opening a port, does nothing:
 
-This script demonstrates the standard reset sequences. It also polls
-modem status lines to show CTS/DSR/DCD state changes.
+        DTR    RTS    EN     GPIO0
+        off    off    high   high     runs
+        off    on     low    high     held in reset
+        on     off    high   low      runs; in download mode if it was just reset
+        on     on     high   high     runs
 
-Works with any serial connection — signals are toggled even if no
-device responds.
+Run this from the Script panel of the app. It stops at breakpoints, and only the app
+can continue from those. Without a board, the lines are set all the same.
 """
-import time
 from bothwire import Bothwire
 
 ser = Bothwire()
-ser.log("=== Signal Toggle & Reset Sequences ===", "info")
 
-# ── Show current modem status ───────────────────────────────────
-def show_status(label=""):
+
+def show_lines(label):
     status = ser.modem_status()
-    line = f"CTS={status['cts']}  DSR={status['dsr']}  DCD={status['dcd']}  RI={status['ri']}"
-    if label:
-        line = f"{label}: {line}"
-    ser.log(line, "info")
+    ser.log(f"{label}: " + "  ".join(f"{k.upper()}={v}" for k, v in status.items()), "info")
 
-show_status("Initial state")
 
-# ── Arduino-style reset (DTR pulse) ────────────────────────────
-ser.log("", "info")
-ser.log("--- Arduino-style reset (DTR pulse) ---", "info")
-ser.breakpoint("About to toggle DTR for Arduino reset. Continue?")
+show_lines("At the start")
 
-ser.set_dtr(False)   # release DTR (goes high)
+ser.breakpoint("Arduino: reset the board with DTR?")
+ser.set_dtr(False)
 ser.sleep(0.1)
-ser.set_dtr(True)    # assert DTR (goes low → reset via cap)
+ser.set_dtr(True)  # the change from off to on is what resets
+ser.log("Arduino reset sent", "info")
+show_lines("After the Arduino reset")
+
+ser.breakpoint("ESP32: reset the board, so that it runs its program?")
+ser.set_dtr(False)  # GPIO0 high: a normal start
+ser.set_rts(True)  # EN low: in reset
+ser.sleep(0.1)
+ser.set_rts(False)  # EN high: starts
+ser.log("ESP32 reset sent", "info")
+
+ser.breakpoint("ESP32: restart it in download mode?")
+ser.set_dtr(False)
+ser.set_rts(True)  # EN low: in reset
+ser.sleep(0.1)
+# No pause between the next two. With both lines on, EN is released, and only the
+# capacitor on EN keeps the chip in reset until GPIO0 is low.
+ser.set_dtr(True)
+ser.set_rts(False)  # GPIO0 low while EN rises: download mode
 ser.sleep(0.05)
-ser.set_dtr(False)   # release
-ser.log("DTR pulse sent (low-high-low)", "pass")
-show_status("After DTR pulse")
+ser.set_dtr(False)  # GPIO0 is read only at the start
+ser.log("Look for 'waiting for download' at 115200 baud", "info")
 
-ser.sleep(1)  # wait for device to boot
-
-# ── ESP32 reset sequence ───────────────────────────────────────
-ser.log("", "info")
-ser.log("--- ESP32 reset (DTR+RTS dance) ---", "info")
-ser.breakpoint("About to perform ESP32 reset sequence. Continue?")
-
-# esptool.py classic reset sequence:
-#   RTS=1,DTR=0 → EN=low (reset), GPIO0=high (normal boot)
-#   RTS=1,DTR=1 → EN=low, GPIO0=low
-#   RTS=0,DTR=1 → EN=high (run), GPIO0=low (download mode)
-#   RTS=0,DTR=0 → EN=high, GPIO0=high
-
-ser.log("Step 1: Assert RTS (EN=low, device in reset)", "info")
+ser.breakpoint("ESP32: back to its program?")
 ser.set_rts(True)
-ser.set_dtr(False)
 ser.sleep(0.1)
-show_status("RTS=1, DTR=0")
-
-ser.log("Step 2: Assert both (EN=low, GPIO0=low)", "info")
-ser.set_rts(True)
-ser.set_dtr(True)
-ser.sleep(0.1)
-show_status("RTS=1, DTR=1")
-
-ser.log("Step 3: Release RTS (EN=high, GPIO0=low → download mode)", "info")
 ser.set_rts(False)
-ser.set_dtr(True)
-ser.sleep(0.1)
-show_status("RTS=0, DTR=1")
+ser.log("ESP32 reset sent", "info")
 
-ser.log("Step 4: Release both (normal operation)", "info")
-ser.set_rts(False)
-ser.set_dtr(False)
-ser.sleep(0.1)
-show_status("RTS=0, DTR=0")
-
-ser.log("ESP32 reset sequence complete", "pass")
-
-# ── Continuous signal monitoring ────────────────────────────────
-ser.log("", "info")
-ser.log("--- Signal monitoring (5 samples, 1s apart) ---", "info")
 for i in range(5):
-    show_status(f"Sample {i+1}")
+    show_lines(f"Sample {i + 1} of 5")
     ser.sleep(1)
-
-ser.log("", "info")
-ser.log("=== Signal test complete ===", "pass")

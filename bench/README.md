@@ -18,8 +18,9 @@ python3 bench/test_bench.py -v                                             # sel
 ```
 
 Stdlib-only Python 3, no privileges. Linux for the full suite: the fake device enforces the
-baud rate only on Linux ptys, so `find-baud` reports `skipped` elsewhere. Gating in CI (the
-`tauri` job): `test_bench.py` plus five seeds of every task.
+baud rate only on Linux ptys, so `find-baud` reports `skipped` elsewhere. The CI job "Linux
+build and test" runs `test_bench.py`, `test_agents.py`, 20 seeds of every task with
+`reference-pyserial` and 5 with each of `reference-cli` and `reference-mcp`. All have to pass.
 
 | File | What it is |
 |---|---|

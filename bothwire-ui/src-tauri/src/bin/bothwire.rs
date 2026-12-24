@@ -1497,7 +1497,8 @@ struct DirectArgs {
     #[arg(long)]
     echo: bool,
 
-    /// Auto-reconnect on USB re-enumeration
+    /// With --background: when the device goes away, wait for it and open it
+    /// again. An interactive session ends instead
     #[arg(long)]
     reconnect: bool,
 
@@ -2402,7 +2403,7 @@ struct DecodersListArgs {
 
 #[derive(clap::Args)]
 struct DecoderToggleArgs {
-    /// Decoder ID (e.g., "at-commands", "nmea", "modbus-rtu")
+    /// Decoder ID (e.g., "at-commands", "nmea-0183", "modbus-rtu")
     id: String,
 
     /// Output as JSON
@@ -3934,8 +3935,9 @@ enum SessionsAction {
     List,
     /// Create a new session (serial or shell). Requires the GUI app running
     /// at `/tmp/bothwire-app.sock`. The new session appears in the sidebar
-    /// immediately; the window keeps showing the session it was on. Pass the
-    /// printed id as `--session` to use it.
+    /// immediately; the window keeps showing the session it was on. With
+    /// `--json` the answer has a `session_id`: pass it as `--session` to use
+    /// the new session.
     Create(SessionsCreateArgs),
     /// Close a session, given its port or id. A background session (`bothwire
     /// direct`) needs no app: it is asked to stop, and the command returns once
@@ -3972,7 +3974,7 @@ struct SessionsCreateArgs {
     #[arg(long, value_enum, default_value_t = ParityOption::None)]
     parity: ParityOption,
 
-    /// Flow control (serial) — `none`, `xon_xoff`, `rts_cts`.
+    /// Flow control (serial) — `none`, `hardware` (RTS/CTS), `software` (XON/XOFF).
     #[arg(long, default_value = "none")]
     flow_control: String,
 }
@@ -6495,7 +6497,7 @@ mod tests {
             "--parity",
             "even",
             "--flow-control",
-            "rts_cts",
+            "hardware",
         ]);
         match cli.command {
             Commands::Sessions(args) => match args.action {
@@ -6506,7 +6508,7 @@ mod tests {
                     assert_eq!(c.data_bits, 7);
                     assert_eq!(c.stop_bits.as_u8(), 2);
                     assert_eq!(c.parity.to_string(), "even");
-                    assert_eq!(c.flow_control, "rts_cts");
+                    assert_eq!(c.flow_control, "hardware");
                 }
                 _ => panic!("Expected Create"),
             },
@@ -7528,5 +7530,257 @@ mod tests {
             parse_bool_list("on, off, on").unwrap(),
             vec![true, false, true]
         );
+    }
+}
+
+/// `docs/bothwire.1` and the Python examples against the parser (gh #423). The
+/// top of the man page says how it has to be laid out for this.
+#[cfg(test)]
+mod documentation {
+    use super::*;
+    use clap::Command;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const PAGE: &str = include_str!("../../../../docs/bothwire.1");
+    const CONNECTION: &str = ".SS Modbus connection";
+
+    type Names = BTreeSet<String>;
+
+    /// The lines below a heading, up to the next one, without roff escapes.
+    fn below(heading: &str) -> Vec<String> {
+        PAGE.lines()
+            .skip_while(|l| *l != heading)
+            .skip(1)
+            .take_while(|l| !l.starts_with(".SH") && !l.starts_with(".SS"))
+            .map(|l| {
+                l.replace("\\-", "-")
+                    .replace("\\fI", "")
+                    .replace("\\fR", "")
+            })
+            .collect()
+    }
+
+    /// Every `-x` and `--long` in a text.
+    fn options_in(text: &str) -> Names {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .filter(|w| {
+                w.starts_with('-') && w.contains(|c: char| c.is_ascii_alphabetic()) && *w != "-"
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// What a heading's `.TP` tags name: options, and other words.
+    fn tags(heading: &str) -> (Names, Names) {
+        let lines = below(heading);
+        let (mut options, mut words) = (Names::new(), Names::new());
+        for pair in lines.windows(2).filter(|p| p[0] == ".TP") {
+            let tag = pair[1].split_once(' ').map_or("", |(_, tag)| tag);
+            if tag.starts_with('-') {
+                options.extend(options_in(tag));
+            } else {
+                words.extend(tag.split(", ").map(str::to_string));
+            }
+        }
+        (options, words)
+    }
+
+    /// The synopsis lines below a heading: each command with its long options.
+    fn synopses(heading: &str) -> BTreeMap<String, Names> {
+        let mut found: BTreeMap<String, Names> = BTreeMap::new();
+        let mut command = String::new();
+        for line in below(heading) {
+            if line == ".PP" || line == ".TP" {
+                break;
+            }
+            if let Some(name) = line.strip_prefix(".B bothwire ") {
+                command = name.to_string();
+                found.insert(command.clone(), Names::new());
+            } else if let Some(options) = found.get_mut(&command) {
+                options.extend(options_in(&line));
+                if line.contains("CONNECTION") {
+                    options.extend(long(&tags(CONNECTION).0));
+                }
+            }
+        }
+        found
+    }
+
+    fn long(names: &Names) -> Names {
+        names
+            .iter()
+            .filter(|n| n.starts_with("--"))
+            .cloned()
+            .collect()
+    }
+
+    fn parser() -> Command {
+        let mut command = Cli::command();
+        command.build(); // hands global options down
+        command
+    }
+
+    fn subcommands(command: &Command) -> impl Iterator<Item = &Command> {
+        command.get_subcommands().filter(|c| c.get_name() != "help")
+    }
+
+    /// Every command that does something, such as "hex dump", with its options.
+    fn commands(command: &Command, path: &str, found: &mut BTreeMap<String, Names>) {
+        if subcommands(command).next().is_some() {
+            for sub in subcommands(command) {
+                commands(sub, &format!("{path} {}", sub.get_name()), found);
+            }
+            return;
+        }
+        let options = command
+            .get_arguments()
+            .filter(|a| !matches!(a.get_id().as_str(), "help" | "version"))
+            .flat_map(|a| {
+                let short = a.get_short().map(|s| format!("-{s}"));
+                short
+                    .into_iter()
+                    .chain(a.get_long().map(|l| format!("--{l}")))
+            })
+            .collect();
+        found.insert(path.to_string(), options);
+    }
+
+    fn commands_of(command: &Command) -> BTreeMap<String, Names> {
+        let mut found = BTreeMap::new();
+        commands(command, command.get_name(), &mut found);
+        found
+    }
+
+    #[test]
+    fn man_page_has_a_section_for_every_command_and_no_other() {
+        let parser = parser();
+        let mut expected: Names = subcommands(&parser)
+            .map(|c| format!(".SS {}", c.get_name()))
+            .collect();
+        expected.insert(CONNECTION.to_string());
+        let headings: Names = PAGE
+            .lines()
+            .filter(|l| l.starts_with(".SS "))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(headings, expected);
+    }
+
+    #[test]
+    fn man_page_shows_every_subcommand_with_exactly_its_options() {
+        for command in subcommands(&parser()) {
+            let expected: BTreeMap<_, _> = commands_of(command)
+                .into_iter()
+                .map(|(name, options)| (name, long(&options)))
+                .collect();
+            let heading = format!(".SS {}", command.get_name());
+            assert_eq!(synopses(&heading), expected, "synopsis under {heading}");
+        }
+    }
+
+    #[test]
+    fn man_page_describes_every_option_and_subcommand() {
+        // Described once for all commands, under OPTIONS.
+        let (common, _) = tags(".SH OPTIONS");
+        for command in subcommands(&parser()) {
+            let heading = format!(".SS {}", command.get_name());
+            let (mut options, words) = tags(&heading);
+            if command.get_name() == "modbus" {
+                options.extend(tags(CONNECTION).0);
+            }
+            let expected: Names = commands_of(command)
+                .into_values()
+                .flatten()
+                .filter(|o| !common.contains(o))
+                .collect();
+            assert_eq!(options, expected, "options described under {heading}");
+            let expected: Names = subcommands(command)
+                .map(|c| c.get_name().to_string())
+                .collect();
+            assert_eq!(words, expected, "subcommands described under {heading}");
+        }
+    }
+
+    #[test]
+    fn man_page_mentions_no_option_that_does_not_exist() {
+        let mut known: Names = commands_of(&parser()).into_values().flatten().collect();
+        known.extend(["-h", "--help", "-V", "--version"].map(str::to_string));
+        let page = PAGE.replace("\\-", "-");
+        let body = page.split_once(".SH NAME").expect("a NAME section").1;
+        let unknown: Vec<_> = options_in(body).difference(&known).cloned().collect();
+        assert!(unknown.is_empty(), "not options of bothwire: {unknown:?}");
+    }
+
+    #[test]
+    fn man_page_lists_exactly_the_settings() {
+        let settings = serde_json::to_value(CliConfig::default()).unwrap();
+        let expected: Names = settings.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(tags(".SH SETTINGS").1, expected);
+    }
+
+    /// The page and the help once named a decoder "nmea", which does not exist.
+    #[test]
+    fn named_decoders_exist() {
+        let engine = DecoderEngine::with_defaults();
+        let built_in: Names = engine.list().into_iter().map(|d| d.id).collect();
+
+        let section = below(".SS decoders");
+        let line = section.iter().find(|l| l.starts_with("at-commands, "));
+        let named: Names = line
+            .expect("a line with the built-in decoders")
+            .split(", ")
+            .map(str::to_string)
+            .collect();
+        assert_eq!(named, built_in);
+
+        let parser = parser();
+        let enable = parser
+            .find_subcommand("decoders")
+            .and_then(|c| c.find_subcommand("enable"));
+        let id = enable.unwrap().get_positionals().next().unwrap();
+        let help = id.get_help().unwrap().to_string();
+        let named: Names = help
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect();
+        assert!(!named.is_empty() && named.is_subset(&built_in), "{help}");
+    }
+
+    /// Parses each line of `text` that is a bothwire command, and counts them. None
+    /// of them quotes a space.
+    fn assert_commands_parse(place: &str, text: &str) -> usize {
+        let commands = text.lines().map(str::trim);
+        let mut count = 0;
+        for command in commands.filter(|l| l.starts_with("bothwire ")) {
+            let words = command.trim_end_matches(" &").split(' ');
+            if let Err(e) = Cli::try_parse_from(words) {
+                panic!("{place}: {command}: {e}");
+            }
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn man_page_examples_parse() {
+        let examples = below(".SH EXAMPLES").join("\n");
+        assert!(assert_commands_parse("bothwire.1", &examples) > 0);
+    }
+
+    /// Two examples once told people to use options that never existed.
+    #[test]
+    fn commands_in_the_python_examples_parse() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python/examples");
+        let mut count = 0;
+        for entry in std::fs::read_dir(dir).expect("python/examples") {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "py") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                count += assert_commands_parse(&path.display().to_string(), &text);
+            }
+        }
+        assert!(count > 0);
     }
 }

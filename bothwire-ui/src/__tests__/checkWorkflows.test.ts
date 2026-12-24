@@ -95,6 +95,9 @@ describe("check-workflows", () => {
 
   it.each([
     ["a pull request's title", "      - run: echo ${{ github.event.pull_request.title }}"],
+    ["a title written with spaces", "      - run: echo ${{ github . event . issue.title }}"],
+    ["the whole event", "      - run: echo '${{ toJSON(github.event) }}'"],
+    ["everything about the run", "      - run: echo '${{ toJSON(github) }}'"],
     ["a branch name", "      - run: echo ${{ github.head_ref }}"],
     ["a local action it does not read", "      - uses: ./tools/action"],
   ])("rejects %s", (_, step) => {

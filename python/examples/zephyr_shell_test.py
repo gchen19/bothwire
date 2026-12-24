@@ -5,7 +5,12 @@ Zephyr Shell Test — verifies basic shell functionality on a Zephyr RTOS device
 Usage:
     bothwire script run python/examples/zephyr_shell_test.py
 
-Requires a connected Zephyr device with shell enabled (uart:~$ prompt).
+Requires an open session with a Zephyr device with shell enabled (uart:~$ prompt).
+Without one, bothwire-ui/e2e/fake-device.py plays such a device on Linux:
+
+    python3 bothwire-ui/e2e/fake-device.py /tmp/dev0
+    bothwire direct /tmp/dev0 --background
+
 Each test clears the receive buffer before sending to avoid stale matches.
 """
 import sys

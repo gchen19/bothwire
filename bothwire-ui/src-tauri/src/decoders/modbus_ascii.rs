@@ -30,7 +30,7 @@ impl ModbusASCIIDecoder {
         }
 
         let hex_str = &trimmed[1..];
-        if hex_str.len() < 4 || hex_str.len() % 2 != 0 {
+        if hex_str.len() < 4 || !hex_str.len().is_multiple_of(2) {
             return None;
         }
 

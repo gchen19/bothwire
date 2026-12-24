@@ -397,7 +397,7 @@ mod tests {
         let t = DataTable::new();
         // Quantity 124, with 248 bytes of data.
         let mut req = vec![0x10, 0x00, 0x00, 0x00, 0x7C, 0xF8];
-        req.extend(std::iter::repeat(0).take(248));
+        req.extend(std::iter::repeat_n(0, 248));
         let resp = dispatch_pdu(&t, &req);
         assert_eq!(resp, vec![0x90, EXC_ILLEGAL_DATA_VALUE]);
     }

@@ -1,9 +1,8 @@
 # Changelog
 
 What changed in each Bothwire release, for the people who install it. The
-Release workflow copies a version's section into its GitHub Release, above
-GitHub's generated list of merged pull requests, and refuses to build a tag
-whose version has no section here.
+Release workflow copies a version's section into its GitHub Release, and refuses
+to build a tag whose version has no section here.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions
 follow [Semantic Versioning](https://semver.org/); before 1.0, a minor bump
@@ -38,6 +37,7 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - Installers: `.dmg` (macOS, Apple Silicon and Intel), NSIS and MSI (Windows),
   `.deb` and `.rpm` (Linux with glibc 2.35 or later: Ubuntu 22.04, Debian 12,
   Fedora), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
+- `man bothwire`, a manual page for the command line, in the `.deb` and `.rpm` (#423).
 - Install steps in every release's notes: checksum checks, and the first-launch
   steps for the unsigned macOS and Windows builds (Open Anyway, SmartScreen).
 - Apache-2.0 licence. Every installer includes the licence and the notices for
