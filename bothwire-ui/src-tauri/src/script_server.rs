@@ -165,7 +165,7 @@ pub struct ScriptDeps {
     /// `pid` + `host: "direct"` so an external supervisor (the MCP) can adopt
     /// and stop a headless `bothwire direct` session it did not itself spawn
     /// (gh #172). `None` for GUI-hosted sessions — whose process must never be
-    /// killed via `direct_disconnect` — which report `host: "gui"` and no pid.
+    /// killed via `serial_close` — which report `host: "gui"` and no pid.
     pub host_pid: Option<u32>,
     /// Who is attached and what they've done (gh #221). Supersedes the bare
     /// count below for display purposes; `attached_clients` stays because the
@@ -1127,7 +1127,9 @@ struct WaitRequest<'a> {
     /// Where a match may start. By default anywhere in the buffer, as always;
     /// the Python client relies on that. `new_only` limits it to data past the
     /// session's last send and last match, so a stale prompt can't end the
-    /// wait (gh #328); `since_send` to data past the last send (gh #408);
+    /// wait (gh #328), and with `not_before` also to data from that position on,
+    /// for a caller that has read up to there (gh #414); `since_send` to data
+    /// past the last send (gh #408);
     /// `cursor` to data from that position on.
     from: WaitFrom,
     /// `"buffer": false` leaves the buffer snapshot out of the answer, for a
@@ -1154,7 +1156,9 @@ fn wait_request<'a>(
     let flag = |name: &str| parsed.get(name).and_then(|v| v.as_bool());
     let from = match optional_u64(parsed, "cursor")? {
         Some(cursor) => WaitFrom::At(cursor),
-        None if flag("new_only").unwrap_or(false) => WaitFrom::Unconsumed,
+        None if flag("new_only").unwrap_or(false) => WaitFrom::Unconsumed {
+            not_before: optional_u64(parsed, "not_before")?.unwrap_or(0),
+        },
         // Settled now: what arrives during the wait counts, even if someone
         // else sends meanwhile.
         None if flag("since_send").unwrap_or(false) => WaitFrom::At(buffer.last_send()),
@@ -2540,7 +2544,7 @@ mod tests {
     /// The `host`/`pid` contract the MCP's adopt-and-stop path depends on
     /// (gh #172): a headless `bothwire direct` session advertises its own pid so
     /// an external supervisor can kill it; a GUI session reports `host: "gui"`
-    /// and **no** pid, so `direct_disconnect` can never take the app down.
+    /// and **no** pid, so `serial_close` can never take the app down.
     /// Covers the disconnected branch of `handle_session_info` — the connected
     /// branch is pinned by `test_session_info_host_and_pid_when_connected`.
     #[test]
@@ -3181,6 +3185,25 @@ mod tests {
             serde_json::from_str(&dispatch_command(&req.to_string(), &deps)).unwrap();
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["buffer"], "OK\r\nOK\r\n", "{v}");
+    }
+
+    #[test]
+    fn test_wait_for_new_only_can_start_later_but_not_earlier() {
+        for cmd in ["wait_for", "wait_for_regex"] {
+            let deps = make_deps();
+            deps.receive_buffer.feed(b"OK\r\n");
+            deps.receive_buffer.note_send();
+            deps.receive_buffer.feed(b"OK\r\n");
+            // A match moves where the next wait starts, so it comes last.
+            for (not_before, from, matched) in [(5, 5, false), (0, 4, true)] {
+                let args = serde_json::json!({
+                    "pattern": "OK", "timeout": 0, "new_only": true, "not_before": not_before,
+                });
+                let v = run(&deps, cmd, args);
+                assert_eq!(v["ok"], matched, "{cmd} {not_before}: {v}");
+                assert_eq!(v["cursor"], from, "{cmd} {not_before}: {v}");
+            }
+        }
     }
 
     /// Run `cmd` with `args` added, and return the answer.

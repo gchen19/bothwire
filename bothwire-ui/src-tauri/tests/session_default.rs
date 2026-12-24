@@ -55,6 +55,7 @@ fn cli_send_without_a_selection_needs_exactly_one_session() {
 #[test]
 fn mcp_writes_without_an_id_need_exactly_one_session() {
     let writes = [
+        ("serial_command", json!({"command": "reboot"})),
         ("serial_send", json!({"data": "reboot"})),
         ("send_break", json!({})),
         ("modem_set", json!({"signal": "dtr", "enabled": false})),

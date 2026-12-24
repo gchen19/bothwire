@@ -655,6 +655,13 @@ impl Drop for SerialSession {
     }
 }
 
+/// Sorts port names as people count: `COM3` before `COM12`.
+fn port_order(path: &str) -> (String, u64, String) {
+    let stem = path.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = path[stem.len()..].parse().unwrap_or(0);
+    (stem.to_ascii_lowercase(), number, path.to_string())
+}
+
 /// List available serial ports on the system
 pub fn available_ports() -> Result<Vec<PortInfo>, String> {
     // Test hook: BOTHWIRE_PORTS_ONLY suppresses the real hardware scan, so the
@@ -708,6 +715,11 @@ pub fn available_ports() -> Result<Vec<PortInfo>, String> {
             }
         })
         .collect();
+    // On Windows serialport keeps some ports in a hash set, so they come in another
+    // order each time. USB ports, which are known devices, stay first.
+    if cfg!(windows) {
+        result.sort_by_cached_key(|p| (p.port_type == "unknown", port_order(&p.path)));
+    }
 
     // Test hook: BOTHWIRE_EXTRA_PORTS (comma-separated paths) lets E2E tests
     // expose a virtual serial port (e.g. a pty created by the harness) in the
@@ -790,6 +802,32 @@ mod tests {
         assert_eq!(ports[0].vendor_id.as_deref(), Some("2fe3"));
         assert_eq!(ports[0].product_id.as_deref(), Some("0004"));
         assert_eq!(ports[0].serial_number.as_deref(), Some("00C0FFEE"));
+    }
+
+    #[test]
+    fn ports_are_listed_in_counting_order() {
+        let mut ports = [
+            "COM12",
+            "CNCB0",
+            "COM3",
+            "com4",
+            "CNCA0",
+            "COM",
+            "COM99999999999999999999",
+        ];
+        ports.sort_by_cached_key(|p| port_order(p));
+        assert_eq!(
+            ports,
+            [
+                "CNCA0",
+                "CNCB0",
+                "COM",
+                "COM99999999999999999999",
+                "COM3",
+                "com4",
+                "COM12"
+            ]
+        );
     }
 
     /// Typing, macros and scripts must not wait for a file transfer, nor get between its

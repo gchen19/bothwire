@@ -41,8 +41,9 @@ fn a_hex_escape_is_one_byte_from_the_cli_and_the_mcp_server() {
         let out = world.cli(&["send", text]);
         assert!(out.status.success(), "{}", stderr(&out));
         world.mcp_call("serial_send", json!({"data": text}));
+        world.mcp_call("serial_command", json!({"command": text, "ending": ""}));
         let sent: Vec<_> = world.commands(A).iter().map(bytes).collect();
-        assert_eq!(sent, [expected.clone(), expected], "{text}");
+        assert_eq!(sent, vec![expected; 3], "{text}");
     }
 }
 

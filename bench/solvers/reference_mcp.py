@@ -4,13 +4,14 @@ The same playbook as the other two reference solvers, over a link that goes
 through the MCP tools an agent uses, called as a client calls them: JSON-RPC
 over stdio.
 
-  open      direct_connect
+  open      serial_open
   write     serial_send, hex
-  read      serial_receive from the last answer's next_cursor
-  set_baud  direct_disconnect, then direct_connect at the new rate (there is no
-            tool to change the rate of an open session)
+  read      serial_read from the last answer's next_cursor
+  set_baud  serial_open at the new rate, on the open session
   break     send_break
-  close     direct_disconnect
+  close     serial_close
+
+`serial_send` and `send_break` need the `full` tools.
 
 A failure here is a bug in the MCP or in this file: reference-cli passes the
 same tasks through the same sessions.
@@ -43,7 +44,7 @@ class Mcp:
     def __init__(self, bothwire, workdir):
         env = dict(os.environ, HOME=workdir, BOTHWIRE_BIN=bothwire, BOTHWIRE_SOCKET_DIR=workdir,
                    BOTHWIRE_MCP_REGISTRY=os.path.join(workdir, "registry.json"),
-                   BOTHWIRE_MCP_APP_SOCKET=os.path.join(workdir, "no-app.sock"))
+                   BOTHWIRE_MCP_APP_SOCKET=os.path.join(workdir, "no-app.sock"), BOTHWIRE_MCP_TOOLS="full")
         for name in ("CONFIG", "DATA", "CACHE", "STATE"):
             env[f"XDG_{name}_HOME"] = os.path.join(workdir, name.lower())
         self.proc = subprocess.Popen([mcp_beside(bothwire)], stdin=subprocess.PIPE,
@@ -100,7 +101,7 @@ class McpLink:
         self.open(baud or 115200)
 
     def open(self, baud):
-        self.session = self.mcp.call("direct_connect", port=self.port, baud=baud)["session_id"]
+        self.session = self.mcp.call("serial_open", port=self.port, baud=baud)["session_id"]
         self.cursor = 0
 
     def write(self, data):
@@ -111,7 +112,7 @@ class McpLink:
     def read(self, timeout):
         deadline = time.monotonic() + max(timeout, 0.0)
         while True:
-            got = self.mcp.call("serial_receive", session_id=self.session, cursor=self.cursor)
+            got = self.mcp.call("serial_read", session_id=self.session, cursor=self.cursor)
             if got.get("bytes_lost"):
                 raise McpError(f"{got['bytes_lost']} bytes lost")
             self.cursor = got["next_cursor"]
@@ -122,8 +123,9 @@ class McpLink:
             time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 
     def set_baud(self, rate):
-        self.close()
-        self.open(rate)
+        got = self.mcp.call("serial_open", port=self.port, baud=rate)
+        if got["session_id"] != self.session or got["baud"] != rate:
+            raise McpError(f"asked for {rate} baud, got {got}")
 
     def send_break(self):
         self.mcp.call("send_break", session_id=self.session)
@@ -131,7 +133,7 @@ class McpLink:
     def close(self):
         if self.session:
             session, self.session = self.session, None
-            self.mcp.call("direct_disconnect", session_id=session)
+            self.mcp.call("serial_close", session_id=session)
 
 
 class ReferenceMcp(Solver):

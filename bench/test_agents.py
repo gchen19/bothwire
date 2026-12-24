@@ -513,6 +513,19 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(got["shares"], {"mcp": 0.333, "cli": 0.0, "raw": 0.667})
         self.assertEqual([r["step"] for r in got["reasons"]], [3, 3])
 
+    def test_the_tools_of_today(self):
+        refs = [{"type": "tool_reference", "tool_name": f"mcp__bothwire__{n}"} for n in ("serial_open", "serial_command")]
+        got = transcript.analyse([
+            call("ToolSearch", query="serial port"), reply(refs),
+            call("mcp__bothwire__serial_open"), reply(),
+            call("mcp__bothwire__serial_open", port=P), reply(),
+            call("mcp__bothwire__serial_command", command="version"), reply(),
+            call("mcp__bothwire__serial_read", listen_sec=5), reply(),
+            call("mcp__bothwire__serial_close", session_id="x"), reply()])
+        self.assertEqual(got["mcp_loaded"], ["serial_open", "serial_command"])
+        self.assertEqual((got["first_way"], got["first_step"]), ("mcp", 3))      # listing the ports touches none
+        self.assertEqual((got["counts"]["mcp"], got["dropped_mcp"]), (4, None))
+
     def test_a_search_that_finds_nothing(self):
         got = transcript.analyse([call("ToolSearch", query="uart"), reply("No matching deferred tools found")])
         self.assertTrue(got["searched"])
@@ -583,6 +596,17 @@ class Plan(unittest.TestCase):
             commands[name] = argv
         self.assertEqual(len({json.dumps(c) for c in commands.values()}), 1)
 
+    def test_arms_whose_tools_are_gone_are_not_run(self):
+        for name in agents.RETIRED:
+            self.assertNotIn(name, agents.ARMS)
+            real, sys.stderr = sys.stderr, io.StringIO()
+            try:
+                with self.assertRaises(SystemExit):
+                    agents.parse_args(["--arms", f"cli,{name}"])
+                self.assertIn("no longer has these tools", sys.stderr.getvalue())
+            finally:
+                sys.stderr = real
+
     def test_prompts_and_repositories_name_no_tool(self):
         named = re.compile(r"bothwire|b" + r"inate|\bmcp\b|minicom|picocom|\bCLI\b|\bskill\b", re.I)
         for task in agents.SUITE.values():
@@ -604,7 +628,7 @@ class Plan(unittest.TestCase):
             text = sys.stdout.getvalue()
         finally:
             sys.stdout = real
-        self.assertIn("60 trials", text)
+        self.assertIn("40 trials", text)
         self.assertIn("the run stops before $5.00", text)
 
 
@@ -878,6 +902,19 @@ class Report(unittest.TestCase):
         self.assertIn("In 1 of 1 `mcp-core` trials the MCP server was not connected", report.report([r]))
         r["init"]["mcp_status"] = "connected"
         self.assertNotIn("not connected yet", report.report([r]))
+
+    def test_records_of_retired_arms_are_read_beside_new_ones(self):
+        arms = ["cli", *agents.RETIRED, "mcp-basic"]
+        rows = [record(s, "boot-fault", a, True, "script" if a == "cli" else "mcp") for s in range(2) for a in arms]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows)
+            text = report.report(report.load([d]), baseline="mcp-core")
+        for arm in arms[1:]:                    # each with the server, so each in the table of how far they got
+            self.assertRegex(text, rf"\| {arm} \| 2 \| 2 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \|")
+        self.assertRegex(text, r"\| mcp-basic \| 2 \| 0 \| 0 \| 1\.00 \| 1\.00")
+        self.assertIn("did not run next to `mcp-core`", text)
+        self.assertNotIn("`mcp-min` differs", report.report([record(0, "boot-fault", "mcp-basic", True)]))
 
     def test_pairs_need_both_sides(self):
         rows = [record(0, "boot-log", "shell", True), record(0, "boot-log", "cli", False), record(1, "boot-log", "cli", True),

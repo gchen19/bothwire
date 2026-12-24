@@ -55,8 +55,9 @@ struct Ring {
 pub enum WaitFrom {
     /// Anywhere in the buffer.
     Start,
-    /// Past the session's last send and last match.
-    Unconsumed,
+    /// Past the session's last send and last match, and at or after an absolute
+    /// position.
+    Unconsumed { not_before: u64 },
     /// At or after an absolute position.
     At(u64),
 }
@@ -400,7 +401,7 @@ impl ReceiveBuffer {
                 // connection moves where the wait may match.
                 let from = match from {
                     WaitFrom::Start => ring.base,
-                    WaitFrom::Unconsumed => ring.unconsumed,
+                    WaitFrom::Unconsumed { not_before } => ring.unconsumed.max(not_before),
                     WaitFrom::At(position) => position,
                 };
                 let mut matched = None;
@@ -455,7 +456,7 @@ fn is_terminal_reply(data: &[u8]) -> bool {
 impl WaitFrom {
     fn new(new_only: bool) -> Self {
         if new_only {
-            Self::Unconsumed
+            Self::Unconsumed { not_before: 0 }
         } else {
             Self::Start
         }
@@ -598,7 +599,7 @@ mod tests {
         // The match ended at the right *byte*, although the three bytes before
         // it decode to nine: what follows is unconsumed, and it isn't.
         buf.feed(b"|21 done");
-        let again = buf.wait_literal("21", WaitFrom::Unconsumed, NO_WAIT, false);
+        let again = buf.wait_literal("21", WaitFrom::new(true), NO_WAIT, false);
         assert_eq!(again.from, 3 + "temp 21 °C done".len() as u64);
         assert!(again.matched.is_some());
     }

@@ -47,5 +47,5 @@ fn help_says_what_it_is_and_exits() {
     let (ok, out) = run("--help");
     assert!(ok);
     assert!(out.contains("Usage: bothwire-mcp"), "{out}");
-    assert!(out.contains("BOTHWIRE_MCP_TOOLS"), "{out}");
+    assert!(out.contains("BOTHWIRE_MCP_TOOLS=basic|full"), "{out}");
 }

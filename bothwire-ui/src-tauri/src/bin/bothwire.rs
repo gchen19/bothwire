@@ -1715,7 +1715,7 @@ macro_rules! status {
 
 fn run_direct(args: &DirectArgs) {
     // Trap termination signals *before* anything is announced on stdout. A
-    // supervisor (the MCP's `direct_connect`, a service manager) can stop the
+    // supervisor (the MCP's `serial_open`, a service manager) can stop the
     // session the instant it reads the `Session:` line, and until this handler
     // exists the default disposition kills us outright — leaving the session
     // socket file behind for the next client to hang on (gh #172, #177).
@@ -1772,7 +1772,7 @@ fn run_direct_delegated(args: &DirectArgs, app_socket: &str, running: &Arc<Atomi
     let socket_path = ipc::session_socket_path(&session_id);
 
     if args.background {
-        // Same first line as standalone mode: the MCP's `direct_connect`
+        // Same first line as standalone mode: the MCP's `serial_open`
         // parses "Session: <id>" off stdout to adopt the child (gh #165).
         // Best-effort `writeln!` rather than `println!` for the same reason as
         // standalone mode: a supervisor that stops reading turns the next

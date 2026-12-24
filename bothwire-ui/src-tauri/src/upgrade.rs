@@ -471,7 +471,7 @@ fn moved_path(
     moved.to_str().map(String::from)
 }
 
-/// For `health` and `sessions_discover`: a Binate app or session that is still
+/// For `health` and `sessions_list`: a Binate app or session that is still
 /// running. Its sockets have the old name, so nothing here can list or stop it,
 /// yet it holds its serial ports. `None` when there is none.
 pub fn old_version_running() -> Option<serde_json::Value> {

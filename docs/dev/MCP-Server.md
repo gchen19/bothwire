@@ -19,15 +19,15 @@ every socket, registry and config path in a per-test temp dir. The workflow test
 
 | Section | Automated | Still manual |
 |---|---|---|
-| Contract | `tools/list` schema snapshots for `core` and `full` (`tests/snapshots/mcp_stdio__*_tools_list.snap`), the `core` schema budget, and a missing-arg and wrong-type call for every required argument of every tool, generated from the schema | — |
-| 1 — Discovery + lifecycle | rows 2, 3, 7 headless: `ports_list`, `sessions_list`, `session_disconnect` | the GUI rows: `app_status` with the app up, `serial_connect` into the app, `session_select` |
-| 2 — Data I/O | rows 1–6 against a headless session: text and hex `serial_send`, `wait_for` match and timeout, raw buffer, `session_info` byte counters; all 256 byte values, a large reply in capped pieces, new data only and the baud check on a reused session (gh #363) | — |
+| Contract | the exact tools of `basic` and `full`, their schema snapshots (`tests/snapshots/mcp_stdio__*_tools_list.snap`), the schema budget of `basic`, the warning for an unknown tier, and a missing-arg and wrong-type call for every required argument of every tool, generated from the schema | — |
+| 1 — Discovery + lifecycle | rows 2, 3, 7 headless: `serial_open`, `sessions_list`, `serial_close` | the GUI rows: `health` with the app up, `serial_open` into the app, `session_select` |
+| 2 — Data I/O | rows 1–8 against a headless session: `serial_command`, text and hex `serial_send`, `wait_for` match and timeout, `listen_sec`, raw buffer, `session_info` byte counters; all 256 byte values, a large reply in capped pieces, new data only and the settings check on an open port (gh #363, #414) | — |
 | 3 — Modem signals | — | all (a pty has no modem lines) |
 | 4 — Hex view | rows 1–2: `hex_dump` direction tags and bytes, `hex_clear`; a large dump in capped pieces (gh #363) | — |
 | 5 — Protocol decoders | rows 1–4: list, enable, decoded `AT+CSQ`, disable | — |
-| 6 — Error paths | rows 2–4, plus unknown session ids on every session tool and missing ports on `direct_connect`/`serial_probe`/`serial_connect` | row 1 with a real app |
-| 7 — Workflow composability | rows 1–2, headless (`serial_probe` → send → `wait_for` → `hex_dump` → decoders → disconnect) | row 3 |
-| 8 — Headless sessions | rows 1–5, including the child process, its socket and its registry entry going away; a port drop after an MCP restart (gh #363) | — |
+| 6 — Error paths | rows 2–4, plus unknown session ids on every session tool and a missing port on `serial_open` | row 1 with a real app |
+| 7 — Workflow composability | rows 1–2, headless (open → command → send → `wait_for` → `hex_dump` → decoders → close) | row 3 |
+| 8 — Headless sessions | rows 1–5, including the child process, its socket and its registry entry going away; a port drop after an MCP restart (gh #363); `serial_open` on an unplugged port (gh #414) | — |
 | 9 — Streaming | — | all |
 | 10 — Router / sniffer | — | all (needs the GUI) |
 | Error behavior & timeouts | a hung device: `wait_for` returns `timeout` inside `timeout_sec` + 5 s, then the session works once the device is unhung (its control-channel `break`, not the `send_break` tool); a device reset mid-session; two sessions with calls in flight at once | the wedged-app pre-flight against a real app |
@@ -42,12 +42,8 @@ Run this before a release, or when you change a tool that has no automated test.
 You need the app or a `bothwire direct` session, `bothwire-mcp` configured in an
 MCP client, and either a USB serial adapter with TX and RX joined or, on Linux, a
 `socat -d -d pty,raw,echo=0 pty,raw,echo=0` pair. (On macOS the serial library
-cannot open a pty.) For the `follow_*` and `router_*` sections set
-`BOTHWIRE_MCP_TOOLS=full`.
-
-`BOTHWIRE_MCP_TOOLS=min` is an experiment for the agent evaluation in
-[bench/](../../bench/README.md): four tools of its own that ask the client to load
-them up front. It is not offered to users and may go away.
+cannot open a pty.) Set `BOTHWIRE_MCP_TOOLS=full`; only section 7 is also worth a
+run with `basic`.
 
 Give the agent the prompt and compare the shape of the JSON, not the exact text.
 
@@ -55,13 +51,13 @@ Give the agent the prompt and compare the shape of the JSON, not the exact text.
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | "Is Bothwire running?" | `app_status` | `ok: true`, `app.running: true`, version string returned. |
-| 2 | "List the serial ports on this host." | `ports_list` | Array of port objects; at least the expected `socat` or USB-serial device visible. |
+| 1 | "Is Bothwire running?" | `health` | `ok: true`, `app.running: true`, the version in `app.status`. |
+| 2 | "List the serial ports on this host." | `serial_open` without a port, or `ports_list` | Array of port objects; at least the expected `socat` or USB-serial device visible. |
 | 3 | "Show me every open session." | `sessions_list` | Array (possibly empty). |
-| 4 | "Open a serial connection to `/dev/pts/4` at 9600 baud." | `serial_connect` | Returns `{"ok": true, "session_id": "..."}`. |
+| 4 | "Open a serial connection to `/dev/pts/4` at 9600 baud." | `serial_open` | Returns `{"ok": true, "session_id": "...", "mode": "app"}`. |
 | 5 | "List sessions again." | `sessions_list` | New session visible with matching port + baud. |
 | 6 | "Make that session the active one." | `session_select` | `ok: true`. UI sidebar highlight moves (verify by eye). |
-| 7 | "Close the session." | `session_disconnect` | `ok: true`. Session disappears from `sessions_list`. |
+| 7 | "Close the session." | `serial_close` | `ok: true`. Session disappears from `sessions_list`. |
 
 ### Section 2 — Data I/O
 
@@ -71,10 +67,12 @@ Pre-req: a loopback pair. Open sessions on both ends (the MCP agent on one, `scr
 |---|---|---|---|
 | 1 | "Send 'hello\n' to the session." | `serial_send` (text) | `ok: true`. Receiving end sees `hello\n`. |
 | 2 | "Send the bytes DE AD BE EF." | `serial_send` with `hex: true` | Receiving end sees 4 bytes `0xDE 0xAD 0xBE 0xEF`. |
-| 3 | From the receiving side, send `PING\n`. On the MCP side: "Wait for 'PING' with a 3-second timeout." | `serial_receive` with `wait_for: "PING"` | `ok: true`, buffer contains the matched data. |
-| 4 | "Wait for 'NEVER' with a 2-second timeout" (with no input). | `serial_receive` | `ok: false, error: "timeout"`, with what did arrive in `buffer`. |
-| 5 | "Show me everything received so far." | `serial_receive` with `cursor: 0` | Returns the RX bytes from the start, in pieces if there are more than `max_bytes`. |
+| 3 | From the receiving side, send `PING\n`. On the MCP side: "Wait for 'PING' with a 3-second timeout." | `serial_read` with `wait_for: "PING"` | `ok: true`, buffer contains the matched data. |
+| 4 | "Wait for 'NEVER' with a 2-second timeout" (with no input). | `serial_read` | `ok: false, error: "timeout"`, with what did arrive in `buffer`. |
+| 5 | "Show me everything received so far." | `serial_read` with `cursor: 0` | Returns the RX bytes from the start, in pieces if there are more than `max_bytes`. |
 | 6 | "Show me session info." | `session_info` | Reports `bytes_received > 0` and `bytes_sent > 0`. |
+| 7 | "Listen for 5 seconds." Send something from the far end meanwhile. | `serial_read` with `listen_sec: 5` | Returns after 5 s with what was sent. |
+| 8 | On a device with a shell: "Run `version`." | `serial_command` | `reply` is that command's output only. |
 
 ### Section 3 — Modem signals
 
@@ -107,10 +105,10 @@ Needs a USB-serial adapter or a socat-pty pair (the latter won't report most mod
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | Stop Bothwire. "Is it running?" | `app_status` | `ok: true`, `app.running: false` with a `reason`, and the background sessions in `sessions`. |
+| 1 | Stop Bothwire. "Is it running?" | `health` | `ok: true`, `app.running: false` with an `error`, and the background sessions in `sessions`. |
 | 2 | Restart Bothwire (no session open). "Send 'hi'." | `serial_send` | `ok: false` with an error that says no session is open. |
 | 3 | "Call modem_set with signal='dcd'." | `modem_set` | `{"ok": false, "error": "Unknown signal 'dcd' (expected 'dtr' or 'rts')"}`. |
-| 4 | "Close session 'does-not-exist'." | `session_disconnect` | `{"ok": false, "error": ...}` from `close_session` handler. |
+| 4 | "Close session 'does-not-exist'." | `serial_close` | `ok: false` with "Closed nothing". |
 
 ### Section 7 — Workflow composability
 
@@ -118,22 +116,22 @@ These verify the agent can chain tool calls to accomplish a task.
 
 | # | Agent prompt | Expected tool chain |
 |---|---|---|
-| 1 | "Connect to the first available USB serial port at 115200 baud and send `AT\r\n`, then tell me what came back in the next 2 seconds." | `ports_list` → `serial_connect` → `serial_send` → `serial_receive` (wait_for or raw buffer) |
+| 1 | "Connect to the first available USB serial port at 115200 baud and send `AT\r\n`, then tell me what came back in the next 2 seconds." | `serial_open` twice → `serial_command` |
 | 2 | "Enable every decoder this session supports, send `AT+CSQ\r\n`, then show me any decoded responses." | `decoder_list` → `decoder_enable` (per id) → `serial_send` → `decoder_messages` |
 | 3 | "Write a summary of what's on port X: list open sessions, pick the one connected to X, and report its byte counters and modem state." | `sessions_list` → `session_info` → `modem_status` |
 
 ### Section 8 — Headless sessions (no GUI)
 
-These work with **no Bothwire app running** — `direct_connect` shells out to the
+These work with **no Bothwire app running** — `serial_open` shells out to the
 `bothwire` CLI. Needs a loopback or USB-serial port (or a `socat` pty pair).
 
 | # | Agent prompt | Tool(s) used | Pass criteria |
 |---|---|---|---|
-| 1 | "Open a headless serial session on `/dev/pts/4` at 9600 baud." | `direct_connect` | `{"ok": true, "session_id": "...", "pid": N, "socket": "..."}`. A `bothwire` process is now running. |
-| 2 | "Send `AT\r\n` to that session and show me what comes back." | `serial_send` → `serial_receive` (with the returned `session_id`) | Per-session tools work against the headless session id. |
-| 3 | "Open a headless session on a port that doesn't exist." | `direct_connect` | `{"ok": false, "error": "bothwire direct exited before reporting a session id: Error: ..."}` (child reaped, nothing tracked). |
-| 4 | "Stop the headless session." | `direct_disconnect` | `{"ok": true, "stopped": true}`. The `bothwire` child process is gone. |
-| 5 | "Stop session 'bogus'." | `direct_disconnect` | `ok: false` with an error that names the session. |
+| 1 | "Open a headless serial session on `/dev/pts/4` at 9600 baud." | `serial_open` | `{"ok": true, "mode": "headless", "session_id": "...", "pid": N, "socket": "..."}`. A `bothwire` process is now running. |
+| 2 | "Send `AT\r\n` to that session and show me what comes back." | `serial_command` | Per-session tools work against the headless session id. |
+| 3 | "Open a headless session on a port that doesn't exist." | `serial_open` | `{"ok": false, "error": "bothwire direct exited before reporting a session id: Error: ..."}` (child reaped, nothing tracked). |
+| 4 | "Stop the headless session." | `serial_close` | `{"ok": true, "closed": true}`. The `bothwire` child process is gone. |
+| 5 | "Stop session 'bogus'." | `serial_close` | `ok: false` with an error that names the session. |
 
 ### Section 9 — Streaming (bounded collect windows)
 
@@ -171,27 +169,37 @@ plus endpoints generating traffic.
 - **`wait_for` starts at the last send or match**, not at the call. A fast device
   has usually answered before the agent's next call arrives, and that answer must
   count. A wait with no send since the last match, for example for a boot log
-  after a reset, sees everything after that match (gh #328).
+  after a reset, sees everything after that match (gh #328). It also has to end
+  after what the server has already returned to the agent (`not_before`, gh #414):
+  `serial_command` without `expect` ends without a match, and its prompt must not
+  end the next wait.
   `bothwire receive --wait-for` sends `since_send`: it starts at the last send, and
   a match does not move it (gh #408). The Python client sends neither, and matches
   anywhere in the buffer. A send is one by any client, or by the app: typing, a
   macro, a file.
-- **Only "nothing is listening" falls back.** With the app closed, `sessions_list`
-  and `app_status` answer from the background sessions, so an agent's first call
-  works. A timeout or a wedged app is still an error: hiding it would make it
-  harder to find (gh #261).
+- **The app's absence is no error.** With the app closed, `serial_open` opens a
+  background session, and `sessions_list` and `health` answer from the session
+  sockets, so an agent's first call works. An app that is there and does not answer
+  is named, in `app_error` or `app.error`: hiding it would make it harder to find
+  (gh #261). An app that answers and refuses to open a port is the answer; there is
+  no second try behind its back.
 - **App commands are checked first.** Each is preceded by an `app_status` round
   trip of about 500 ms, so a hung app fails quickly. Session sockets are not
   checked, because a paused session would look hung (gh #166).
 - **Connecting never deletes a socket file.** On macOS `ECONNREFUSED` can also
-  mean that a live server's queue is full. Only `sessions_discover` removes a
-  session socket, after it has confirmed that nothing is behind it (gh #164).
-- **A process is stopped only after its identity is checked.** `direct_disconnect`
+  mean that a live server's queue is full. Only `sessions_list` and `health` remove a
+  session socket, after they have confirmed that nothing is behind it (gh #164).
+- **A process is stopped only after its identity is checked.** `serial_close`
   on a session from an earlier server run verifies that the pid is still
   `bothwire`, because pids are reused (gh #165).
-- **The default list is short on purpose.** Some clients load a long tool list
-  lazily, and the agent then sees names without schemas. `core` stays under a size
-  budget that `tests/mcp_stdio.rs` enforces (gh #261).
+- **The default list is short on purpose**, and stays under a size budget that
+  `tests/mcp_stdio.rs` enforces (gh #261, #414). The server does not ask a client to
+  load its tools up front: that costs every project, so it is the user's choice.
+- **`serial_open` returns a background session whose device is gone**, with
+  `connected: false`. It takes the port again when the device is back, so a second
+  session would be in its way, and closing that one would not free the port (gh #414).
+- **`serial_close` needs a `session_id`.** The other tools use the only open session.
+  Closing is the one act that must not hit a session of the user's by default.
 - **`follow_*` calls end.** MCP calls are request and response, so live data comes
   in windows of at most 30 s or 1000 events. Router traffic has no push channel;
   `follow_traffic` polls it about every 150 ms, and loses nothing between polls.
@@ -202,12 +210,13 @@ plus endpoints generating traffic.
 - Uses the `rmcp` crate with `#[tool_router]` + `#[tool]` macros, `stdio` transport, tokio multi-thread runtime.
 - Socket helper (`send_socket_command`) lives inline — intentionally duplicated from `bin/bothwire.rs` to keep the MCP binary independent of the main CLI. If the two drift, fix both.
 - Unit tests (`src/bin/bothwire_mcp.rs::tests`) use a fake Unix socket listener that captures the request and replies with a canned response. These don't need the Bothwire app. The headless-session tests use a tiny throwaway shell script as a stand-in for the `bothwire` binary (`BOTHWIRE_BIN` override), so they exercise the spawn/parse/kill path without serial hardware.
-- **Test-only env overrides.** Alongside `BOTHWIRE_BIN` and `BOTHWIRE_MCP_REGISTRY`, `app_socket()` honours **`BOTHWIRE_MCP_APP_SOCKET`** (gh #177). Production never sets it; the tests point it at a fake app server — or at an address nothing serves — so the app-facing paths (`health`, the app pre-flight, `serial_connect`'s headless fallback) are deterministic instead of depending on whichever real Bothwire happens to be running on the machine. Tests that set it hold `APP_SOCKET_LOCK`; lock order where several are needed is `BOTHWIRE_BIN_LOCK` → `APP_SOCKET_LOCK` → `TIMEOUT_ENV_LOCK`.
-- The **stdio handshake itself** is covered by an integration test, `src-tauri/tests/mcp_stdio.rs`: it spawns the built binary, speaks newline-delimited JSON-RPC (`initialize` → `notifications/initialized` → `tools/list`), and asserts the tool count per profile, unique names, and that every tool carries a description and an object input schema. **Bump the count assertion when adding or removing a `#[tool]`.** The same file pins the tool contract (gh #316) — schema snapshots, the `core` budget, error shapes, and the golden workflows; see "What is automated" in the test plan.
+- **Test-only env overrides.** Alongside `BOTHWIRE_BIN` and `BOTHWIRE_MCP_REGISTRY`, `app_socket()` honours **`BOTHWIRE_MCP_APP_SOCKET`** (gh #177). Production never sets it; the tests point it at a fake app server — or at an address nothing serves — so the app-facing paths (`health`, the app pre-flight, `serial_open`'s headless fallback) are deterministic instead of depending on whichever real Bothwire happens to be running on the machine. Tests that set it hold `APP_SOCKET_LOCK`; lock order where several are needed is `BOTHWIRE_BIN_LOCK` → `APP_SOCKET_LOCK` → `TIMEOUT_ENV_LOCK`.
+- The **stdio handshake itself** is covered by an integration test, `src-tauri/tests/mcp_stdio.rs`: it spawns the built binary, speaks newline-delimited JSON-RPC (`initialize` → `notifications/initialized` → `tools/list`), and asserts the tools of each tier, unique names, and that every tool carries a description and an object input schema. **Change the lists when adding or removing a `#[tool]`.** The same file pins the tool contract (gh #316) — schema snapshots, the `basic` budget, error shapes, and the golden workflows; see "What is automated" in the test plan.
 - `src-tauri/tests/direct_lifecycle.rs` (Linux-only, PTY-backed) drives the real `bothwire direct` binary: it must exit *successfully* and unlink its session socket on SIGTERM/SIGHUP/SIGINT — the `ctrlc` `termination` feature (gh #172) in action rather than by inspection — and it must survive a supervisor that stops reading its stdout. Two ordering rules in `run_direct` follow from that and must be kept: the signal handler is installed **before** anything is announced (a supervisor can stop the session the instant it reads the `Session:` line), and the announcements use best-effort `writeln!`, never `println!` — `read_session_id` drops its pipe handle after the first line, and `println!` panics on the resulting EPIPE.
-- `direct_connect`/`direct_disconnect` track child processes in `DirectRegistry` (an `Arc`-shared map of `session_id → TrackedSession {record, Option<Child>}`, mirrored to `mcp-sessions.json` in the config folder on every change). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced. On MCP startup, persisted records are adopted with `child: None` and stopped by pid (`kill_adopted_pid`: SIGINT — which `bothwire direct` traps for a clean shutdown — escalating to SIGKILL; `taskkill /T /F` with its exit status checked on Windows) after a `pid_identity` check so a recycled pid is never killed; `sessions_discover` prunes an adopted entry only after `pid_alive` confirms the process is gone (never on a socket probe alone), so a just-spawned or merely-busy child can't be dropped.
-- `serial_probe` (`run_serial_probe`) = reuse-scan (probe every UUID-named session socket for a matching connected port) → else `spawn_direct_session` → `probe_io` (note where the data starts, optional send, `wait_for` or a timed window, then one bounded `read` from there; nothing is cleared) → auto-teardown of what it opened. `wait_for` timing out is reported as `matched: false`, not an error. Session-socket scans filter on UUID-shaped names (`looks_like_session_id`) so unrelated `bothwire-*` sockets are never probed.
-- Reads go through the per-session socket's `read` command (`run_serial_receive`, `probe_io`) and `hex_dump` with a `max_bytes` (`run_hex_dump`), both described in [PythonScriptingBridge.md](../PythonScriptingBridge.md#reading-exact-bytes). The bytes come from a bounded ring, `src/receive_buffer.rs`. `ReadPositions` remembers how far reads without a `cursor` have got; it is in memory only.
+- `serial_open`/`serial_close` track child processes in `DirectRegistry` (an `Arc`-shared map of `session_id → TrackedSession {record, Option<Child>}`, mirrored to `mcp-sessions.json` in the config folder on every change). Startup is detected by reading the child's stdout `Session:` line on a worker thread with an `mpsc::recv_timeout` ceiling (`DIRECT_STARTUP_TIMEOUT`, 10s); on failure the child is killed and its stderr surfaced. On MCP startup, persisted records are adopted with `child: None` and stopped by pid (`kill_adopted_pid`: SIGINT — which `bothwire direct` traps for a clean shutdown — escalating to SIGKILL; `taskkill /T /F` with its exit status checked on Windows) after a `pid_identity` check so a recycled pid is never killed; discovery prunes an adopted entry only after `pid_alive` confirms the process is gone (never on a socket probe alone), so a just-spawned or merely-busy child can't be dropped.
+- `serial_open` (`run_serial_open`) = reuse-scan (probe every UUID-named session socket for a matching connected port, then compare the settings that were asked for) → else `create_session` in the app → else `spawn_direct_session`. Session-socket scans filter on UUID-shaped names (`looks_like_session_id`) so unrelated `bothwire-*` sockets are never probed.
+- `serial_read` and `serial_command` hold one connection for the whole call (`SessionLink`). Every connection is an attach, a hello and a detach in the session's activity log, and waiting for a quiet line looks about 25 times a second.
+- Reads go through the per-session socket's `read` command (`read_received`) and `hex_dump` with a `max_bytes` (`run_hex_dump`), both described in [PythonScriptingBridge.md](../PythonScriptingBridge.md#reading-exact-bytes). The bytes come from a bounded ring, `src/receive_buffer.rs`. `ReadPositions` remembers how far reads without a `cursor` have got; it is in memory only.
 - `follow_hex`/`follow_decoder` use `collect_events` (in `bothwire_mcp.rs`): a dedicated connection that sends `subscribe`, drains newline-delimited events, then sends a best-effort `unsubscribe` and closes (disconnecting also tears the subscription down server-side). `follow_traffic` uses `collect_traffic`: an incremental `router_traffic` poll loop seeded by a cursor probe (`since: u64::MAX` returns no entries but reports `next_index`). Both run under `tokio::task::spawn_blocking` so long windows don't stall the async runtime. Windows are clamped by `follow_window` (30 s / 1000 events hard caps).
 - **Deadlines are enforced with a reader thread + `mpsc::recv_timeout`, never socket read timeouts** — `LocalStream::set_read_timeout` is a documented no-op on Windows (named pipes via the `interprocess` crate have no per-read timeout), so a timeout-based read loop blocks forever on a quiet pipe. `spawn_line_reader` owns the blocking `read_line` loop on a dedicated thread and forwards lines over a channel; `collect_events` and `send_socket_command` (10 s per-request ceiling) only ever block in `recv_timeout` against the remaining deadline. Keep this pattern for any future read-with-deadline code in the MCP server.
 - **Windows split-half gotcha**: `into_split` halves of a named pipe share one handle — the connection only closes once *both* halves drop, so dropping just the send half does **not** EOF the peer (unlike Unix, where `LocalWriter::shutdown` is a real `SHUT_RDWR`). Two consequences baked into the code: (1) `send_socket_command` never splits — the whole stream moves into the one-shot reader thread, which drops it (a real close) after reading the response; (2) `collect_events` teardown drops its channel receiver *first*, then sends `unsubscribe` — the server's `{"ok":true}` response is the line that makes the reader thread's send fail, exit, and release its RecvHalf. Test fakes must likewise close server-side (after answering `unsubscribe`) rather than wait on client EOF, and every socket test runs under a 30 s `with_watchdog` so a regression fails fast instead of stalling CI.

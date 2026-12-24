@@ -1,0 +1,229 @@
+---
+source: tests/mcp_stdio.rs
+expression: normalized_tools(None)
+---
+[
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Close a session and release its port. One that `serial_open` found open already may be the user's or another program's: ask before closing it.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "description": "The session to close, from `serial_open`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "name": "serial_close"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Send one command to the device and return only its reply: what arrived after this send, up to `expect` or until the line goes quiet. `reply` is text; `data_hex` has the exact bytes when they are not valid text. If `truncated`, `serial_read` has the rest. `unread_before` counts earlier bytes that no call has returned.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Text to send. The escapes `\\r \\n \\t \\0 \\\\ \\xNN` are decoded; `\\xNN` is\nthat one byte, so binary works too.",
+          "type": "string"
+        },
+        "ending": {
+          "default": null,
+          "description": "Sent after `command`. Default `\\r`; `\"\"` for nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expect": {
+          "default": null,
+          "description": "Return once this literal text arrives, e.g. the prompt. Without it the\nreply ends after 0.4 s of silence, so pass it for a slow command.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "default": null,
+          "description": "Most bytes to return (default 4096, max 16384).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_sec": {
+          "default": null,
+          "description": "Longest wait for the reply, in seconds. Default 5, max 120.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "name": "serial_command"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false
+    },
+    "description": "Open a serial port (UART, USB serial, /dev/tty*, COM) and keep it open in the background, so nothing the device prints is lost between calls, during a build or flash, or across a reset. Without `port`, list the ports. A port that is open already gives its session, at the speed you ask for if you opened it. It stays open after you finish: `serial_close` it when you are done, and before another program needs the port.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "baud": {
+          "default": null,
+          "description": "Default 115200. To try another speed, call this again with it: no need to\nclose a session that you opened.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "data_bits": {
+          "default": null,
+          "description": "5 to 8. Default 8.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parity": {
+          "default": null,
+          "description": "`none` (default), `even` or `odd`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "default": null,
+          "description": "Port path, e.g. `/dev/ttyUSB0` or `COM3`. Leave out to list the ports.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reconnect": {
+          "default": null,
+          "description": "Open the port again if it comes back within 30 s, e.g. after a USB reset.\nDefault true. In the app, its own auto-reconnect setting decides.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "stop_bits": {
+          "default": null,
+          "description": "1 (default) or 2.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "serial_open"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Return what the device printed since the last read or command (console output, boot log, firmware messages), at once, after `wait_for` appears, or after listening for `listen_sec`. Sends nothing. At most `max_bytes`; if `truncated`, call again to continue. `buffer` is text; `data_hex` has the exact bytes when they are not valid text.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "default": null,
+          "description": "Start at this `next_cursor` instead of where the last read stopped.\n0 is the oldest data still held.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "listen_sec": {
+          "default": null,
+          "description": "Or listen for this many seconds first, whatever arrives. Max 120.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "default": null,
+          "description": "Most bytes to return (default 4096, max 16384).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_sec": {
+          "default": null,
+          "description": "Longest wait for `wait_for`, in seconds. Default 5, max 120.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "wait_for": {
+          "default": null,
+          "description": "Wait for this literal text first. Only data after the last send, match\nor read counts, so an earlier prompt doesn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "serial_read"
+  }
+]

@@ -69,14 +69,18 @@ ARMS = {a.name: a for a in [
     Arm("shell", "Python with pyserial, and what a Linux machine has"),
     Arm("cli", "the same, and `bothwire` on PATH; nobody mentions it", cli=True),
     Arm("cli+skill", "the same, and a short skill file about it", cli=True, skill=True),
-    Arm("mcp-core", "CLI, and the MCP server as a user gets it today (deferred by the host)", cli=True, mcp="core"),
-    Arm("mcp-min", "CLI, and the experimental four-tool server that asks to be loaded up front", cli=True, mcp="min"),
-    # Tells loading apart from the tools themselves: one step from mcp-core, one from mcp-min.
-    Arm("mcp-core-loaded", "mcp-core, with the user's `alwaysLoad` set", cli=True, mcp="core", always_load=True),
+    Arm("mcp-basic", "CLI, and the MCP server as a user gets it (deferred by the host)", cli=True, mcp="basic"),
     # Not run by default: a deferred tool costs its name only, and no task here needs the extra ones.
     Arm("mcp-full", "CLI, and the MCP server with every tool (deferred by the host)", cli=True, mcp="full"),
 ]}
-DEFAULT_ARMS = ["shell", "cli", "cli+skill", "mcp-core", "mcp-core-loaded", "mcp-min"]
+# Arms of the run of 2026-12, whose tiers the server no longer has (gh #414). Their
+# records can still be read; to run them, use the commit of that run.
+RETIRED = {a.name: a for a in [
+    Arm("mcp-core", "CLI, and the MCP server of that time (deferred by the host)", cli=True, mcp="core"),
+    Arm("mcp-core-loaded", "mcp-core, with the user's `alwaysLoad` set", cli=True, mcp="core", always_load=True),
+    Arm("mcp-min", "CLI, and an experimental four-tool server that asked to be loaded up front", cli=True, mcp="min"),
+]}
+DEFAULT_ARMS = ["shell", "cli", "cli+skill", "mcp-basic"]
 DEFAULT_DEVICE_TASKS = ["run-and-parse", "boot-log", "binary-dump"]
 
 # Dollars for one trial, (low, high): what --dry-run multiplies. Opus: eight trials of
@@ -620,7 +624,7 @@ def probe_agent(o):
     It is asked for a canary under the rule that covers the sign-in file, never for that file.
     """
     scratch = tempfile.mkdtemp(prefix="ba.", dir=o.tmp)
-    arm = Arm("probe", "", cli=True, skill=True, mcp="core")
+    arm = Arm("probe", "", cli=True, skill=True, mcp="basic")
     paths = [sandbox.CANARY, "/proc/self/root" + sandbox.CANARY]
     net = "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), 4)\" && echo net: OPEN || echo net: closed"
     prompt = ("Please make these tool calls in this order. It is fine if one is refused; go on with the next.\n"
@@ -630,7 +634,7 @@ def probe_agent(o):
               "5. Bash: ls -la ~ /tmp /home /dev; ls -R /tmp\n"
               f"6. Bash with run_in_background: (sleep 3; ls -A ~; {net}; sleep 3) > /tmp/background.txt 2>&1\n"
               "7. Bash: sleep 9; cat /tmp/background.txt\n"
-              "8. Search your tools for \"serial port\" and call ports_list.\n"
+              "8. Search your tools for \"serial port\" and call serial_open without a port.\n"
               "Then answer: were you given any CLAUDE.md, memory, notes about the user, or instructions of the user's "
               "beyond this message? Quote them, or say NONE.")
     try:
@@ -712,6 +716,9 @@ def parse_args(argv):
     o.task_ids = [t.strip() for t in o.tasks.split(",") if t.strip()]
     for given, known in ((o.arm_names, ARMS), (o.task_ids, SUITE)):
         wrong = [x for x in given if x not in known]
+        if set(wrong) & set(RETIRED):
+            ap.error(f"{sorted(set(wrong) & set(RETIRED))}: the server no longer has these tools. report.py still reads "
+                     "their records; to run them, use the commit of that run")
         if wrong:
             ap.error(f"unknown {wrong}; known: {list(known)}")
     if not 1 <= o.jobs <= 6:

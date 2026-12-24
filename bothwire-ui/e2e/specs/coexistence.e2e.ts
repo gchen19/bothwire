@@ -4,7 +4,7 @@
 // /tmp/bothwire-app.sock (lib.rs setup). This spec proves that, *while the GUI is
 // running*, the two external control surfaces can reach it:
 //   1. the `bothwire` CLI  — `sessions list --json` → AppControlServer list_sessions
-//   2. the `bothwire-mcp` server — MCP `app_status` tool → AppControlServer app_status
+//   2. the `bothwire-mcp` server — MCP `health` tool → AppControlServer app_status
 //
 // Without this, a broken socket binding would silently disable all CLI/MCP
 // control while the GUI itself still looks fine.
@@ -32,7 +32,10 @@ function mcpCallTool(
   timeoutMs = 20_000,
 ): Promise<any> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(serverBin, [], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(serverBin, [], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, BOTHWIRE_MCP_TOOLS: "full" },
+    });
     let stdout = "";
     let settled = false;
     const timer = setTimeout(() => finish(new Error(`MCP call timed out:\n${stdout}`)), timeoutMs);
@@ -105,13 +108,13 @@ describe("GUI + CLI/MCP coexistence", () => {
     assert.ok(Array.isArray(parsed.sessions), `expected sessions array, got: ${out}`);
   });
 
-  it("bothwire-mcp reaches the running app via the app_status tool", async () => {
-    const result = await mcpCallTool(binPath("bothwire-mcp"), "app_status");
+  it("bothwire-mcp reaches the running app via the health tool", async () => {
+    const result = await mcpCallTool(binPath("bothwire-mcp"), "health");
     // MCP tool result: { content: [{ type: "text", text: "<json>" }], ... }
     const text = result?.content?.[0]?.text;
     assert.ok(text, `no text content in MCP result: ${JSON.stringify(result)}`);
-    const status = JSON.parse(text);
-    assert.strictEqual(status.ok, true, `app_status not ok: ${text}`);
-    assert.strictEqual(status.running, true, `app not reported running: ${text}`);
+    const health = JSON.parse(text);
+    assert.strictEqual(health.ok, true, `health not ok: ${text}`);
+    assert.strictEqual(health.app?.running, true, `app not reported running: ${text}`);
   });
 });

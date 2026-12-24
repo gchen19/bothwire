@@ -66,6 +66,7 @@ print_old_mcp() {
         claude mcp get binate >/dev/null 2>&1 </dev/null; then
         # Without -s it is removed from whichever scope has it.
         old_found "claude mcp remove binate"
-        echo "  Permission rules for mcp__binate__* do not carry over; the tools are now mcp__bothwire__*."
+        echo "  Permission rules for mcp__binate__* do not carry over; the tools are now mcp__bothwire__*,"
+        echo "  and some have new names: docs/Upgrading.md has the list."
     fi
 }

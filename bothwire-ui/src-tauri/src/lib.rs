@@ -579,7 +579,7 @@ fn build_script_deps(
         step_gate: Arc::new(StepGate::new()),
         current_run_id: Arc::new(Mutex::new(None)),
         shutdown,
-        // GUI-hosted: never expose a killable pid to `direct_disconnect`.
+        // GUI-hosted: never expose a killable pid to `serial_close`.
         host_pid: None,
         activity: Arc::new(crate::activity::ActivityLog::new()),
         attached_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

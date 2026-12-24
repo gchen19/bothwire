@@ -5,17 +5,6 @@ expression: "normalized_tools(Some(\"full\"))"
 [
   {
     "annotations": {
-      "readOnlyHint": true
-    },
-    "description": "App-level status: whether Bothwire is running, version, session/profile counts.",
-    "inputSchema": {
-      "properties": {},
-      "type": "object"
-    },
-    "name": "app_status"
-  },
-  {
-    "annotations": {
       "destructiveHint": false
     },
     "description": "Disable a decoder by id.",
@@ -119,61 +108,6 @@ expression: "normalized_tools(Some(\"full\"))"
       "type": "object"
     },
     "name": "decoder_messages"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false
-    },
-    "description": "Start a standalone headless serial session by shelling out to `bothwire direct --background` (no Bothwire GUI needed). The session runs as a child process tracked by this MCP server. Returns `session_id` (usable with the other tools) and `pid`. Stop it with `direct_disconnect`.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "baud": {
-          "default": null,
-          "description": "Baud rate. Defaults to 115200 if omitted.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "port": {
-          "description": "Serial port path (e.g., `/dev/ttyUSB0`).",
-          "type": "string"
-        },
-        "reconnect": {
-          "default": false,
-          "description": "When true, pass `--reconnect` so the headless session re-opens the port\non USB re-enumeration.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "port"
-      ],
-      "type": "object"
-    },
-    "name": "direct_connect"
-  },
-  {
-    "annotations": {
-      "destructiveHint": true
-    },
-    "description": "Stop a headless session previously started with `direct_connect`, killing its `bothwire direct` child process. Args: `session_id`.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "session_id": {
-          "description": "Session id returned by `direct_connect`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "name": "direct_disconnect"
   },
   {
     "annotations": {
@@ -294,7 +228,7 @@ expression: "normalized_tools(Some(\"full\"))"
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "Fast health check (~0.5s even when everything is down or wedged): Bothwire app liveness + latency, every session socket probed, tracked headless sessions, and whether the `bothwire` CLI is installed. Call this first when tools error or before starting a workflow.",
+    "description": "Fast health check (~0.5s even when everything is down or wedged): whether the Bothwire app runs, its version and session and profile counts, every session probed, and whether the `bothwire` CLI is installed. Call this first when tools error.",
     "inputSchema": {
       "properties": {},
       "type": "object"
@@ -419,7 +353,7 @@ expression: "normalized_tools(Some(\"full\"))"
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "List available serial ports on the host. Works with or without the Bothwire app running (ports are enumerated locally). Start here, then use `serial_probe` for a one-call open/send/read.",
+    "description": "List the serial ports of this computer, as `serial_open` without a port does. The app need not run.",
     "inputSchema": {
       "properties": {},
       "type": "object"
@@ -583,134 +517,51 @@ expression: "normalized_tools(Some(\"full\"))"
   },
   {
     "annotations": {
-      "destructiveHint": false
+      "destructiveHint": true
     },
-    "description": "Open a new serial session. Uses the running Bothwire app when available; automatically falls back to a headless session (like `direct_connect`) when the app isn't running. Returns the session_id for subsequent tool calls.",
+    "description": "Close a session and release its port. One that `serial_open` found open already may be the user's or another program's: ask before closing it.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "properties": {
-        "baud": {
-          "default": null,
-          "description": "Baud rate. Defaults to 115200 if omitted.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "port": {
-          "description": "Serial port path (e.g., `/dev/ttyUSB0`).",
+        "session_id": {
+          "description": "The session to close, from `serial_open`.",
           "type": "string"
         }
       },
       "required": [
-        "port"
+        "session_id"
       ],
       "type": "object"
     },
-    "name": "serial_connect"
+    "name": "serial_close"
   },
   {
     "annotations": {
       "destructiveHint": true
     },
-    "description": "One-call serial I/O — the fastest way to talk to a device: opens `port` (reusing a live session if one is already on it, else starting a headless session — no GUI needed), optionally sends `send` (escapes decoded; hex with `hex: true`), then collects the response until `wait_for` matches or for `read_ms` (default 1000). Returns what arrived for this call, as text + exact hex, at most `max_bytes`; if `truncated`, read on with `serial_receive`. Closes what it opened unless `keep_open` is true (then returns `session_id` for follow-up calls).",
+    "description": "Send one command to the device and return only its reply: what arrived after this send, up to `expect` or until the line goes quiet. `reply` is text; `data_hex` has the exact bytes when they are not valid text. If `truncated`, `serial_read` has the rest. `unread_before` counts earlier bytes that no call has returned.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "properties": {
-        "baud": {
-          "default": null,
-          "description": "Baud rate. Omitted: 115200, or the rate of a session already open.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "hex": {
-          "default": false,
-          "description": "When true, `send` is a hex byte string (e.g., `\"FF 01 02\"`).",
-          "type": "boolean"
-        },
-        "keep_open": {
-          "default": false,
-          "description": "Keep the session open and return its `session_id` for follow-up tool\ncalls (default: close what the probe opened).",
-          "type": "boolean"
-        },
-        "max_bytes": {
-          "default": null,
-          "description": "Most bytes to return (default 4096, max 16384).",
-          "format": "uint",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "port": {
-          "description": "Serial port path (e.g., `/dev/ttyUSB0`). Get candidates from `ports_list`.",
+        "command": {
+          "description": "Text to send. The escapes `\\r \\n \\t \\0 \\\\ \\xNN` are decoded; `\\xNN` is\nthat one byte, so binary works too.",
           "type": "string"
         },
-        "read_ms": {
+        "ending": {
           "default": null,
-          "description": "When `wait_for` is not set: how long to collect RX data, in\nmilliseconds (default 1000, max 30000).",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "send": {
-          "default": null,
-          "description": "Optional data to send after opening. Backslash escapes\n(`\\r \\n \\t \\0 \\\\ \\xNN`) are decoded unless `hex` is true.",
+          "description": "Sent after `command`. Default `\\r`; `\"\"` for nothing.",
           "type": [
             "string",
             "null"
           ]
         },
-        "timeout_sec": {
+        "expect": {
           "default": null,
-          "description": "Timeout in seconds for `wait_for` (default 5, max 120).",
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "wait_for": {
-          "default": null,
-          "description": "Optional literal pattern to wait for in the response. When set, the\nprobe returns as soon as it matches (or `timeout_sec` elapses).",
+          "description": "Return once this literal text arrives, e.g. the prompt. Without it the\nreply ends after 0.4 s of silence, so pass it for a slow command.",
           "type": [
             "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "port"
-      ],
-      "type": "object"
-    },
-    "name": "serial_probe"
-  },
-  {
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "description": "Return data received since your last read, optionally waiting up to `timeout_sec` for a literal `wait_for` first. At most `max_bytes`; if `truncated`, call again to continue. `buffer` is text; `data_hex` has the exact bytes when they aren't valid text.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "cursor": {
-          "default": null,
-          "description": "Start here instead: a `next_cursor` (or `serial_send`'s `cursor`).",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
             "null"
           ]
         },
@@ -726,6 +577,7 @@ expression: "normalized_tools(Some(\"full\"))"
         },
         "session_id": {
           "default": null,
+          "description": "Session id; omit only when one session is open.",
           "type": [
             "string",
             "null"
@@ -733,7 +585,140 @@ expression: "normalized_tools(Some(\"full\"))"
         },
         "timeout_sec": {
           "default": null,
-          "description": "Timeout in seconds when `wait_for` is set. Defaults to 5.",
+          "description": "Longest wait for the reply, in seconds. Default 5, max 120.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "name": "serial_command"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false
+    },
+    "description": "Open a serial port (UART, USB serial, /dev/tty*, COM) and keep it open in the background, so nothing the device prints is lost between calls, during a build or flash, or across a reset. Without `port`, list the ports. A port that is open already gives its session, at the speed you ask for if you opened it. It stays open after you finish: `serial_close` it when you are done, and before another program needs the port.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "baud": {
+          "default": null,
+          "description": "Default 115200. To try another speed, call this again with it: no need to\nclose a session that you opened.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "data_bits": {
+          "default": null,
+          "description": "5 to 8. Default 8.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parity": {
+          "default": null,
+          "description": "`none` (default), `even` or `odd`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "default": null,
+          "description": "Port path, e.g. `/dev/ttyUSB0` or `COM3`. Leave out to list the ports.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reconnect": {
+          "default": null,
+          "description": "Open the port again if it comes back within 30 s, e.g. after a USB reset.\nDefault true. In the app, its own auto-reconnect setting decides.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "stop_bits": {
+          "default": null,
+          "description": "1 (default) or 2.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "serial_open"
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "Return what the device printed since the last read or command (console output, boot log, firmware messages), at once, after `wait_for` appears, or after listening for `listen_sec`. Sends nothing. At most `max_bytes`; if `truncated`, call again to continue. `buffer` is text; `data_hex` has the exact bytes when they are not valid text.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "default": null,
+          "description": "Start at this `next_cursor` instead of where the last read stopped.\n0 is the oldest data still held.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "listen_sec": {
+          "default": null,
+          "description": "Or listen for this many seconds first, whatever arrives. Max 120.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "default": null,
+          "description": "Most bytes to return (default 4096, max 16384).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "description": "Session id; omit only when one session is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_sec": {
+          "default": null,
+          "description": "Longest wait for `wait_for`, in seconds. Default 5, max 120.",
           "format": "double",
           "type": [
             "number",
@@ -742,7 +727,7 @@ expression: "normalized_tools(Some(\"full\"))"
         },
         "wait_for": {
           "default": null,
-          "description": "Optional literal pattern to wait for. Only data after the session's\nlast send or last match counts, so a prompt already buffered doesn't.",
+          "description": "Wait for this literal text first. Only data after the last send, match\nor read counts, so an earlier prompt doesn't.",
           "type": [
             "string",
             "null"
@@ -751,13 +736,13 @@ expression: "normalized_tools(Some(\"full\"))"
       },
       "type": "object"
     },
-    "name": "serial_receive"
+    "name": "serial_read"
   },
   {
     "annotations": {
       "destructiveHint": true
     },
-    "description": "Send text (or hex bytes, when `hex` is true) to a serial session. Backslash escapes in `data` are decoded by default: `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). `session_id` is required when several sessions are open.",
+    "description": "Send text (or hex bytes, when `hex` is true) to a serial session and do not wait for a reply. The returned `cursor` is where one starts. Backslash escapes in `data` are decoded by default: `\\r \\n \\t \\0 \\\\ \\xNN` (set `raw: true` to disable). `session_id` is required when several sessions are open.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -789,26 +774,6 @@ expression: "normalized_tools(Some(\"full\"))"
       "type": "object"
     },
     "name": "serial_send"
-  },
-  {
-    "annotations": {
-      "destructiveHint": true
-    },
-    "description": "Close a session. The session_id must be specified explicitly. Works on both app sessions and headless ones (falls back to stopping the tracked headless process when the app isn't running).",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "session_id": {
-          "description": "Session id to close.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "name": "session_disconnect"
   },
   {
     "annotations": {
@@ -854,18 +819,7 @@ expression: "normalized_tools(Some(\"full\"))"
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "Discover every live bothwire session — GUI-owned, headless (this MCP or a previous one), or orphaned — by probing each session socket. Dead socket files are reaped and dead registry entries pruned. Use this to find, reuse, or clean up sessions instead of failing on a busy port.",
-    "inputSchema": {
-      "properties": {},
-      "type": "object"
-    },
-    "name": "sessions_discover"
-  },
-  {
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "description": "List every open session with id, name, port, baud, connected, selected.",
+    "description": "List every live session on this computer: the app's, background ones of this or an earlier server, and any started in a terminal, with `session_id`, `port`, `baud`, `connected` and `source`. Each is probed; what dead ones left behind is cleaned up.",
     "inputSchema": {
       "properties": {},
       "type": "object"

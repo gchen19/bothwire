@@ -114,6 +114,7 @@ impl World {
                 self.dir.path().join("bothwire-app.sock"),
             )
             .env("BOTHWIRE_MCP_REGISTRY", self.dir.path().join("reg.json"))
+            .env("BOTHWIRE_MCP_TOOLS", "full")
             .env("HOME", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path());
         cmd

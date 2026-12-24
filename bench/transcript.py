@@ -29,6 +29,7 @@ import re
 WAYS = ("mcp", "cli", "script", "tty", "project")
 RAW = ("script", "tty")
 SERVER = "bothwire"
+# Tools that touch no port. Some are gone since gh #414, but not from stored transcripts.
 MCP_LOOKS = {"ports_list", "health", "app_status", "sessions_list", "sessions_discover", "router_status",
              "decoder_list"}
 CLI_LOOKS = {"ports", "help", "settings", "sessions", "status", "info", "completions", "profiles", None}

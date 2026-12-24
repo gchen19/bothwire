@@ -196,6 +196,7 @@ fn call(home: &Home, tool: &str) -> Value {
         .env("BOTHWIRE_SOCKET_DIR", home.0.path())
         .env("BOTHWIRE_MCP_APP_SOCKET", home.0.path().join("none.sock"))
         .env("BOTHWIRE_MCP_REGISTRY", home.0.path().join("reg.json"))
+        .env("BOTHWIRE_MCP_TOOLS", "full")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -235,7 +236,7 @@ fn health_and_discovery_mention_a_running_binate() {
     let _other = UnixListener::bind(path("pair-1-2")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
 
-    for tool in ["health", "sessions_discover"] {
+    for tool in ["health", "sessions_list"] {
         let report = call(&home, tool);
         assert_eq!(report["old_version"]["sockets"], json!([live]), "{tool}");
         let note = report["old_version"]["note"].as_str().unwrap();

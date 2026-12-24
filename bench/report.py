@@ -231,7 +231,8 @@ def disagreements(rows):
 
 
 def report(rows, baseline="shell", reasons=False):
-    from agents import ARMS, SUITE
+    import agents
+    ARMS, SUITE = {**agents.ARMS, **agents.RETIRED}, agents.SUITE
     arms = order_of({r["arm"] for r in rows}, ARMS)
     ids = order_of({r["task"] for r in rows}, SUITE)
     by_arm = {a: [r for r in graded(rows) if r["arm"] == a] for a in arms}
@@ -364,8 +365,13 @@ def report(rows, baseline="shell", reasons=False):
     notes.append("The board is simulated: no reset lines, no real USB, no electrical faults. One model, one agent program and "
                  "one permission setting (everything allowed beforehand) were used; a prompt for permission, which weighs on "
                  "MCP tools and scripts alike, is not part of this.")
-    notes.append("`mcp-min` differs from `mcp-core` in three things at once: how many tools, whether they load up front, and "
-                 "what they do. Only `mcp-core-loaded`, which differs from each in one of these, can tell them apart.")
+    old = [a for a in arms if a in agents.RETIRED]
+    if old:
+        notes.append("`mcp-min` differs from `mcp-core` in three things at once: how many tools, whether they load up front, and "
+                     "what they do. Only `mcp-core-loaded`, which differs from each in one of these, can tell them apart.")
+    if old and "mcp-basic" in arms:
+        notes.append("`mcp-basic` did not run next to " + ", ".join(f"`{a}`" for a in old) + " but later, with another version "
+                     "of the server: the date and the agent program may be part of any difference.")
     out += [f"- {n}" for n in notes]
     odd = disagreements(rows)
     out.append(f"\nThe transcript and the port agree in {len(graded(rows)) - len(odd)} of {len(graded(rows))} trials."

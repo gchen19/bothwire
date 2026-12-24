@@ -32,7 +32,9 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - `bothwire sessions close <port>` closes a session by its port as well as by its
   ID, and stops a background session without the app. `sessions list` without the
   app shows the same fields as with it (#410).
-- `bothwire-mcp`, an MCP server so AI agents can work with serial devices.
+- `bothwire-mcp`, an MCP server so AI agents can work with serial devices. It offers
+  four tools (`serial_open`, `serial_read`, `serial_command`, `serial_close`), and all
+  30 with `BOTHWIRE_MCP_TOOLS=full` (#414).
 - Installers: `.dmg` (macOS, Apple Silicon and Intel), NSIS and MSI (Windows),
   `.deb` and `.rpm` (Linux with glibc 2.35 or later: Ubuntu 22.04, Debian 12,
   Fedora), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
@@ -47,6 +49,12 @@ desktop app, a command-line tool and an MCP server that share one engine.
   commands, the MCP server, the Python package and the `BOTHWIRE_*` variables
   have new names, and the old ones no longer work: see
   [Upgrading from Binate](docs/Upgrading.md) (#368).
+- Some MCP tools have new names, and the old ones no longer work. `serial_probe`,
+  `serial_connect` and `direct_connect` are now `serial_open` with `serial_command`,
+  `serial_receive` is `serial_read`, `session_disconnect` and `direct_disconnect` are
+  `serial_close`, `app_status` is in `health` and `sessions_discover` in `sessions_list`.
+  `BOTHWIRE_MCP_TOOLS` is `basic` (the default) or `full`; `core` and `min` are gone. Change
+  your permission rules: see [the list](docs/Upgrading.md#mcp-tool-names) (#414).
 
 ### Fixed
 - With several sessions open, typing, Break, DTR/RTS, macros, file sends and
@@ -63,8 +71,10 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - `bothwire receive --wait-for` and `--wait-for-regex` look only at what arrived since
   the last send, so an old `OK` no longer counts as the answer to a new command.
   `--whole-buffer` also searches what came before (#408).
-- `\xNN` above 7F in `bothwire send`, `serial_send` and `serial_probe` goes out as that
+- `\xNN` above 7F in `bothwire send` and the MCP tools that send goes out as that
   one byte. It was sent as the two bytes of a UTF-8 character (#409).
+- On Windows the list of ports keeps its order. Some ports changed places each time it
+  was read (#414).
 - The decoders of a session in the app see what you send, not only what the device
   sends: typing, macros, scripts, AI agents and Send File. Data that crosses in the two
   directions no longer ends up in one message. Send File shows in the hex view too.

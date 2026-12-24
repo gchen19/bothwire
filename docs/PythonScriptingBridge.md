@@ -206,7 +206,7 @@ so that a prompt left over from the previous command cannot end the wait:
 - `"since_send": true` searches what came after the session's last send, or everything if
   nothing was sent yet. `bothwire receive` uses it.
 - `"new_only": true` searches what came after the last send and the last match. The MCP
-  server uses it.
+  server uses it, with `"not_before": <cursor>` to leave out what it has already returned.
 
 A reply that arrived before the wait started still counts. The last send is that of any
 client, or of someone typing in the app. What the terminal answers by itself, such as the

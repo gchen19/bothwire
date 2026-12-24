@@ -45,12 +45,17 @@ fn push(out: &mut Vec<u8>, ch: char) {
 }
 
 /// The session command that sends the bytes `input` stands for.
+pub fn send_command(input: &str) -> serde_json::Value {
+    send_bytes_command(interpret_escapes(input))
+}
+
+/// The session command that sends `bytes`.
 ///
 /// Commands are JSON, which carries text: bytes that aren't UTF-8 need
 /// `send_hex`. Either way it is a single send. Text still goes as `send`, which
 /// is all that some sessions and scripts look at.
-pub fn send_command(input: &str) -> serde_json::Value {
-    match String::from_utf8(interpret_escapes(input)) {
+pub fn send_bytes_command(bytes: Vec<u8>) -> serde_json::Value {
+    match String::from_utf8(bytes) {
         Ok(text) => serde_json::json!({"cmd": "send", "data": text}),
         Err(e) => {
             let hex: Vec<String> = e.as_bytes().iter().map(|b| format!("{b:02X}")).collect();

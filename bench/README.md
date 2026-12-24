@@ -140,8 +140,8 @@ bytes with the `BEGIN n` … `END` check.
   `BOTHWIRE_SOCKET_DIR` pointed at a private temp dir. Pass `--bothwire PATH` or put `bothwire` on
   `PATH`; without one every trial is `skipped`. CI runs it on 5 seeds against the debug build
   that `cargo test` makes.
-- **`reference-mcp`**: the same playbook through `bothwire-mcp` over stdio: `direct_connect`,
-  `serial_send` in hex, `serial_receive` following `next_cursor`, `send_break`. It covers what
+- **`reference-mcp`**: the same playbook through `bothwire-mcp` over stdio: `serial_open`,
+  `serial_send` in hex, `serial_read` following `next_cursor`, `send_break`. It covers what
   an agent in arm A depends on, exact bytes and nothing missed between reads (gh #363). It
   finds `bothwire-mcp` beside `bothwire`, and is run in CI the same way.
 
@@ -177,13 +177,23 @@ would go over into paid extra usage, at a share of the limit (`--max-usage`), an
 | `shell` | Python with pyserial, and what the machine has |
 | `cli` | and `bothwire` on `PATH`; nothing mentions it |
 | `cli+skill` | and a short skill file about it |
-| `mcp-core` | the CLI, and the MCP server as a user gets it today: Claude Code shows the tools' names and loads the rest on request |
-| `mcp-core-loaded` | the same with the user's `alwaysLoad`: all its tools are in view from the start |
-| `mcp-min` | the CLI, and an experimental server profile (`BOTHWIRE_MCP_TOOLS=min`): four tools that ask to be loaded up front |
-| `mcp-full` | not run by default: the CLI, and the server with all tools, loaded on request. Only their names cost anything, and no task here needs the extra ones |
+| `mcp-basic` | the CLI, and the MCP server as a user gets it, with its four `basic` tools: Claude Code shows the tools' names and loads the rest on request |
+| `mcp-full` | not run by default: the same with all 30 tools. Only their names cost anything, and no task here needs the extra ones |
 
-`mcp-core` and `mcp-core-loaded` differ only in loading, `mcp-core-loaded` and `mcp-min` only in
-the tools. No arm has both the skill and the server.
+No arm has both the skill and the server.
+
+The run of December 2026 had other tools, before #414. Its records can still be read, but these arms
+can no longer be run:
+
+| Arm | Installed |
+|---|---|
+| `mcp-core` | the CLI, and the server with the 23 tools it offered then, loaded on request |
+| `mcp-core-loaded` | the same with the user's `alwaysLoad`: all its tools were in view from the start |
+| `mcp-min` | the CLI, and an experiment: four tools that asked to be loaded up front. `basic` came out of it |
+| `mcp-full` | the same name as today, but the 34 tools of that time. Don't put its records in one report with new ones |
+
+`mcp-core` and `mcp-core-loaded` differed only in loading, `mcp-core-loaded` and `mcp-min` only in
+the tools.
 
 Everything else is the same: model, prompt, limits, allowed tools (all allowed
 beforehand), a fresh working directory and board. All arms of one seed and task run next
@@ -261,7 +271,7 @@ in `transcript.py` change, `report.py --sort-again` applies them to stored trans
 and task with an exact test, and ends with what the sample cannot show. A difference in
 passing needs at least six pairs that differ, all the same way, before p falls below
 0.05. A pilot of two seeds can show what agents reach for, but not a small
-difference in success. `mcp-min` differs from `mcp-core` in the number of tools, in
+difference in success. `mcp-min` differed from `mcp-core` in the number of tools, in
 loading and in design at once.
 
 Costs are not the ones reported: they are worked out as if every trial had started with an
@@ -271,7 +281,7 @@ out of time reports no cost and ranks above all others. *$ per pass* counts fail
 
 ### The first real run
 
-Decided before it, so that the result cannot choose the question. The model, the total ($40) and
+The names of the arms and tools are the ones of that time; see [Arms](#arms). Decided before it, so that the result cannot choose the question. The model, the total ($40) and
 "more seeds on fewer tasks" were asked for; the rest follows from them:
 
 ```bash
@@ -295,6 +305,21 @@ python3 bench/agents.py --bothwire PATH --out bench/runs/opus --model claude-opu
   helps* if `mcp-core-loaded` is a first choice more often than `mcp-core`.
 
 [The result of the Sonnet run](results/2026-12-sonnet.md): all 350 trials. The Opus sample has not been run.
+
+### The trials of `basic`
+
+[They passed](results/2026-12-sonnet-basic.md): 20 of 20, on all marks.
+
+`mcp-min` was only ever measured in view from the start. `basic` is loaded on request, so it is run
+before it goes to users (#414): 20 trials on the same tasks and on seeds 0 to 3, with the model and the
+limits of the run above, so that each has a partner there.
+
+```bash
+python3 bench/agents.py --bothwire PATH --out bench/runs/basic --model claude-sonnet-5-6 --seeds 4 --jobs 2 \
+  --arms mcp-basic --tasks $TASKS --max-trial-usd 0.60 --max-total-usd 3
+python3 bench/report.py bench/runs/basic                                         # did they pass, was it the first way, was the port left open
+python3 bench/report.py bench/runs/basic bench/runs/sonnet --baseline mcp-core   # against the earlier arms, pair by pair
+```
 
 Not covered: reset lines (a pty has none), real hardware (#319), permission prompts, other
 agent programs, and hosts without a shell, where MCP is the only way in.
