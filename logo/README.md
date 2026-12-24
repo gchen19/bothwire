@@ -80,7 +80,8 @@ operator-and-tool.
 
 Where the wire, the human and the agent meet. A rounded cell with a block cursor
 inside it. In motion (web, splash, loading states) it blinks like a real cursor
-at roughly 1.3 s — that is the only element that should ever animate.
+at roughly 1.3 s. The only other motion is the clocked mark in the project README:
+see [The moving mark](#the-moving-mark).
 
 ### The byte is a `B`
 
@@ -159,12 +160,13 @@ cd logo
 ./generate.py icons              # .icns/.ico/Tauri → dist/icons/
 ./generate.py wordmark-outline   # text → vector paths
 ./generate.py sheet              # contact sheet for eyeballing
+./generate.py animate            # the moving mark → GIF, dark and light
 ```
 
 Optional deps, each needed only by the step that uses it:
 
 ```bash
-pip install cairosvg pillow   # raster, icons, sheet
+pip install cairosvg pillow   # raster, icons, sheet, animate
 pip install fonttools         # wordmark-outline
 ```
 
@@ -204,6 +206,18 @@ array in `tauri.conf.json`, so no config change is needed.
 On macOS the `.icns` is built with `iconutil`. Off macOS the script assembles
 the ICNS container directly, which produces a byte-identical-in-practice file
 (PNG payloads for `ic07`–`ic14`) — so CI can build icons on Linux.
+
+### The moving mark
+
+`bothwire-icon-animated.gif` and `-light` are the mark at the top of the project
+README. On each tick the square wave moves to the right and the bits move down one
+slot, from the human's cells through the hub to the agent's bars. Then both rest. The
+byte is `0x42`, repeated, and the first frame is the still mark.
+
+GIF has no partial transparency, so the edges are blended into GitHub's page colours
+(`ANIM_MATTE`). On another background they show a faint outline. Offer the still SVG to
+people who ask for reduced motion, as the README does. `./generate.py` with no step does
+not rebuild the GIFs; after changing the mark, run `./generate.py animate` too.
 
 ### Outlining the wordmark
 
@@ -268,6 +282,7 @@ killed the digital read.
 | `bothwire-wordmark.svg` | Horizontal lockup for dark backgrounds: mark + `bothwire` + tagline. Live text. |
 | `bothwire-wordmark-light.svg` | The same for light backgrounds. |
 | `bothwire-wordmark-outlined.svg`, `bothwire-wordmark-light-outlined.svg` | The same two lockups, text as paths. Font-independent. |
+| `bothwire-icon-animated.gif`, `bothwire-icon-animated-light.gif` | The moving mark for the project README, on GitHub's dark and light pages. |
 | `dist/png/` | PNG set, 16–1024 px. Below 32 px these come from the small variant. |
 | `dist/icons/` | `icon.icns`, `icon.ico`, and the Tauri bundle PNGs. |
 | `dist/contact-sheet.png` | Every variant at every size, on both backgrounds. |
@@ -275,7 +290,7 @@ killed the digital read.
 ### Which one to reach for
 
 - App icon (Dock, taskbar, installer, the macOS About panel) → `bothwire-icon-app.svg`
-- README hero → `bothwire-icon.svg` / `-light`
+- README hero → `bothwire-icon-animated.gif` / `-light`, with `bothwire-icon.svg` / `-light` for reduced motion
 - Anywhere inside the Tauri UI → `bothwire-icon-adaptive.svg`
 - Favicon, tab strip, tray, ≤24 px → `bothwire-icon-small.svg`
 - macOS menu bar, any template-image slot → `bothwire-icon-mono.svg`
@@ -295,7 +310,8 @@ column merges into grey mush and you lose the entire concept.
 **Don't:**
 
 - recolour the two vertical arms to match each other — that erases the point
-- animate anything except the hub cursor
+- animate anything except the hub cursor, or the whole mark as in
+  [The moving mark](#the-moving-mark)
 - add gradients, glow, bevel or drop shadow; this is a flat, terminal-native mark
 - rotate it — the human is *above*, the agent is *below*, and that orientation is
   part of the meaning

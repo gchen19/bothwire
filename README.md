@@ -1,7 +1,9 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="logo/bothwire-icon-light.svg">
-    <img src="logo/bothwire-icon.svg" alt="" width="96">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="logo/bothwire-icon-light.svg">
+    <source media="(prefers-reduced-motion: reduce)" srcset="logo/bothwire-icon.svg">
+    <source media="(prefers-color-scheme: light)" srcset="logo/bothwire-icon-animated-light.gif">
+    <img src="logo/bothwire-icon-animated.gif" alt="" width="96">
   </picture>
 </p>
 
