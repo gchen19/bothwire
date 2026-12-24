@@ -22,8 +22,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Where the programs keep their settings (`dirs::config_dir` in Rust).
-if [ "$(uname)" = Darwin ]; then
+# Where the programs keep their settings (`src/config_dir.rs`).
+if [ -n "${BOTHWIRE_CONFIG_DIR:-}" ]; then
+    CONFIG_DIR="$BOTHWIRE_CONFIG_DIR"
+elif [ "$(uname)" = Darwin ]; then
     CONFIG_DIR="$HOME/Library/Application Support/bothwire"
 else
     CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/bothwire"

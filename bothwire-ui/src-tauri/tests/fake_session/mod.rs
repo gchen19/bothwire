@@ -116,7 +116,8 @@ impl World {
             .env("BOTHWIRE_MCP_REGISTRY", self.dir.path().join("reg.json"))
             .env("BOTHWIRE_MCP_TOOLS", "full")
             .env("HOME", self.dir.path())
-            .env("XDG_CONFIG_HOME", self.dir.path());
+            .env("XDG_CONFIG_HOME", self.dir.path())
+            .env_remove("BOTHWIRE_CONFIG_DIR");
         cmd
     }
 

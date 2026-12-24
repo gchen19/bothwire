@@ -26,7 +26,7 @@ use std::time::Duration;
 
 // ─── CLI config ──────────────────────────────────────────────────────────────
 
-/// Persistent CLI defaults stored in ~/.config/bothwire/cli.json
+/// Persistent CLI defaults, stored in `cli.json` in the config directory.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 struct CliConfig {
     #[serde(default)]

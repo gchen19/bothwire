@@ -66,9 +66,21 @@ All commands start in `bothwire-ui/`.
 | `npx tauri build` | An installer. See [Install.md](docs/Install.md#build-from-source). |
 | `cd src-tauri && cargo run --bin bothwire -- ports` | The command line. |
 
-A development build uses the same settings folder as an installed Bothwire. To keep
-them apart, point these at a folder of your own: `BOTHWIRE_SETTINGS_FILE` (a file),
-`BOTHWIRE_SOCKET_DIR` and `BOTHWIRE_MCP_REGISTRY` (a file).
+A development build uses the same settings and sockets as an installed Bothwire. To keep
+them apart, set these for the app, the command line and the MCP server:
+
+| Variable | What it moves |
+|---|---|
+| `BOTHWIRE_CONFIG_DIR` | The whole settings folder: settings, profiles, macros, decoders, Modbus clients, the command line's defaults and the MCP server's list of sessions. It is created when something is saved. |
+| `BOTHWIRE_SOCKET_DIR` | The sockets through which the programs find each other. The folder must exist and have a short path. No effect on Windows: quit the installed app there. |
+
+Use absolute paths. A relative one starts at the folder each program is started in, so two
+programs may not mean the same folder. An empty `BOTHWIRE_CONFIG_DIR` counts as not set.
+With either variable set, a first start does not
+[copy an older version's settings](docs/Upgrading.md). `BOTHWIRE_SETTINGS_FILE` and
+`BOTHWIRE_MCP_REGISTRY` move one file each, and win over the folder. An app made with
+`npx tauri build` still shares what the web view keeps itself, such as the layout of the
+script panel.
 
 No device at hand? On Linux, `python3 e2e/fake-device.py /tmp/dev0` starts a simulated
 one with a small shell, and `bothwire direct /tmp/dev0` talks to it. On macOS the serial

@@ -47,6 +47,7 @@ class Mcp:
                    BOTHWIRE_MCP_APP_SOCKET=os.path.join(workdir, "no-app.sock"), BOTHWIRE_MCP_TOOLS="full")
         for name in ("CONFIG", "DATA", "CACHE", "STATE"):
             env[f"XDG_{name}_HOME"] = os.path.join(workdir, name.lower())
+        env.pop("BOTHWIRE_CONFIG_DIR", None)      # beats HOME and XDG_CONFIG_HOME
         self.proc = subprocess.Popen([mcp_beside(bothwire)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      env=env, text=True)

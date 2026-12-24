@@ -49,6 +49,8 @@ echo "BOTHWIRE_WDIO_PORT=$BOTHWIRE_WDIO_PORT BOTHWIRE_WDIO_NATIVE_PORT=$BOTHWIRE
 E2E_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bothwire-e2e-state.XXXXXX")"
 export XDG_CONFIG_HOME="$E2E_STATE_DIR/config"
 export XDG_DATA_HOME="$E2E_STATE_DIR/data"
+# Beats XDG_CONFIG_HOME, so a value from the caller's shell must not get through.
+export BOTHWIRE_CONFIG_DIR="$XDG_CONFIG_HOME/bothwire"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 
 # 2b. Isolate the IPC socket namespace (gh #262). Socket addresses are global to

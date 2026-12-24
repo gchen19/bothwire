@@ -1218,16 +1218,12 @@ struct DirectRegistry {
     registry_path: Option<PathBuf>,
 }
 
-/// Default on-disk location: `~/.config/bothwire/mcp-sessions.json`, next to the
-/// CLI's `cli.json`. `BOTHWIRE_MCP_REGISTRY` overrides (useful for tests and
+/// Default on-disk location: `mcp-sessions.json` in the config directory, next to
+/// the CLI's `cli.json`. `BOTHWIRE_MCP_REGISTRY` overrides (useful for tests and
 /// isolated environments).
 fn default_registry_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("BOTHWIRE_MCP_REGISTRY") {
-        if !p.is_empty() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    app_lib::config_dir::config_dir().map(|d| d.join("mcp-sessions.json"))
+    use app_lib::config_dir::{config_dir, env_path};
+    env_path("BOTHWIRE_MCP_REGISTRY").or_else(|| config_dir().map(|d| d.join("mcp-sessions.json")))
 }
 
 impl DirectRegistry {

@@ -25,7 +25,7 @@ The first time you start the app, the `bothwire` command or the MCP server, it c
 - If the copy fails, Bothwire says why, starts with defaults and tries again the next time. If you saved anything in the meantime, it is kept beside the config folder in `bothwire-before-import-<date>`.
 - `sudo bothwire` does not copy your folder. Start it once as yourself.
 
-The copy is skipped when `BOTHWIRE_SETTINGS_FILE`, `BOTHWIRE_MCP_REGISTRY` or `BOTHWIRE_SOCKET_DIR` is set, because tests use those to stay away from your files.
+The copy is skipped when `BOTHWIRE_CONFIG_DIR`, `BOTHWIRE_SETTINGS_FILE`, `BOTHWIRE_MCP_REGISTRY` or `BOTHWIRE_SOCKET_DIR` is set, because tests and development builds use those to stay away from your files.
 
 ## What you need to change
 

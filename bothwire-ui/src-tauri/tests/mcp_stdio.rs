@@ -92,6 +92,7 @@ impl McpEnv {
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_STATE_HOME", home.join(".local/state"))
             .env("XDG_RUNTIME_DIR", self.path())
+            .env_remove("BOTHWIRE_CONFIG_DIR")
             .env_remove("BOTHWIRE_MCP_TIMEOUT_SECS");
     }
 
