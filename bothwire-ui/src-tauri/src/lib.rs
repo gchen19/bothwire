@@ -5574,7 +5574,7 @@ mod tests {
             reader(&[0x01, 0x02, 0x03]);
 
             assert!(seen.lock().unwrap().is_empty());
-            assert_eq!(transfer_buffer.lock().unwrap().as_slice(), &[1, 2, 3]);
+            assert_eq!(*transfer_buffer.lock().unwrap(), [1, 2, 3]);
             harness.coalescer.stop();
         }
 
