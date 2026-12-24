@@ -79,6 +79,9 @@ desktop app, a command-line tool and an MCP server that share one engine.
   was read (#414).
 - A profile saved with RTS/CTS or XON/XOFF can be opened. The profile editor saved names
   that opening a port refuses (#424).
+- `bothwire direct` ends with Ctrl+]. It said that Ctrl+C would end it, but Ctrl+C goes to
+  the device, so no key did. `--reconnect` works there too, not only with `--background`
+  (#430).
 - The decoders of a session in the app see what you send, not only what the device
   sends: typing, macros, scripts, AI agents and Send File. Data that crosses in the two
   directions no longer ends up in one message. Send File shows in the hex view too.

@@ -49,6 +49,8 @@ fn create_pty_pair() -> (std::fs::File, String) {
             .unwrap()
             .to_string();
         libc::close(slave);
+        // Not inherited: a child with a copy would never see the device go.
+        libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
         (std::fs::File::from_raw_fd(master), slave_name)
     }
 }
@@ -344,4 +346,94 @@ fn typing_in_a_foreground_session_is_a_send() {
     let _ = child.wait();
     assert!(before, "never saw the first OK (listed: {up})");
     assert_eq!(results, Some((true, false)));
+}
+
+/// gh #430: Ctrl+] leaves the session, Ctrl+C belongs to the device, and
+/// `--reconnect` works at the keyboard too.
+#[test]
+fn a_foreground_session_reconnects_and_ends_with_the_exit_key() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (link, messages) = (dir.path().join("dev"), dir.path().join("stderr"));
+    let plug_in = || {
+        let (device, port) = create_pty_pair();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(port, &link).unwrap();
+        device
+    };
+    let said = |text: &str| {
+        wait_until(Duration::from_secs(20), || {
+            std::fs::read_to_string(&messages).is_ok_and(|m| m.contains(text))
+        })
+    };
+    let line_mode = |tty: &std::fs::File| unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(tty.as_raw_fd(), &mut t), 0);
+        t.c_lflag & libc::ICANON != 0
+    };
+
+    let mut device = plug_in();
+    let (mut keyboard, tty) = create_pty_pair();
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(tty)
+        .unwrap();
+    let mut direct = Command::new(env!("CARGO_BIN_EXE_bothwire"));
+    direct
+        .arg("direct")
+        .arg(&link)
+        .arg("--reconnect")
+        .env("BOTHWIRE_SOCKET_DIR", dir.path())
+        .env("BOTHWIRE_MCP_REGISTRY", "/dev/null")
+        .stdin(tty.try_clone().unwrap())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&messages).unwrap());
+    unsafe {
+        direct.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    };
+    let mut child = KillOnDrop(direct.spawn().expect("spawn bothwire direct"));
+    assert!(said("Ctrl+]"), "the message must name the exit key");
+    assert!(
+        wait_until(SHUTDOWN_TIMEOUT, || !line_mode(&tty)),
+        "raw mode"
+    );
+
+    let mut got = [0u8; 1];
+    keyboard.write_all(b"\x03").unwrap();
+    device.read_exact(&mut got).unwrap();
+    assert_eq!(got, *b"\x03", "Ctrl+C is for the device");
+
+    drop(device);
+    assert!(said("Attempting reconnect"));
+    keyboard.write_all(b"lost").unwrap();
+    let mut device = plug_in();
+    assert!(said("Reconnected."));
+    keyboard.write_all(b"x").unwrap();
+    device.read_exact(&mut got).unwrap();
+    assert_eq!(got, *b"x", "typed while the device was away: dropped");
+
+    keyboard.write_all(b"\x1d").unwrap();
+    let mut status = None;
+    assert!(
+        wait_until(SHUTDOWN_TIMEOUT, || {
+            status = child.0.try_wait().unwrap();
+            status.is_some()
+        }),
+        "Ctrl+] must end the session"
+    );
+    assert!(status.unwrap().success());
+    assert!(line_mode(&tty), "the terminal must be as it was");
+}
+
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
