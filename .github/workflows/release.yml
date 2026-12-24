@@ -2,7 +2,7 @@ name: Release
 
 # Builds every platform and leaves a DRAFT GitHub Release. Nothing is public
 # until a person has run the clean-machine checks (gh #147) and pressed Publish.
-# The process around it is in docs/RELEASING.md; read that first.
+# The process around it is in docs/dev/RELEASING.md; read that first.
 #
 #   push a v* tag            the release build
 #   run it by hand on a tag  the same again; replaces the draft's files
@@ -13,8 +13,10 @@ name: Release
 # that tag's code. A release that is already published is never changed.
 #
 # Every job runs on a GitHub-hosted runner: a clean machine each time, and none
-# that pull requests can reach. Build jobs can only read the repository; the last
-# job is the only one that can write a release. Actions are pinned by commit.
+# that pull requests can reach. Every job can only read the repository, except
+# `draft`, which writes the release and is skipped unless the run is on a tag. So
+# a rehearsal holds no token that could publish. Actions are pinned by commit, and
+# nothing here uses a cache, because other workflow runs could have written it.
 #
 # Signing is switched on by secrets in the `release` environment, not by editing
 # this file. With none set, the release is built unsigned and its notes say how
@@ -101,7 +103,8 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: bothwire-ui/.node-version
+          package-manager-cache: false
 
       - name: Install system deps
         run: |
@@ -117,7 +120,7 @@ jobs:
           npm ci
           npx tauri build --bundles deb,rpm -- --locked
 
-      - name: Check the glibc floor (gh #364)
+      - name: Check the glibc floor
         working-directory: bothwire-ui/src-tauri/target/release
         run: ../../../../scripts/release/check-glibc.sh bothwire-ui bothwire bothwire-mcp
 
@@ -149,6 +152,7 @@ jobs:
           name: dist-linux
           path: dist/
           if-no-files-found: error
+          retention-days: 7
 
   macos:
     name: macOS (universal)
@@ -156,7 +160,7 @@ jobs:
     runs-on: macos-15
     # Rehearsals get an environment with no secrets, so `release` can be
     # restricted to v* tags.
-    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-rehearsal' }}
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'release-rehearsal' }}
     timeout-minutes: 75 # notarization waits on Apple
     permissions:
       contents: read
@@ -169,7 +173,8 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: bothwire-ui/.node-version
+          package-manager-cache: false
 
       - name: Install npm deps
         # Before the signing setup: package install scripts have no business
@@ -177,7 +182,7 @@ jobs:
         working-directory: bothwire-ui
         run: npm ci
 
-      - name: Signing setup (gh #139)
+      - name: Signing setup
         id: sign
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -198,7 +203,7 @@ jobs:
         # certificate) and notarizes + staples it when notarization env is set.
         run: scripts/release/build-macos.sh
 
-      - name: Sign and notarize the standalone CLI and MCP server (gh #139)
+      - name: Sign and notarize the standalone CLI and MCP server
         working-directory: bothwire-ui/src-tauri/target/universal-apple-darwin/release
         # Before staging, so what is uploaded and hashed is the signed file. A
         # no-op on an unsigned build.
@@ -224,6 +229,7 @@ jobs:
           name: dist-macos
           path: dist/
           if-no-files-found: error
+          retention-days: 7
 
       - name: Signing cleanup
         if: always()
@@ -233,7 +239,7 @@ jobs:
     name: Windows
     needs: preflight
     runs-on: windows-2025
-    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-rehearsal' }}
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'release-rehearsal' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -249,7 +255,8 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: bothwire-ui/.node-version
+          package-manager-cache: false
 
       - name: Install npm deps
         working-directory: bothwire-ui
@@ -318,15 +325,15 @@ jobs:
           name: dist-windows
           path: dist/
           if-no-files-found: error
+          retention-days: 7
 
-  draft:
-    name: Checksums and draft release
-    needs: [preflight, linux, macos, windows]
+  checksums:
+    name: Checksums
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
-    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-rehearsal' }}
     timeout-minutes: 15
     permissions:
-      contents: write # create the draft and upload to it
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -344,8 +351,33 @@ jobs:
           cp LICENSE NOTICE THIRD-PARTY-NOTICES.txt dist/
           scripts/release/draft-release.sh assemble dist
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.ref_type == 'tag' && 'release-files' || 'rehearsal' }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [macos, windows, checksums]
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft and upload to it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+
       - name: Write the notes
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           # What the build jobs did, not what the secrets suggest: a platform's
@@ -366,20 +398,11 @@ jobs:
             echo "::warning::GitHub's generated notes are unavailable; the draft has the changelog only"
 
       - name: Create or update the draft
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN || github.token }}
         run: |
           scripts/release/draft-release.sh publish dist "$RUNNER_TEMP/notes.md"
           {
             echo "### Draft release $TAG is ready for QA"
-            echo "It is a **draft**: nothing is public yet. Run the checks in docs/RELEASING.md (gh #147), then publish it from $RELEASE_REPO's Releases page."
+            echo "It is a **draft**: nothing is public yet. Run the checks in docs/dev/RELEASING.md (gh #147), then publish it from $RELEASE_REPO's Releases page."
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep a rehearsal's files
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rehearsal
-          path: dist/
-          retention-days: 7

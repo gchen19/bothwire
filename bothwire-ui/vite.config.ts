@@ -35,7 +35,7 @@ export default defineConfig({
     // every attempt). Proper fix is to make those tests await event delivery
     // deterministically rather than rely on the default findBy timeout.
     retry: 2,
-    // On the slow self-hosted Windows runner (windows-runner), spawning the default
+    // On a slow Windows machine, spawning the default
     // multi-worker pool can exceed vitest's ~60s worker-start budget ("Timeout
     // waiting for worker to respond", not configurable). Setting
     // VITEST_SINGLE_FORK (the Windows CI step does) disables file parallelism so

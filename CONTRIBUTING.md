@@ -101,11 +101,12 @@ Run these if you touched what they cover:
 | `../scripts/test-install.sh` | You changed an install script |
 | `cargo test --test transfer_lrzsz -- --ignored`, in `src-tauri/` (Linux) | You changed a file transfer. Needs the `lrzsz` package |
 | `npm run e2e` (Linux) | You want the whole app driven in a window. Needs `xvfb`, `webkit2gtk-driver` and `cargo install tauri-driver`. [Windows](docs/dev/Windows.md#end-to-end-tests) has its own command |
+| `npm run e2e:visual` | You changed how a screen looks. [Needs Docker](docs/dev/VisualRegressionTesting.md) |
 
-Some things run only when a maintainer starts them: the
-[screenshot comparison](docs/dev/VisualRegressionTesting.md), whose images belong to one
-machine, and the [tests on a real RS485 bus](docs/dev/ModbusHIL-TwoFTDI.md). If your
-change needs one, say so in the pull request.
+[Continuous integration](docs/dev/ContinuousIntegration.md) says what runs on a pull request.
+Two things run only when a maintainer starts them: the
+[tests on a real RS485 bus](docs/dev/ModbusHIL-TwoFTDI.md) and the tests of the Windows app
+on COM ports. If your change needs one, say so in the pull request.
 
 ## Propose a change
 

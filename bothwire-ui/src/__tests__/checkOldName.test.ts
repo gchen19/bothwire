@@ -48,15 +48,10 @@ describe("check-old-name", () => {
     expect(lineHasOldName("bothwire-ui/src/App.tsx", 'new Event("bothwire-theme")')).toBe(false);
   });
 
-  it("allows a runner label, but not a stale name on the same line", () => {
+  it("finds the name in a workflow", () => {
     const wf = ".github/workflows/build.yml";
-    expect(lineHasOldName(wf, "    runs-on: [self-hosted, binate]")).toBe(false);
-    expect(lineHasOldName(wf, "    runs-on: [self-hosted, windows, binate-win-e2e]")).toBe(false);
-    expect(lineHasOldName(wf, "  run: cargo build --bin binate # on binate-mac")).toBe(true);
-    // Release assets, which only start like a label.
+    expect(lineHasOldName(wf, "  run: cargo build --bin binate")).toBe(true);
     expect(lineHasOldName(wf, "  cp binate-windows-x86_64.exe binate-macos-universal dist/")).toBe(true);
-    // A label means nothing in the app's source.
-    expect(lineHasOldName("bothwire-ui/src/App.tsx", '"binate-mac"')).toBe(true);
   });
 
   it("allows issue links, not the old repository address", () => {

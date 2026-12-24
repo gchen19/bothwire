@@ -15,12 +15,18 @@
       process.platform === "win32" for msedgedriver/BiDi), so this script only
       handles the serial harness + process cleanup.
 
-  Unlike POSIX, the com0com pairs are NOT created per-run: provisioning a
-  com0com pair installs a kernel driver and needs Administrator, so it's a
-  one-time runner setup step (docs/WindowsRunnerSetup.md section 2.5). This script
-  expects the pairs to already exist and only attaches a drainer to each B side.
-  If setupc.exe (the com0com CLI) is on PATH and a pair is missing, it will try
-  to create it as a convenience for local dev.
+  Unlike POSIX, the com0com pairs are NOT created per run: com0com is a kernel
+  driver and needs Administrator, so installing it is a one-time step
+  (docs/dev/Windows.md, "End-to-end tests"). This script expects the pairs
+  to exist and only attaches a drainer to each B side. If setupc.exe (the com0com
+  CLI) is on PATH and a pair is missing, it tries to create it.
+
+  Without com0com, -NoSerial runs the specs that open no serial session. That is
+  what CI does.
+
+.PARAMETER NoSerial
+  Skip the COM pairs, and every spec that needs one (those that read
+  BOTHWIRE_E2E_PORTS). The specs left out are printed.
 
 .PARAMETER WdioArgs
   Extra args forwarded to `npx wdio run e2e/wdio.conf.ts` (e.g. --spec <glob>).
@@ -35,6 +41,7 @@
 #>
 [CmdletBinding()]
 param(
+    [switch]$NoSerial,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$WdioArgs
 )
@@ -52,11 +59,8 @@ Set-Location (Join-Path $PSScriptRoot "..")
 
 # 1. Interactive desktop. WebView2 needs a window station; in session 0 (a
 #    Windows service) the browser process dies before it writes
-#    DevToolsActivePort. This is what took E2E (Windows) down on 2026-07-31:
-#    the runner's *service* (NT AUTHORITY\NETWORK SERVICE) had been started as
-#    a recovery after the interactive listener stopped, and it served jobs for
-#    ~79 minutes. The runner on this box must be the `Binate E2E Runner
-#    (interactive)` scheduled task, run as a logged-in user.
+#    DevToolsActivePort. On a GitHub-hosted machine this only reports: nothing
+#    could be done about it there, and the specs themselves are the test.
 function Assert-InteractiveDesktop {
     $sessionId = (Get-Process -Id $PID).SessionId
     $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -67,7 +71,12 @@ function Assert-InteractiveDesktop {
     )
     $isServiceAccount = $serviceAccounts -contains $account
 
+    Write-Host "preflight: session $sessionId, account $account"
     if ($sessionId -ne 0 -and -not $isServiceAccount) { return }
+    if ($env:RUNNER_ENVIRONMENT -eq "github-hosted") {
+        Write-Host "preflight: WARNING - no interactive desktop; WebView2 may not start."
+        return
+    }
 
     $why = if ($sessionId -eq 0) { "session 0" } else { "the service account $account" }
     throw @"
@@ -78,19 +87,14 @@ with "session not created: DevToolsActivePort file doesn't exist" (gh #199).
   session id : $sessionId (must not be 0)
   account    : $account
 
-On the windows-runner runner this means the jobs are being served by the
-actions.runner.gchen19-Binate.windows-runner *service*, which runs as
-NETWORK SERVICE. That service must stay Disabled. To recover the runner, log in
-to the box as its interactive user and start the scheduled task
-"Binate E2E Runner (interactive)" (see bothwire-ui/scripts/convert-runner-interactive.ps1).
+Run it from a logged-in desktop session, not from a service or over SSH.
 "@
 }
 
 # 2. Driver / runtime version match. msedgedriver refuses to drive a WebView2
 #    runtime of a different major version, and reports it as the same opaque
 #    DevToolsActivePort failure. Note tauri-driver resolves msedgedriver from
-#    PATH (we pass no --native-driver), so check the one PATH actually picks --
-#    this box has more than one copy installed.
+#    PATH (we pass no --native-driver), so check the one PATH actually picks.
 function Assert-DriverMatchesWebView2 {
     $cmd = Get-Command msedgedriver.exe -ErrorAction SilentlyContinue
     if (-not $cmd) {
@@ -136,10 +140,8 @@ Re-sync the driver, then re-run:
 
   powershell -ExecutionPolicy Bypass -File bothwire-ui\scripts\sync-msedgedriver.ps1
 
-That reads the runtime version, fetches the matching driver and installs it over
-$($cmd.Source)'s directory. It is deliberately NOT run from inside this job:
-auto-fetching would hide the drift and put a network dependency in every E2E
-run, so this stays fail-fast and the sync stays a documented one-liner (gh #216).
+That reads the runtime version and installs the matching driver. Put the
+directory it prints first on PATH.
 "@
     }
     if ($driverVersion -ne $runtimeVersion) {
@@ -147,9 +149,7 @@ run, so this stays fail-fast and the sync stays a documented one-liner (gh #216)
     }
 
     # tauri-driver resolves msedgedriver from PATH, so a second copy earlier on
-    # PATH is the one that actually runs. This box carried two at different
-    # builds, which meant reproducing a CI driver problem by hand silently
-    # exercised a different binary than CI did (gh #216).
+    # PATH is the one that actually runs (gh #216).
     $others = @(Get-Command msedgedriver.exe -All -ErrorAction SilentlyContinue |
                 ForEach-Object { $_.Source } |
                 Where-Object { $_ -and $_ -ne $cmd.Source })
@@ -167,7 +167,7 @@ if ($env:BOTHWIRE_E2E_SKIP_PREFLIGHT -eq "1") {
 }
 
 # -- Per-run isolation (gh #134) -------------------------------------------
-# Dynamic WebDriver port so a local run and a CI job on the same box don't fight
+# Dynamic WebDriver port so two runs on the same machine don't fight
 # over one tauri-driver (the old fixed 4444 silently reused whichever driver was
 # already up). wdio.conf.ts reads BOTHWIRE_WDIO_PORT. Bind port 0 to have the OS
 # pick a free port, then release it for tauri-driver to claim.
@@ -204,6 +204,7 @@ $pairsSpec = if ($env:BOTHWIRE_E2E_COM_PAIRS) {
     "COM91=COM92;COM93=COM94;COM95=COM96;COM97=COM98"
 }
 
+if ($NoSerial) { $pairsSpec = "" }
 $pairs = @()
 foreach ($entry in ($pairsSpec.Split(";") | Where-Object { $_ -and $_.Trim() })) {
     $ab = $entry.Split("=")
@@ -294,7 +295,7 @@ Reset-AppState
 Start-Sleep -Seconds 1
 
 # -- Ensure the com0com A-side ports exist ----------------------------------
-$present = [System.IO.Ports.SerialPort]::GetPortNames()
+$present = if ($pairs) { [System.IO.Ports.SerialPort]::GetPortNames() } else { @() }
 foreach ($pair in $pairs) {
     if ($present -notcontains $pair.A) {
         $setupc = Get-Command setupc.exe -ErrorAction SilentlyContinue
@@ -304,9 +305,10 @@ foreach ($pair in $pairs) {
         } else {
             throw @"
 com0com port $($pair.A) not found and setupc.exe is not on PATH.
-Provision the virtual COM pairs once on this runner (Administrator):
+Create the virtual COM pairs once (Administrator):
   setupc.exe install PortName=$($pair.A) PortName=$($pair.B)
-See docs/WindowsRunnerSetup.md for the full one-time setup.
+See "End-to-end tests" in docs/dev/Windows.md, or pass -NoSerial to run
+only the specs that need no port.
 "@
         }
     }
@@ -333,6 +335,14 @@ try {
 
     # vite + tauri-driver come up inside wdio.conf.ts onPrepare.
     $runArgs = @("wdio", "run", "e2e/wdio.conf.ts")
+    if ($NoSerial) {
+        $specs = Get-ChildItem "e2e/specs/*.e2e.ts"
+        $serial = @($specs | Where-Object { Select-String -Path $_.FullName -Pattern "BOTHWIRE_E2E_PORTS" -Quiet })
+        Write-Host "e2e: no serial ports. Left out: $(($serial | ForEach-Object { $_.BaseName -replace '\.e2e$', '' }) -join ', ')"
+        foreach ($spec in $specs) {
+            if ($serial.FullName -notcontains $spec.FullName) { $runArgs += @("--spec", "e2e/specs/$($spec.Name)") }
+        }
+    }
     if ($WdioArgs) { $runArgs += $WdioArgs }
     & npx @runArgs
     if ($LASTEXITCODE -ne 0) {

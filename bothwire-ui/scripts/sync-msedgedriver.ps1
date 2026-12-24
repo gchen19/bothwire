@@ -1,30 +1,27 @@
 <#
 .SYNOPSIS
-    Install the msedgedriver that matches this box's WebView2 runtime (gh #216).
+    Install the msedgedriver that matches this machine's WebView2 runtime (gh #216).
 
 .DESCRIPTION
-    The WebView2 Evergreen runtime auto-updates on Microsoft's schedule.
-    msedgedriver does not — it is a file someone once copied onto the box. So
-    they drift, and msedgedriver refuses to drive a runtime of a different major
-    version, reporting it as the same opaque
+    WebView2 updates itself; msedgedriver does not. A driver refuses a runtime of
+    another major version, and reports it as
 
         session not created: DevToolsActivePort file doesn't exist
 
-    that every other E2E environment fault produces (gh #199). `e2e.ps1`'s
-    preflight catches this in ~24 s and names it (gh #207) — this script is the
-    one command that message points at.
-
-    Deliberately NOT wired into the CI job. Auto-fetching inside a run would hide
-    the drift and add a network dependency to every E2E execution; the preflight
-    stays fail-fast and a human runs this once per major bump. See gh #216.
+    which names neither. The Windows E2E job runs this on every run, because a
+    GitHub-hosted image moves to a new WebView2 on its own schedule. On your own
+    machine run it once, and again when e2e.ps1 says the versions differ.
 
 .PARAMETER TargetDir
-    Where the driver CI uses lives. Defaults to C:\rust\tools\msedgedriver, which
-    build.yml prepends to PATH for the E2E job.
+    Where to put msedgedriver.exe. Defaults to %LOCALAPPDATA%\bothwire-e2e.
+    Add it to PATH yourself; tauri-driver looks for the driver there.
 
 .PARAMETER Version
     Install this exact driver build instead of the one matching the runtime.
-    For pinning or for rolling back.
+
+.PARAMETER InstallRuntime
+    Install the WebView2 Evergreen runtime first if the machine has none, after
+    checking that the installer is signed by Microsoft.
 
 .PARAMETER PruneDuplicates
     Rename every OTHER msedgedriver.exe reachable on PATH to *.duplicate.bak, so
@@ -38,19 +35,20 @@
     powershell -ExecutionPolicy Bypass -File bothwire-ui\scripts\sync-msedgedriver.ps1
 
 .EXAMPLE
-    # See what's out of step without touching the box:
+    # See what's out of step without changing anything:
     ...\sync-msedgedriver.ps1 -DryRun -PruneDuplicates
 #>
 [CmdletBinding()]
 param(
-    [string] $TargetDir = 'C:\rust\tools\msedgedriver',
+    [string] $TargetDir = (Join-Path $env:LOCALAPPDATA 'bothwire-e2e'),
     [string] $Version,
+    [switch] $InstallRuntime,
     [switch] $PruneDuplicates,
     [switch] $DryRun
 )
 
 $ErrorActionPreference = 'Stop'
-# PowerShell 5.1 still negotiates TLS 1.0 by default on some boxes; msedgedriver.microsoft.com refuses it.
+# PowerShell 5.1 still negotiates TLS 1.0 by default on some machines; msedgedriver.microsoft.com refuses it.
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 function Section($t) { Write-Host "`n=== $t ===" -ForegroundColor Cyan }
@@ -108,6 +106,17 @@ Section 'Installed versions'
 
 $target = Join-Path $TargetDir 'msedgedriver.exe'
 $runtime = Get-WebView2Version
+if (-not $runtime -and $InstallRuntime -and -not $DryRun) {
+    Note 'no WebView2 runtime; installing the Evergreen one'
+    $setup = Join-Path ([IO.Path]::GetTempPath()) 'MicrosoftEdgeWebview2Setup.exe'
+    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup -UseBasicParsing -TimeoutSec 300
+    $signature = Get-AuthenticodeSignature $setup
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        throw "The WebView2 installer is not signed by Microsoft (status: $($signature.Status))."
+    }
+    Start-Process -FilePath $setup -ArgumentList '/silent', '/install' -Wait
+    $runtime = Get-WebView2Version
+}
 $current = Get-DriverVersion $target
 
 Note "WebView2 runtime : $(if ($runtime) { $runtime } else { '(not found)' })"
@@ -155,7 +164,7 @@ if ($current -eq $wanted) {
 
     Section "Installing msedgedriver $wanted"
 
-    # A running driver holds the file open; CI leaves them behind on a hard fail.
+    # A running driver holds the file open.
     $running = Get-Process -Name msedgedriver -ErrorAction SilentlyContinue
     if ($running) {
         Note "stopping $($running.Count) running msedgedriver process(es)"
@@ -199,9 +208,7 @@ if ($current -eq $wanted) {
 # ── Exactly one driver reachable ─────────────────────────────────────────────
 #
 # tauri-driver resolves msedgedriver from PATH (we pass no --native-driver), so
-# a second copy earlier on PATH is the one that actually runs. The box carried
-# two at different builds for a while, which meant reproducing a CI driver
-# problem by hand silently exercised a different binary than CI did (gh #216).
+# a second copy earlier on PATH is the one that actually runs (gh #216).
 
 Section 'Duplicates on PATH'
 
@@ -234,19 +241,7 @@ Note "WebView2 runtime : $runtime"
 Note "driver installed : $target -> $(Get-DriverVersion $target)"
 Note "PATH resolves    : $(if ($resolved) { $resolved } else { '(nothing)' })"
 
-if (-not $resolved) {
-    # CI is fine either way — build.yml adds $TargetDir to GITHUB_PATH for the
-    # E2E job and invokes the driver by absolute path. But a human reproducing
-    # a CI driver problem by hand now gets "not found", so say so rather than
-    # leaving them to discover it mid-debug.
-    Warn "No msedgedriver on this shell's PATH (pruning removed the copy that was)."
-    Warn "  CI is unaffected: build.yml puts $TargetDir on PATH for the E2E job."
-    Warn "  For interactive use, add this directory to your own PATH:"
+if (-not $resolved -or (Resolve-Path $resolved).Path -ne (Resolve-Path $target).Path) {
+    Warn "PATH does not lead to the driver just installed. Put this directory first on PATH:"
     Warn "    $TargetDir"
-} elseif ((Resolve-Path $resolved).Path -ne (Resolve-Path $target).Path) {
-    Warn "PATH resolves to a DIFFERENT driver than the one just installed."
-    Warn "  Re-run with -PruneDuplicates, or reorder PATH so $TargetDir wins."
 }
-
-Write-Host ""
-Write-Host "Re-run e2e.ps1 (or push) to confirm the preflight is satisfied." -ForegroundColor Green

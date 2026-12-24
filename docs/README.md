@@ -26,9 +26,10 @@ Start with [CONTRIBUTING.md](../CONTRIBUTING.md).
 | [Browser dev mode](dev/BrowserDevMode.md) | Running the interface in a browser, without Rust |
 | [Feature map](dev/FeatureMap.md) | The list of every feature, which the tests walk through |
 | [Windows](dev/Windows.md) | Building and testing on Windows |
+| [Continuous integration](dev/ContinuousIntegration.md) | What runs on a pull request, and what does not |
 | [MCP server](dev/MCP-Server.md) | How it is tested, and what it does on purpose |
 | [Modbus testing](dev/ModbusTesting.md) | The layers of Modbus tests, with their [coverage matrix](dev/ModbusTestMatrix.md) and the [real RS485 bus](dev/ModbusHIL-TwoFTDI.md) |
-| [Visual regression testing](dev/VisualRegressionTesting.md) | Comparing screenshots |
+| [Visual regression testing](dev/VisualRegressionTesting.md) | Comparing screenshots, in a container |
 | [Releasing](dev/RELEASING.md) | For maintainers: publishing a version |
 
 More, next to the code: [end-to-end tests and the fake device](../bothwire-ui/e2e/README.md),

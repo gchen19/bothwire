@@ -14,7 +14,7 @@
 //   2. No tracked symlink whose target is an absolute path. That is the sharper
 //      half of the same bug: `bothwire-ui/node_modules` pointed at
 //      `/home/<user>/<checkout>/…/node_modules`, which resolves on exactly
-//      one machine. CI never noticed because the self-hosted runners *are* that
+//      one machine. CI never noticed because it ran on that
 //      machine — it would have broken on the first clone anywhere else.
 //
 // Runs from the repo root regardless of cwd, and needs nothing but git.

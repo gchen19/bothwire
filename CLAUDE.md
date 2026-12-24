@@ -104,7 +104,7 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 | `logo/*.svg`, `bothwire-ui/src-tauri/icons/` | `logo/generate.py` ([how](logo/README.md)) |
 | `bothwire-ui/scenarios/*.scn` | `bothwire-ui/scripts/gen-scenarios.py` |
 | `THIRD-PARTY-NOTICES.txt` | `npm run notices` |
-| Screenshots in `bothwire-ui/e2e/visual/baseline/` | One Linux machine. [Do not commit yours](docs/dev/VisualRegressionTesting.md) |
+| Screenshots in `bothwire-ui/e2e/visual/baseline/` | `npm run e2e:visual:update`, which [needs Docker](docs/dev/VisualRegressionTesting.md) |
 
 ### Tests
 

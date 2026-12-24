@@ -24,31 +24,8 @@ export const PATHS = [
   ['bothwire-ui/src/__tests__/checkOldName.test.ts', "this check's tests"],
 ];
 
-const CI_FILES = [
-  '.github/workflows/',
-  'bothwire-ui/scripts/',
-  'bothwire-ui/e2e/wdio.conf.ts',
-  'scripts/set-runner-interactive.ps1',
-];
-
 /** Allowed parts of lines: [files, text, reason]. `''` means every file. */
 export const LINES = [
-  [
-    CI_FILES,
-    /\bbinate-(?:mac|win(?:-build|-e2e|-smoke)?)\b|\[self-hosted, binate\]|--labels binate\b/g,
-    'labels the self-hosted runners are registered with',
-  ],
-  [
-    CI_FILES,
-    /`binate` (?:runner|label)\b|labelled `binate`|Linux runner\*\* \(`binate`\)|'binate' runner\b|(?:one Linux|self-hosted) 'binate'/g,
-    "prose about the Linux runner's label",
-  ],
-  [
-    CI_FILES,
-    /\bwindows-runner\b|\bwindows-runner-3\b|\bactions\.runner\.gchen19-Binate\b|\bactions-runner-[Bb]inate\b|\bBinate E2E Runner\b/g,
-    'names, service, task and directories on the runner machines, which are not being reconfigured',
-  ],
-  [['.github/workflows/'], /C:\\cargo-target\\binate\b/g, 'build directory on the Windows runners'],
   [[''], /\bgchen19\/Binate(?:#|\/(?:issues|pull)\/)\d+/g, 'issue and pull request references'],
   [
     ['CHANGELOG.md', 'README.md', 'docs/README.md', 'docs/Install.md'],

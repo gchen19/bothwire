@@ -1,6 +1,7 @@
 // Visual-regression specs. Capture deterministic screenshots of key screens
-// and compare them against committed baselines (e2e/visual/baseline/). Run via
-// the normal e2e harness; the @wdio/visual-service (configured in wdio.conf.ts)
+// and compare them against committed baselines (e2e/visual/baseline/). Run with
+// `npm run e2e:visual`, which uses a container with fixed fonts and a fixed web
+// engine; a plain `npm run e2e` leaves this file out. The @wdio/visual-service (configured in wdio.conf.ts)
 // provides browser.checkScreen / checkElement.
 //
 // These screens are chosen to be *deterministic*: they need no serial session,
@@ -11,20 +12,14 @@
 // original tag (e.g. "home"), the light baseline gets a "-light" suffix
 // (e.g. "home-light"). check() flips <html data-theme> between captures.
 //
-// Updating baselines after an intentional UI change — THREE steps, all of them
-// required:
+// Updating baselines after an intentional UI change:
 //
-//   1. Capture, ON THE LINUX MACHINE THE BASELINES COME FROM
-//      (docs/dev/VisualRegressionTesting.md). Baselines captured on a dev Mac produce a font/AA
-//      rendering that machine can never match at this file's 0% tolerance.
-//        UPDATE_VISUAL_BASELINE=1 npm run e2e -- --spec e2e/specs/visual.e2e.ts
-//   2. VERIFY, without the flag:
-//        npm run e2e -- --spec e2e/specs/visual.e2e.ts
-//      This step is not optional. During an update run every screen "passes"
-//      trivially — the service forces the reported mismatch to 0 once it has
-//      written the new baseline — so the capture run alone proves nothing. Only
-//      a clean compare run shows the fresh baselines reproduce at 0%.
-//   3. Review + commit the changed PNGs under e2e/visual/baseline/.
+//      npm run e2e:visual:update
+//
+// It captures, then compares without the update flag. The second run is not
+// optional: during an update every screen "passes" trivially, because the service
+// forces the reported mismatch to 0 once it has written the new baseline. Then look
+// at the changed images under e2e/visual/baseline/ and commit them.
 //
 // Three screens are captured at several widths (gh #243) — see
 // RESPONSIVE_WIDTHS below. The visual service names each baseline by the
@@ -42,23 +37,20 @@
 // The capture step rewrites baselines even when they already exist — see
 // e2e/visualBaseline.ts, which turns the env var into the argv flag the image
 // comparison core honours. Before gh #200 it only set `autoSaveBaseline`, which
-// writes absent baselines and silently compares against existing ones, so step 1
-// wrote nothing at all. Only tags a run captures are rewritten, so a
+// writes absent baselines and silently compares against existing ones, so an
+// update wrote nothing at all. Only tags a run captures are rewritten, so a
 // `--spec`/grep subset leaves every other baseline alone.
 import assert from "node:assert";
 import { browser, $ } from "@wdio/globals";
 import { updatingBaselines } from "../visualBaseline";
 
-// Default tolerance. Tightened from 0.05% to 0.0% (gh #102): baselines and CI
-// render on the SAME pinned Xvfb runner, so a correct screen diffs to exactly
-// 0%. A near-zero floor here is what lets a small-but-global change (e.g. a
-// whole-screen text-colour shift) actually fail instead of hiding under a
-// generous budget. Combined with compareOptions.ignoreAntialiasing=false in
-// wdio.conf.ts (which stops discounting glyph-edge pixels), a single-token
-// colour change now trips the gate.
+// Default tolerance. Baselines are made and compared in the same container, so a
+// screen that did not change differs in no pixel. A floor of zero is what lets a small
+// but global change (e.g. a whole-screen text-colour shift) fail instead of hiding
+// under a generous budget; `ignoreNothing` in wdio.conf.ts does the same per pixel.
 const MAX_MISMATCH = 0.0;
 
-// Escape hatch for any screen that proves irreducibly noisy on the runner
+// Escape hatch for any screen that proves irreducibly noisy
 // (e.g. a sub-pixel font-hinting jitter). Prefer a tiny per-screen bump here
 // over loosening the global default. Keep values as small as the screen allows.
 const PER_SCREEN: Record<string, number> = {};
@@ -189,7 +181,7 @@ async function checkOne(tag: string, opts: { blockOut?: Rect[] } = {}) {
     const limit = PER_SCREEN[tag] ?? MAX_MISMATCH;
     assert.ok(
       result <= limit,
-      `visual mismatch for "${tag}": ${result}% > ${limit}% (see e2e/visual/diff/)`,
+      `visual mismatch for "${tag}": ${result}% > ${limit}% (see e2e/visual/.tmp/diff/)`,
     );
   }
 }

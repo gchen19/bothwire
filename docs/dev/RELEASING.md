@@ -157,7 +157,8 @@ it (minisign or GPG) is part of gh #141.
 
 Every release job runs on a GitHub-hosted runner, built with the Rust version in
 [`rust-toolchain.toml`](../../rust-toolchain.toml), `npm ci` and `cargo --locked`.
-Build jobs have read access only; the last job creates the draft. Set up once in
+Every job has read access only, except the last one, which creates the draft and
+runs only on a tag. Set up once in
 the repository's settings:
 
 - an **environment named `release`**, limited to `v*` tags, holding the signing

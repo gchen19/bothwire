@@ -101,6 +101,11 @@ export const config: Options.Testrunner = {
   runner: "local",
   tsConfigPath: resolve(__dirname, "tsconfig.json"),
   specs: [resolve(__dirname, "specs/**/*.e2e.ts")],
+  // Pixels match only with the fonts and the web engine that drew the baselines,
+  // so the screenshots run in their own container: scripts/visual.sh sets this.
+  exclude: process.env.BOTHWIRE_E2E_VISUAL
+    ? []
+    : [resolve(__dirname, "specs/visual.e2e.ts")],
   // All four specs run on every platform, including the script-bridge specs
   // (batch-debug / interactive-debug) that inject Tauri event listeners and
   // call commands from the WebDriver-evaluated context. Those used to be flaky
@@ -149,14 +154,13 @@ export const config: Options.Testrunner = {
   reporters: ["spec"],
   // Visual-regression service (used by specs/visual.e2e.ts). Baselines live in
   // e2e/visual/baseline/ and are committed; each run diffs against them.
-  // Regenerate after an intentional UI change with UPDATE_VISUAL_BASELINE=1
-  // (see the header of specs/visual.e2e.ts).
+  // Regenerate after an intentional UI change with `npm run e2e:visual:update`.
   //
   // Register on non-Windows ONLY. The visual specs are skipped on Windows
   // (specs/visual.e2e.ts), so the service has nothing to do there — but merely
   // loading it adds per-session setup (a screenshot-based device-pixel-ratio
   // probe + window resize) that contends with the already-slow WebView2
-  // renderer on the CI box. With it loaded, the script-bridge diagnostic specs
+  // renderer on a slow machine. With it loaded, the script-bridge diagnostic specs
   // (batch-debug / interactive-debug), which poll the webview via
   // `executeAsync` while a real Python batch floods serial data, blow
   // chromedriver's 30s "receiving message from renderer" timeout and the run
@@ -180,17 +184,15 @@ export const config: Options.Testrunner = {
         // real UI changes move the pixel diff.
         disableCSSAnimation: true,
         hideScrollBars: true,
-        // Sensitivity calibration (gh #102). A global text-colour change
-        // (#d4d4d4 → #f0f0f0, 28 uses) slipped under the old 0.05% threshold
-        // because (a) text is a small pixel fraction of a 1400×900 screen and
-        // (b) the default antialiasing tolerance discounts exactly the thin
-        // glyph-edge pixels where the luma delta lives. Stop discounting them,
-        // and report the raw (un-rounded) mismatch so sub-rounding diffs don't
-        // floor to 0. Safe because baselines + CI render on the SAME pinned
-        // Xvfb runner, so antialiasing noise between runs is ~0.
+        // Every pixel counts, exactly. Without `ignoreNothing` the library lets each
+        // pixel differ by up to 13% of the colour range and skips the edges of
+        // letters, whatever the other options say: changing the text colour from
+        // #d4d4d4 to #f0f0f0 on every screen would pass. An exact comparison is safe
+        // because baselines are made and compared in the same container
+        // (e2e/visual/Dockerfile). `rawMisMatchPercentage` keeps a tiny mismatch
+        // from being rounded down to 0.
         compareOptions: {
-          ignoreAntialiasing: false,
-          ignoreColors: false,
+          ignoreNothing: true,
           rawMisMatchPercentage: true,
         },
       },
@@ -208,14 +210,11 @@ export const config: Options.Testrunner = {
     // dev server). `tauri build` runs the configured beforeBuildCommand
     // (npm run build → dist/) and bakes those assets into the binary.
     //
-    // ALWAYS build — never reuse an existing target/debug binary. On the Windows
-    // runners `clean:false` preserves target/ between runs, and the
-    // `binate-win-e2e` label spans two boxes, so the prebuilt binary on the box
-    // this job lands on may be a stale *dev* binary (no embedded assets). Running
-    // such a binary makes every spec fail with Tauri's "asset not found:
-    // index.html" empty page. `tauri build` is incremental (cargo reuses
-    // artifacts), so re-running it when already current is cheap; correctness
-    // beats the old mtime-skip that let a wrong-kind binary through (gh #92).
+    // ALWAYS build — never reuse an existing target/debug binary. It may be a
+    // *dev* binary with no embedded assets, and then every spec fails with
+    // Tauri's "asset not found: index.html" empty page (gh #92). `tauri build` is
+    // incremental, so running it again is cheap. In CI this build is also the
+    // check that the app compiles and links.
     //
     // --debug keeps the fast dev compile profile; --no-bundle skips the
     // installer toolchains (we only need the bare binary to drive via WebDriver).

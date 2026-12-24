@@ -216,10 +216,8 @@ export BOTHWIRE_EXTRA_PORTS="$VPORTS,$BOTHWIRE_SOCKET_DIR/dev-a=$RECONNECT_ID,$B
 export BOTHWIRE_E2E_PORTS="$VPORTS"
 
 # Report *only* the pool, suppressing the real hardware scan (gh #240). The home
-# screen now renders the port list, and this box enumerates forty-odd ports —
-# four FTDI channels from the Modbus HIL bench plus every /dev/ttyS* stub Linux
-# reports whether or not a UART exists behind it. A different machine reports a
-# different set, so without this no baseline containing that list could ever
+# screen renders the port list, and Linux reports a /dev/ttyS* stub whether or
+# not a UART exists behind it. A different machine reports a different set, so without this no baseline containing that list could ever
 # reproduce. See `available_ports` in src-tauri/src/serial.rs; unset in
 # production.
 export BOTHWIRE_PORTS_ONLY=1

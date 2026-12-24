@@ -1,5 +1,11 @@
 name: Build & Test
 
+# Every job runs on a GitHub-hosted machine that is thrown away afterwards.
+# A pull request controls this file and every script it runs, so nothing here may
+# name a machine that belongs to somebody, hold a secret, or write anything.
+# scripts/check-workflows.mjs enforces that. Tests that need real hardware live
+# outside this repository; docs/dev/ContinuousIntegration.md says which.
+
 on:
   push:
     branches: [main]
@@ -7,105 +13,112 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Cancel a superseded run for the same ref so pushes don't pile up behind each
-# other on the self-hosted runners (one Linux 'binate', one macOS 'binate-mac').
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its running checks. Runs on main finish:
+# they are the record for that commit, and the only ones that save caches.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Caches. Only runs on main save one (`save-if`), and GitHub keeps a cache made
+# by a pull request away from main in any case. release.yml uses no cache.
 
 jobs:
-  # ── Tauri (Rust + TypeScript) ──
-  tauri:
-    name: Tauri (Rust + TypeScript)
-    runs-on: [self-hosted, binate]
-    timeout-minutes: 40  # backstop: never let a hung test wedge the single self-hosted runner
+  linux:
+    name: Linux build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: bothwire-ui
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Install system deps
-        if: runner.environment == 'github-hosted'  # self-hosted 'binate' runner has these pre-installed
-        run: sudo apt-get update && sudo apt-get install -y libpango1.0-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-dev libudev-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
 
-      - name: Install npm deps
-        run: npm install
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpango1.0-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-dev libudev-dev
 
-      - name: Version consistency (gating — package.json vs Cargo.toml, tauri.conf single-sourced)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: bothwire-ui/.node-version
+
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bothwire-ui/src-tauri
+          cache-directories: ${{ runner.tool_cache }}/cargo-tools
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Versions agree (package.json, Cargo.toml, tauri.conf.json)
         run: node scripts/check-version.mjs
 
-      - name: Repo hygiene (gating — nothing generated or machine-specific is tracked)
-        run: node scripts/check-tracked-files.mjs
+      - name: Repository hygiene (tracked files and workflows)
+        run: |
+          node scripts/check-tracked-files.mjs
+          node scripts/check-workflows.mjs
+          node scripts/check-doc-links.mjs
 
-      - name: Old name stays gone (gating — gh #368)
+      - name: Old name stays gone
         # Text and paths, outside an allowlist that gives each exception a reason.
         run: node scripts/check-old-name.mjs
 
-      - name: UI-to-Rust contract (gating — every invoke() matches its command)
+      - name: UI-to-Rust contract (every invoke() matches its command)
         # A wrong argument name type-checks and passes mocked tests, but the
         # real app rejects the call: that is how settings were never saved
         # (gh #356).
         run: node scripts/check-invoke-args.mjs
 
-      - name: Rust lint (clippy — gating, warnings are errors)
+      - name: Rust lint (clippy, warnings are errors)
         working-directory: bothwire-ui/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Rust format check (gating)
+      - name: Rust format
         working-directory: bothwire-ui/src-tauri
         run: cargo fmt --check
 
       - name: Install cargo-audit
         run: ../scripts/ci-cargo-tool.sh cargo-audit 0.22.1
 
-      - name: Dependency audit (gating on prod npm deps + cargo vulnerabilities)
-        run: |
-          # Gates on production npm deps and cargo *vulnerabilities*. The residual
-          # advisories aren't actionable: the wdio/mocha dev test runner pulls a
-          # serialize-javascript DoS (dev-only, already at the max 6.x patch; the
-          # only npm "fix" is a breaking wdio v7 downgrade), and cargo reports
-          # "unmaintained" warnings for Tauri's upstream GTK3 bindings (no fix).
-          echo "== npm audit (production deps — gating) =="
-          npm audit --omit=dev
-          echo "== cargo audit (vulnerabilities — gating) =="
-          (cd src-tauri && cargo audit)
-          echo "== npm audit (full incl. dev — report only) =="
-          npm audit || true
+      - name: Dependency audit (production npm packages and Rust crates)
+        run: node scripts/audit.mjs
 
-      - name: Installer tests (gating)
-        # scripts/install-{cli,mcp}.sh are shell, so `cargo test` never sees
-        # them — and they carry logic that has broken before: the fresh-inode
-        # copy (gh #173), the sudo decision, and pointing Claude Code at the
-        # installed path rather than the volatile target/ one (gh #163).
-        # Hermetic and ~1 s: stub binaries, a fake sudo, a fake claude, temp
-        # prefixes. Never touches this checkout's target/ (gh #210).
+      - name: Dependency audit of the development packages (report only)
+        # The WebdriverIO test runner pulls in advisories with no usable fix, and
+        # none of it ships.
+        run: npm audit || true
+
+      - name: Installer tests
+        # scripts/install-{cli,mcp}.sh are shell, so `cargo test` never sees them,
+        # and they have broken before (gh #163, #173, #210). Stub binaries, a fake
+        # sudo and temporary prefixes; about a second.
         working-directory: ${{ github.workspace }}
         run: ./scripts/test-install.sh
 
-      - name: Release staging tests (gating)
-        # release.yml runs only on a `v*` tag, so without this the asset naming
-        # (`<name>-<os>-<arch>`) and the "a missing bothwire-mcp fails the job"
-        # rule would first be exercised by a real release (gh #142). Stub
-        # binaries, well under a second.
+      - name: Release staging tests
+        # release.yml runs only on a tag, so without this the asset names and the
+        # "a missing binary fails the job" rule would first run in a real release
+        # (gh #142).
         working-directory: ${{ github.workspace }}
         run: ./scripts/test-stage-release.sh
 
-      - name: Licences and third-party notices (gating)
+      - name: Licences and third-party notices
         # Fails when a dependency change left THIRD-PARTY-NOTICES.txt stale, or
         # brought in a licence that is not on the allow list (gh #365). Fix a
         # stale file with `npm run notices`.
         run: npm run notices:check
 
-      - name: Python client installs (gating)
+      - name: Python client installs
         # Its build backend was wrong for months and nothing tried it (gh #365).
         working-directory: ${{ github.workspace }}
         run: |
@@ -114,33 +127,31 @@ jobs:
           (cd "$RUNNER_TEMP" && pyclient/bin/python -c "import bothwire; print('bothwire', bothwire.__version__)")
           rm -rf "$RUNNER_TEMP/pyclient" python/build python/*.egg-info
 
-      - name: Release install notes are intact (gating)
+      - name: Release install notes are intact
         # Every release's notes are assembled from marked sections of
-        # docs/InstallingARelease.md; a doc edit that drops a marker fails here
+        # docs/InstallingARelease.md; an edit that drops a marker fails here
         # rather than on a tag.
         working-directory: ${{ github.workspace }}
         run: scripts/release/install-notes.sh --check
 
-      - name: Release script tests (gating)
+      - name: Release script tests
         # The version bump, glibc floor, macOS signing and draft-release scripts,
         # against stubs (gh #364, #367). Signing has no certificate yet, so this
         # is the only place it runs.
         working-directory: ${{ github.workspace }}
         run: ./scripts/test-release-scripts.sh
 
-      - name: Fake device self-test (gating)
-        # e2e/fake-device.py is the answering device that the serial I/O suite
-        # (gh #315), the MCP contract tests (gh #316) and the agent benchmark
-        # (gh #320) are graded against, so it is tested before anything leans on
-        # it. Stdlib only, real ptys, ~7 s (gh #314).
+      - name: Fake device self-test
+        # e2e/fake-device.py is the answering device that the serial tests, the
+        # MCP tests and the agent benchmark are graded against, so it is tested
+        # before anything leans on it (gh #314).
         working-directory: ${{ github.workspace }}
         run: python3 bothwire-ui/e2e/test_fake_device.py -v
 
-      - name: Benchmark harness self-test (gating)
-        # bench/ grades the MCP-vs-scripts agent benchmark (gh #320). Its oracles
-        # must reject wrong answers, and the hand-written reference solver must
-        # pass every task, before any agent score means anything. Offline,
-        # stdlib only, fake devices on ptys.
+      - name: Benchmark harness self-test
+        # bench/ grades the agent benchmark (gh #320). Its checks must reject
+        # wrong answers, and the reference solver must pass every task, before a
+        # score means anything. Offline, fake devices only.
         working-directory: ${{ github.workspace }}
         run: python3 bench/test_bench.py -v && python3 bench/run.py --solver reference-pyserial --seeds 20 --require-pass --jobs 8
 
@@ -152,351 +163,257 @@ jobs:
 
       - name: Rust tests
         working-directory: bothwire-ui/src-tauri
-        run: cargo test
+        run: cargo test --locked
 
-      - name: Benchmark CLI and MCP reference solvers (gating)
-        # The same tasks, driven through the `bothwire` CLI and `bothwire-mcp` that
-        # `cargo test` just built (gh #320, #363): if they can't do what a raw
-        # pyserial script can, the benchmark's MCP arm is measuring a broken tool.
+      - name: Benchmark reference solvers for the CLI and the MCP server
+        # The same tasks, driven through the `bothwire` and `bothwire-mcp` that
+        # `cargo test` just built (gh #320, #363).
         working-directory: bothwire-ui/src-tauri
         run: |
           target="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           python3 ../../bench/run.py --solver reference-cli --bothwire "$target/debug/bothwire" --seeds 5 --require-pass --jobs 4
           python3 ../../bench/run.py --solver reference-mcp --bothwire "$target/debug/bothwire" --seeds 5 --require-pass --jobs 4
 
-      - name: Lint (gating — ESLint errors + Stylelint)
-        # Errors gate; warnings (jsx-a11y debt, exhaustive-deps) are reported and
-        # do not fail the build. See eslint.config.mjs for why each rule sits
-        # where it does (gh #248).
+      - name: Lint (ESLint and Stylelint)
+        # Errors fail; warnings are reported. eslint.config.mjs says why each rule
+        # sits where it does (gh #248).
         run: npm run lint
 
-      - name: TypeScript typecheck (gating — app sources + test files)
-        # tsc otherwise runs only inside `npx tauri build`, whose step ends in
-        # `|| true`, so a type error failed nothing. Test files were doubly
-        # unchecked: tsconfig.json excluded them outright (gh #249).
+      - name: TypeScript types (app and tests)
         run: npm run typecheck
 
       - name: TypeScript tests
         run: npm run test
 
-      - name: Browser checks (gating — every control can be clicked, at 800 to 1400 px)
+      - name: Browser checks (every control can be clicked, 800 to 1400 px)
         # jsdom has no layout, so the tests above passed while two toolbar menus
-        # were clipped out of reach (gh #359). Dev mode in headless Chromium, no
-        # Rust build, about a minute. The browser is cached between runs.
+        # were clipped out of reach (gh #359). Headless Chromium at the version
+        # package-lock.json names; no Rust build.
         run: |
-          npx playwright install --only-shell chromium
+          npx playwright install --with-deps --only-shell chromium
           npm run test:browser
 
-      # --no-bundle: skip deb/rpm/AppImage. This step was taking 25-28 min and
-      # nothing here reads them; release.yml builds the real packages (gh #352).
-      - name: Tauri build (debug, no bundle)
-        run: npx tauri build --debug --no-bundle 2>&1 | tail -5 || true
-
-  # ── E2E (WebdriverIO drives the real app via tauri-driver + Xvfb) ──
-  e2e:
-    name: E2E (WebdriverIO)
-    runs-on: [self-hosted, binate]
-    timeout-minutes: 30
+  # Drives the real app through tauri-driver and WebKitWebDriver. The build it
+  # does first is the check that the app compiles and links.
+  linux-e2e:
+    name: Linux E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: bothwire-ui
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
 
-      - name: Install npm deps
-        run: npm install
+      - name: Install system packages and WebKitWebDriver
+        # No version pin on WebKitWebDriver: it is built from the same source
+        # package as the WebKitGTK library it drives, and the two must match.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpango1.0-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-dev libudev-dev webkit2gtk-driver xvfb
+          dpkg-query -W libwebkit2gtk-4.1-0 webkit2gtk-driver xvfb
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: bothwire-ui/.node-version
+
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bothwire-ui/src-tauri
+          cache-directories: ${{ runner.tool_cache }}/cargo-tools
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install npm packages
+        run: npm ci
 
       - name: Install tauri-driver
         run: ../scripts/ci-cargo-tool.sh tauri-driver 2.0.5
 
-      # Drives the real app via tauri-driver + WebKitWebDriver under Xvfb.
-      # WebKitWebDriver/xvfb are pre-installed on the self-hosted 'binate'
-      # runner; tauri-driver comes from the step above (gh #369). The harness
-      # (scripts/e2e.sh) creates per-spec virtual serial ports so the
-      # script-panel specs can open a real session headlessly.
-      - name: E2E (headless, all specs)
+      - name: E2E (headless)
+        # Virtual serial ports are ptys made by scripts/e2e.sh. The screenshots
+        # are the next job, and `modbus-hardware` skips itself: it needs two
+        # RS485 adapters.
         run: npm run e2e
 
-  # ── Rust CLI + MCP (macOS) ──
-  # The only macOS coverage in CI. It used to build and test the
-  # Swift CLI; that code is gone from the tree (gh #307), so the
-  # self-hosted 'binate-mac' runner compiles what actually ships instead: the
-  # Rust `bothwire` CLI and `bothwire-mcp`. That is also the cheapest way to find out
-  # the release job's macOS path still builds before a tag does (gh #298).
-  # The MCP stdio test drives the real binary, so a macOS-only socket or
-  # process-spawn regression shows up here rather than on a user's Mac.
-  macos-rust:
-    name: macOS Rust CLI + MCP
-    runs-on: [self-hosted, binate-mac]
-    timeout-minutes: 40  # backstop: never let a hung build wedge the single macOS runner
+  # Compares the app's screens with e2e/visual/baseline at 0% tolerance. That only
+  # works with the same fonts and web engine every time, so the job runs in a
+  # container built from a dated snapshot of the Ubuntu archive. `npm run
+  # e2e:visual` does the same on any x86-64 machine with Docker.
+  screenshots:
+    name: Linux screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: bothwire-ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare with the baselines
+        run: scripts/visual.sh
+
+      - name: Keep the differences
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshot-differences
+          path: bothwire-ui/e2e/visual/.tmp
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The only macOS coverage before a tag: the CLI, the MCP server and the menu.
+  # The app window is not driven here, because there is no WebDriver for WKWebView
+  # that tauri-driver can use.
+  macos:
+    name: macOS CLI and MCP
+    runs-on: macos-15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: bothwire-ui/src-tauri
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
 
-      - name: Build bothwire + bothwire-mcp
-        run: cargo build --bin bothwire --bin bothwire-mcp
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bothwire-ui/src-tauri
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Test bothwire + bothwire-mcp (unit + MCP stdio handshake)
-        run: cargo test --bin bothwire --bin bothwire-mcp --test mcp_stdio --test upgrade
+      - name: Build bothwire and bothwire-mcp
+        run: cargo build --locked --bin bothwire --bin bothwire-mcp
+
+      - name: Test bothwire and bothwire-mcp
+        run: cargo test --locked --bin bothwire --bin bothwire-mcp --test mcp_stdio --test upgrade
 
       - name: Local shell sessions (macOS ptys)
-        # Closing a busy shell hung only here, and only Linux ran these (gh #385).
-        run: cargo test --lib pty_session
+        # Closing a busy shell once hung on macOS only (gh #385).
+        run: cargo test --locked --lib pty_session
 
-      - name: Native menu (macOS only)
-        # Cmd+C, Cmd+V and Cmd+Q come from this menu on macOS (gh #362), and
-        # no other job can build it.
-        run: cargo test --test app_menu
+      - name: Native menu
+        # Cmd+C, Cmd+V and Cmd+Q come from this menu (gh #362), and no other job
+        # can build it.
+        run: cargo test --locked --test app_menu
 
       - name: Fake device self-test (macOS ptys)
-        # Same suite as the Linux job; macOS ptys differ in how a hang-up and
-        # termios surface, and the fake device has to behave on both (gh #314).
+        # macOS ptys differ in how a hang-up and termios surface (gh #314).
         working-directory: ${{ github.workspace }}
         run: python3 bothwire-ui/e2e/test_fake_device.py -v
 
       - name: Installer tests
-        # Same suite as the Linux job. The installers are mostly used on macOS,
-        # where bash and the BSD tools differ (gh #382).
+        # The installers are mostly used on macOS, where bash and the BSD tools
+        # differ (gh #382).
         working-directory: ${{ github.workspace }}
         run: ./scripts/test-install.sh
 
-  # ── Tauri on Windows (Rust + TypeScript) ──
-  # Runs on the `binate-win-build` runner (windows-runner, a Windows 11
-  # x64 box). Mirrors the Linux `tauri` job, but its real value is exercising the
-  # Windows-only local IPC backend — named pipes via the `interprocess` crate in
-  # bothwire-ui/src-tauri/src/ipc.rs. That code is behind `#[cfg(windows)]`, so the
-  # Linux/macOS clippy + test jobs never compile it; only this job does.
-  #
-  # Topology: windows-runner is the one fully-provisioned Windows box and
-  # runs BOTH this build job (`binate-win-build`) and the `E2E (Windows)` job
-  # (`binate-win-e2e`) below. Its runner is interactive — a scheduled task in a
-  # logged-in desktop session (reached unattended via AutoLogon), and there is no
-  # runner service at all — which E2E needs for WebView2: a session-0 service has
-  # no window station, so every spec dies on "DevToolsActivePort file doesn't
-  # exist" (gh #199; e2e.ps1 preflights this). Because both jobs land on the same
-  # single runner, E2E reuses this job's freshly-built bothwire-ui.exe
-  # (clean:false + wdio mtime-skip)
-  # rather than doing a cold rebuild. windows-runner-2 / windows-runner-3 no longer
-  # run E2E — they carry `binate-win-smoke` and run only the non-gating
-  # `windows-smoke` job below (they proved flaky for interactive WebView2 E2E,
-  # gh #136). Keep `binate-win-build` + `binate-win-e2e` on exactly ONE box;
-  # provision a second identically (docs/WindowsRunnerSetup.md) before adding it.
+  # Local sockets are named pipes on Windows (src-tauri/src/ipc.rs), and only
+  # this job lints and tests that code.
   windows:
-    name: Tauri (Windows)
-    runs-on: [self-hosted, windows, binate-win-build]
-    timeout-minutes: 45  # backstop: never let a hung build/test wedge the single Windows runner
-    # The runner is interactive (a logged-in desktop user), but Rust is installed
-    # machine-level at C:\rust\{cargo,rustup} (ACL'd for the interactive user and
-    # NETWORK SERVICE alike, from when a service was still an option) so the
-    # build + E2E jobs share one toolchain no matter which account the runner
-    # runs as. See docs/WindowsRunnerSetup.md.
-    env:
-      CARGO_HOME: C:\rust\cargo
-      RUSTUP_HOME: C:\rust\rustup
-      # Pin the target dir to a Bothwire-specific tree. windows-runner is a shared box with
-      # a machine-level CARGO_TARGET_DIR (another project's) that would otherwise
-      # capture our binaries; both the build and E2E jobs must agree on this path
-      # so E2E finds the bothwire-ui/bothwire/bothwire-mcp exes the build just produced.
-      CARGO_TARGET_DIR: C:\cargo-target\binate
+    name: Windows build and test
+    runs-on: windows-2025
+    timeout-minutes: 60
     defaults:
       run:
-        # Bypass execution policy: this self-hosted runner defaults to Restricted,
-        # which blocks the temp step scripts (PSSecurityException). GitHub-hosted
-        # runners pre-relax this; we do it per-invocation so no machine change is
-        # needed. Mirrors GitHub's default powershell shell, plus -ExecutionPolicy.
-        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
         working-directory: bothwire-ui
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Persistent self-hosted runner: skip the default `git clean -ffdx` so
-          # the Cargo target/ dir and node_modules survive between runs. That
-          # makes clippy / cargo test / tauri build incremental instead of a cold
-          # rebuild every time. `git reset --hard` still runs, so tracked source
-          # is always correct; only git-ignored build artifacts are preserved.
-          clean: false
+          persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: bothwire-ui/.node-version
 
-      # Rust (rustup + the stable-msvc toolchain) is pre-installed on the
-      # self-hosted runner, like Swift/Xcode on the macOS runner. We don't use
-      # dtolnay/rust-toolchain here because it executes via bash, which isn't on
-      # this runner's PATH. Just put the pre-installed cargo on PATH; rustc
-      # locates the MSVC linker via vswhere automatically.
-      - name: Put Rust on PATH
-        run: |
-          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
-          & "$env:CARGO_HOME\bin\cargo.exe" --version
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
 
-      - name: Install npm deps
-        run: npm install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bothwire-ui/src-tauri
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # clippy on Windows is the only gate that lints the named-pipe IPC backend.
-      - name: Rust lint (clippy — gating, warnings are errors)
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Rust lint (clippy, warnings are errors)
         working-directory: bothwire-ui/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Rust tests
         working-directory: bothwire-ui/src-tauri
-        run: cargo test
+        run: cargo test --locked
 
-      - name: Windows signing script test (gating)
+      - name: Windows signing script test
         # With a stub signer; there is no certificate yet (gh #367).
         run: ..\scripts\release\test-windows-sign.ps1
 
-      # TypeScript unit tests (vitest) — extra Windows platform coverage (path
-      # handling, CRLF/line endings) on top of the Linux `tauri` job, which
-      # stays the primary gate. windows-runner-2 couldn't boot a vitest worker within
-      # vitest's ~60s worker-start budget; windows-runner is faster, and VITEST_SINGLE_FORK
-      # makes vite.config.ts use a single forked worker (no many-worker RPC
-      # contention) so the boot stays well inside the budget. See gh #150.
-      - name: TypeScript tests (vitest, single-fork)
+      - name: TypeScript tests
+        # One worker: starting several at once has timed out on Windows (gh #150).
         env:
           VITEST_SINGLE_FORK: "1"
         run: npm run test
 
-      # --no-bundle: build the .exe but skip the WiX/NSIS installer toolchains
-      # (not needed to prove the app compiles + links on Windows).
-      - name: Tauri build (debug, no bundle)
-        run: npx tauri build --debug --no-bundle
-
-  # ── E2E on Windows (drives the real .exe via tauri-driver + msedgedriver) ──
-  # Runs the FULL spec suite over real serial: smoke + scripting + the two
-  # script-bridge specs (batch-debug + interactive-debug). Serial needs a
-  # virtual port; the POSIX pty harness (virtual-serial.py) doesn't exist on
-  # Windows, so scripts/e2e.ps1 provisions com0com null-modem COM pairs instead
-  # and drains the B side of each (virtual-serial-win.ps1) — the Windows
-  # equivalent of the pty pool in scripts/e2e.sh. It exports
-  # BOTHWIRE_EXTRA_PORTS / BOTHWIRE_E2E_PORTS the same way so the specs open a real
-  # session headlessly.
+  # Drives the real bothwire-ui.exe through tauri-driver, msedgedriver and
+  # WebView2. Its build is the check that the app compiles and links on Windows.
   #
-  # The two script-bridge specs were previously excluded on Windows because the
-  # harness ran the dev binary + force-navigated the webview to the vite devUrl
-  # (a remote origin), which made their injected event-listener/invoke calls
-  # flaky on WebView2 (gh #52, #92). wdio.conf.ts now builds the app with its
-  # frontend EMBEDDED (loads tauri://localhost, a local origin) — the `windows`
-  # job above already produces that exact binary via `tauri build --debug`, and
-  # this job reuses it (clean:false + wdio's mtime-skip) — so the remote-origin
-  # race is gone and all four specs run here.
-  #
-  # Prereqs on this runner (installed once, like Rust/Node) — provision them all
-  # idempotently with bothwire-ui/scripts/provision-e2e.ps1 (run elevated). On
-  # windows-runner everything lives under the machine-level C:\rust tree so
-  # build + E2E share paths regardless of the runner account:
-  #   - `cargo install tauri-driver`           → C:\rust\cargo\bin
-  #   - msedgedriver matching the box's Edge   → C:\rust\tools\msedgedriver
-  #   - com0com null-modem driver + COM pairs  → see docs/WindowsRunnerSetup.md §2.5
-  #     (default pairs: COM91/COM92 COM93/COM94 COM95/COM96 COM97/COM98)
-  #   - Python 3 on PATH                       → for the `scripting` spec
+  # A hosted machine has no serial port, and a virtual one needs a kernel driver
+  # that Windows Server 2025 is phasing out trust for, so the specs that open a
+  # session do not run here. docs/dev/ContinuousIntegration.md lists them.
   windows-e2e:
-    name: E2E (Windows)
-    runs-on: [self-hosted, windows, binate-win-e2e]
-    needs: windows  # gate on clippy+cargo test; no point E2E'ing a broken build.
-                    # Same single runner as `windows`, so this also serializes
-                    # after it and inherits the freshly-built bothwire-ui.exe.
+    name: Windows E2E
+    runs-on: windows-2025
     timeout-minutes: 45
-    env:
-      CARGO_HOME: C:\rust\cargo
-      RUSTUP_HOME: C:\rust\rustup
-      # Pin the target dir to a Bothwire-specific tree. windows-runner is a shared box with
-      # a machine-level CARGO_TARGET_DIR (another project's) that would otherwise
-      # capture our binaries; both the build and E2E jobs must agree on this path
-      # so E2E finds the bothwire-ui/bothwire/bothwire-mcp exes the build just produced.
-      CARGO_TARGET_DIR: C:\cargo-target\binate
     defaults:
       run:
-        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
         working-directory: bothwire-ui
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Persistent self-hosted runner: skip the default `git clean -ffdx` so
-          # the previously-built src-tauri/target/debug/bothwire-ui.exe survives.
-          # wdio.conf.ts (needsRebuild) then skips the cold tauri rebuild when the
-          # binary is newer than the sources. `git reset --hard` still runs, so a
-          # real source change correctly retriggers the rebuild via mtime.
-          clean: false
+          persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: bothwire-ui/.node-version
 
-      - name: Put Rust + tauri-driver + msedgedriver on PATH
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bothwire-ui/src-tauri
+          cache-directories: ${{ runner.tool_cache }}/cargo-tools
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Install tauri-driver
+        shell: bash
+        run: ../scripts/ci-cargo-tool.sh tauri-driver 2.0.5
+
+      - name: Install the msedgedriver that matches this machine's WebView2
+        # Looked up at run time: the image moves to a new WebView2 on its own
+        # schedule, and a driver of another major version cannot drive it.
         run: |
-          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\rust\tools\msedgedriver"
-          & "$env:CARGO_HOME\bin\cargo.exe" --version
-          & "$env:CARGO_HOME\bin\tauri-driver.exe" --help 2>&1 | Select-Object -First 1
-          & "C:\rust\tools\msedgedriver\msedgedriver.exe" --version
+          $dir = Join-Path $env:RUNNER_TEMP 'msedgedriver'
+          scripts\sync-msedgedriver.ps1 -TargetDir $dir -InstallRuntime
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
 
-      - name: Install npm deps
-        run: npm install
-
-      # Full E2E suite via the com0com-backed PowerShell orchestrator. Runs all
-      # specs in e2e/specs/ (smoke + the three serial/scripting specs).
-      - name: Run full E2E (com0com virtual serial)
-        run: npm run e2e:win:full
-
-  # ── Windows build smoke (non-gating spare: windows-runner-2 / windows-runner-3) ──
-  # A lightweight, NON-GATING mirror of the `windows` build job that runs on the
-  # windows-runner-2/3 boxes (label `binate-win-smoke`). Those were the old
-  # `binate-win-e2e` runners; they proved flaky for the interactive WebView2 E2E
-  # suite (gh #136), so E2E moved to windows-runner and these are demoted
-  # to headless build coverage. `continue-on-error: true` makes this job
-  # advisory — a transient windows-runner-2 flake shows red on the job but never fails
-  # the run or blocks a PR; windows-runner's `windows` job is the required Windows gate.
-  # These boxes keep their own per-user Rust at C:\Users\user\.cargo.
-  windows-smoke:
-    name: Windows build smoke (non-gating)
-    runs-on: [self-hosted, windows, binate-win-smoke]
-    continue-on-error: true  # advisory only — never blocks a PR
-    timeout-minutes: 45
-    env:
-      CARGO_HOME: C:\Users\user\.cargo
-      RUSTUP_HOME: C:\Users\user\.rustup
-      # Same pin as the `windows` job: windows-runner-3 also hosts an other-project runner
-      # and has a machine-level CARGO_TARGET_DIR pointing at that project's tree.
-      CARGO_TARGET_DIR: C:\cargo-target\binate
-    defaults:
-      run:
-        shell: "powershell -ExecutionPolicy Bypass -Command \". '{0}'\""
-        working-directory: bothwire-ui
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          clean: false  # persistent runner: keep target/ + node_modules incremental
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Put Rust on PATH
-        run: |
-          Add-Content -Path $env:GITHUB_PATH -Value "$env:CARGO_HOME\bin"
-          & "$env:CARGO_HOME\bin\cargo.exe" --version
-
-      - name: Install npm deps
-        run: npm install
-
-      - name: Rust lint (clippy — warnings are errors)
-        working-directory: bothwire-ui/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Rust tests
-        working-directory: bothwire-ui/src-tauri
-        run: cargo test
+      - name: E2E (specs that need no serial port)
+        run: scripts\e2e.ps1 -NoSerial

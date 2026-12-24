@@ -4,8 +4,8 @@ The app, the CLI and the MCP server build and run on Windows 10 and 11, x64. Thi
 page has the setup and the traps that differ from macOS and Linux.
 
 What is tested: CI builds and lints the Windows code and runs the Rust and
-TypeScript tests. The end-to-end tests drive the real app through virtual COM
-ports. No test uses a physical serial adapter on Windows, so reports of how yours
+TypeScript tests. It also drives the real app in a window, but without a COM port, so
+the tests that connect to one run only by hand. No test uses a physical serial adapter on Windows, so reports of how yours
 behaves are welcome.
 
 ## Setup
@@ -53,12 +53,13 @@ If vitest times out while starting its workers on a slow machine, set
 cargo install tauri-driver
 npm run e2e:win          # one spec; needs no serial port
 npm run e2e:win:full     # all specs; needs virtual COM ports
+powershell -ExecutionPolicy Bypass -File scripts\e2e.ps1 -NoSerial   # what CI runs
 ```
 
 - `msedgedriver.exe` must be on `PATH`, and its major version must match the
   **WebView2 runtime**, not the Edge browser. The runtime updates itself and the
-  driver does not, so expect to replace it now and then. `scripts\e2e.ps1` checks
-  this before it starts.
+  driver does not, so expect to replace it now and then: `scripts\sync-msedgedriver.ps1`
+  downloads the right one. `scripts\e2e.ps1` checks this before it starts.
 - The full suite needs [com0com](https://com0com.sourceforge.net/), a driver that
   makes pairs of connected COM ports. Create four pairs, COM91 to COM98, or name
   others in `BOTHWIRE_E2E_COM_PAIRS`.

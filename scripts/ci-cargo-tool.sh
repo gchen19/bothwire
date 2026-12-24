@@ -3,9 +3,9 @@
 #
 #   scripts/ci-cargo-tool.sh cargo-audit 0.22.1
 #
-# Installs into the runner's own tool cache, not ~/.cargo/bin: that directory
-# belongs to whoever owns the machine, and a rustup reinstall there once took
-# these tools away from every job. Installed once per version, then reused.
+# Runs on Linux, macOS and Windows (Git Bash). It installs under
+# $RUNNER_TOOL_CACHE/cargo-tools, which build.yml caches between runs, and
+# builds the tool only when that exact version is not there yet.
 set -euo pipefail
 
 name="${1:?usage: ci-cargo-tool.sh <crate> <version>}"
@@ -13,7 +13,7 @@ version="${2:?usage: ci-cargo-tool.sh <crate> <version>}"
 cache="${RUNNER_TOOL_CACHE:?RUNNER_TOOL_CACHE is not set; this script is for GitHub Actions}"
 root="$cache/cargo-tools/$name-$version"
 
-if [ -x "$root/bin/$name" ]; then
+if [ -x "$root/bin/$name" ] || [ -x "$root/bin/$name.exe" ]; then
   echo "$name $version: already installed"
 else
   # --root keeps cargo's install record beside the binary, so a wiped or

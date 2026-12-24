@@ -18,10 +18,6 @@ import { fileURLToPath } from 'node:url';
 
 /** Not checked, each with its reason (a directory ends in `/`). */
 export const SKIP = [
-  ['.github/workflows/', 'names documents that move with the runners it describes'],
-  ['bothwire-ui/scripts/e2e.ps1', 'names the setup guide of the Windows test machine'],
-  ['bothwire-ui/scripts/provision-e2e.ps1', 'names the setup guide of the Windows test machine'],
-  ['bothwire-ui/scripts/convert-runner-interactive.ps1', 'names the setup guide of the Windows test machine'],
   ['bothwire-ui/scripts/check-old-name.mjs', 'lists paths to forbid, not to follow'],
   ['bothwire-ui/src/__tests__/checkOldName.test.ts', 'makes up paths for its tests'],
   ['bothwire-ui/src/__tests__/checkDocLinks.test.ts', 'makes up paths for its tests'],
