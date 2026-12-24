@@ -33,6 +33,7 @@ impl Home {
             .env("HOME", self.0.path())
             .env("XDG_CONFIG_HOME", self.0.path().join(".config"))
             .env("BOTHWIRE_SOCKET_DIR", self.0.path())
+            .env_remove("BOTHWIRE_CONFIG_DIR")
             .env_remove("BOTHWIRE_MCP_REGISTRY")
             .stdin(Stdio::null())
             .output()

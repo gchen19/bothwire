@@ -208,6 +208,15 @@ struct AppState {
 }
 
 impl AppState {
+    /// [`Self::load`] from the files that belong to this app.
+    fn load_from_config_dir() -> Self {
+        // The e2e suite sets this, so that each spec starts from defaults and
+        // no run touches the settings of the person running it.
+        let settings_path = config_dir::env_path("BOTHWIRE_SETTINGS_FILE")
+            .unwrap_or_else(|| config_dir::config_path("settings.json"));
+        Self::load(config_dir::config_path, settings_path)
+    }
+
     /// The state at startup: nothing open yet, and what is in the config files.
     /// `path` gives the place of each by its name.
     fn load(path: impl Fn(&str) -> std::path::PathBuf, settings_path: std::path::PathBuf) -> Self {
@@ -2148,8 +2157,7 @@ struct JSONPluginInfo {
     rule_count: usize,
 }
 
-/// The directory we scan for JSON decoder plugins. XDG on Linux,
-/// Application Support on macOS, AppData on Windows.
+/// The directory we scan for JSON decoder plugins.
 fn decoder_plugins_dir() -> std::path::PathBuf {
     config_dir::config_path("decoders")
 }
@@ -4591,12 +4599,7 @@ pub fn run() {
     // Before anything reads or writes a config file (gh #368).
     let import = upgrade::import_old_config_and_say_so();
 
-    // The e2e suite sets this, so that each spec starts from defaults and no
-    // run touches the settings of the person running it.
-    let settings_path = std::env::var_os("BOTHWIRE_SETTINGS_FILE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| config_dir::config_path("settings.json"));
-    let state = AppState::load(config_dir::config_path, settings_path);
+    let state = AppState::load_from_config_dir();
     state.config_problems.iter().for_each(Problem::say);
 
     let plugins_dir = decoder_plugins_dir();
@@ -4886,6 +4889,69 @@ mod tests {
             |name| dir.path().join(name),
             dir.path().join("settings.json"),
         )
+    }
+
+    /// gh #422. The variables belong to the whole process, so the app's part runs
+    /// in one of its own: this same test again, with them set.
+    #[test]
+    fn the_app_keeps_every_file_in_bothwire_config_dir() {
+        const NAME: &str = "tests::the_app_keeps_every_file_in_bothwire_config_dir";
+        const IN_CHILD: &str = "BOTHWIRE_TEST_CONFIG_DIR_CHILD";
+        if std::env::var_os(IN_CHILD).is_some() {
+            let state = AppState::load_from_config_dir();
+            state.settings_store.lock().unwrap().save().unwrap();
+            state.profile_store.lock().unwrap().save().unwrap();
+            state.macro_store.lock().unwrap().save().unwrap();
+            state.modbus_profile_store.lock().unwrap().save().unwrap();
+            std::fs::create_dir_all(decoder_plugins_dir()).unwrap();
+            return;
+        }
+
+        let names = |dir: &std::path::Path| {
+            let entries = std::fs::read_dir(dir).unwrap();
+            let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let stores = [
+            "decoders",
+            "macros.json",
+            "modbus-clients.json",
+            "profiles.json",
+        ];
+        // `BOTHWIRE_SETTINGS_FILE`: unset, empty (the same), and a file of its own.
+        for settings_file in [None, Some(""), Some("own.json")] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("dev");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([NAME, "--exact"])
+                .env(IN_CHILD, "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path().join(".config"))
+                .env("BOTHWIRE_CONFIG_DIR", &dir)
+                .env_remove("BOTHWIRE_SETTINGS_FILE");
+            if let Some(name) = settings_file {
+                let own = home.path().join(name);
+                let value = if name.is_empty() {
+                    "".as_ref()
+                } else {
+                    own.as_os_str()
+                };
+                child.env("BOTHWIRE_SETTINGS_FILE", value);
+            }
+            let out = child.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+
+            let mut expected = stores.to_vec();
+            if settings_file == Some("own.json") {
+                assert_eq!(names(home.path()), ["dev", "own.json"]);
+            } else {
+                assert_eq!(names(home.path()), ["dev"]);
+                expected.push("settings.json");
+            }
+            assert_eq!(names(&dir), expected);
+        }
     }
 
     /// An open session on a pretend port that never answers, and what it is sent.

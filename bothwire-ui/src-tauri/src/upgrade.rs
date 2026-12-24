@@ -29,8 +29,10 @@ const TEMP_PREFIX: &str = ".bothwire-import-";
 /// headless sessions, by pid, and its lock.
 const RUNTIME_FILES: [&str; 2] = ["mcp-sessions.json", "mcp-sessions.lock"];
 
-/// Set by tests to keep a process away from the real files and sockets.
-const ISOLATION_VARS: [&str; 3] = [
+/// Set by tests and development builds to stay away from the real files and
+/// sockets.
+const ISOLATION_VARS: [&str; 4] = [
+    "BOTHWIRE_CONFIG_DIR",
     "BOTHWIRE_SETTINGS_FILE",
     "BOTHWIRE_MCP_REGISTRY",
     "BOTHWIRE_SOCKET_DIR",
@@ -49,8 +51,9 @@ pub struct Report {
 /// `None` when there was nothing to do.
 ///
 /// Call it before reading or writing any config file. A process with one of
-/// [`ISOLATION_VARS`] set never imports: the variable moves one file, but the
-/// import would still write to the real config directory.
+/// [`ISOLATION_VARS`] set never imports: it asked to be kept apart from the real
+/// files, and all but the first would still have the import write to the real
+/// config directory.
 pub fn import_old_config() -> Option<Report> {
     if ISOLATION_VARS
         .iter()

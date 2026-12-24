@@ -114,7 +114,7 @@ SHIM="$WORK/shim"
 make_shims "$SHIM"
 # Nothing here may read or change the files of the person running it.
 export HOME="$WORK/home" OLD_PREFIXES="$WORK/no-old-install"
-unset XDG_CONFIG_HOME CARGO_TARGET_DIR
+unset XDG_CONFIG_HOME BOTHWIRE_CONFIG_DIR CARGO_TARGET_DIR
 mkdir -p "$HOME"
 trap 'rm -rf "$WORK"' EXIT
 

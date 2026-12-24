@@ -604,6 +604,11 @@ none, hardware or software.
 true or false.
 .SH EXIT STATUS
 0 if the command worked, 1 if it failed, and 2 if the command line was wrong.
+.SH ENVIRONMENT
+.TP
+.B BOTHWIRE_CONFIG_DIR
+The settings folder of the app, this command and the MCP server, instead of the
+usual one. Use an absolute path.
 .SH FILES
 .TP
 .I cli.json
@@ -611,6 +616,8 @@ What
 .B bothwire settings
 stores. It is in ~/.config/bothwire on Linux, ~/Library/Application Support/bothwire
 on macOS and %APPDATA%\\bothwire on Windows.
+.B bothwire settings path
+prints where it is.
 .TP
 .I /tmp/bothwire\-app.sock
 Where the running app listens. On Windows it is the named pipe

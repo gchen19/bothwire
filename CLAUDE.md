@@ -21,9 +21,10 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
 - `npm test` does not type-check, and `tsc` does not notice a wrong `invoke` argument.
 - Run the app, the CLI and the MCP server against temporary folders, never the user's own
-  files or running app: set `BOTHWIRE_SETTINGS_FILE`, `BOTHWIRE_MCP_REGISTRY` and
-  `BOTHWIRE_SOCKET_DIR`. Keep the socket folder's path short, since a socket address fits in
-  about 100 bytes. Leave that one unset for `cargo test`, which checks the default.
+  files or running app: set `BOTHWIRE_CONFIG_DIR` (all settings files) and
+  `BOTHWIRE_SOCKET_DIR` (an existing folder) to absolute paths. Keep the socket folder's
+  path short, since a socket address fits in about 100 bytes. Leave that one unset for
+  `cargo test`, which checks the default. Windows ignores it.
 - Do not open, or send anything to, a real serial port unless the user asked. Use
   `e2e/fake-device.py` or a scenario.
 - To look at the interface, use `npm run dev`

@@ -10,7 +10,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 
-const ISOLATION_VARS: [&str; 3] = [
+const ISOLATION_VARS: [&str; 4] = [
+    "BOTHWIRE_CONFIG_DIR",
     "BOTHWIRE_SETTINGS_FILE",
     "BOTHWIRE_MCP_REGISTRY",
     "BOTHWIRE_SOCKET_DIR",

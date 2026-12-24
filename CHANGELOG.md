@@ -34,6 +34,8 @@ desktop app, a command-line tool and an MCP server that share one engine.
 - `bothwire-mcp`, an MCP server so AI agents can work with serial devices. It offers
   four tools (`serial_open`, `serial_read`, `serial_command`, `serial_close`), and all
   30 with `BOTHWIRE_MCP_TOOLS=full` (#414).
+- `BOTHWIRE_CONFIG_DIR` moves the whole settings folder, for the app, `bothwire` and
+  `bothwire-mcp` (#422).
 - Installers: `.dmg` (macOS, Apple Silicon and Intel), NSIS and MSI (Windows),
   `.deb` and `.rpm` (Linux with glibc 2.35 or later: Ubuntu 22.04, Debian 12,
   Fedora), plus standalone CLI and MCP binaries and a `SHA256SUMS` file.
