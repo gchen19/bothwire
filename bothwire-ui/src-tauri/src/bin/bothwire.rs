@@ -18,7 +18,7 @@ use clap_complete::{generate, Shell};
 use crossterm::terminal;
 use serde_json::json;
 use std::collections::HashSet;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1741,6 +1741,57 @@ fn run_direct(args: &DirectArgs) {
     run_direct_standalone(args, &running);
 }
 
+/// Ctrl+], which leaves an interactive session as in telnet, miniterm and the
+/// ESP-IDF monitor. Ctrl+C is for the device (gh #430).
+const EXIT_KEY: u8 = 0x1d;
+
+/// The bytes to send from one read of stdin, and whether the exit key ended it.
+/// Piped input has no exit key: there it is a byte like any other.
+fn before_exit_key(data: &[u8], keyboard: bool) -> (&[u8], bool) {
+    match data.iter().position(|b| keyboard && *b == EXIT_KEY) {
+        Some(at) => (&data[..at], true),
+        None => (data, false),
+    }
+}
+
+/// Hand what is typed to `send` until the exit key or the end of the input.
+/// The thread may be parked in a read; it then ends with the process.
+fn spawn_stdin_pump(
+    running: &Arc<AtomicBool>,
+    echo: bool,
+    mut send: impl FnMut(&[u8]) -> Result<(), String> + Send + 'static,
+) {
+    let running = running.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 256];
+        let stdin = io::stdin();
+        let keyboard = stdin.is_terminal();
+        while running.load(Ordering::SeqCst) {
+            let n = match stdin.lock().read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let (data, exit) = before_exit_key(&buf[..n], keyboard);
+            if !data.is_empty() {
+                match send(data) {
+                    Ok(()) if echo => {
+                        let _ = io::stdout().write_all(data);
+                        let _ = io::stdout().flush();
+                    }
+                    Ok(()) => {}
+                    // Read on: the exit key must still work.
+                    Err(e) => status!("\r\nWrite error: {}\r", e),
+                }
+            }
+            if exit {
+                running.store(false, Ordering::SeqCst);
+            }
+        }
+    });
+}
+
 /// Create the session in the running app and proxy stdio to it.
 ///
 /// Deliberately does **not** fall back to standalone when creation fails: the
@@ -1789,7 +1840,7 @@ fn run_direct_delegated(args: &DirectArgs, app_socket: &str, running: &Arc<Atomi
     } else {
         status!(
             "Connected to {} @ {} baud via the running Bothwire app (session {}). \
-             Press Ctrl+C to exit.",
+             Press Ctrl+] to exit.",
             args.port,
             args.baud,
             session_id
@@ -1890,32 +1941,10 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
     // can still unsubscribe on the way out.
     let client_tx = Arc::new(client);
     let stdin_client = client_tx.clone();
-    let r2 = running.clone();
-    let stdin_handle = std::thread::spawn(move || {
-        let mut buf = [0u8; 256];
-        let stdin = io::stdin();
-        loop {
-            if !r2.load(Ordering::SeqCst) {
-                break;
-            }
-            match stdin.lock().read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let data = &buf[..n];
-                    let cmd = json!({"cmd": "send_hex", "data": hex_for_send(data), "typed": true});
-                    if let Err(e) = stdin_client.send(&cmd) {
-                        status!("\r\nWrite error: {}\r\n", e);
-                        break;
-                    }
-                    if echo_enabled {
-                        let _ = io::stdout().write_all(data);
-                        let _ = io::stdout().flush();
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
+    spawn_stdin_pump(running, echo_enabled, move |data| {
+        stdin_client
+            .send(&json!({"cmd": "send_hex", "data": hex_for_send(data), "typed": true}))
+            .map_err(|e| e.to_string())
     });
 
     while running.load(Ordering::SeqCst) {
@@ -1925,11 +1954,8 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
     let _ = terminal::disable_raw_mode();
     status!("\r\nDisconnected.");
     let _ = client_tx.unsubscribe();
-
-    // The stdin thread may be parked in a blocking read; it exits with the
-    // process. Same reasoning as standalone interactive mode.
-    drop(stdin_handle);
 }
+
 /// Open the port in *this* process — the pre-gh #218 behaviour, used when the
 /// app isn't running or `--standalone` was passed. `running` is the shared
 /// shutdown flag; the signal handler is already installed by `run_direct`.
@@ -2060,7 +2086,42 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
     let mut script_server = ScriptServer::new(&session_id);
     script_server.start(deps);
 
-    let echo_enabled = args.echo;
+    // Until the session is told to stop, or the device goes away for good. The
+    // two strings go around each message: raw mode needs its own line starts.
+    let hold_open = |before: &str, after: &str| {
+        while running.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+            let connected = session_holder
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.is_connected())
+                .unwrap_or(false);
+            if connected {
+                continue;
+            }
+            if !args.reconnect {
+                status!("{before}Disconnected.{after}");
+                break;
+            }
+            status!("{before}Disconnected. Attempting reconnect...{after}");
+            if !reconnect_serial(
+                &args.port,
+                port_identity.as_ref(),
+                &config,
+                args.reconnect_timeout,
+                running,
+                &session_holder,
+                &make_reader,
+            ) {
+                if running.load(Ordering::SeqCst) {
+                    status!("{before}Reconnect timed out.{after}");
+                }
+                break;
+            }
+            status!("{before}Reconnected.{after}");
+        }
+    };
 
     if args.background {
         // Background mode: announce the session, then keep running.
@@ -2079,41 +2140,11 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         let _ = writeln!(out, "Press Ctrl+C to stop.");
         let _ = out.flush();
 
-        while running.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(100));
-            let connected = session_holder
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|s| s.is_connected())
-                .unwrap_or(false);
-            if !connected {
-                if args.reconnect {
-                    status!("Disconnected. Attempting reconnect...");
-                    if reconnect_serial(
-                        &args.port,
-                        port_identity.as_ref(),
-                        &config,
-                        args.reconnect_timeout,
-                        running,
-                        &session_holder,
-                        &make_reader,
-                    ) {
-                        status!("Reconnected.");
-                    } else {
-                        status!("Reconnect timed out.");
-                        break;
-                    }
-                } else {
-                    status!("Disconnected.");
-                    break;
-                }
-            }
-        }
+        hold_open("", "");
     } else {
         // Foreground (interactive) mode
         status!(
-            "Connected to {} @ {} baud. Press Ctrl+C to exit.",
+            "Connected to {} @ {} baud. Press Ctrl+] to exit.",
             args.port,
             args.baud
         );
@@ -2127,68 +2158,28 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         let hex_tx = hex_store.clone();
         let dec_tx = decoder_engine.clone();
         let answers = receive_buffer.clone();
-        let r2 = running.clone();
-
-        // Stdin reader thread
-        let stdin_handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 256];
-            let stdin = io::stdin();
-            loop {
-                if !r2.load(Ordering::SeqCst) {
-                    break;
-                }
-                match stdin.lock().read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let data = &buf[..n];
-                        answers.note_typed(data);
-                        let writer = session_write
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .map(|s| SessionWriter::Serial(s.writer()));
-                        let write_result = match writer {
-                            Some(w) => w.write_and_record_tx(&hex_tx, &dec_tx, data),
-                            None => Err("Session closed".into()),
-                        };
-                        if let Err(e) = write_result {
-                            status!("\r\nWrite error: {}\r\n", e);
-                            break;
-                        }
-
-                        if echo_enabled {
-                            let _ = io::stdout().write_all(data);
-                            let _ = io::stdout().flush();
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        });
-
-        // Wait for Ctrl+C or disconnect
-        while running.load(Ordering::SeqCst) {
-            let connected = session_holder
+        let reconnect = args.reconnect;
+        spawn_stdin_pump(running, args.echo, move |data| {
+            answers.note_typed(data);
+            let writer = session_write
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map(|s| s.is_connected())
-                .unwrap_or(false);
-            if !connected {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+                .map(|s| SessionWriter::Serial(s.writer()));
+            let sent = match writer {
+                Some(w) => w.write_and_record_tx(&hex_tx, &dec_tx, data),
+                None => Err("Session closed".into()),
+            };
+            // What is typed while the device is away is dropped.
+            sent.or_else(|e| if reconnect { Ok(()) } else { Err(e) })
+        });
+
+        hold_open("\r\n", "\r");
 
         running.store(false, Ordering::SeqCst);
 
-        // Restore terminal
         let _ = terminal::disable_raw_mode();
-        status!("\r\nDisconnected.");
-
-        // Don't join stdin thread — it may be blocked on read; it will exit when process exits
-        drop(stdin_handle);
+        status!("\r\nClosed.");
     }
 
     // The port first: `sessions close` takes the end of the socket as the sign
@@ -5239,6 +5230,17 @@ mod tests {
             parity: "none".into(),
             flow_control: "none".into(),
         }
+    }
+
+    #[test]
+    fn the_exit_key_ends_typed_input_only() {
+        assert_eq!(
+            before_exit_key(b"ls\r\x03", true),
+            (&b"ls\r\x03"[..], false)
+        );
+        assert_eq!(before_exit_key(b"ls\x1dps", true), (&b"ls"[..], true));
+        assert_eq!(before_exit_key(b"\x1d", true), (&b""[..], true));
+        assert_eq!(before_exit_key(b"a\x1db", false), (&b"a\x1db"[..], false));
     }
 
     /// Ctrl-C during a retry must abandon the loop, not finish the backoff.

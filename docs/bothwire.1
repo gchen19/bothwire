@@ -67,10 +67,8 @@ PORT [\-\-baud N] [\-\-data\-bits N] [\-\-stop\-bits N] [\-\-parity P]
 [\-\-reconnect] [\-\-reconnect\-timeout SECONDS]
 .PP
 Open a port and connect it to this terminal: what you type goes to the device,
-and what the device sends is printed. To end the session, run
-.B bothwire sessions close
-.I PORT
-in another terminal.
+and what the device sends is printed. Ctrl+] ends the session. Ctrl+C goes to the
+device.
 .PP
 If the Bothwire app is running, the session is created in the app, which then
 owns the port and shows it in its window. Otherwise this process opens the port
@@ -111,8 +109,8 @@ When this command ends, leave the session open in the app. It has no effect on a
 session that this process owns.
 .TP
 .B \-\-reconnect
-Only with \-\-background: when the device goes away, wait for it and open it again, also
-under a new port name. Without \-\-background the command ends when the device goes away.
+When the device goes away, wait for it and open it again, also under a new port name.
+What you type until then is dropped. Without this option the command ends.
 In the app, its own Auto-reconnect setting applies instead.
 .TP
 .B \-\-reconnect\-timeout SECONDS
@@ -662,10 +660,6 @@ bothwire modbus read\-holding 0 \-\-count 2 \-\-rtu /dev/ttyUSB0 \-\-baud 9600 \
 .fi
 .RE
 .SH BUGS
-.B bothwire direct
-says that Ctrl+C ends the session, but without \-\-background it sends Ctrl+C to the
-device like any other key.
-.PP
 The values of
 .B bothwire settings
 are stored, but no command uses them yet.
