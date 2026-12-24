@@ -45,8 +45,15 @@ case "${1:-}" in
 esac
 cd "$(dirname "$0")/.."
 
-image=bothwire-visual
-docker build --platform linux/amd64 --build-arg "NODE_VERSION=$(cat .node-version)" -t "$image" - < e2e/visual/Dockerfile
+# Named after its recipe, so it is built once per recipe. CI starts with an empty
+# machine and keeps the image in this file.
+image="bothwire-visual:$(cat .node-version e2e/visual/Dockerfile | git hash-object --stdin)"
+file="${BOTHWIRE_VISUAL_IMAGE_FILE:-}"
+if [[ -n "$file" && -e "$file" ]]; then zstd -dc "$file" | docker load; fi
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  docker build --platform linux/amd64 --build-arg "NODE_VERSION=$(cat .node-version)" -t "$image" - < e2e/visual/Dockerfile
+  if [[ -n "$file" ]]; then docker save "$image" | zstd -q -T0 -f -o "$file"; fi
+fi
 
 cache="${BOTHWIRE_VISUAL_CACHE:-$HOME/.cache/bothwire-visual}"
 mkdir -p "$cache"
