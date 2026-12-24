@@ -5,12 +5,15 @@ Walks through configuring an ESP32 running AT firmware to connect to
 a Wi-Fi network. Uses breakpoints so you can inspect the device state
 at each step.
 
+Run it from the Script panel of the app: it stops at breakpoints, and only the app can
+continue from those.
+
 Typical AT firmware commands:
   AT+CWMODE=1       → set station mode
   AT+CWJAP="ssid","pass" → join access point
   AT+CIFSR          → query IP address
 
-Adapt the SSID/password below for your network.
+Put the name and password of your network in below first.
 """
 from bothwire import Bothwire, TimeoutError
 

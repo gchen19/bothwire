@@ -1,0 +1,14 @@
+# Once a month, one pull request that moves the pinned actions to their newest
+# versions: the commit and the version in its comment. Security alerts do not cover
+# an action that is pinned to a commit, so nothing else would say that one is old.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci

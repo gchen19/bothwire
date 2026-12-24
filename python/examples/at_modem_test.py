@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Example: AT modem test suite.
 
-Run this from Bothwire's "Run Script" button while connected to an AT
-command-capable device (modem, cellular module, ESP32, etc.).
+For a device that understands AT commands, such as a cellular module or an ESP32
+with AT firmware.
 
-All serial data flows through Bothwire's terminal view, hex view, and
-logging — you see everything on screen while the script runs.
+Run it from the Script panel of the app: it stops at breakpoints, and only the app can
+continue from those.
 """
 
 from bothwire import Bothwire, TimeoutError
@@ -23,14 +23,14 @@ except TimeoutError:
 
 # Test 2: Query manufacturer info
 try:
-    ser.send("ATI\r\n")
-    buf = ser.wait_for("OK", timeout=3)
+    buf = ser.send_and_expect("ATI\r\n", "OK", timeout=3)
     ser.log(f"Device info: {buf.strip()}", "info")
 except TimeoutError:
     ser.log("WARNING: ATI command not supported", "warning")
 
 # Test 3: Query firmware version
 try:
+    ser.clear_buffer()
     ser.send("AT+GMR\r\n")
     match, buf = ser.wait_for_regex(r"Revision:(.+)", timeout=3)
     ser.log(f"Firmware: {match}", "info")

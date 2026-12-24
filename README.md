@@ -72,7 +72,7 @@ other panes. No device? Choose a local shell to look around.
 
 ```bash
 bothwire ports                                        # find your device
-bothwire direct /dev/ttyUSB0 --baud 115200            # talk to it; Ctrl+C ends the session
+bothwire direct /dev/ttyUSB0 --baud 115200            # talk to it
 ```
 
 While a session is open, here or in the app, use it from another terminal:

@@ -731,7 +731,7 @@ fn read_received(
 
 /// `"4142"` → `[0x41, 0x42]`.
 fn parse_hex(hex: &str) -> Option<Vec<u8>> {
-    if !hex.is_ascii() || hex.len() % 2 != 0 {
+    if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
         return None;
     }
     (0..hex.len())

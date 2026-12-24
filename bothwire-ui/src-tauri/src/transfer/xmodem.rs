@@ -671,11 +671,12 @@ where
 {
     while *requests < MAX_REQUESTS {
         *requests += 1;
-        let request = if mode == XmodemMode::Checksum || *requests % CHECKSUM_REQUEST_EVERY == 0 {
-            NAK
-        } else {
-            CRC_INIT
-        };
+        let request =
+            if mode == XmodemMode::Checksum || (*requests).is_multiple_of(CHECKSUM_REQUEST_EVERY) {
+                NAK
+            } else {
+                CRC_INIT
+            };
         send_fn(&[request]).map_err(XmodemError::SendFailed)?;
 
         // A NAK for each other character would ask for the checksum.
@@ -1410,7 +1411,7 @@ mod prop_tests {
                 CRC_INIT
             };
             let mut want = vec![init];
-            want.extend(std::iter::repeat(ACK).take(pkts.len() + 1));
+            want.extend(std::iter::repeat_n(ACK, pkts.len() + 1));
             assert_eq!(sent, want, "{mode:?}: receiver replies");
         });
     }

@@ -31,7 +31,8 @@ Windows ask for.
 
 **Where the installers put the CLI and the MCP server:**
 
-- Linux: `/usr/bin/bothwire` and `/usr/bin/bothwire-mcp`, which are on `PATH`.
+- Linux: `/usr/bin/bothwire` and `/usr/bin/bothwire-mcp`, which are on `PATH`. `man bothwire`
+  shows the manual.
 - macOS: inside the app, in `/Applications/Bothwire.app/Contents/MacOS/`. They
   are not on `PATH`. To use them from a terminal:
 

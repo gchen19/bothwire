@@ -13,7 +13,9 @@ authors = ["George Chen"]
 license = "Apache-2.0"
 publish = false
 edition = "2021"
-rust-version = "1.77.2"
+# The lowest that the dependencies allow. Only the version in rust-toolchain.toml
+# is tested.
+rust-version = "1.88"
 default-run = "bothwire-ui"
 
 [lib]

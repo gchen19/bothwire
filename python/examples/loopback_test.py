@@ -1,110 +1,95 @@
 #!/usr/bin/env python3
-"""Loopback test: verifies send and receive through a serial loopback.
+"""Loopback test: checks that what goes out comes back unchanged.
 
-Requires either:
-  - A USB-to-serial adapter with TX wired to RX (physical loopback)
-  - A socat virtual serial pair:
-      socat -d -d pty,raw,echo=0 pty,raw,echo=0
-    Then connect Bothwire to one PTY and run:
-      cat < /dev/ttys.XXX > /dev/ttys.XXX &
-    on the other to create a software loopback.
+Needs a port that returns what it receives. Either wire TX to RX on a USB-to-serial
+adapter, or, on Linux, make a virtual port with socat:
 
-This script sends data and verifies it echoes back, testing the full
-send -> serial wire -> receive -> buffer -> pattern match pipeline.
+    socat PTY,link=/tmp/loopback,raw,echo=0 EXEC:cat
+
+Open that port in Bothwire and run this file from the Script panel, or use two
+terminals:
+
+    bothwire direct /tmp/loopback --background
+    bothwire script run python/examples/loopback_test.py
+
+The exit code is 1 if a check failed, so a batch counts the script as failed.
 """
+import sys
+
 from bothwire import Bothwire, TimeoutError
 
 ser = Bothwire()
-ser.log("=== Loopback Test ===", "info")
-ser.log("Requires TX->RX loopback (hardware or socat)", "info")
+ser.log("=== Loopback test ===", "info")
 
 passed = 0
-failed = 0
+failures = []
 
 
-def test(name, send_text, expect_text, timeout=3):
-    """Send text, wait for it to echo back."""
-    global passed, failed
-    ser.clear_buffer()
-    ser.send(send_text)
-    try:
-        buf = ser.wait_for(expect_text, timeout=timeout)
-        ser.log(f"PASS: {name}", "pass")
+def report(name, ok, detail=""):
+    global passed
+    if ok:
         passed += 1
+        ser.log(f"PASS: {name}", "pass")
+    else:
+        failures.append(name)
+        ser.log(f"FAIL: {name} {detail}", "fail")
+
+
+def check_echo(name, text, timeout=3):
+    """Send text and wait for it to come back."""
+    try:
+        ser.send_and_expect(text, text, timeout=timeout)
+        report(name, True)
     except TimeoutError as e:
-        ser.log(f"FAIL: {name} — expected {repr(expect_text)}, buffer: {repr(e.buffer[:80])}", "fail")
-        failed += 1
+        report(name, False, f"received {e.buffer[:80]!r}")
 
 
-# ── Basic echo tests ────────────────────────────────────────────
-test("Single character", "A", "A")
-test("Short string", "Hello", "Hello")
-test("Newline", "test\r\n", "test")
-test("Numbers", "12345", "12345")
-test("Special chars", "!@#$%", "!@#$%")
+# Text
+check_echo("one character", "A")
+check_echo("a word", "Hello")
+check_echo("a line with its ending", "test\r\n")
+check_echo("punctuation", "!@#$%")
 
-# ── Hex byte echo ──────────────────────────────────────────────
-ser.log("Testing hex byte echo...", "info")
+# Bytes given as hex
 ser.clear_buffer()
-ser.send_hex("41 42 43")  # "ABC"
+ser.send_hex("41 42 43")
 try:
     ser.wait_for("ABC", timeout=3)
-    ser.log("PASS: Hex bytes echoed correctly", "pass")
-    passed += 1
-except TimeoutError:
-    ser.log("FAIL: Hex bytes not echoed", "fail")
-    failed += 1
+    report("hex bytes", True)
+except TimeoutError as e:
+    report("hex bytes", False, f"received {e.buffer[:80]!r}")
 
-# ── Regex match on echo ────────────────────────────────────────
-ser.log("Testing regex match on echoed data...", "info")
+# A regular expression
 ser.clear_buffer()
 ser.send("Value=42\r\n")
 try:
-    match, buf = ser.wait_for_regex(r"Value=(\d+)", timeout=3)
-    if "42" in match:
-        ser.log(f"PASS: Regex matched: {match}", "pass")
-        passed += 1
-    else:
-        ser.log(f"FAIL: Regex match unexpected: {match}", "fail")
-        failed += 1
-except TimeoutError:
-    ser.log("FAIL: Regex match timed out", "fail")
-    failed += 1
+    match, _ = ser.wait_for_regex(r"Value=\d+", timeout=3)
+    report("regular expression", match == "Value=42", f"matched {match!r}")
+except TimeoutError as e:
+    report("regular expression", False, f"received {e.buffer[:80]!r}")
 
-# ── Rapid-fire sends ───────────────────────────────────────────
-ser.log("Testing rapid-fire sends (10 commands)...", "info")
+# Ten sends without waiting in between
+expected = "".join(f"PKT{i:03d}\r\n" for i in range(10))
 ser.clear_buffer()
-for i in range(10):
-    ser.send(f"PKT{i:03d}\r\n")
-ser.sleep(1)  # wait for all echoes to arrive
-buf = ser.get_buffer()
-all_found = all(f"PKT{i:03d}" in buf for i in range(10))
-if all_found:
-    ser.log("PASS: All 10 packets echoed", "pass")
-    passed += 1
-else:
-    missing = [f"PKT{i:03d}" for i in range(10) if f"PKT{i:03d}" not in buf]
-    ser.log(f"FAIL: Missing packets: {missing}", "fail")
-    failed += 1
+for line in expected.splitlines(keepends=True):
+    ser.send(line)
+try:
+    ser.wait_for(expected, timeout=3)
+    report("ten sends in a row", True)
+except TimeoutError as e:
+    report("ten sends in a row", False, f"received {e.buffer!r}")
 
-# ── Binary round-trip ──────────────────────────────────────────
-ser.log("Testing binary byte round-trip...", "info")
+# Every printable character
+printable = bytes(range(0x20, 0x7F))
 ser.clear_buffer()
-# Send bytes 0x00-0xFF (printable subset to avoid terminal issues)
-test_bytes = bytes(range(0x20, 0x7F))  # printable ASCII
-ser.send_bytes(test_bytes)
-ser.sleep(0.5)
-buf = ser.get_buffer()
-expected = test_bytes.decode("ascii")
-if expected in buf:
-    ser.log(f"PASS: {len(test_bytes)} printable ASCII bytes round-tripped", "pass")
-    passed += 1
-else:
-    ser.log(f"FAIL: Binary round-trip mismatch (got {len(buf)} chars)", "fail")
-    failed += 1
+ser.send_bytes(printable)
+try:
+    ser.wait_for(printable.decode("ascii"), timeout=3)
+    report("printable characters", True)
+except TimeoutError as e:
+    report("printable characters", False, f"received {e.buffer!r}")
 
-# ── Summary ─────────────────────────────────────────────────────
-ser.log("", "info")
-total = passed + failed
-ser.log(f"=== Results: {passed}/{total} passed, {failed} failed ===",
-        "pass" if failed == 0 else "fail")
+total = passed + len(failures)
+if failures:
+    sys.exit(f"{len(failures)} of {total} checks failed: {', '.join(failures)}")
+print(f"All {total} checks passed")

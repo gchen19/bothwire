@@ -64,8 +64,7 @@ make_project() {
     mkdir -p "$proj/scripts" "$proj/docs" "$proj/bothwire-ui/src-tauri/target/release"
     cp "$REAL_SCRIPT_DIR"/install-cli.sh "$REAL_SCRIPT_DIR"/install-mcp.sh \
        "$REAL_SCRIPT_DIR"/uninstall-cli.sh "$REAL_SCRIPT_DIR"/uninstall-mcp.sh \
-       "$REAL_SCRIPT_DIR"/find-old-install.sh "$REAL_SCRIPT_DIR"/generate-manpage.sh \
-       "$proj/scripts/"
+       "$REAL_SCRIPT_DIR"/find-old-install.sh "$proj/scripts/"
     chmod +x "$proj/scripts"/*.sh
     cp "$REAL_PROJECT_DIR/docs/bothwire.1" "$proj/docs/bothwire.1"
 

@@ -946,3 +946,65 @@ fn xon_xoff_bytes_are_flow_control_not_data() {
     assert!(!rx.contains(&0x13) && !rx.contains(&0x11), "{rx:?}");
     assert_eq!(rx, format!("after\r\n{PROMPT}").as_bytes());
 }
+
+// ---------------------------------------------------------------------------
+// The Python examples (gh #423)
+// ---------------------------------------------------------------------------
+
+/// `bothwire script run python/examples/<name>`: whether it passed, and its output.
+fn run_example(s: &Session, name: &str) -> (bool, String) {
+    let path = format!(
+        "{}/../../python/examples/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let out = cli(s, &["script", "run", &path]);
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+/// A port that returns what it receives, like an adapter with TX wired to RX.
+fn loopback() -> (portable_pty::PtyPair, String) {
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize::default())
+        .expect("open a pty");
+    let mut from_port = pair.master.try_clone_reader().expect("pty reader");
+    let mut to_port = pair.master.take_writer().expect("pty writer");
+    std::thread::spawn(move || std::io::copy(&mut from_port, &mut to_port));
+    let fd = pair.master.as_raw_fd().expect("pty fd");
+    let mut name = [0; 64];
+    // SAFETY: `fd` is open, and the call writes at most `name.len()` bytes.
+    let result = unsafe { libc::ptsname_r(fd, name.as_mut_ptr(), name.len()) };
+    assert_eq!(result, 0, "pty name");
+    // SAFETY: the call above succeeded, so `name` ends in a zero.
+    let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    (pair, path.to_string_lossy().into_owned())
+}
+
+#[test]
+fn python_examples_pass_on_the_port_they_ask_for() {
+    let (_pty, port) = loopback();
+    let s = Session::start(&port, &[]);
+    for name in ["loopback_test.py", "protocol_stress.py", "self_test.py"] {
+        let (passed, output) = run_example(&s, name);
+        assert!(passed, "{name}: {output}");
+    }
+
+    let dev = device(&[]);
+    let s = Session::start(&dev.link, &[]);
+    let (passed, output) = run_example(&s, "zephyr_shell_test.py");
+    assert!(passed, "zephyr_shell_test.py: {output}");
+}
+
+/// A batch goes by the exit code, so an example that only logs a failed check
+/// would count as passed.
+#[test]
+fn a_python_example_exits_with_an_error_when_a_check_fails() {
+    // A shell echoes too, but puts its prompt between the lines.
+    let dev = device(&[]);
+    let s = Session::start(&dev.link, &[]);
+    let (passed, output) = run_example(&s, "loopback_test.py");
+    assert!(!passed && output.contains("checks failed"), "{output}");
+}

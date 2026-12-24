@@ -1,146 +1,74 @@
 #!/usr/bin/env python3
-"""Protocol stress test: sends structured frames and validates responses.
+"""Binary protocol test: sends frames and compares every byte that comes back.
 
-Simulates a master/slave binary protocol where the host sends command
-frames and the device responds with status frames. Tests throughput,
-error handling, and timeout recovery.
+Needs a port that returns what it receives, as loopback_test.py does; its header says
+how to get one. For a real device, compare with the answer you expect instead.
 
-This script is designed for a loopback connection (TX→RX) so it can
-validate that what it sends is what it receives. With a real device,
-modify the expected response patterns.
+    bothwire script run python/examples/protocol_stress.py
 
-Requires: loopback adapter or socat virtual pair.
+The buffer that wait_for searches is text, so it cannot hold every byte. This script
+uses the session's `read` command, which returns exact bytes (see "Reading exact
+bytes" in docs/PythonScriptingBridge.md).
+
+The exit code is 1 if a check failed, so a batch counts the script as failed.
 """
-from bothwire import Bothwire, TimeoutError
+import sys
+import time
+
+from bothwire import Bothwire
 
 ser = Bothwire()
-ser.log("=== Protocol Stress Test ===", "info")
-ser.log("Requires TX->RX loopback", "info")
+ser.log("=== Binary protocol test ===", "info")
 
 passed = 0
-failed = 0
-total_bytes = 0
+failures = []
 
 
-def build_frame(cmd_id, payload):
-    """Build a simple frame: [0xAA] [0x55] [len] [cmd] [payload...] [xor_checksum]"""
-    data = bytes([cmd_id]) + payload
-    length = len(data)
-    frame = bytes([0xAA, 0x55, length]) + data
+def build_frame(command, payload):
+    """AA 55, length, command, payload, XOR of command and payload."""
+    body = bytes([command]) + payload
     checksum = 0
-    for b in data:
+    for b in body:
         checksum ^= b
-    frame += bytes([checksum])
-    return frame
+    return bytes([0xAA, 0x55, len(body)]) + body + bytes([checksum])
 
 
-def hex_str(data):
-    """Format bytes as hex string for display."""
-    return " ".join(f"{b:02X}" for b in data)
+def exchange(data, timeout=3):
+    """Send bytes and return as many received ones, or fewer after the timeout."""
+    # The answer to a send says where in the received data the reply starts.
+    cursor = ser._command({"cmd": "send_hex", "data": data.hex(" ")})["cursor"]
+    received = b""
+    deadline = time.monotonic() + timeout
+    while len(received) < len(data) and time.monotonic() < deadline:
+        answer = ser._command(
+            {"cmd": "read", "cursor": cursor, "max_bytes": len(data) - len(received)}
+        )
+        received += bytes.fromhex(answer["data_hex"])
+        cursor = answer["next_cursor"]
+        if not answer["data_hex"]:
+            ser.sleep(0.02)
+    return received
 
 
-# ── Test 1: Single frame send/receive ───────────────────────────
-ser.log("Test 1: Single frame echo", "info")
-frame = build_frame(0x01, b"\x10\x20\x30")
-ser.clear_buffer()
-ser.send_bytes(frame)
-try:
-    # In loopback, we should see our own frame echoed back
-    ser.wait_for("\xaa\x55", timeout=3)
-    ser.log(f"  Sent: {hex_str(frame)}", "info")
-    ser.log("  Frame echoed", "pass")
-    passed += 1
-    total_bytes += len(frame)
-except TimeoutError:
-    ser.log("  No echo received", "fail")
-    failed += 1
+def check(name, data):
+    global passed
+    received = exchange(data)
+    if received == data:
+        passed += 1
+        ser.log(f"PASS: {name}, {len(data)} bytes", "pass")
+    else:
+        failures.append(name)
+        ser.log(f"FAIL: {name}: sent {data.hex(' ')}, received {received.hex(' ')}", "fail")
 
-# ── Test 2: Multiple frame burst ───────────────────────────────
-ser.log("Test 2: Burst of 20 frames", "info")
-ser.clear_buffer()
 
+check("one frame", build_frame(0x01, b"\x10\x20\x30"))
+check("every byte value", bytes(range(256)))
+check("20 frames at once", b"".join(build_frame(0x02, bytes([i, i * 7 % 256])) for i in range(20)))
 for i in range(20):
-    payload = bytes([i & 0xFF, (i * 7) & 0xFF])
-    frame = build_frame(0x02, payload)
-    ser.send_bytes(frame)
-    total_bytes += len(frame)
+    check(f"frame {i + 1} of 20", build_frame(0x03, bytes([i]) * 50))
+check("text between frames", b"".join(b"CMD%d\r\n" % i + build_frame(0x04, bytes([i])) for i in range(10)))
 
-ser.sleep(1)  # wait for all echoes
-buf = ser.get_buffer()
-# Count how many frame headers we see in the buffer
-echo_count = buf.count("\xaa\x55") if "\xaa\x55" in buf else buf.count("\xaa")
-if echo_count >= 15:  # allow some tolerance
-    ser.log(f"  {echo_count}/20 frames echoed", "pass")
-    passed += 1
-else:
-    ser.log(f"  Only {echo_count}/20 frames echoed", "fail" if echo_count < 10 else "warning")
-    failed += 1
-
-# ── Test 3: Large payload ──────────────────────────────────────
-ser.log("Test 3: Large payload (200 bytes)", "info")
-ser.clear_buffer()
-big_payload = bytes(range(200))
-frame = build_frame(0x03, big_payload)
-ser.send_bytes(frame)
-total_bytes += len(frame)
-ser.sleep(1)
-buf = ser.get_buffer()
-if len(buf) >= 100:
-    ser.log(f"  Received {len(buf)} chars back", "pass")
-    passed += 1
-else:
-    ser.log(f"  Only received {len(buf)} chars", "fail")
-    failed += 1
-
-# ── Test 4: Rapid alternating text and binary ───────────────────
-ser.log("Test 4: Mixed text and binary", "info")
-ser.clear_buffer()
-for i in range(10):
-    # Text command
-    ser.send(f"CMD{i}\r\n")
-    total_bytes += len(f"CMD{i}\r\n")
-    # Binary frame
-    frame = build_frame(0x04, bytes([i]))
-    ser.send_bytes(frame)
-    total_bytes += len(frame)
-
-ser.sleep(1)
-buf = ser.get_buffer()
-text_found = sum(1 for i in range(10) if f"CMD{i}" in buf)
-if text_found >= 8:
-    ser.log(f"  {text_found}/10 text commands echoed", "pass")
-    passed += 1
-else:
-    ser.log(f"  Only {text_found}/10 text commands echoed", "fail")
-    failed += 1
-
-# ── Test 5: Timeout recovery ──────────────────────────────────
-ser.log("Test 5: Timeout and recovery", "info")
-ser.clear_buffer()
-try:
-    # This should timeout (nothing sends "IMPOSSIBLE_PATTERN")
-    ser.wait_for("IMPOSSIBLE_PATTERN", timeout=0.5)
-    ser.log("  ERROR: Should have timed out", "fail")
-    failed += 1
-except TimeoutError:
-    ser.log("  Timeout detected correctly", "pass")
-    passed += 1
-
-# Verify we can still send/receive after a timeout
-ser.clear_buffer()
-ser.send("RECOVERY\r\n")
-total_bytes += len("RECOVERY\r\n")
-try:
-    ser.wait_for("RECOVERY", timeout=3)
-    ser.log("  Recovery after timeout: working", "pass")
-    passed += 1
-except TimeoutError:
-    ser.log("  Recovery failed", "fail")
-    failed += 1
-
-# ── Summary ─────────────────────────────────────────────────────
-ser.log("", "info")
-total = passed + failed
-ser.log(f"Total bytes sent: {total_bytes}", "info")
-ser.log(f"=== Results: {passed}/{total} passed, {failed} failed ===",
-        "pass" if failed == 0 else "fail")
+total = passed + len(failures)
+if failures:
+    sys.exit(f"{len(failures)} of {total} checks failed: {', '.join(failures)}")
+print(f"All {total} checks passed")

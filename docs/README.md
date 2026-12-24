@@ -13,8 +13,10 @@ New here? Start with the [README](../README.md).
 | [Protocol dictionaries](protocol-dictionary.md) | Teaching Bothwire to decode your own protocol. Examples are in [samples/](samples) |
 | [Upgrading from Binate](Upgrading.md) | For people who used the program under its old name |
 
-`man bothwire` (its source is [bothwire.1](bothwire.1)) and `bothwire <command> --help`
-describe the command line.
+For the command line, `bothwire --help` and `bothwire <command> --help` work on every
+system. There is also a manual page. `man bothwire` shows it if you installed the `.deb`
+or `.rpm`, or used `scripts/install-cli.sh` on Linux or macOS. The `.dmg` does not install
+it, and Windows has no `man`; read [its source](bothwire.1) there.
 
 ## Working on Bothwire
 

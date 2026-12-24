@@ -15,7 +15,9 @@
 // This catches mistakes, not attackers: a pull request can edit this file as
 // well. What stops those is having no self-hosted runner registered here.
 //
-// Reads lines rather than YAML, so an unusual spelling fails instead of passing.
+// It reads lines, not YAML, and knows the usual ways to write these things. Others
+// can pass, such as an escaped key ("runs\x2don"), and it does not look at container
+// images. So read every change under .github/ yourself, whatever this says.
 //
 // Usage: node scripts/check-workflows.mjs     (any directory of the repository)
 
@@ -82,7 +84,7 @@ for (const file of [...workflows, ...yamlFiles('.github/actions')]) {
       if (/\bsecrets\b/.test(code)) fail('only release.yml may use a secret');
       if (/:\s*["']?write\b/.test(code)) fail('only release.yml may give a job write access');
     }
-    if (/\bgithub\.(event\.|head_ref\b)|\bgithub\s*\[/.test(code)) {
+    if (/\bgithub\s*(\.\s*(event|head_ref)\b|\[|\))/.test(code)) {
       fail('text from the event can hold shell code; a pull request chooses it');
     }
 

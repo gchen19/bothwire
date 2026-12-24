@@ -4,6 +4,9 @@
 #   draft-release.sh assert-unpublished     fail if $TAG is already public
 #   draft-release.sh assemble <dist>        fail unless every asset is there,
 #                                           then write <dist>/SHA256SUMS
+#   draft-release.sh merged-prs             print GitHub's list of the pull
+#                                           requests since the last release;
+#                                           nothing for the first release
 #   draft-release.sh publish <dist> <notes> create the draft, or replace the
 #                                           assets of an existing draft
 #
@@ -11,8 +14,8 @@
 # the draft. Once they have, every command here refuses to touch it, because
 # people have downloaded those files and checked them against that SHA256SUMS.
 #
-# Environment: TAG, RELEASE_REPO (owner/name), GH_TOKEN; and for a new draft in
-# the source repository, GITHUB_REPOSITORY.
+# Environment: TAG, RELEASE_REPO (owner/name), GH_TOKEN; and GITHUB_REPOSITORY, the
+# source repository, for merged-prs and for a new draft there.
 set -euo pipefail
 
 REQUIRED=(
@@ -69,6 +72,21 @@ cmd_assemble() {
     printf '%s\n' "$sums" | tee SHA256SUMS
 }
 
+# Without an earlier release GitHub would list every pull request ever merged. So
+# the start is always named here: the last release, and for a full release the
+# last full one.
+cmd_merged_prs() {
+    local flags=(--exclude-drafts) previous
+    case "$TAG" in *-*) ;; *) flags+=(--exclude-pre-releases) ;; esac
+    previous="$(gh release list --repo "$RELEASE_REPO" "${flags[@]}" --limit 1 --json tagName --jq '.[].tagName')"
+    if [ -z "$previous" ]; then
+        echo "no release before $TAG, so no list of pull requests" >&2
+        return
+    fi
+    gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+        -f tag_name="$TAG" -f previous_tag_name="$previous" --jq .body
+}
+
 cmd_publish() {
     local dist="$1" notes="$2" state asset
     state="$(release_state)"
@@ -96,6 +114,7 @@ cmd_publish() {
 case "${1:-}:$#" in
     assert-unpublished:1) cmd_assert_unpublished ;;
     assemble:2) cmd_assemble "$2" ;;
+    merged-prs:1) cmd_merged_prs ;;
     publish:3) cmd_publish "$2" "$3" ;;
-    *) sed -n '4,9s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+    *) sed -n '4,12s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

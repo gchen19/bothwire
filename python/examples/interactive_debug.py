@@ -10,6 +10,9 @@ device interaction. Each command pauses for inspection, so you can:
 
 This script works with any device that responds to text commands.
 Edit the COMMANDS list for your device.
+
+Run it from the Script panel of the app: it stops at breakpoints, and only the app can
+continue from those.
 """
 from bothwire import Bothwire, TimeoutError
 

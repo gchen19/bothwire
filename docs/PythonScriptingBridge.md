@@ -126,8 +126,8 @@ them.
 
 | Method | What it does |
 |---|---|
-| `breakpoint("message")` | Pauses the script and shows the message until you continue. |
-| `log("message", "info")` | Writes to the script log. Levels: `info`, `warning`, `error`, `pass`, `fail`. |
+| `breakpoint("message")` | Pauses the script and shows the message until you click **Continue**. Only in the app: in a `bothwire direct` session nothing can continue it, and the script hangs. |
+| `log("message", "info")` | Writes to the script log in the app. Levels: `info`, `warning`, `error`, `pass`, `fail`. From a terminal, use `print`. |
 | `sleep(seconds)` | Waits, and respects pause and stop. |
 
 ### Errors

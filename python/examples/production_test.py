@@ -9,7 +9,10 @@ provides a simple test runner framework that:
   - Prints a summary report at the end
   - Uses breakpoints between test groups for operator intervention
 
-Adapt the test functions for your specific device.
+Adapt the test functions for your specific device. The exit code is 1 if one failed.
+
+Run it from the Script panel of the app: it stops at breakpoints, and only the app can
+continue from those.
 """
 import sys
 from bothwire import Bothwire, TimeoutError
