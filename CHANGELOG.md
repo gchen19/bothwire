@@ -77,6 +77,8 @@ desktop app, a command-line tool and an MCP server that share one engine.
   one byte. It was sent as the two bytes of a UTF-8 character (#409).
 - On Windows the list of ports keeps its order. Some ports changed places each time it
   was read (#414).
+- A profile saved with RTS/CTS or XON/XOFF can be opened. The profile editor saved names
+  that opening a port refuses (#424).
 - The decoders of a session in the app see what you send, not only what the device
   sends: typing, macros, scripts, AI agents and Send File. Data that crosses in the two
   directions no longer ends up in one message. Send File shows in the hex view too.

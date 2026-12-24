@@ -494,8 +494,8 @@ function ProfileEditForm({
             }
           >
             <option value="none">{t("profileManager.flowNone")}</option>
-            <option value="rts_cts">{t("profileManager.flowRtsCts")}</option>
-            <option value="xon_xoff">{t("profileManager.flowXonXoff")}</option>
+            <option value="hardware">{t("profileManager.flowRtsCts")}</option>
+            <option value="software">{t("profileManager.flowXonXoff")}</option>
           </select>
         </div>
       </div>

@@ -147,6 +147,15 @@ describe("ProfileManager", () => {
     }
   });
 
+  it("offers the flow control names that opening a port accepts (gh #424)", async () => {
+    (invoke as ReturnType<typeof vi.fn>).mockResolvedValue(mockProfiles);
+    const { userEvent } = await import("@testing-library/user-event");
+    render(<ProfileManager {...defaultProps} />);
+    await userEvent.click((await screen.findAllByRole("button", { name: "Edit" }))[0]);
+    const select = await screen.findByLabelText<HTMLSelectElement>("Flow Control");
+    expect([...select.options].map((o) => o.value)).toEqual(["none", "hardware", "software"]);
+  });
+
   it("moves focus to No, not Yes, when a delete asks to confirm", async () => {
     (invoke as ReturnType<typeof vi.fn>).mockResolvedValue(mockProfiles);
     const { userEvent } = await import("@testing-library/user-event");
