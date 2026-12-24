@@ -144,6 +144,9 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           dpkg-deb --contents ./dist/*.deb | grep usr/share/man/man1/bothwire.1
+          # Tauri's packager adds a prebuilt media library from 2.13 on, which the app
+          # does not use and the notices do not list. package.json stays on 2.12.
+          if dpkg-deb --contents ./dist/*.deb | grep -F .so; then echo "::error::a library in the package"; exit 1; fi
           sudo apt-get install -y ./dist/*.deb
           [ "$(/usr/bin/bothwire --version)" = "bothwire $VERSION" ]
           [ "$(/usr/bin/bothwire-mcp --version)" = "bothwire-mcp $VERSION" ]
