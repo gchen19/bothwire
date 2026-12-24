@@ -13,11 +13,12 @@ changes will be overwritten on the next run.
     ./generate.py icons           # .icns + .ico + Tauri bundle set
     ./generate.py wordmark-outline  # convert wordmark text to vector paths
     ./generate.py sheet           # visual contact sheet for eyeballing
+    ./generate.py animate         # the moving mark in the README (GIF)
 
     ./generate.py --byte 0x42 svg   # redraw the bit column for another byte
 
 Optional dependencies, each only needed for the step that uses it:
-    pip install cairosvg pillow    # raster, icons, sheet
+    pip install cairosvg pillow    # raster, icons, sheet, animate
     pip install fonttools          # wordmark-outline
 """
 
@@ -669,13 +670,141 @@ def build_sheet():
 
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Animation — the moving mark at the top of the README
+#
+# One bit per tick: the square wave moves half a period to the right, the bits
+# move down one slot, and both rest. The byte repeats, so the loop has no seam,
+# and the first frame is the still mark.
+# ---------------------------------------------------------------------------
+ANIM = {
+    "px": 256,            # shown at 96, so sharp on high-density screens
+    "frame_ms": 40,
+    "tick_frames": 12,    # 480 ms per bit,
+    "move_frames": 6,     # of which this many move and the others rest
+    "hidden_slots": 3,    # slots the column passes behind the hub
+    "colors": 128,
+}
+# GIF has no partial transparency, so edges are blended into the page colour
+# they will be shown on: GitHub's, per theme.
+ANIM_MATTE = {"dark": "#0d1117", "light": "#ffffff"}
+
+
+def _anim_wire(x0: float, x1: float, shift: float) -> str:
+    """The signal from x0 to x1, moved right by `shift`. Period 15 units."""
+    mid, high, low = 32, 28.6, 35.4
+
+    def level(x):
+        p = (x - 19 - shift) % 15
+        return high if p < 3.5 else low if 7.5 <= p < 11 else mid
+
+    edges = sorted(x for k in range(-6, 7) for e in (0, 3.5, 7.5, 11)
+                   if x0 < (x := 19 + shift + 15 * k + e) < x1)
+    d = f"M{x0} {mid} V{level(x0 + 1e-6)}"
+    for x in edges:
+        d += f" H{x:.3f} V{level(x + 1e-6)}"
+    return d + f" H{x1} V{mid}"
+
+
+def _anim_frame(pal: dict, matte: str, bits: list[int], ticks: float) -> str:
+    g, cx = GEO, 32
+    whole = int(ticks + 1e-9)
+    part = max(0.0, ticks - whole)
+    pitch, h = g["cell_pitch"], g["cell_h"]
+    top = g["slot_top"] - 3 * pitch
+    last = 7 + ANIM["hidden_slots"]
+    upper = lower = ""
+    for k in range(-1, last + 1):
+        bit = bits[(k - whole) % 8]
+        alpha = part if k == -1 else 1 - part if k == last else 1
+        y = top + (k + part) * pitch
+        if y < g["hub"]["y"]:
+            if bit:
+                c = (f'<rect x="{g["cell_x"]}" y="{y:.3f}" width="{g["cell_w"]}" height="{h}" '
+                     f'rx="{g["cell_rx"]}" fill="{pal["human"]}"/>')
+            else:
+                sw = g["cell_stroke"]
+                c = (f'<rect x="{g["cell_x"] + sw / 2}" y="{y + sw / 2:.3f}" width="{g["cell_w"] - sw}" '
+                     f'height="{h - sw}" rx="0.4" fill="none" stroke="{pal["human"]}" stroke-width="{sw}"/>')
+            upper += f'<g opacity="{alpha:.3f}">{c}</g>'
+        y = g["slot_bottom"] + (k - 4 - ANIM["hidden_slots"] + part) * pitch
+        if y + h > g["hub"]["y"] + g["hub"]["h"]:
+            w, rx = (g["cell_w"], g["cell_rx"]) if bit else (g["zero_w"], 0.5)
+            lower += (f'<rect x="{cx - w / 2}" y="{y:.3f}" width="{w}" height="{h}" rx="{rx}" '
+                      f'fill="{pal["agent"]}" opacity="{alpha:.3f}"/>')
+    hub, cur, shift = g["hub"], g["cursor"], 7.5 * ticks
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs><clipPath id="t"><rect width="64" height="25"/></clipPath><clipPath id="b"><rect y="39" width="64" height="25"/></clipPath>
+<clipPath id="l"><rect width="25" height="64"/></clipPath><clipPath id="r"><rect x="39" width="25" height="64"/></clipPath></defs>
+<rect width="64" height="64" fill="{matte}"/>
+<g fill="none" stroke="{pal["wire"]}" stroke-width="{g["wire_stroke"]}">
+<path clip-path="url(#l)" d="M15.5 32 H16.6 {_anim_wire(16.6, 28, shift)}"/>
+<path clip-path="url(#r)" d="{_anim_wire(36, 47.4, shift)} H48.5"/>
+<circle cx="{g["node_left_x"]}" cy="32" r="{g["node_r"]}"/></g>
+<circle cx="{g["node_right_x"]}" cy="32" r="{g["node_r"]}" fill="{pal["wire"]}"/>
+<g clip-path="url(#t)">{upper}</g><g clip-path="url(#b)">{lower}</g>
+<rect x="{hub["x"]}" y="{hub["y"]}" width="{hub["w"]}" height="{hub["h"]}" rx="{hub["rx"]}" fill="none" stroke="{pal["wire"]}" stroke-width="{g["hub_stroke"]}"/>
+<rect x="{cur["x"]}" y="{cur["y"]}" width="{cur["w"]}" height="{cur["h"]}" rx="{cur["rx"]}" fill="{pal["agent"]}"/>
+</svg>'''
+
+
+def build_animation(byte: int = BYTE):
+    cairosvg = _need("cairosvg", "cairosvg")
+    _need("PIL", "pillow")
+    from io import BytesIO
+    from PIL import Image, ImageChops
+
+    bits = [(byte >> (7 - i)) & 1 for i in range(8)]
+    # The repeating byte must show its low half below the hub at rest. That
+    # depends on the byte and the hidden slots; it holds for 0x42.
+    if any(bits[(k + ANIM["hidden_slots"]) % 8] != bits[k] for k in range(4, 8)):
+        sys.exit(f"error: {byte:#04x} does not line up on both sides of the hub when it moves")
+
+    def rgb(c):
+        return [int(c[i:i + 2], 16) for i in (1, 3, 5)]
+
+    n, px = ANIM["tick_frames"], ANIM["px"]
+    for theme, matte in ANIM_MATTE.items():
+        pal, frames = PALETTES[theme], []
+        for i in range(8 * n):
+            tick, r = divmod(i, n)
+            t = max(0.0, (r - (n - ANIM["move_frames"])) / ANIM["move_frames"])
+            svg = _anim_frame(pal, matte, bits, tick + t * t * t * (t * (6 * t - 15) + 10))
+            png = cairosvg.svg2png(svg.encode(), output_width=px, output_height=px)
+            frames.append(Image.open(BytesIO(png)).convert("RGB"))
+
+        # One palette for every frame, with the mark's own colours exact.
+        strip = Image.new("RGB", (px * n, px))
+        for i in range(n):
+            strip.paste(frames[n + i], (px * i, 0))
+        table = strip.quantize(ANIM["colors"], method=Image.Quantize.MEDIANCUT)
+        flat = table.getpalette()[:3 * ANIM["colors"]]
+        cols = [flat[i:i + 3] for i in range(0, len(flat), 3)]
+        fixed = [rgb(matte)] + [rgb(pal[k]) for k in ("wire", "human", "agent")]
+        cols = fixed + [c for c in cols if c not in fixed][:ANIM["colors"] - len(fixed)]
+        table.putpalette([v for c in cols for v in c])
+        page = Image.new("RGB", (px, px), matte)
+        out = []
+        for f in frames:
+            q = f.quantize(palette=table, dither=Image.Dither.NONE)
+            # Pillow may pick a near neighbour of the page colour. Those pixels
+            # must be the transparent entry, or the mark sits on a faint square.
+            q.paste(0, mask=ImageChops.difference(f, page).convert("L").point(lambda v: 255 * (v == 0)))
+            out.append(q)
+
+        name = f"bothwire-icon-animated{'' if theme == 'dark' else '-' + theme}.gif"
+        out[0].save(HERE / name, save_all=True, append_images=out[1:], loop=0,
+                    duration=ANIM["frame_ms"], transparency=0, disposal=2)
+        print(f"  wrote {name}")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Bothwire logo generator.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__)
     ap.add_argument("step", nargs="?", default="all",
-                    choices=["all", "svg", "raster", "icons", "wordmark-outline", "sheet"])
+                    choices=["all", "svg", "raster", "icons", "wordmark-outline", "sheet", "animate"])
     ap.add_argument("--byte", default=hex(BYTE),
                     help="the byte drawn on the vertical axis (default 0x42, ASCII 'B')")
     ap.add_argument("--font", help="font file for wordmark-outline")
@@ -699,6 +828,8 @@ def main():
                 build_wordmark_outline(a.font, byte)
             elif step == "sheet":
                 build_sheet()
+            elif step == "animate":
+                build_animation(byte)
         except SystemExit as e:
             if a.step != "all":
                 raise
