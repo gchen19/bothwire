@@ -8,6 +8,7 @@
 
 use super::xmodem::{CAN, CRC_INIT};
 use crate::serial::SerialWriter;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -89,15 +90,16 @@ impl Progress {
 /// The serial line of a session, owned by one transfer.
 pub struct Line {
     port: Box<dyn Outgoing>,
-    /// What the session's reader has received since the transfer started.
-    received: Arc<Mutex<Vec<u8>>>,
+    /// What the session's reader has received since the transfer started. ZMODEM takes
+    /// it byte by byte, and a fast device can be megabytes ahead (gh #441).
+    received: Arc<Mutex<VecDeque<u8>>>,
     cancel: Arc<AtomicBool>,
 }
 
 impl Line {
     pub fn new(
         port: Box<dyn Outgoing>,
-        received: Arc<Mutex<Vec<u8>>>,
+        received: Arc<Mutex<VecDeque<u8>>>,
         cancel: Arc<AtomicBool>,
     ) -> Self {
         Self {
@@ -304,7 +306,7 @@ mod tests {
         discarded: bool,
         /// How the line behaves, asked until it lets the bytes through.
         hold: Option<Holding>,
-        line: Weak<Mutex<Vec<u8>>>,
+        line: Weak<Mutex<VecDeque<u8>>>,
     }
 
     enum Hold {
@@ -368,7 +370,7 @@ mod tests {
 
         /// The line to this device, with `greeting` already received.
         fn line(&self, greeting: &[u8]) -> Line {
-            let received = Arc::new(Mutex::new(greeting.to_vec()));
+            let received = Arc::new(Mutex::new(greeting.iter().copied().collect()));
             self.0.lock().unwrap().line = Arc::downgrade(&received);
             Line::new(Box::new(self.clone()), received, Arc::default())
         }
@@ -383,6 +385,21 @@ mod tests {
                 .filter(|w| *w == CANCEL_SEQUENCE)
                 .count()
         }
+    }
+
+    /// What is still waiting must not be moved for each byte that is taken (gh #441).
+    #[test]
+    fn a_long_backlog_does_not_slow_a_receive_down() {
+        let line = Device::default().line(&vec![0x55; 16 << 20]);
+        let start = Instant::now();
+        for _ in 0..20_000 {
+            assert_eq!(line.receive(1, Duration::ZERO), Some(vec![0x55]));
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     const EVERY_KIND: [(TransferProtocol, TransferDirection); 6] = [

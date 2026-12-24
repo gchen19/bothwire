@@ -120,6 +120,8 @@ desktop app, a command-line tool and an MCP server that share one engine.
   (#412).
 - The activity panel shows how each file transfer ended (#412).
 - A ZMODEM transfer stops at once when the device cancels it (#392).
+- A ZMODEM receive starts at once when `sz` is already running on the device, where it
+  waited 20 seconds, and keeps up with devices that send fast over USB (#441).
 - While a file transfer runs, no other data can be sent on that session. Typing, macros,
   scripts and Send File fail at once, where they waited and could end up between the
   blocks of the file (#392).

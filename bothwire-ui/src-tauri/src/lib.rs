@@ -66,7 +66,7 @@ use script_server::{
 use serial::{available_ports, PortInfo, SerialConfig, SerialSession};
 use session::{SessionBackend, SessionEntry};
 use settings::SettingsStore;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -742,11 +742,7 @@ fn make_reader_callback(
         if let Ok(mut sessions) = sessions_arc.lock() {
             if let Some(entry) = sessions.get_mut(&session_id_for_reader) {
                 if entry.transfer_active.load(Ordering::Relaxed) {
-                    entry
-                        .transfer_rx_buffer
-                        .lock()
-                        .unwrap()
-                        .extend_from_slice(data);
+                    entry.transfer_rx_buffer.lock().unwrap().extend(data);
                     diverted = true;
                 } else {
                     entry.logger.lock().unwrap().log(data);
@@ -2505,7 +2501,7 @@ struct RunningTransfer {
     path: std::path::PathBuf,
     session_id: String,
     sessions: SessionsMap,
-    rx_buffer: Arc<Mutex<Vec<u8>>>,
+    rx_buffer: Arc<Mutex<VecDeque<u8>>>,
     transfer_active: Arc<AtomicBool>,
 }
 
@@ -5118,7 +5114,7 @@ mod tests {
 
     /// Accepts blocks, up to the one that ends the transfer.
     struct TransferDevice {
-        received: Arc<Mutex<Vec<u8>>>,
+        received: Arc<Mutex<VecDeque<u8>>>,
         cancel: Arc<AtomicBool>,
         /// What happens to a piece that begins with this byte and number.
         ends_at: ([u8; 2], TransferEnd),
@@ -5139,7 +5135,10 @@ mod tests {
                     TransferEnd::Cancelled => self.cancel.store(true, Ordering::Relaxed),
                 }
             }
-            self.received.lock().unwrap().push(transfer::xmodem::ACK);
+            self.received
+                .lock()
+                .unwrap()
+                .push_back(transfer::xmodem::ACK);
             Ok(())
         }
         fn discard(&self) {}
@@ -5166,7 +5165,7 @@ mod tests {
         sessions.lock().unwrap().insert("a".into(), entry);
 
         let send = |session_id: &str, ends_at| {
-            let rx_buffer = Arc::new(Mutex::new(vec![CRC_INIT]));
+            let rx_buffer = Arc::new(Mutex::new(VecDeque::from([CRC_INIT])));
             let transfer_active = Arc::new(AtomicBool::new(true));
             let cancel = Arc::new(AtomicBool::new(false));
             let device = TransferDevice {
