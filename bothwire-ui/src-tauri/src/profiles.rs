@@ -12,8 +12,19 @@ pub struct ConnectionProfile {
     pub data_bits: u8,
     pub stop_bits: u8,
     pub parity: String,
+    #[serde(deserialize_with = "flow_control_name")]
     pub flow_control: String,
     pub last_used: Option<String>,
+}
+
+/// Before v0.1.0 the profile editor saved two names that opening a port refuses.
+fn flow_control_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let name = String::deserialize(d)?;
+    Ok(match name.as_str() {
+        "rts_cts" => "hardware".into(),
+        "xon_xoff" => "software".into(),
+        _ => name,
+    })
 }
 
 /// Persists connection profiles to a JSON file on disk.
@@ -179,7 +190,7 @@ mod tests {
             let mut store = ProfileStore::load(path.clone());
             let mut p = make_profile("id1", "Persisted Device", 115200);
             p.parity = "even".into();
-            p.flow_control = "rts_cts".into();
+            p.flow_control = "hardware".into();
             store.add(p);
             store.save().unwrap();
         }
@@ -191,9 +202,25 @@ mod tests {
         assert_eq!(p.name, "Persisted Device");
         assert_eq!(p.baud_rate, 115200);
         assert_eq!(p.parity, "even");
-        assert_eq!(p.flow_control, "rts_cts");
+        assert_eq!(p.flow_control, "hardware");
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The profile editor used to save names that opening a port refuses (gh #424).
+    #[test]
+    fn flow_control_names_of_older_profiles_are_understood() {
+        for (saved, name) in [
+            ("rts_cts", "hardware"),
+            ("xon_xoff", "software"),
+            ("hardware", "hardware"),
+            ("none", "none"),
+        ] {
+            let mut json = serde_json::to_value(make_profile("id1", "Board", 9600)).unwrap();
+            json["flow_control"] = saved.into();
+            let profile: ConnectionProfile = serde_json::from_value(json).unwrap();
+            assert_eq!(profile.flow_control, name, "saved as {saved}");
+        }
     }
 
     #[test]
