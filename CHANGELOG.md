@@ -84,6 +84,10 @@ desktop app, a command-line tool and an MCP server that share one engine.
   as TX. **Clear** deletes the messages, so they don't come back, and the CLI and AI
   agents no longer see them either (#390).
 - A decoder starts afresh when you turn it on, without half a line from before (#390).
+- A command is listed before the device's answer in the hex view and the decoder pane. The
+  hex view put a short answer first whenever both were new, and a busy computer could
+  swap them in both places. A row of the hex view now ends when the other side sends
+  something, so a prompt and the next answer are no longer in one row (#418).
 - The NMEA decoder names the fields of GGA, RMC, GSV, GSA, VTG and GLL from any
   satellite system. It knew only GPS, and only GGA and RMC (#394).
 - The hex view has one bar on each side of the text, and shows all sixteen characters.

@@ -139,93 +139,78 @@ impl HexStore {
     /// Append received (RX) data, splitting into 16-byte lines.
     pub fn append_rx(&mut self, data: &[u8]) {
         self.rx_bytes += data.len() as u64;
-        self.rx_pending.extend_from_slice(data);
-        let new_entries = self.drain_pending_rx();
-        self.notify_lines_flushed(&new_entries);
+        self.append(false, data);
     }
 
     /// Append transmitted (TX) data, splitting into 16-byte lines.
     pub fn append_tx(&mut self, data: &[u8]) {
         self.tx_bytes += data.len() as u64;
-        self.tx_pending.extend_from_slice(data);
-        let new_entries = self.drain_pending_tx();
+        self.append(true, data);
+    }
+
+    fn append(&mut self, tx: bool, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let ts = Self::now_timestamp();
+        let mut new_entries = Vec::new();
+        // What came before from the other direction is listed before (gh #418). So only
+        // one direction has pending bytes at a time.
+        self.take_line(!tx, 1, ts, &mut new_entries);
+        self.pending(tx).extend_from_slice(data);
+        while self.take_line(tx, 16, ts, &mut new_entries) {}
+        self.evict_if_needed();
         self.notify_lines_flushed(&new_entries);
     }
 
     /// Flush any partial pending data as short hex lines.
     pub fn flush_pending(&mut self) {
         let ts = Self::now_timestamp();
-        let mut new_entries: Vec<HexEntry> = Vec::new();
-        if !self.rx_pending.is_empty() {
-            // `mem::take` rather than `drain(..).collect()`: both leave the
-            // buffer empty, but take hands over the existing allocation
-            // instead of copying it out byte for byte (clippy::drain_collect).
-            let bytes: Vec<u8> = std::mem::take(&mut self.rx_pending);
-            let entry = HexEntry {
-                direction: "RX".to_string(),
-                offset: self.rx_offset,
-                bytes: bytes.clone(),
-                timestamp: ts,
-            };
-            self.rx_offset += bytes.len();
-            self.entries.push(entry.clone());
-            new_entries.push(entry);
-        }
-        if !self.tx_pending.is_empty() {
-            // `mem::take` rather than `drain(..).collect()`: both leave the
-            // buffer empty, but take hands over the existing allocation
-            // instead of copying it out byte for byte (clippy::drain_collect).
-            let bytes: Vec<u8> = std::mem::take(&mut self.tx_pending);
-            let entry = HexEntry {
-                direction: "TX".to_string(),
-                offset: self.tx_offset,
-                bytes: bytes.clone(),
-                timestamp: ts,
-            };
-            self.tx_offset += bytes.len();
-            self.entries.push(entry.clone());
-            new_entries.push(entry);
+        let mut new_entries = Vec::new();
+        for tx in [false, true] {
+            self.take_line(tx, 1, ts, &mut new_entries);
         }
         self.evict_if_needed();
         self.notify_lines_flushed(&new_entries);
     }
 
-    fn drain_pending_rx(&mut self) -> Vec<HexEntry> {
-        let ts = Self::now_timestamp();
-        let mut new_entries: Vec<HexEntry> = Vec::new();
-        while self.rx_pending.len() >= 16 {
-            let bytes: Vec<u8> = self.rx_pending.drain(..16).collect();
-            let entry = HexEntry {
-                direction: "RX".to_string(),
-                offset: self.rx_offset,
-                bytes,
-                timestamp: ts,
-            };
-            self.entries.push(entry.clone());
-            new_entries.push(entry);
-            self.rx_offset += 16;
+    fn pending(&mut self, tx: bool) -> &mut Vec<u8> {
+        if tx {
+            &mut self.tx_pending
+        } else {
+            &mut self.rx_pending
         }
-        self.evict_if_needed();
-        new_entries
     }
 
-    fn drain_pending_tx(&mut self) -> Vec<HexEntry> {
-        let ts = Self::now_timestamp();
-        let mut new_entries: Vec<HexEntry> = Vec::new();
-        while self.tx_pending.len() >= 16 {
-            let bytes: Vec<u8> = self.tx_pending.drain(..16).collect();
-            let entry = HexEntry {
-                direction: "TX".to_string(),
-                offset: self.tx_offset,
-                bytes,
-                timestamp: ts,
-            };
-            self.entries.push(entry.clone());
-            new_entries.push(entry);
-            self.tx_offset += 16;
+    /// Make a line of the oldest pending bytes of one direction, if there are at least
+    /// `shortest`.
+    fn take_line(
+        &mut self,
+        tx: bool,
+        shortest: usize,
+        timestamp: f64,
+        new_entries: &mut Vec<HexEntry>,
+    ) -> bool {
+        let pending = self.pending(tx);
+        if pending.len() < shortest {
+            return false;
         }
-        self.evict_if_needed();
-        new_entries
+        let bytes: Vec<u8> = pending.drain(..pending.len().min(16)).collect();
+        let (direction, offset) = if tx {
+            ("TX", &mut self.tx_offset)
+        } else {
+            ("RX", &mut self.rx_offset)
+        };
+        let entry = HexEntry {
+            direction: direction.to_string(),
+            offset: *offset,
+            bytes,
+            timestamp,
+        };
+        *offset += entry.bytes.len();
+        self.entries.push(entry.clone());
+        new_entries.push(entry);
+        true
     }
 
     fn evict_if_needed(&mut self) {
@@ -372,6 +357,51 @@ mod tests {
         assert_eq!(store.entries()[0].offset, 0);
         assert_eq!(store.entries()[1].bytes.len(), 16);
         assert_eq!(store.entries()[1].offset, 16);
+    }
+
+    /// gh #418
+    #[test]
+    fn test_rows_are_in_the_order_the_bytes_came() {
+        let rows = |parts: &[(&str, &str)]| -> Vec<String> {
+            let mut store = HexStore::new();
+            for (direction, text) in parts {
+                match *direction {
+                    "TX" => store.append_tx(text.as_bytes()),
+                    _ => store.append_rx(text.as_bytes()),
+                }
+            }
+            store.flush_pending();
+            let row =
+                |e: &HexEntry| format!("{} {}", e.direction, String::from_utf8_lossy(&e.bytes));
+            store.entries().iter().map(row).collect()
+        };
+        assert_eq!(rows(&[("TX", "AT"), ("RX", "OK")]), ["TX AT", "RX OK"]);
+        assert_eq!(
+            rows(&[("RX", "RING"), ("TX", "ATA")]),
+            ["RX RING", "TX ATA"]
+        );
+        // An answer that fills a row.
+        assert_eq!(
+            rows(&[("TX", "AT+CSQ"), ("RX", "0123456789abcdefOK")]),
+            ["TX AT+CSQ", "RX 0123456789abcdef", "RX OK"]
+        );
+        // An answer does not fill up a row that began before the command.
+        assert_eq!(
+            rows(&[("RX", "> "), ("TX", "AT"), ("RX", "OK")]),
+            ["RX > ", "TX AT", "RX OK"]
+        );
+        // Nor does the next command one that began before the answer.
+        assert_eq!(
+            rows(&[("TX", "AT"), ("RX", "OK"), ("TX", "ATI"), ("RX", "Acme")]),
+            ["TX AT", "RX OK", "TX ATI", "RX Acme"]
+        );
+        // Nothing came in between.
+        assert_eq!(rows(&[("TX", "AT"), ("RX", ""), ("TX", "I")]), ["TX ATI"]);
+        // Bytes of one direction still fill a row while nothing separates them.
+        assert_eq!(
+            rows(&[("TX", "AT"), ("TX", "+CSQ"), ("RX", "O"), ("RX", "K")]),
+            ["TX AT+CSQ", "RX OK"]
+        );
     }
 
     #[test]
@@ -571,8 +601,9 @@ mod prop_tests {
     }
 
     /// Every line ever emitted (via the observer) must tile each direction's
-    /// byte stream exactly, in order, with contiguous offsets; full lines are
-    /// 16 bytes and only a flush emits a short one; the store keeps exactly
+    /// byte stream exactly, in order, with contiguous offsets; the lines of both
+    /// are in the order their bytes came; a flush or bytes of the other direction end
+    /// a line, and only they end one of less than 16 bytes; the store keeps exactly
     /// the newest `max_entries` of them; `entries_since` hands a poller exactly
     /// what is new; and the byte counters match.
     #[test]
@@ -586,20 +617,23 @@ mod prop_tests {
             let mut store = HexStore::with_max_entries(max);
             let seen = observed(&mut store);
             let mut sent: [Vec<u8>; 2] = [Vec::new(), Vec::new()]; // RX, TX since last clear
-            let mut flushed_upto = [0usize; 2]; // bytes covered by a flush
+            let mut ends: [Vec<usize>; 2] = [Vec::new(), Vec::new()]; // where a line must end
+            let mut came: [Vec<usize>; 2] = [Vec::new(), Vec::new()]; // step each byte came in
             let mut base = 0usize; // index in `seen` where the current clear-epoch starts
             let mut poll_from = 0usize;
 
-            for _ in 0..rng.range(1, 40) {
+            for step in 0..rng.range(1, 40) {
                 match rng.below(10) {
                     0 => {
                         store.flush_pending();
-                        flushed_upto = [sent[0].len(), sent[1].len()];
+                        ends[0].push(sent[0].len());
+                        ends[1].push(sent[1].len());
                     }
                     1 if rng.one_in(3) => {
                         store.clear();
                         sent = [Vec::new(), Vec::new()];
-                        flushed_upto = [0, 0];
+                        came = [Vec::new(), Vec::new()];
+                        ends = [Vec::new(), Vec::new()];
                         base = seen.lock().unwrap().len();
                         poll_from = 0;
                     }
@@ -618,32 +652,44 @@ mod prop_tests {
                     _ => {
                         let len = rng.len_upto(70);
                         let data = rng.bytes(len);
-                        if rng.bool() {
+                        let d = rng.below(2);
+                        if d == 0 {
                             store.append_rx(&data);
-                            sent[0].extend_from_slice(&data);
                         } else {
                             store.append_tx(&data);
-                            sent[1].extend_from_slice(&data);
                         }
+                        if !data.is_empty() {
+                            ends[1 - d].push(sent[1 - d].len());
+                        }
+                        sent[d].extend_from_slice(&data);
+                        came[d].resize(sent[d].len(), step);
                     }
                 }
             }
 
             let all = seen.lock().unwrap().clone();
             let epoch = &all[base..];
+            let order: Vec<usize> = epoch
+                .iter()
+                .map(|l| came[usize::from(l.0 == "TX")][l.1])
+                .collect();
+            assert!(order.windows(2).all(|w| w[0] <= w[1]), "{order:?}");
             for (d, name) in [(0usize, "RX"), (1, "TX")] {
                 let lines: Vec<&Line> = epoch.iter().filter(|l| l.0 == name).collect();
                 let mut offset = 0;
                 for l in &lines {
                     assert_eq!(l.1, offset, "{name} offsets must be contiguous");
                     assert!(!l.2.is_empty() && l.2.len() <= 16);
-                    if l.2.len() < 16 {
-                        assert!(
-                            offset + l.2.len() <= flushed_upto[d],
-                            "short line without a flush"
-                        );
-                    }
-                    offset += l.2.len();
+                    let end = offset + l.2.len();
+                    assert!(
+                        l.2.len() == 16 || ends[d].contains(&end),
+                        "short line without a flush or a change of direction"
+                    );
+                    assert!(
+                        !ends[d].iter().any(|e| (offset + 1..end).contains(e)),
+                        "line goes on after a flush or a change of direction"
+                    );
+                    offset = end;
                 }
                 let tiled: Vec<u8> = lines.iter().flat_map(|l| l.2.clone()).collect();
                 assert!(
@@ -671,24 +717,25 @@ mod prop_tests {
         });
     }
 
-    /// Without flushes, each direction's lines depend only on its bytes, not
-    /// on how the appends split them. (How RX and TX lines interleave in
-    /// `entries()` does depend on the reads, by design: it is arrival order.)
+    /// Without flushes and without anything in the other direction, the lines depend
+    /// only on the bytes, not on how the appends split them.
     #[test]
     fn prop_hex_store_chunking_invariance() {
         check("prop_hex_store_chunking_invariance", 200, |rng| {
             let len = rng.len_upto(400);
             let data = rng.bytes(len);
+            let tx = rng.bool();
             let lines = |reads: &[&[u8]]| {
                 let mut s = HexStore::new();
                 for r in reads {
-                    s.append_rx(r);
-                    s.append_tx(r);
+                    if tx {
+                        s.append_tx(r);
+                    } else {
+                        s.append_rx(r);
+                    }
                 }
                 s.flush_pending();
-                let mut lines: Vec<Line> = s.entries().iter().map(line).collect();
-                lines.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-                lines
+                s.entries().iter().map(line).collect::<Vec<_>>()
             };
             let reads = rng.chunks(&data);
             assert_eq!(lines(&[&data]), lines(&reads), "data: {}", hex(&data));

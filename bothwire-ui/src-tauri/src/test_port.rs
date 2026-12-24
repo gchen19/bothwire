@@ -4,6 +4,7 @@
 use crate::serial::{SerialConfig, SerialSession};
 use serialport::{ClearBuffer, DataBits, FlowControl, Parity, Result, SerialPort, StopBits};
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,16 +16,34 @@ type Device = Arc<Mutex<dyn FnMut(&[u8]) + Send>>;
 struct FakePort {
     sent: Arc<Mutex<Vec<u8>>>,
     device: Device,
+    line: Line,
+}
+
+/// The port as the device sees it.
+#[derive(Clone, Default)]
+pub(crate) struct Line {
+    /// What the device has said and nobody has read yet.
+    pub said: Arc<Mutex<Vec<u8>>>,
+    /// While set, the port has no room and a write waits.
+    pub full: Arc<AtomicBool>,
 }
 
 /// An open session on a [`FakePort`], and everything that is sent to it.
 pub(crate) fn session(
     device: impl FnMut(&[u8]) + Send + 'static,
 ) -> (SerialSession, Arc<Mutex<Vec<u8>>>) {
+    session_on(Line::default(), device)
+}
+
+pub(crate) fn session_on(
+    line: Line,
+    device: impl FnMut(&[u8]) + Send + 'static,
+) -> (SerialSession, Arc<Mutex<Vec<u8>>>) {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let port = FakePort {
         sent: sent.clone(),
         device: Arc::new(Mutex::new(device)),
+        line,
     };
     let session =
         SerialSession::on_port_for_test(Box::new(port), "/dev/fake", &SerialConfig::default());
@@ -33,6 +52,12 @@ pub(crate) fn session(
 
 impl Write for FakePort {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        while self.line.full.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if data.is_empty() {
+            return Ok(0);
+        }
         self.sent.lock().unwrap().extend_from_slice(data);
         (self.device.lock().unwrap())(data);
         Ok(data.len())
@@ -43,8 +68,17 @@ impl Write for FakePort {
 }
 
 impl Read for FakePort {
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-        Err(io::ErrorKind::TimedOut.into())
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut said = self.line.said.lock().unwrap();
+        if said.is_empty() {
+            drop(said);
+            std::thread::sleep(Duration::from_millis(1));
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let n = said.len().min(buf.len());
+        buf[..n].copy_from_slice(&said[..n]);
+        said.drain(..n);
+        Ok(n)
     }
 }
 

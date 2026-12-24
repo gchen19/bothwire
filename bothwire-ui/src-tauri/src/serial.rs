@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serialport::{self, ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 /// How long a write may wait, in all, for the port to take every byte.
@@ -23,6 +23,47 @@ pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// writable only while fewer than 256 bytes are queued (`WAKEUP_CHARS`), so a
 /// chunk this size fits the room poll promised and the deadline stays real.
 const WRITE_CHUNK: usize = 256;
+
+/// The longest the reader waits for a sender to record what the port just took. Only a
+/// sender that is stuck takes this long, and received data must go on even then.
+const RECORD_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether a sender is between giving bytes to the port and recording them. The reader
+/// waits for that to end before it passes on what it read, which may be the answer to
+/// those bytes (gh #418). It is a state and not a lock, so no one can deadlock on it.
+#[derive(Default)]
+struct Recording {
+    /// Goes up at the start and at the end, so it is odd in between.
+    steps: Mutex<u64>,
+    ended: Condvar,
+}
+
+/// Ends the recording when dropped.
+struct RecordingGuard<'a>(&'a Recording);
+
+impl Recording {
+    fn begin(&self) -> RecordingGuard<'_> {
+        *self.steps.lock().unwrap() += 1;
+        RecordingGuard(self)
+    }
+
+    fn wait(&self) {
+        let steps = self.steps.lock().unwrap();
+        let now = *steps;
+        if now % 2 == 1 {
+            let _ = self
+                .ended
+                .wait_timeout_while(steps, RECORD_WAIT, |steps| *steps == now);
+        }
+    }
+}
+
+impl Drop for RecordingGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.steps.lock().unwrap() += 1;
+        self.0.ended.notify_all();
+    }
+}
 
 /// Serial port configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +150,7 @@ impl From<WriteError> for String {
 pub struct SerialWriter {
     port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
     write_lock: Arc<Mutex<()>>,
+    recording: Arc<Recording>,
     in_transfer: Arc<AtomicBool>,
     bytes_sent: Arc<AtomicU64>,
     timeout: Duration,
@@ -132,7 +174,8 @@ impl SerialWriter {
     /// Like [`write_all`](Self::write_all), and hands each piece to `taken` as soon as
     /// the driver has it. That is before the wait for the output queue to drain: a
     /// quick device answers while that is still going on, and the answer must not be
-    /// recorded before what it answers (gh #390).
+    /// recorded before what it answers (gh #390). Until `taken` returns, the reader does
+    /// not pass on what it has read (gh #418).
     ///
     /// `taken` runs without the port lock.
     ///
@@ -207,18 +250,12 @@ impl SerialWriter {
     ) -> Result<(), WriteError> {
         let mut written = 0;
         while written < data.len() {
-            let (attempt, queued) = {
-                let mut guard = self.port.lock().unwrap();
-                let Some(port) = guard.as_mut() else {
-                    return Err(self.error(written, data.len(), "port closed".into()));
-                };
-                let end = data.len().min(written + WRITE_CHUNK);
-                let attempt = port.write(&data[written..end]);
-                (attempt, port.bytes_to_write().unwrap_or(0) as usize)
+            let end = data.len().min(written + WRITE_CHUNK);
+            let Some((attempt, queued)) = self.write_once(&data[written..end], taken) else {
+                return Err(self.error(written, data.len(), "port closed".into()));
             };
             match attempt {
                 Ok(n) if n > 0 => {
-                    taken(&data[written..written + n]);
                     written += n;
                     self.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
                     continue;
@@ -242,6 +279,32 @@ impl SerialWriter {
         }
         self.drain(give_up);
         Ok(())
+    }
+
+    /// One attempt at writing `data`: what came of it, and how much the driver still has
+    /// to send. `None` if the port is closed.
+    fn write_once(
+        &self,
+        data: &[u8],
+        taken: &mut dyn FnMut(&[u8]),
+    ) -> Option<(std::io::Result<usize>, usize)> {
+        let mut guard = self.port.lock().unwrap();
+        let port = guard.as_mut()?;
+        // Wait for room before the recording begins, or what the device says meanwhile
+        // would wait as well. An empty write does just that. On Windows it would not, and
+        // needs no replacement: the port cannot be read during a write there.
+        let room = if cfg!(unix) { port.write(&[]) } else { Ok(0) };
+        if let Err(e) = room {
+            return Some((Err(e), port.bytes_to_write().unwrap_or(0) as usize));
+        }
+        let _recording = self.recording.begin();
+        let attempt = port.write(data);
+        let queued = port.bytes_to_write().unwrap_or(0) as usize;
+        drop(guard);
+        if let Ok(n @ 1..) = attempt {
+            taken(&data[..n]);
+        }
+        Some((attempt, queued))
     }
 
     /// Wait, unless told to give up, for the driver's output queue to empty,
@@ -308,6 +371,7 @@ pub struct SerialSession {
     /// Serialises writers, separately from `port`, so a write waiting on flow
     /// control doesn't lock out the port's other operations.
     write_lock: Arc<Mutex<()>>,
+    recording: Arc<Recording>,
     /// Set while a file transfer has the line. Shared with the session's entry.
     pub in_transfer: Arc<AtomicBool>,
     write_timeout: Mutex<Duration>,
@@ -371,6 +435,7 @@ impl SerialSession {
         Ok(Self {
             port: Arc::new(Mutex::new(Some(port))),
             write_lock: Arc::new(Mutex::new(())),
+            recording: Arc::default(),
             in_transfer: Arc::new(AtomicBool::new(false)),
             write_timeout: Mutex::new(DEFAULT_WRITE_TIMEOUT),
             port_path: port_path.to_string(),
@@ -406,6 +471,7 @@ impl SerialSession {
             running: Arc::new(AtomicBool::new(port.is_some())),
             port: Arc::new(Mutex::new(port)),
             write_lock: Arc::new(Mutex::new(())),
+            recording: Arc::default(),
             in_transfer: Arc::new(AtomicBool::new(false)),
             write_timeout: Mutex::new(DEFAULT_WRITE_TIMEOUT),
             port_path: port_path.to_string(),
@@ -487,6 +553,7 @@ impl SerialSession {
 
         let running = self.running.clone();
         let bytes_received = self.bytes_received.clone();
+        let recording = self.recording.clone();
 
         let handle = std::thread::spawn(move || {
             // 64 KiB read buffer: at high baud rates a larger buffer means each
@@ -498,6 +565,7 @@ impl SerialSession {
                 match reader_port.read(&mut buf) {
                     Ok(n) if n > 0 => {
                         bytes_received.fetch_add(n as u64, Ordering::Relaxed);
+                        recording.wait();
                         on_data(&buf[..n]);
                     }
                     Ok(_) => {} // zero bytes, continue
@@ -549,6 +617,7 @@ impl SerialSession {
         SerialWriter {
             port: self.port.clone(),
             write_lock: self.write_lock.clone(),
+            recording: self.recording.clone(),
             in_transfer: self.in_transfer.clone(),
             bytes_sent: self.bytes_sent.clone(),
             timeout: *self.write_timeout.lock().unwrap(),

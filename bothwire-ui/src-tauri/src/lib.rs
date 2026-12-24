@@ -4944,6 +4944,112 @@ mod tests {
         assert!(!answered(&buffer));
     }
 
+    /// Put a serial session with the AT decoder on in the registry, and read its port.
+    fn start_at_session(serial: SerialSession) -> (SessionsMap, rx_coalescer::RxCoalescer) {
+        let entry = SessionEntry::new("a".into(), "/dev/fake".into(), 115200, serial);
+        entry.decoder_engine.lock().unwrap().enable("at-commands");
+        let sessions: SessionsMap = Arc::default();
+        let coalescer = rx_coalescer::RxCoalescer::start(Duration::from_millis(5), |_| {});
+        let reader = make_reader_callback(
+            sessions.clone(),
+            "a",
+            Arc::new(Mutex::new(LineEnding::Raw)),
+            Arc::new(ReceiveBuffer::new()),
+            coalescer.pusher(),
+        );
+        register_and_start_reader(&sessions, entry, reader);
+        (sessions, coalescer)
+    }
+
+    /// What the decoder pane and the hex view list, in their order.
+    fn listed(sessions: &SessionsMap) -> (Vec<String>, Vec<String>) {
+        let (hex, decoders) = {
+            let sessions = sessions.lock().unwrap();
+            let entry = &sessions["a"];
+            (entry.hex_store.clone(), entry.decoder_engine.clone())
+        };
+        let messages = decoders.lock().unwrap().messages(None, None);
+        let mut hex = hex.lock().unwrap();
+        hex.flush_pending();
+        (
+            messages.into_iter().map(|m| m.summary).collect(),
+            hex.entries()
+                .iter()
+                .map(|e| format!("{} {}", e.direction, String::from_utf8_lossy(&e.bytes)))
+                .collect(),
+        )
+    }
+
+    fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+        let started = std::time::Instant::now();
+        while !done() {
+            if started.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// The device's answer is in while the sender has not got further than the write
+    /// (gh #418).
+    #[test]
+    fn a_command_is_listed_before_an_answer_that_overtakes_the_sender() {
+        let line = test_port::Line::default();
+        let received: Arc<std::sync::OnceLock<Arc<Mutex<decoders::DecoderEngine>>>> =
+            Arc::default();
+        let (said, decoders) = (line.said.clone(), received.clone());
+        let (serial, _) = test_port::session_on(line, move |_| {
+            said.lock().unwrap().extend_from_slice(b"OK\r\n");
+            // Hold the sender up for as long as the reader needs to record the answer.
+            wait_until(Duration::from_millis(300), || {
+                let decoders = decoders.get().unwrap().lock().unwrap();
+                !decoders.messages(None, None).is_empty()
+            });
+        });
+        let (sessions, coalescer) = start_at_session(serial);
+        let decoders = sessions.lock().unwrap()["a"].decoder_engine.clone();
+        assert!(received.set(decoders).is_ok());
+
+        send_to_session(&sessions, "a", b"AT+CSQ\r", "gone").unwrap();
+        wait_until(Duration::from_secs(3), || listed(&sessions).0.len() == 2);
+        let (messages, rows) = listed(&sessions);
+        assert_eq!(messages, ["Command: AT+CSQ", "OK"]);
+        assert_eq!(rows, ["TX AT+CSQ\r", "RX OK\r\n"]);
+        sessions.lock().unwrap().get_mut("a").unwrap().shutdown();
+        coalescer.stop();
+    }
+
+    /// While the device holds a command back, what it says is listed at once, and so
+    /// before the command. Windows waits inside the write, where the port cannot be read
+    /// either.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_waits_for_the_device_does_not_hold_back_what_it_says() {
+        let line = test_port::Line::default();
+        line.full.store(true, Ordering::Relaxed);
+        let (serial, sent) = test_port::session_on(line.clone(), |_| {});
+        let (sessions, coalescer) = start_at_session(serial);
+        let sender = {
+            let sessions = sessions.clone();
+            std::thread::spawn(move || send_to_session(&sessions, "a", b"AT+CSQ\r", "gone"))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+
+        line.said.lock().unwrap().extend_from_slice(b"RING\r\n");
+        assert!(wait_until(Duration::from_millis(500), || {
+            listed(&sessions).0.len() == 1
+        }));
+        assert!(!sender.is_finished());
+        assert!(sent.lock().unwrap().is_empty());
+
+        line.full.store(false, Ordering::Relaxed);
+        sender.join().unwrap().unwrap();
+        assert_eq!(listed(&sessions).0[1], "Command: AT+CSQ");
+        sessions.lock().unwrap().get_mut("a").unwrap().shutdown();
+        coalescer.stop();
+    }
+
     /// Accepts blocks, up to the one that ends the transfer.
     struct TransferDevice {
         received: Arc<Mutex<Vec<u8>>>,
