@@ -257,8 +257,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # Building it takes 20 minutes, nearly all of it one slow package server.
+      - name: Fetch the image the screenshots are made in
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-image.tar.zst
+          key: visual-image-${{ hashFiles('bothwire-ui/e2e/visual/Dockerfile', 'bothwire-ui/.node-version') }}
+
       - name: Compare with the baselines
         run: scripts/visual.sh
+        env:
+          BOTHWIRE_VISUAL_IMAGE_FILE: ${{ runner.temp }}/visual-image.tar.zst
 
       - name: Keep the differences
         if: failure()
