@@ -64,8 +64,8 @@ shell process is asked for it after its output has settled, so the shell needs n
 A shell can also send it (OSC 7), and that is the only source over SSH and on Windows.
 `useTerminals.ts` reads it from the output and passes it on with `report_folder`. In a
 local shell on macOS and Linux it counts only while another program, such as `ssh`, has
-the terminal. When the shell is back, so is its own folder. Serial sessions have no
-folder, whatever the device sends.
+the terminal. When that program ends, the shell's own folder is back. Serial sessions have
+no folder, whatever the device sends.
 
 The interface gets the folder with the list of sessions (`list_sessions`,
 `sessions-changed`), and only shows it: a name that the user gave stays, and no file

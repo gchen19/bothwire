@@ -286,8 +286,8 @@ impl PtySession {
         }
     }
 
-    /// Which folder the process of a local shell is in, and whether it has the
-    /// terminal. `None` once it has exited, and where that cannot be read
+    /// Which folder the process of a local shell is in, and which program it has
+    /// given the terminal. `None` once it has exited, and where that cannot be read
     /// (always on Windows).
     pub fn look_at_shell(&self) -> Option<ShellLook> {
         let mut guard = self.child.lock().unwrap();
@@ -300,20 +300,20 @@ impl PtySession {
         let pid = child.process_id()?;
         Some(ShellLook {
             folder: folder_of_process(pid)?,
-            in_front: self.has_terminal(pid),
+            program: self.program_in_front(pid),
         })
     }
 
     #[cfg(unix)]
-    fn has_terminal(&self, pid: u32) -> bool {
+    fn program_in_front(&self, shell: u32) -> Option<i32> {
         let master = self.master.lock().unwrap();
-        let front = master.as_ref().and_then(|m| m.process_group_leader());
-        front.is_none_or(|front| front as u32 == pid)
+        let front = master.as_ref().and_then(|m| m.process_group_leader())?;
+        (front as u32 != shell).then_some(front)
     }
 
     #[cfg(not(unix))]
-    fn has_terminal(&self, _pid: u32) -> bool {
-        true
+    fn program_in_front(&self, _shell: u32) -> Option<i32> {
+        None
     }
 
     /// Get byte counters.

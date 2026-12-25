@@ -7208,7 +7208,9 @@ mod tests {
             shell.goes_to(&one);
             // Nothing has the terminal but the shell.
             shell.wait("the shell is busy", |e| match &e.backend {
-                SessionBackend::Pty(pty) => pty.look_at_shell().is_some_and(|l| l.in_front),
+                SessionBackend::Pty(pty) => {
+                    pty.look_at_shell().is_some_and(|l| l.program.is_none())
+                }
                 _ => false,
             });
             assert!(!shell.with(|e| e.told_folder("far.example", "/srv")));
@@ -7223,6 +7225,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
             shell.shows("/srv");
 
+            shell.type_in("\x04");
+            shell.shows(&one);
+        }
+
+        /// As in `ssh host; make`, where the shell is not back for a long time.
+        #[test]
+        fn the_folder_of_a_program_goes_with_it_when_another_one_follows() {
+            let (_tmp, one, _) = folders();
+            let shell = Shell::open();
+            shell.goes_to(&one);
+            shell.type_in("cat; sh -c 'echo x; sleep 60'\n");
+            shell.wait("cat never got the terminal", |e| {
+                e.told_folder("far.example", "/srv")
+            });
             shell.type_in("\x04");
             shell.shows(&one);
         }

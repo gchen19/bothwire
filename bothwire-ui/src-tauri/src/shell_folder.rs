@@ -54,17 +54,18 @@ impl Folder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLook {
     pub folder: String,
-    /// The shell has the terminal, and not a program it started.
-    pub in_front: bool,
+    /// The process group that has the terminal, if it is not the shell: a
+    /// program that it started.
+    pub program: Option<i32>,
 }
 
 /// The folder that is shown for a session, if any.
 #[derive(Debug, Default)]
 pub struct ShownFolder {
     folder: Option<Folder>,
-    /// Told by a program that the shell started, such as `ssh`. Holds until the
-    /// shell has the terminal back.
-    from_program: bool,
+    /// The program that told it, such as `ssh`, if the shell started one. Holds
+    /// until that program ends or the shell has the terminal back.
+    from_program: Option<i32>,
 }
 
 impl ShownFolder {
@@ -74,10 +75,10 @@ impl ShownFolder {
 
     /// The shell process was looked at. Returns whether the folder changed.
     pub fn looked(&mut self, look: ShellLook) -> bool {
-        if self.from_program && !look.in_front {
+        if look.program.is_some() && self.from_program.is_some_and(is_running) {
             return false;
         }
-        self.from_program = false;
+        self.from_program = None;
         self.show(Folder::here(&look.folder))
     }
 
@@ -91,13 +92,13 @@ impl ShownFolder {
     pub fn told_in_shell(&mut self, look: Option<ShellLook>, host: &str, path: &str) -> bool {
         let here = is_this_computer(host, &host_name());
         let believed = match &look {
-            Some(look) => !look.in_front,
+            Some(look) => look.program.is_some(),
             None => here || self.folder.is_some(),
         };
         if !believed {
             return false;
         }
-        self.from_program = look.is_some();
+        self.from_program = look.and_then(|look| look.program);
         self.show(if here {
             Folder::here(path)
         } else {
@@ -140,6 +141,23 @@ pub fn after_output(mut f: impl FnMut() + Send + 'static) -> impl Fn() + Send + 
         // Full means that the thread has yet to see the last one.
         let _ = tx.try_send(());
     }
+}
+
+/// Whether a process group still has a process.
+#[cfg(unix)]
+fn is_running(group: i32) -> bool {
+    if group <= 1 {
+        return false; // To kill(), these are not one group.
+    }
+    // SAFETY: signal 0 is not sent, only checked.
+    let found = unsafe { libc::kill(-group, 0) } == 0;
+    // It can belong to another user, after `sudo`.
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn is_running(_group: i32) -> bool {
+    false
 }
 
 /// The working folder of a process. `None` if it cannot be read, and always on
@@ -264,10 +282,16 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    fn look(folder: &str, in_front: bool) -> Option<ShellLook> {
+    /// With another program than the shell in front: the one that runs this test.
+    fn look(folder: &str, shell_in_front: bool) -> Option<ShellLook> {
+        #[cfg(unix)]
+        // SAFETY: it only returns a number.
+        let own = unsafe { libc::getpgrp() };
+        #[cfg(not(unix))]
+        let own = 2;
         Some(ShellLook {
             folder: folder.into(),
-            in_front,
+            program: (!shell_in_front).then_some(own),
         })
     }
 
@@ -286,6 +310,7 @@ mod tests {
         assert_eq!(shown(&f), (None, "/b"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_ssh_in_a_shell_shows_its_folder_until_it_ends() {
         let mut f = ShownFolder::default();
