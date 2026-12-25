@@ -3234,12 +3234,8 @@ fn print_traffic(resp: &serde_json::Value, json: bool) -> usize {
 }
 
 fn follow_router_traffic(args: &RouterTrafficArgs) {
-    let running = Arc::new(AtomicBool::new(true));
-    let r = running.clone();
-    ctrlc::set_handler(move || {
-        r.store(false, Ordering::SeqCst);
-    })
-    .expect("Error setting Ctrl-C handler");
+    // Not a flag for the loop: that would wait for an app that is busy.
+    ctrlc::set_handler(|| std::process::exit(0)).expect("Error setting Ctrl-C handler");
 
     if !args.json {
         eprintln!("Streaming traffic... Press Ctrl+C to stop.");
@@ -3247,7 +3243,7 @@ fn follow_router_traffic(args: &RouterTrafficArgs) {
 
     let mut since = 0;
     let mut left = args.limit;
-    while running.load(Ordering::SeqCst) {
+    loop {
         let cmd = json!({ "cmd": "router_traffic", "since": since });
         let mut resp = ask_router(&cmd, args.json, true);
         // Clearing the log does not reset the numbers, but another app starts at 0.

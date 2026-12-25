@@ -13,7 +13,7 @@ use std::os::unix::net::UnixListener;
 use std::process::{Child, ChildStdout, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const A_TO_B: &str = "A\u{2192}B";
 const B_TO_A: &str = "B\u{2192}A";
@@ -426,6 +426,22 @@ fn follow_ends_with_a_message_when_the_app_does() {
     assert_eq!(rest, Vec::<String>::new());
     assert!(errors.contains("app is not running"), "{errors}");
     assert_eq!(code, Some(1));
+}
+
+/// The app may be busy, for example while its router opens the ports.
+#[test]
+fn ctrl_c_ends_follow_while_the_app_does_not_answer() {
+    let world = World::new(&[], None);
+    let app = UnixListener::bind(world.socket("app")).unwrap();
+    let mut follow = Follow::start(&world, &[]);
+    let (asked, _) = app.accept().unwrap();
+    BufReader::new(&asked)
+        .read_line(&mut String::new())
+        .unwrap();
+    let start = Instant::now();
+    let (_, errors, code) = follow.interrupt();
+    assert_eq!(code, Some(0), "{errors}");
+    assert!(start.elapsed() < Duration::from_secs(5), "{errors}");
 }
 
 /// The numbers of another app start at 0 again.
