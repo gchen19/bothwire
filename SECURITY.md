@@ -13,8 +13,7 @@ in the advisory unless you would rather not be.
 
 ## Supported versions
 
-Only the newest release gets security fixes. Until there is one, that means the `main`
-branch.
+Only the newest release gets security fixes. For now that is a pre-release.
 
 ## What to expect from Bothwire
 
