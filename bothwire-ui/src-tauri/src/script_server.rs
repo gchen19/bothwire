@@ -2486,8 +2486,12 @@ mod tests {
             .unwrap()
             .contains("need the Bothwire app"));
 
+        // An end or a reset, but not a timeout: that would be an open connection.
         line.clear();
-        assert!(matches!(reader.read_line(&mut line), Ok(0) | Err(_)));
+        if let Err(e) = reader.read_line(&mut line) {
+            use std::io::ErrorKind::{TimedOut, WouldBlock};
+            assert!(!matches!(e.kind(), TimedOut | WouldBlock), "still open");
+        }
         assert_eq!(line, "");
         drop(reader);
         drop(writer);
