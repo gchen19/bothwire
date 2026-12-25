@@ -13,6 +13,11 @@ Add entries under **Unreleased** as you merge. `npm run release:bump --
 
 ## [Unreleased]
 
+### Added
+- `bothwire-mcp.mcpb`, one file with the MCP server for macOS, Windows and Linux.
+  Claude Desktop installs it with a double-click, without the app and without editing
+  a configuration file (#146).
+
 ## [0.1.0-1] - 2026-12-25
 
 First public build, as a pre-release. Bothwire is a serial terminal for embedded

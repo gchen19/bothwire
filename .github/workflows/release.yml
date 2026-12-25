@@ -339,7 +339,7 @@ jobs:
 
   checksums:
     name: Checksums
-    needs: [linux, macos, windows]
+    needs: [preflight, linux, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -354,6 +354,18 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
+
+      - name: Pack the MCP server for all three systems
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        # Also writes server.json, which a person sends to the MCP Registry after
+        # the release is public. Nothing here publishes it.
+        run: |
+          python3 scripts/release/build-mcpb.py dist --version "$VERSION" --repo "$RELEASE_REPO"
+          # Unpacked, it has to start: this is what shows a lost executable bit.
+          unzip -q dist/bothwire-mcp.mcpb -d "$RUNNER_TEMP/mcpb"
+          [ "$("$RUNNER_TEMP/mcpb/server/linux/bothwire" --version)" = "bothwire $VERSION" ]
+          [ "$("$RUNNER_TEMP/mcpb/server/linux/bothwire-mcp" --version)" = "bothwire-mcp $VERSION" ]
 
       - name: Every asset is here; hash them
         run: |
