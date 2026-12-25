@@ -1624,12 +1624,15 @@ fn spawn_direct_session(
 ) -> Result<Value, String> {
     let baud = settings.baud;
     let mut cmd = Command::new(binary);
+    // Every setting of the port: what is left out would come from the user's
+    // `bothwire settings` (gh #431).
     cmd.arg("direct")
         .arg(port)
         .args(["--baud", &baud.to_string()])
         .args(["--data-bits", &settings.data_bits.to_string()])
         .args(["--parity", &settings.parity])
         .args(["--stop-bits", &settings.stop_bits.to_string()])
+        .args(["--flow-control", "none"])
         .arg("--background")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -5713,10 +5716,11 @@ mod tests {
         assert_eq!(v["ok"], true, "got: {}", out);
         assert_eq!(v["mode"], "headless");
         assert_eq!(v["already_open"], false);
+        // Every port setting: `bothwire settings` must not fill one in (gh #431).
         assert_eq!(
             std::fs::read_to_string(&args_file).unwrap().trim(),
             "direct /dev/fallback-port --baud 9600 --data-bits 7 --parity even --stop-bits 2 \
-             --background --reconnect"
+             --flow-control none --background --reconnect"
         );
         assert_eq!(v["session_id"], id);
         assert_eq!(v["port"], "/dev/fallback-port");

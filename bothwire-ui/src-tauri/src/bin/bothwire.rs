@@ -13,7 +13,7 @@ use app_lib::serial::{self, SerialConfig, SerialSession};
 use app_lib::session::SessionWriter;
 
 use app_lib::ipc::{self, LocalStream, LocalWriter};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use crossterm::terminal;
 use serde_json::json;
@@ -49,14 +49,148 @@ impl CliConfig {
     }
 
     /// The defaults, and the file to save them to. A damaged file is reported
-    /// on stderr (gh #384).
+    /// on stderr (gh #384), and so is a value that `settings set` refuses.
     fn load() -> (Self, ConfigFile) {
-        let (config, file) = ConfigFile::read(Self::config_path());
+        let (mut config, file): (Self, _) = ConfigFile::read(Self::config_path());
         if let Some(problem) = file.problem() {
             problem.say();
         }
+        for problem in config.drop_unusable() {
+            // Not `eprintln!`, which panics when nothing reads stderr.
+            let _ = writeln!(
+                io::stderr(),
+                "{problem} The value in {} is ignored. Change it with 'bothwire settings set'.",
+                Self::config_path().display()
+            );
+        }
         (config, file)
     }
+
+    /// Take out the values that no command can use, and say why. clap panics
+    /// on a default that its option does not accept.
+    fn drop_unusable(&mut self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for key in SETTINGS {
+            if let Some(Err(e)) = self.get(key).map(|value| check_setting(key, &value)) {
+                problems.push(e);
+                self.put(key, None);
+            }
+        }
+        problems
+    }
+
+    /// A value as it is written on the command line.
+    fn get(&self, key: &str) -> Option<String> {
+        match key {
+            "default_baud" => self.default_baud.map(|v| v.to_string()),
+            "default_data_bits" => self.default_data_bits.map(|v| v.to_string()),
+            "default_stop_bits" => self.default_stop_bits.map(|v| v.to_string()),
+            "default_parity" => self.default_parity.clone(),
+            "default_flow_control" => self.default_flow_control.clone(),
+            "json_output" => self.json_output.map(|v| v.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The opposite of `get`, for a value that `check_setting` accepts.
+    fn put(&mut self, key: &str, value: Option<&str>) {
+        match key {
+            "default_baud" => self.default_baud = value.and_then(|v| v.parse().ok()),
+            "default_data_bits" => self.default_data_bits = value.and_then(|v| v.parse().ok()),
+            "default_stop_bits" => self.default_stop_bits = value.and_then(|v| v.parse().ok()),
+            "default_parity" => self.default_parity = value.map(str::to_string),
+            "default_flow_control" => self.default_flow_control = value.map(str::to_string),
+            "json_output" => self.json_output = value.and_then(|v| v.parse().ok()),
+            _ => {}
+        }
+    }
+}
+
+/// The keys of `bothwire settings`.
+const SETTINGS: [&str; 6] = [
+    "default_baud",
+    "default_data_bits",
+    "default_stop_bits",
+    "default_parity",
+    "default_flow_control",
+    "json_output",
+];
+
+/// Whether a command can use `value` for `key`, one of `SETTINGS`.
+fn check_setting(key: &str, value: &str) -> Result<(), String> {
+    let one_of = |values: &[&str]| values.contains(&value);
+    let (usable, accepted) = match key {
+        "default_baud" => (
+            value.parse::<u32>().is_ok_and(|baud| baud > 0),
+            "a whole number from 1 to 4294967295",
+        ),
+        "default_data_bits" => (one_of(&["5", "6", "7", "8"]), "5, 6, 7 or 8"),
+        "default_stop_bits" => (one_of(&["1", "2"]), "1 or 2"),
+        "default_parity" => (one_of(&["none", "odd", "even"]), "none, odd or even"),
+        "default_flow_control" => (
+            one_of(&["none", "hardware", "software"]),
+            "none, hardware or software",
+        ),
+        _ => (one_of(&["true", "false"]), "true or false"),
+    };
+    if usable {
+        Ok(())
+    } else {
+        Err(format!("{key} can't be {value:?}: it must be {accepted}."))
+    }
+}
+
+/// The setting behind an option, by the option's id in clap.
+fn setting_of(option: &str) -> Option<&'static str> {
+    Some(match option {
+        "baud" | "baud_a" | "baud_b" => "default_baud",
+        "data_bits" => "default_data_bits",
+        "stop_bits" => "default_stop_bits",
+        "parity" => "default_parity",
+        "flow_control" => "default_flow_control",
+        "json" => "json_output",
+        _ => return None,
+    })
+}
+
+/// `command` and its subcommands, with the values of `bothwire settings` in
+/// place of the built-in defaults (gh #431). As the parser's own defaults, they
+/// give way to every option that is given, whatever its value.
+fn with_settings(command: clap::Command, config: &CliConfig) -> clap::Command {
+    command
+        .mut_subcommands(|sub| with_settings(sub, config))
+        .mut_args(|mut arg| {
+            let Some(key) = setting_of(arg.get_id().as_str()) else {
+                return arg;
+            };
+            if key == "json_output" {
+                // `--json=false` is for text when the setting is true.
+                arg = arg
+                    .action(ArgAction::Set)
+                    .num_args(0..=1)
+                    .require_equals(true)
+                    .value_name("true|false")
+                    .default_missing_value("true")
+                    .default_value("false")
+                    .hide_default_value(true)
+                    .hide_possible_values(true);
+            } else if arg.get_default_values().is_empty() {
+                // `config update` leaves alone what it is not given.
+                return arg;
+            }
+            let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+            arg = arg.help(format!("{help} [setting: {key}]"));
+            match config.get(key) {
+                // clap wants a default that lives as long as the process.
+                Some(value) => arg.default_value(&*value.leak()),
+                None => arg,
+            }
+        })
+}
+
+fn parse_command_line(config: &CliConfig) -> Cli {
+    let matches = with_settings(Cli::command(), config).get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
 }
 
 // ─── Socket client ───────────────────────────────────────────────────────────
@@ -392,7 +526,7 @@ enum Commands {
     Decoders(DecodersArgs),
     /// Serial port configuration
     Config(ConfigArgs),
-    /// CLI settings management
+    /// Your own defaults for the options marked [setting: ...] in the help
     Settings(SettingsArgs),
     /// Session info
     Info(InfoArgs),
@@ -2820,62 +2954,46 @@ enum SettingsAction {
 
 #[derive(clap::Args)]
 struct SettingsSetArgs {
-    /// Setting key (e.g., "default_baud", "json_output")
+    /// default_baud, default_data_bits, default_stop_bits, default_parity,
+    /// default_flow_control or json_output
     key: String,
-    /// Setting value
+    /// What the option accepts, such as 9600 or even; true or false for json_output
     value: String,
 }
 
-fn run_settings(args: &SettingsArgs) {
+fn run_settings(args: &SettingsArgs, mut config: CliConfig, file: &ConfigFile) {
     match &args.action {
         SettingsAction::Show => {
-            let (config, _) = CliConfig::load();
             // Show always emits JSON (CliConfig is Serialize) — `--json` is a
             // no-op here, kept for symmetry with other commands.
             let json = serde_json::to_string_pretty(&config).unwrap();
             println!("{}", json);
         }
         SettingsAction::Set(set_args) => {
-            let (mut config, file) = CliConfig::load();
-            match set_args.key.as_str() {
-                "default_baud" => {
-                    config.default_baud = set_args.value.parse().ok();
+            if !SETTINGS.contains(&set_args.key.as_str()) {
+                if args.json {
+                    let out = json!({
+                        "ok": false,
+                        "error": format!("Unknown setting: {}", set_args.key),
+                        "valid_keys": SETTINGS,
+                    });
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                } else {
+                    eprintln!("Unknown setting: {}", set_args.key);
+                    eprintln!("Valid keys: {}", SETTINGS.join(", "));
                 }
-                "default_data_bits" => {
-                    config.default_data_bits = set_args.value.parse().ok();
-                }
-                "default_stop_bits" => {
-                    config.default_stop_bits = set_args.value.parse().ok();
-                }
-                "default_parity" => {
-                    config.default_parity = Some(set_args.value.clone());
-                }
-                "default_flow_control" => {
-                    config.default_flow_control = Some(set_args.value.clone());
-                }
-                "json_output" => {
-                    config.json_output = set_args.value.parse().ok();
-                }
-                _ => {
-                    if args.json {
-                        let out = json!({
-                            "ok": false,
-                            "error": format!("Unknown setting: {}", set_args.key),
-                            "valid_keys": [
-                                "default_baud", "default_data_bits", "default_stop_bits",
-                                "default_parity", "default_flow_control", "json_output"
-                            ],
-                        });
-                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                    } else {
-                        eprintln!("Unknown setting: {}", set_args.key);
-                        eprintln!(
-                            "Valid keys: default_baud, default_data_bits, default_stop_bits, default_parity, default_flow_control, json_output"
-                        );
-                    }
-                    std::process::exit(1);
-                }
+                std::process::exit(1);
             }
+            if let Err(e) = check_setting(&set_args.key, &set_args.value) {
+                if args.json {
+                    let out = json!({ "ok": false, "error": e });
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                } else {
+                    eprintln!("Error: {}", e);
+                }
+                std::process::exit(1);
+            }
+            config.put(&set_args.key, Some(&set_args.value));
             match file.write(&config) {
                 Ok(()) => {
                     if args.json {
@@ -2900,30 +3018,27 @@ fn run_settings(args: &SettingsArgs) {
                 }
             }
         }
-        SettingsAction::Reset => {
-            let (_, file) = CliConfig::load();
-            match file.write(&CliConfig::default()) {
-                Ok(()) => {
-                    if args.json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&json!({"ok": true})).unwrap()
-                        );
-                    } else {
-                        println!("Settings reset to defaults.");
-                    }
-                }
-                Err(e) => {
-                    if args.json {
-                        let out = json!({ "ok": false, "error": e });
-                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                    } else {
-                        eprintln!("Error saving config: {}", e);
-                    }
-                    std::process::exit(1);
+        SettingsAction::Reset => match file.write(&CliConfig::default()) {
+            Ok(()) => {
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({"ok": true})).unwrap()
+                    );
+                } else {
+                    println!("Settings reset to defaults.");
                 }
             }
-        }
+            Err(e) => {
+                if args.json {
+                    let out = json!({ "ok": false, "error": e });
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                } else {
+                    eprintln!("Error saving config: {}", e);
+                }
+                std::process::exit(1);
+            }
+        },
         SettingsAction::Path => {
             let path = CliConfig::config_path().display().to_string();
             if args.json {
@@ -4850,13 +4965,16 @@ fn run_follow_loop(socket_path: &str, channels: &[&str], json_mode: bool) {
 // ─── main ────────────────────────────────────────────────────────────────────
 
 fn main() {
-    let cli = Cli::parse();
-
-    // Not for completions: the installer runs those, and the import should wait
+    // Without the settings first: --help and a wrong command line need no files.
+    // Nor do completions: the installer runs those, and the import should wait
     // for the first real use (gh #368).
-    if !matches!(cli.command, Commands::Completions(_)) {
-        app_lib::upgrade::import_old_config_and_say_so();
+    let cli = parse_command_line(&CliConfig::default());
+    if let Commands::Completions(args) = &cli.command {
+        return run_completions(args);
     }
+    app_lib::upgrade::import_old_config_and_say_so();
+    let (config, file) = CliConfig::load();
+    let cli = parse_command_line(&config);
 
     match &cli.command {
         Commands::Ports(args) => run_ports(args),
@@ -4865,7 +4983,7 @@ fn main() {
         Commands::Hex(args) => run_hex(args),
         Commands::Decoders(args) => run_decoders(args),
         Commands::Config(args) => run_config(args),
-        Commands::Settings(args) => run_settings(args),
+        Commands::Settings(args) => run_settings(args, config, &file),
         Commands::Info(args) => run_info(args),
         Commands::Status(args) => run_status(args),
         Commands::Router(args) => run_router(args),
@@ -4878,7 +4996,7 @@ fn main() {
         Commands::Follow(args) => run_follow(args),
         Commands::Sessions(args) => run_sessions(args),
         Commands::Profiles(args) => run_profiles(args),
-        Commands::Completions(args) => run_completions(args),
+        Commands::Completions(_) => unreachable!("handled above"),
         Commands::Modbus(args) => run_modbus(args),
     }
 }
@@ -5784,6 +5902,197 @@ mod tests {
         assert_eq!(loaded.default_baud, Some(9600));
         assert_eq!(loaded.default_data_bits, Some(7));
         assert_eq!(loaded.json_output, Some(true));
+    }
+
+    // ── The values of `bothwire settings` as defaults (gh #431) ───────────
+
+    fn all_settings() -> CliConfig {
+        CliConfig {
+            default_baud: Some(9600),
+            default_data_bits: Some(7),
+            default_stop_bits: Some(2),
+            default_parity: Some("even".into()),
+            default_flow_control: Some("hardware".into()),
+            json_output: Some(true),
+        }
+    }
+
+    fn parse_set(config: &CliConfig, line: &str) -> Commands {
+        let command = with_settings(Cli::command(), config);
+        let matches = command
+            .try_get_matches_from(line.split(' '))
+            .unwrap_or_else(|e| panic!("{line}: {e}"));
+        Cli::from_arg_matches(&matches).unwrap().command
+    }
+
+    #[test]
+    fn test_settings_are_the_defaults_of_direct() {
+        let opened = |config: &CliConfig, line: &str| {
+            let Commands::Direct(args) = parse_set(config, line) else {
+                panic!("{line}");
+            };
+            let c = build_create_session_command(&args);
+            let show = |key: &str| c[key].to_string().replace('"', "");
+            ["baud", "data_bits", "stop_bits", "parity", "flow_control"]
+                .map(show)
+                .join(" ")
+        };
+        let (none, all) = (CliConfig::default(), all_settings());
+        assert_eq!(opened(&none, "bothwire direct p"), "115200 8 1 none none");
+        assert_eq!(opened(&all, "bothwire direct p"), "9600 7 2 even hardware");
+        // What is given wins, also when it is the built-in default.
+        let given = "bothwire direct p -b 115200 --data-bits 8 --stop-bits 1 --parity none \
+                     --flow-control none";
+        assert_eq!(opened(&all, given), "115200 8 1 none none");
+        assert_eq!(
+            opened(&all, "bothwire direct p --baud 4800"),
+            "4800 7 2 even hardware"
+        );
+    }
+
+    #[test]
+    fn test_settings_are_the_defaults_of_router_start() {
+        let start = |line: &str| {
+            let Commands::Router(RouterArgs {
+                action: RouterAction::Start(args),
+                ..
+            }) = parse_set(&all_settings(), line)
+            else {
+                panic!("{line}");
+            };
+            args
+        };
+        let args = start("bothwire router start a b");
+        assert_eq!((args.baud_a, args.baud_b, args.data_bits), (9600, 9600, 7));
+        assert_eq!(args.stop_bits.as_u8(), 2);
+        assert_eq!(args.parity.to_string(), "even");
+        assert_eq!(args.flow_control.to_string(), "hardware");
+        assert!(args.json);
+        let args = start("bothwire router start a b --baud-b 115200");
+        assert_eq!((args.baud_a, args.baud_b), (9600, 115200));
+    }
+
+    #[test]
+    fn test_settings_are_the_defaults_of_modbus() {
+        let line = "bothwire modbus read-holding 0 --rtu p --data-bits 8";
+        let Commands::Modbus(ModbusArgs {
+            action: ModbusAction::ReadHolding(args),
+        }) = parse_set(&all_settings(), line)
+        else {
+            panic!("{line}");
+        };
+        let args = args.transport;
+        assert_eq!((args.baud, args.data_bits), (9600, 8));
+        assert_eq!(args.stop_bits.as_u8(), 2);
+        assert_eq!(args.parity.to_string(), "even");
+        assert!(args.json);
+    }
+
+    /// "What you leave out stays as it is."
+    #[test]
+    fn test_settings_do_not_change_an_open_port() {
+        let Commands::Config(ConfigArgs {
+            action: Some(ConfigAction::Update(args)),
+            ..
+        }) = parse_set(&all_settings(), "bothwire config update --rts-cts")
+        else {
+            panic!("config update");
+        };
+        assert!(args.baud.is_none() && args.data_bits.is_none());
+        assert!(args.stop_bits.is_none() && args.parity.is_none());
+    }
+
+    #[test]
+    fn test_json_output_is_the_default_of_json() {
+        let json = |config: &CliConfig, line: &str| match parse_set(config, line) {
+            Commands::Status(a) => a.json,
+            Commands::Send(a) => a.json,
+            Commands::Sessions(a) => a.json,
+            Commands::Router(RouterArgs {
+                action: RouterAction::Status(a),
+                ..
+            }) => a.json,
+            _ => panic!("{line}"),
+        };
+        let (off, on) = (CliConfig::default(), all_settings());
+        for line in [
+            "bothwire status",
+            "bothwire sessions",
+            "bothwire sessions list",
+            "bothwire router status",
+        ] {
+            assert!(!json(&off, line), "{line}");
+            assert!(json(&on, line), "{line}");
+            assert!(json(&off, &format!("{line} --json")), "{line}");
+            assert!(!json(&on, &format!("{line} --json=false")), "{line}");
+        }
+        // It takes no value from the next word.
+        assert!(json(&off, "bothwire send --json x"));
+        // An option of the group counts for each of its commands.
+        assert!(!json(&on, "bothwire sessions --json=false list"));
+        assert!(!json(&on, "bothwire router --json=false status"));
+        assert!(json(&off, "bothwire router --json status"));
+    }
+
+    /// A new option that a setting should be the default of shows up here, if it
+    /// has the usual name.
+    #[test]
+    fn test_help_names_the_setting_of_every_default() {
+        fn check(command: &clap::Command) {
+            for arg in command.get_arguments() {
+                let id = arg.get_id().as_str();
+                let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+                let defaults = arg.get_default_values();
+                match setting_of(id) {
+                    Some(key) if !defaults.is_empty() => {
+                        assert!(help.ends_with(&format!(" [setting: {key}]")), "{help}");
+                        let value = all_settings().get(key).unwrap();
+                        assert_eq!(defaults, [value.as_str()], "{id}");
+                    }
+                    _ => assert!(!help.contains("[setting:"), "{id}: {help}"),
+                }
+            }
+            command.get_subcommands().for_each(check);
+        }
+        let mut command = with_settings(Cli::command(), &all_settings());
+        command.build();
+        check(&command);
+    }
+
+    #[test]
+    fn test_settings_accept_exactly_what_the_options_accept() {
+        for (key, option, values) in [
+            (
+                "default_baud",
+                "--baud",
+                "1 9600 4294967295 4294967296 -1 x",
+            ),
+            ("default_stop_bits", "--stop-bits", "0 1 1.5 2 3 one"),
+            ("default_parity", "--parity", "none odd even Even mark N"),
+            (
+                "default_flow_control",
+                "--flow-control",
+                "none hardware software rtscts",
+            ),
+        ] {
+            for value in values.split(' ') {
+                let option = format!("{option}={value}");
+                let parsed = Cli::try_parse_from(["bothwire", "direct", "p", &option]);
+                let checked = check_setting(key, value);
+                assert_eq!(checked.is_ok(), parsed.is_ok(), "{key} {value}");
+            }
+        }
+        // The parser leaves these to the port, which can't open with them.
+        for (key, value) in [
+            ("default_baud", "0"),
+            ("default_data_bits", "4"),
+            ("default_data_bits", "9"),
+        ] {
+            assert!(check_setting(key, value).is_err(), "{key} {value}");
+        }
+        assert_eq!(check_setting("default_data_bits", "5"), Ok(()));
+        assert_eq!(check_setting("json_output", "false"), Ok(()));
+        assert!(check_setting("json_output", "yes").is_err());
     }
 
     #[test]
@@ -7617,7 +7926,7 @@ mod documentation {
     }
 
     fn parser() -> Command {
-        let mut command = Cli::command();
+        let mut command = with_settings(Cli::command(), &CliConfig::default());
         command.build(); // hands global options down
         command
     }

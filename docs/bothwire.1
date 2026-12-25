@@ -58,7 +58,12 @@ none selected, it uses the only session there is, and fails if there are several
 lists the IDs.
 .TP
 .B \-\-json
-Print JSON, for the commands whose synopsis shows it.
+Print JSON, for the commands whose synopsis shows it. If the setting json_output is
+true, they do so without this option, and \-\-json=false gets text for one command.
+.PP
+The defaults given below for the baud rate, data bits, stop bits, parity and flow
+control are the built\-in ones. A value under SETTINGS replaces them, and an option on
+the command line replaces both.
 .SH COMMANDS
 .SS direct
 .B bothwire direct
@@ -563,7 +568,7 @@ KEY VALUE [\-\-json]
 .B bothwire settings path
 [\-\-json]
 .PP
-Defaults for this command, apart from the app's settings. See BUGS.
+Your own defaults for options of this command. They are apart from the app's settings.
 .TP
 .B show
 Print them, always as JSON.
@@ -582,24 +587,31 @@ bash|elvish|fish|powershell|zsh
 .PP
 Print a script that completes bothwire commands in that shell.
 .SH SETTINGS
+.B bothwire settings set
+stores a default for an option, wherever a command has that option. An option on the
+command line wins. These do not change a port that is already open, and
+.B profiles connect
+uses what the profile says. The app and the MCP server do not use them.
 .TP
 .B default_baud
-Baud rate.
+For \-\-baud, and for \-\-baud\-a and \-\-baud\-b of
+.BR "router start" .
+A whole number from 1.
 .TP
 .B default_data_bits
-5, 6, 7 or 8.
+For \-\-data\-bits: 5, 6, 7 or 8.
 .TP
 .B default_stop_bits
-1 or 2.
+For \-\-stop\-bits: 1 or 2.
 .TP
 .B default_parity
-none, odd or even.
+For \-\-parity: none, odd or even.
 .TP
 .B default_flow_control
-none, hardware or software.
+For \-\-flow\-control: none, hardware or software.
 .TP
 .B json_output
-true or false.
+For \-\-json: true or false.
 .SH EXIT STATUS
 0 if the command worked, 1 if it failed, and 2 if the command line was wrong.
 .SH ENVIRONMENT
@@ -660,10 +672,6 @@ bothwire modbus read\-holding 0 \-\-count 2 \-\-rtu /dev/ttyUSB0 \-\-baud 9600 \
 .fi
 .RE
 .SH BUGS
-The values of
-.B bothwire settings
-are stored, but no command uses them yet.
-.PP
 .BR "router stop" ,
 .BR "router pause" ,
 .B router resume
