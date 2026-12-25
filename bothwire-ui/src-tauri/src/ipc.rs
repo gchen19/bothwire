@@ -507,8 +507,9 @@ mod backend {
         /// when both are dropped, and its reader thread also observes its
         /// `running` flag and EOF when the peer goes away.
         pub fn shutdown(&self) -> io::Result<()> {
+            let SendHalf::NamedPipe(pipe) = &self.inner;
             // SAFETY: the handle is open for as long as `self` is.
-            match unsafe { DisconnectNamedPipe(self.inner.as_handle().as_raw_handle()) } {
+            match unsafe { DisconnectNamedPipe(pipe.as_handle().as_raw_handle()) } {
                 0 => Err(io::Error::last_os_error()),
                 _ => Ok(()),
             }
