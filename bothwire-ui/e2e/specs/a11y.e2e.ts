@@ -50,9 +50,9 @@ interface Violation {
   nodes: { target: unknown[] }[];
 }
 
-/** Run axe against the current screen and report what it found. */
-async function audit(screen: string): Promise<Violation[]> {
-  const results = await new AxeBuilder({ client: browser })
+/** Run axe against the current screen, or one part of it, and report what it found. */
+async function audit(screen: string, part?: string): Promise<Violation[]> {
+  const builder = new AxeBuilder({ client: browser })
     // Legacy mode runs axe in the top document only, without switching
     // WebDriver contexts to walk frames. tauri-driver's wry target does not
     // expose window handles the way a browser does, so the default path fails
@@ -62,8 +62,9 @@ async function audit(screen: string): Promise<Violation[]> {
     // The xterm canvas is a rendering surface, not a document: axe flags its
     // internal helper nodes (the hidden textarea, the accessibility tree xterm
     // maintains itself) in ways the app cannot act on.
-    .exclude(".terminal-container")
-    .analyze();
+    .exclude(".terminal-container");
+  if (part) builder.include(part);
+  const results = await builder.analyze();
 
   const violations = results.violations as unknown as Violation[];
   for (const v of violations) {
@@ -106,6 +107,15 @@ async function tap(selector: string) {
   const el = await $(selector);
   await el.waitForClickable({ timeout: 10_000 });
   await el.click();
+}
+
+/** Show a theme the way `visual.e2e.ts` does, and outlast the colour transitions. */
+async function setTheme(theme: "dark" | "light") {
+  await browser.execute((t) => {
+    document.documentElement.dataset.theme = t;
+    window.dispatchEvent(new Event("bothwire-theme"));
+  }, theme);
+  await browser.pause(400);
 }
 
 const suite = process.platform === "win32" ? describe.skip : describe;
@@ -161,6 +171,23 @@ suite("Bothwire UI accessibility", () => {
     await tap('[data-testid="decoder-toggle"]');
     await browser.pause(600);
     findings.set("session-hex-decoder", await audit("session-hex-decoder"));
+
+    // With a saved macro selected: its row is what gh #383 was about.
+    await tap('[data-testid="macro-toggle"]');
+    await tap('[data-testid="edit-macros-btn"]');
+    await tap('[data-testid="new-macro-btn"]');
+    await $('[data-testid="macro-name-input"]').setValue("Reset");
+    await tap('[data-testid="save-macro-btn"]');
+    await tap('[data-testid="macro-item"] .macro-editor-item-info');
+    await $(".macro-editor-item.selected").waitForExist({ timeout: 10_000 });
+    await setTheme("dark");
+    findings.set("macro-editor", await audit("macro-editor"));
+    // Only the list in the light theme: the form's Save button, like every
+    // dialog's main button, is still black on blue there (3.33:1).
+    await setTheme("light");
+    findings.set("macro-editor-light", await audit("macro-editor-light", ".macro-editor-list"));
+    await setTheme("dark");
+    await tap('[data-testid="macro-editor-close"]');
   });
 
   for (const screen of [
@@ -169,6 +196,8 @@ suite("Bothwire UI accessibility", () => {
     "modbus-panel",
     "settings",
     "session-hex-decoder",
+    "macro-editor",
+    "macro-editor-light",
   ]) {
     it(`${screen} has no un-deferred serious or critical violations`, () => {
       const v = findings.get(screen);

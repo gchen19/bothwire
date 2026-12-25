@@ -564,10 +564,6 @@ html, body, #root {
   opacity: 0.7;
 }
 
-.sidebar-session.disconnected .session-baud {
-  opacity: 0.6;
-}
-
 .sidebar-session.selected {
   background: var(--list-active);
 }
@@ -3349,6 +3345,11 @@ select.form-select {
   color: var(--fg-faint);
 }
 
+/* As for a selected session: --fg-faint is under 4.5:1 on the selection tint. */
+.macro-editor-item.selected .macro-editor-item-meta {
+  color: var(--fg-muted);
+}
+
 .macro-editor-item-actions {
   display: flex;
   gap: 2px;
@@ -3598,7 +3599,7 @@ select.form-select {
 
 .profile-delete-text {
   font-size: 11px;
-  color: var(--err);
+  color: var(--err-text);
 }
 
 .btn-delete-yes {

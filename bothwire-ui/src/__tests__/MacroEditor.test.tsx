@@ -42,6 +42,18 @@ describe("MacroEditor", () => {
     expect(screen.getByTestId("save-macro-btn")).toBeInTheDocument();
   });
 
+  it("names every field of the form", async () => {
+    const { userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<MacroEditor {...defaultProps} />);
+    await user.click(screen.getByTestId("new-macro-btn"));
+    expect(screen.getByRole("textbox", { name: "Name" })).toBe(screen.getByTestId("macro-name-input"));
+    expect(screen.getByRole("combobox", { name: "Shortcut" })).toBe(
+      screen.getByTestId("macro-shortcut-select")
+    );
+    expect(screen.getByRole("combobox", { name: "Action type" })).toBeInTheDocument();
+  });
+
   it("has save and cancel buttons in form", async () => {
     const { userEvent } = await import("@testing-library/user-event");
     const user = userEvent.setup();

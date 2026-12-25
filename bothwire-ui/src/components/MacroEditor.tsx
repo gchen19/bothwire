@@ -47,6 +47,8 @@ export default function MacroEditor({
   const { t } = useTranslation();
   const dialog = useModalDialog(open, onClose);
   const titleId = useId();
+  const nameId = useId();
+  const shortcutId = useId();
   const [macros, setMacros] = useState<Macro[]>([]);
   const [editingMacro, setEditingMacro] = useState<Macro | null>(null);
   const [, setIsNew] = useState(false);
@@ -238,8 +240,9 @@ export default function MacroEditor({
             {editingMacro ? (
               <>
                 <div className="form-row">
-                  <label>{t("macroEditor.nameLabel")}</label>
+                  <label htmlFor={nameId}>{t("macroEditor.nameLabel")}</label>
                   <input
+                    id={nameId}
                     className="form-input"
                     value={editingMacro.name}
                     onChange={(e) =>
@@ -251,8 +254,9 @@ export default function MacroEditor({
                 </div>
 
                 <div className="form-row">
-                  <label>{t("macroEditor.shortcut")}</label>
+                  <label htmlFor={shortcutId}>{t("macroEditor.shortcut")}</label>
                   <select
+                    id={shortcutId}
                     className="form-select"
                     value={editingMacro.shortcut_number ?? ""}
                     onChange={(e) =>
@@ -292,6 +296,7 @@ export default function MacroEditor({
                     <div key={i} className="macro-action-row" data-testid="macro-action">
                       <select
                         className="form-select macro-action-type"
+                        aria-label={t("macroEditor.actionType")}
                         value={action.action_type}
                         onChange={(e) =>
                           updateAction(i, { action_type: e.target.value })
