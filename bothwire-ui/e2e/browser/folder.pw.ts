@@ -21,8 +21,8 @@ const SESSIONS = [
   { ...shell("plain", LONG), sessionType: "ssh", port: "ann@build-server", folder: undefined },
 ];
 
-async function open(page: Page, settings: object) {
-  const seed: MockSeed = { sessions: SESSIONS, settings: settings as MockSeed["settings"] };
+async function open(page: Page, settings: object, sessions: MockSeed["sessions"] = SESSIONS) {
+  const seed: MockSeed = { sessions, settings: settings as MockSeed["settings"] };
   await page.addInitScript((s) => {
     (window as unknown as { __BOTHWIRE_MOCK_SEED__: unknown }).__BOTHWIRE_MOCK_SEED__ = s;
   }, seed);
@@ -71,6 +71,32 @@ for (const mode of ["dark", "light"]) {
       expect(new Set(heights).size, `row heights ${heights}`).toBe(1);
     });
   }
+}
+
+// Characters differ in width, and the mark of a session that a client uses takes room.
+for (const layout of ["tabs", "sidebar"]) {
+  test(`the last folder is whole whatever it is written in, ${layout}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 600 });
+    const paths = [
+      "/home/ann/WORK/COMMON/MW_HW",
+      "/home/ann/文档资料/固件工程/源代码目录",
+      "/home/ann/projects/abc/firmware/src123",
+      "/home/ann/projects/abcdefgh/firmware",
+    ];
+    const sessions = paths.flatMap((path, i) => [
+      shell(`s${i}`, path),
+      { ...shell(`used${i}`, path), clientCount: 1 },
+    ]);
+    await open(page, { layout }, sessions);
+    const labels = page.locator(layout === "tabs" ? ".tab-folder" : ".session-port");
+    await expect(labels).toHaveCount(sessions.length);
+    await expect(page.locator(".session-driven")).toHaveCount(paths.length);
+    for (const [i, label] of (await labels.all()).entries()) {
+      const last = paths[Math.floor(i / 2)].split("/").pop() ?? "";
+      expect(await label.textContent()).toMatch(new RegExp(`/${last}$`));
+      expect(await hidden(label), `${await label.textContent()} is cut`).toBe(0);
+    }
+  });
 }
 
 test("OSC 7 in the terminal's output changes the tab", async ({ page }) => {

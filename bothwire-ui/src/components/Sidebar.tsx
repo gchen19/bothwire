@@ -13,7 +13,7 @@ import {
 } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
-import { sessionLabel, type SessionFolder } from "../utils/sessionFolder";
+import { DRIVEN_MARK_ROOM, sessionLabel, type SessionFolder } from "../utils/sessionFolder";
 
 export interface SessionInfo {
   id: string;
@@ -111,10 +111,10 @@ export function clampSidebarWidth(width: number): number {
   );
 }
 
-/** How many characters of a folder fit in a row: without the icon, the close
- *  button and the space around them, at 7px each. */
-function folderChars(width: number): number {
-  return Math.floor((clampSidebarWidth(width) - 72) / 7);
+/** Room for a folder in a row (px): without the icon, the close button and the
+ *  space around them. */
+function folderRoom(width: number, driven?: boolean): number {
+  return clampSidebarWidth(width) - 75 - (driven ? DRIVEN_MARK_ROOM : 0);
 }
 
 /**
@@ -378,7 +378,7 @@ function Sidebar({
         {sessions.map((session) => {
           const IconComponent = iconFor(session);
           // A row has two lines: a host and a folder share them.
-          const label = sessionLabel(session, folderChars(width));
+          const label = sessionLabel(session, folderRoom(width, session.driven));
           const folderLine = label.name && label.folder;
           const subtitle =
             session.subtitle ??

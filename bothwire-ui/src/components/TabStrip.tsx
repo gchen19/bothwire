@@ -14,7 +14,7 @@ import {
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 import { canSaveAsProfile, type SessionInfo } from "./Sidebar";
-import { sessionLabel } from "../utils/sessionFolder";
+import { DRIVEN_MARK_ROOM, sessionLabel, TAB_FOLDER_ROOM } from "../utils/sessionFolder";
 
 interface TabStripProps {
   sessions: SessionInfo[];
@@ -132,7 +132,10 @@ function TabStrip({
             : getSessionIcon
             ? getSessionIcon(session.sessionType || "serial")
             : getDefaultIcon(session.sessionType || "serial");
-          const label = sessionLabel(session);
+          const label = sessionLabel(
+            session,
+            TAB_FOLDER_ROOM - (session.driven ? DRIVEN_MARK_ROOM : 0)
+          );
           const isRenaming = renamingId === session.id;
           // Modbus tabs put transport + endpoint in the tooltip — the tab
           // itself is too narrow to show a second line (gh #191).

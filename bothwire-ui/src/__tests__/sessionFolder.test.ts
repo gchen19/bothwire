@@ -47,12 +47,12 @@ describe("shortFolder (gh #445)", () => {
     ["~\\projects\\firmware\\src", "…\\firmware\\src"],
     ["/work/one\\two/three/four", "…/three/four"],
   ])("%s becomes %s", (folder, short) => {
-    expect(shortFolder(folder, 19)).toBe(short);
+    expect(shortFolder(folder, 135)).toBe(short);
   });
 
   it("shows more where there is room", () => {
-    expect(shortFolder("~/projects/firmware/src", 23)).toBe("~/projects/firmware/src");
-    expect(shortFolder("~/projects/firmware/src", 12)).toBe("…/src");
+    expect(shortFolder("~/projects/firmware/src", 161)).toBe("~/projects/firmware/src");
+    expect(shortFolder("~/projects/firmware/src", 84)).toBe("…/src");
   });
 });
 
