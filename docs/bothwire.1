@@ -378,6 +378,8 @@ Run Python scripts that use the
 .B bothwire
 package. They find the session in the environment variable BOTHWIRE_SOCKET.
 A script that calls breakpoint() needs the app: without it, the call is an error.
+A call that the session refuses, for example because the device is gone, is an error too.
+A script that does not catch it ends there and has failed.
 .TP
 .B run
 Run one script. The exit status is 0 if the script's was 0, and otherwise 1.

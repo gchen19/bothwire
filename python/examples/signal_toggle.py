@@ -14,7 +14,8 @@ What the two lines do depends on how the board is wired:
         on     on     high   high     runs
 
 Run this from the Script panel of the app. It stops at breakpoints, and only the app
-can continue from those. Without a board, the lines are set all the same.
+can continue from those. Without a board, the lines are set all the same. Many
+virtual ports have no such lines, and the script then ends with an error.
 """
 from bothwire import Bothwire
 

@@ -127,6 +127,11 @@ jobs:
           (cd "$RUNNER_TEMP" && pyclient/bin/python -c "import bothwire; print('bothwire', bothwire.__version__)")
           rm -rf "$RUNNER_TEMP/pyclient" python/build python/*.egg-info
 
+      - name: Python client tests
+        # Against a fake session: what each method does with an error (gh #457).
+        working-directory: ${{ github.workspace }}
+        run: python3 python/tests/test_client.py -v
+
       - name: Release install notes are intact
         # Every release's notes are assembled from marked sections of
         # docs/InstallingARelease.md; an edit that drops a marker fails here

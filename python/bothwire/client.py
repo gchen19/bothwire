@@ -63,7 +63,10 @@ def _connect_pipe(pipe_path, timeout=10.0):
 
 
 class BothwireError(Exception):
-    """Base class for all Bothwire errors."""
+    """Base class for all Bothwire errors.
+
+    Raised itself when the session refuses a command, with the session's message.
+    """
     pass
 
 
@@ -76,7 +79,7 @@ class TimeoutError(BothwireError):
 
 
 class DisconnectedError(BothwireError):
-    """Raised when the serial port disconnects or Bothwire closes."""
+    """Raised when the connection to the session is lost, as when it closes."""
     pass
 
 
@@ -96,6 +99,9 @@ class Bothwire:
         ser.send("AT\\r\\n")
         ser.wait_for("OK", timeout=5)
         ser.close()
+
+    A call that the session refuses, for example because its device is gone,
+    raises BothwireError with the session's message (gh #457).
     """
 
     def __init__(self, socket_path=None, name=None):
@@ -197,7 +203,11 @@ class Bothwire:
             data: bytes object to send.
         """
         hex_str = " ".join(f"{b:02X}" for b in data)
-        self.send_hex(hex_str)
+        if hex_str:
+            self.send_hex(hex_str)
+        else:
+            # No bytes are no mistake here, but the session refuses them as hex.
+            self.send("")
 
     # ── Waiting / Pattern Matching ──────────────────────────────────
 
@@ -214,12 +224,13 @@ class Bothwire:
         Raises:
             TimeoutError: If the pattern is not found within the timeout.
         """
-        resp = self._command({"cmd": "wait_for", "pattern": pattern, "timeout": timeout})
-        if not resp.get("ok"):
+        resp = self._request({"cmd": "wait_for", "pattern": pattern, "timeout": timeout})
+        if resp.get("error") == "timeout":
             raise TimeoutError(
                 f"Timed out waiting for '{pattern}' after {timeout}s",
                 buffer=resp.get("buffer", "")
             )
+        self._check(resp)
         return resp.get("buffer", "")
 
     def wait_for_regex(self, pattern, timeout=10):
@@ -235,12 +246,13 @@ class Bothwire:
         Raises:
             TimeoutError: If the pattern is not found within the timeout.
         """
-        resp = self._command({"cmd": "wait_for_regex", "pattern": pattern, "timeout": timeout})
-        if not resp.get("ok"):
+        resp = self._request({"cmd": "wait_for_regex", "pattern": pattern, "timeout": timeout})
+        if resp.get("error") == "timeout":
             raise TimeoutError(
                 f"Timed out waiting for regex '{pattern}' after {timeout}s",
                 buffer=resp.get("buffer", "")
             )
+        self._check(resp)
         return resp.get("match", ""), resp.get("buffer", "")
 
     def expect(self, pattern, timeout=10):
@@ -365,19 +377,17 @@ class Bothwire:
 
         Raises:
             BothwireError: If the session runs without the app, where nobody can
-                continue the script.
+                continue the script, or if the user stops the script here.
         """
         # Ask first: Bothwire 0.1.0 has no answer to a breakpoint there, and the
         # script would wait for ever (gh #433).
-        if self._command({"cmd": "ping"}).get("host") == "direct":
+        if self._request({"cmd": "ping"}).get("host") == "direct":
             raise BothwireError(
                 "breakpoint() needs the Bothwire app, because only its Continue "
                 "button can end one. This session runs without the app. Open the "
                 "port in the app, or remove the breakpoint."
             )
-        resp = self._command({"cmd": "breakpoint", "message": message})
-        if not resp.get("ok") and not resp.get("aborted"):
-            raise BothwireError(resp.get("error") or "The breakpoint failed")
+        self._command({"cmd": "breakpoint", "message": message})
 
     def log(self, message, level="info"):
         """Log a message to Bothwire's script output panel.
@@ -406,6 +416,28 @@ class Bothwire:
 
     def _command(self, cmd_dict):
         """Send a JSON command and wait for the response.
+
+        Args:
+            cmd_dict: Dictionary to serialize as JSON.
+
+        Returns:
+            Parsed JSON response dictionary.
+
+        Raises:
+            BothwireError: If the session refuses the command.
+            DisconnectedError: If the connection is lost.
+        """
+        return self._check(self._request(cmd_dict))
+
+    @staticmethod
+    def _check(resp):
+        """Return the response, or raise the error in it."""
+        if not resp.get("ok"):
+            raise BothwireError(resp.get("error") or "The session refused the command")
+        return resp
+
+    def _request(self, cmd_dict):
+        """Like _command, but an error in the response is up to the caller.
 
         Args:
             cmd_dict: Dictionary to serialize as JSON.

@@ -21,6 +21,10 @@ with Bothwire() as ser:     # the session in BOTHWIRE_SOCKET
 `wait_for` also finds text from before the send. `ser.send_and_expect("AT\r\n", "OK")`
 does not: it clears the buffer first.
 
+If the answer does not come in time, a wait raises `TimeoutError`. If the session cannot
+do what a call asks, for example because the device is gone, the call raises
+`BothwireError` with the reason.
+
 Run it with **Script** in the app's toolbar, or with `bothwire script run my_test.py`.
 Both set `BOTHWIRE_SOCKET` to the session's address.
 
