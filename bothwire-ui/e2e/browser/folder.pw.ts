@@ -38,7 +38,8 @@ for (const mode of ["dark", "light"]) {
     await open(page, { layout: "tabs", mode });
 
     const one = page.getByTestId("tab-one").locator(".tab-folder");
-    await expect(one).toHaveText("…/firmware/src");
+    // How much fits depends on the font of the system.
+    await expect(one).toHaveText(/^…(\/a-product)?\/firmware\/src$/);
     expect(await hidden(one)).toBe(0);
 
     // Its start can be read, and it does not push the close button out.
