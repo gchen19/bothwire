@@ -51,6 +51,7 @@ which an MCP client reports only as a server that failed to connect. Install
 them under their plain names, side by side, and clear the flag:
 
 ```bash
+sudo mkdir -p /usr/local/bin
 sudo install -m 0755 bothwire-macos-universal     /usr/local/bin/bothwire
 sudo install -m 0755 bothwire-mcp-macos-universal /usr/local/bin/bothwire-mcp
 sudo xattr -d com.apple.quarantine /usr/local/bin/bothwire /usr/local/bin/bothwire-mcp
@@ -72,10 +73,13 @@ The installers are not signed, so Microsoft Defender SmartScreen shows
    **More info**, then **Run anyway**.
 
 **Standalone binaries** (`bothwire-windows-x86_64.exe` and
-`bothwire-mcp-windows-x86_64.exe`): if Windows blocks one or warns when it runs,
-clear the downloaded-from-the-internet mark once:
+`bothwire-mcp-windows-x86_64.exe`): keep both in one folder, under their plain
+names, because `bothwire-mcp` looks for `bothwire.exe` beside itself. The last line
+clears the downloaded-from-the-internet mark, so that Windows does not block them:
 
 ```powershell
+Rename-Item .\bothwire-windows-x86_64.exe bothwire.exe
+Rename-Item .\bothwire-mcp-windows-x86_64.exe bothwire-mcp.exe
 Unblock-File .\bothwire.exe, .\bothwire-mcp.exe
 ```
 

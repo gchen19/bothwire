@@ -83,8 +83,7 @@ gh api "repos/$GH_REPO/actions/runs/<run-id>/artifacts" --jq '.artifacts[].id' |
   workflow both refuse `-rc.1`. A tag with a `-` is published as a GitHub pre-release.
 - **The full release after a pre-release takes the next patch number**: `v0.1.1`
   after `v0.1.0-1`, never `v0.1.0`. To Debian and Ubuntu `0.1.0-1` is newer than
-  `0.1.0`, and an MSI compares only the first three numbers, so neither would
-  upgrade.
+  `0.1.0`, so the `.deb` would not upgrade.
 - `release:bump` edits `Cargo.toml`, `Cargo.lock`, `package.json`,
   `package-lock.json` and dates the changelog section. It never commits, tags
   or pushes, because a pushed tag starts a build.

@@ -33,9 +33,13 @@ the server failed to connect.
 | macOS app | `/Applications/Bothwire.app/Contents/MacOS/bothwire-mcp` |
 | Linux `.deb` or `.rpm` | `/usr/bin/bothwire-mcp` |
 | `./scripts/install-mcp.sh` | `/usr/local/bin/bothwire-mcp`, or under your `--prefix` |
-| Windows installer | `bothwire-mcp.exe` in the install directory |
+| Windows `-setup.exe` | `%LOCALAPPDATA%\Bothwire\bothwire-mcp.exe` |
+| Windows `.msi` | `C:\Program Files\Bothwire\bothwire-mcp.exe` |
 
 ## Connect a client
+
+The examples use `/usr/local/bin/bothwire-mcp`. Replace it with your path from the
+table above, written out in full.
 
 **Claude Code:**
 
