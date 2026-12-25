@@ -1714,6 +1714,14 @@ macro_rules! status {
     }};
 }
 
+/// What a script wrote with `log()`, from the data of a `script-log` event. Raw
+/// mode needs `\r\n` between the lines.
+fn script_log_text(data: &serde_json::Value, newline: &str) -> String {
+    let field = |key: &str| data.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let text: Vec<&str> = field("text").lines().collect();
+    format!("[script:{}] {}", field("level"), text.join(newline))
+}
+
 fn run_direct(args: &DirectArgs) {
     // Trap termination signals *before* anything is announced on stdout. A
     // supervisor (the MCP's `serial_open`, a service manager) can stop the
@@ -2004,6 +2012,9 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
     let logger = Arc::new(Mutex::new(SessionLogger::new()));
     let rx_observers = Arc::new(RxObservers::new());
 
+    // Whether the device left the terminal in the middle of a line.
+    let mid_line = Arc::new(AtomicBool::new(false));
+
     // Build the RX fan-out callback. A factory rather than a one-off closure so
     // auto-reconnect can attach an identically-wired reader to a reopened port
     // (gh #183).
@@ -2014,12 +2025,14 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         let logger = logger.clone();
         let rx_observers = rx_observers.clone();
         let is_background = args.background;
+        let mid_line = mid_line.clone();
         move || {
             let hex_rx = hex_store.clone();
             let dec_rx = decoder_engine.clone();
             let buf_rx = receive_buffer.clone();
             let log_rx = logger.clone();
             let rx_obs = rx_observers.clone();
+            let mid_line = mid_line.clone();
             move |data: &[u8]| {
                 // Feed hex store
                 hex_rx.lock().unwrap().append_rx(data);
@@ -2038,6 +2051,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
 
                 // In foreground mode, print received data to stdout
                 if !is_background {
+                    mid_line.store(!data.ends_with(b"\n"), Ordering::SeqCst);
                     let _ = io::stdout().write_all(data);
                     let _ = io::stdout().flush();
                 }
@@ -2053,9 +2067,30 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         }
     }
 
-    // Start script server for socket access. Headless mode doesn't surface
-    // log/breakpoint events anywhere, so use a null sink and a disposable
-    // breakpoint gate.
+    // What scripts log goes to stderr, because stdout is the device's data
+    // (gh #433). Not in the background, unless it is a terminal: the MCP server
+    // holds the other end of that pipe without reading it, so a full one would
+    // block the script. `bothwire follow --script-log` works for every session.
+    let show_log = !args.background || io::stderr().is_terminal();
+    let raw = !args.background;
+    let event_sink: Arc<app_lib::script_server::EventSink> = Arc::new(move |name, data| {
+        if name != "script-log" || !show_log {
+            return;
+        }
+        if raw {
+            let before = if mid_line.swap(false, Ordering::SeqCst) {
+                "\r\n"
+            } else {
+                ""
+            };
+            status!("{before}{}\r", script_log_text(&data, "\r\n"));
+        } else {
+            status!("{}", script_log_text(&data, "\n"));
+        }
+    });
+
+    // Start script server for socket access. The breakpoint gate is never used:
+    // without the app, a breakpoint is an error.
     let deps = Arc::new(app_lib::script_server::ScriptDeps {
         session: session_holder.clone(),
         hex_store: hex_store.clone(),
@@ -2063,7 +2098,8 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
         receive_buffer: receive_buffer.clone(),
         logger: logger.clone(),
         rx_observers: rx_observers.clone(),
-        event_sink: app_lib::script_server::null_sink(),
+        script_log_observers: Arc::new(RxObservers::new()),
+        event_sink,
         breakpoint_gate: Arc::new(app_lib::script_server::BreakpointGate::new()),
         step_gate: Arc::new(app_lib::script_server::StepGate::new()),
         current_run_id: Arc::new(Mutex::new(None)),
@@ -4698,6 +4734,10 @@ struct FollowArgs {
     #[arg(long)]
     rx: bool,
 
+    /// Stream what scripts write with log(). Only if asked for
+    #[arg(long)]
+    script_log: bool,
+
     /// Output events as raw JSON lines (one per event)
     #[arg(long)]
     json: bool,
@@ -4762,6 +4802,7 @@ fn print_event(event: &serde_json::Value, json_mode: bool) {
                 }
             }
         }
+        "script-log" => println!("{}", script_log_text(data, "\n")),
         _ => {}
     }
     let _ = io::stdout().flush();
@@ -4777,6 +4818,9 @@ fn run_follow(args: &FollowArgs) {
     }
     if args.rx {
         channels.push("rx");
+    }
+    if args.script_log {
+        channels.push("script-log");
     }
     if channels.is_empty() {
         channels = vec!["hex", "decoder", "rx"];
@@ -4807,6 +4851,12 @@ fn run_follow_loop(socket_path: &str, channels: &[&str], json_mode: bool) {
                 println!("{}", s);
                 let _ = io::stdout().flush();
             }
+        }
+        // An older Bothwire does not have every channel.
+        if response.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let error = response.get("error").and_then(|v| v.as_str());
+            eprintln!("Error: {}", error.unwrap_or("the session refused"));
+            std::process::exit(1);
         }
     });
     let on_disconnect: DisconnectCb = Box::new(|| {
@@ -6158,6 +6208,15 @@ mod tests {
     // ── Follow command parsing ────────────────────────────────────────────
 
     #[test]
+    fn a_script_log_line_suits_the_terminal() {
+        let data = json!({"level": "fail", "text": "no answer\nto AT\n"});
+        assert_eq!(
+            script_log_text(&data, "\r\n"),
+            "[script:fail] no answer\r\nto AT"
+        );
+    }
+
+    #[test]
     fn test_cli_parsing_follow_defaults() {
         let cli = Cli::parse_from(["bothwire", "follow"]);
         match cli.command {
@@ -6316,6 +6375,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -6371,6 +6431,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),

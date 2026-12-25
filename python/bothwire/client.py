@@ -358,15 +358,32 @@ class Bothwire:
     def breakpoint(self, message="Breakpoint"):
         """Pause script execution and show a message in Bothwire UI.
 
-        The script blocks until the user clicks Continue or Abort in Bothwire.
+        The script blocks until the user clicks Continue in the Bothwire app.
 
         Args:
             message: Message to display in the breakpoint dialog.
+
+        Raises:
+            BothwireError: If the session runs without the app, where nobody can
+                continue the script.
         """
-        self._command({"cmd": "breakpoint", "message": message})
+        # Ask first: Bothwire 0.1.0 has no answer to a breakpoint there, and the
+        # script would wait for ever (gh #433).
+        if self._command({"cmd": "ping"}).get("host") == "direct":
+            raise BothwireError(
+                "breakpoint() needs the Bothwire app, because only its Continue "
+                "button can end one. This session runs without the app. Open the "
+                "port in the app, or remove the breakpoint."
+            )
+        resp = self._command({"cmd": "breakpoint", "message": message})
+        if not resp.get("ok") and not resp.get("aborted"):
+            raise BothwireError(resp.get("error") or "The breakpoint failed")
 
     def log(self, message, level="info"):
         """Log a message to Bothwire's script output panel.
+
+        Without the app, `bothwire direct` prints it, and
+        `bothwire follow --script-log` shows it for any session.
 
         Args:
             message: The message text.

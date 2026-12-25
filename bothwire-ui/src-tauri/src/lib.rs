@@ -583,6 +583,7 @@ fn build_script_deps(
         // chunk (see `make_reader_callback`), so a `subscribe` on the `rx`
         // channel streams the session's real traffic.
         rx_observers: Arc::new(RxObservers::new()),
+        script_log_observers: Arc::new(RxObservers::new()),
         event_sink,
         breakpoint_gate: Arc::new(BreakpointGate::new()),
         step_gate: Arc::new(StepGate::new()),

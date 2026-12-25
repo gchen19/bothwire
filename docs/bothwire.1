@@ -72,7 +72,8 @@ device.
 .PP
 If the Bothwire app is running, the session is created in the app, which then
 owns the port and shows it in its window. Otherwise this process opens the port
-itself. The other commands work the same way with both.
+itself, and prints what scripts write with log() on standard error. The other commands
+work the same way with both.
 .TP
 .B \-b, \-\-baud N
 Baud rate. The default is 115200.
@@ -99,7 +100,10 @@ other commands, until
 .I PORT
 ends it. The shell still waits for it, so add
 .B &
-to get the prompt back.
+to get the prompt back. What a script writes with log() is printed only if standard
+error is a terminal; use
+.B bothwire follow \-\-script\-log
+otherwise.
 .TP
 .B \-\-standalone
 Open the port in this process even if the app is running.
@@ -212,9 +216,9 @@ Print the received data that is still held.
 Empty the buffer afterwards.
 .SS follow
 .B bothwire follow
-[\-\-hex] [\-\-decoder] [\-\-rx] [\-\-json] [\-\-session ID]
+[\-\-hex] [\-\-decoder] [\-\-rx] [\-\-script\-log] [\-\-json] [\-\-session ID]
 .PP
-Print live data until Ctrl+C. Without an option that chooses, print all three.
+Print live data until Ctrl+C. Without an option that chooses, print the first three.
 .TP
 .B \-\-hex
 Rows of the hex view, for both directions.
@@ -224,6 +228,9 @@ Decoded messages.
 .TP
 .B \-\-rx
 Received data as text.
+.TP
+.B \-\-script\-log
+What scripts write with log(), from now on.
 .SS hex
 .B bothwire hex dump
 [\-\-follow] [\-\-json] [\-\-session ID]
@@ -357,6 +364,7 @@ FILE... [\-\-no\-stop\-on\-failure] [\-\-delay SECONDS] [\-\-json] [\-\-session 
 Run Python scripts that use the
 .B bothwire
 package. They find the session in the environment variable BOTHWIRE_SOCKET.
+A script that calls breakpoint() needs the app: without it, the call is an error.
 .TP
 .B run
 Run one script. The exit status is 0 if the script's was 0, and otherwise 1.

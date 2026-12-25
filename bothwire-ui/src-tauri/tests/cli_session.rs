@@ -5,7 +5,7 @@ mod fake_session;
 
 use fake_session::{serve, stderr, World, A, B};
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::process::{Output, Stdio};
@@ -115,6 +115,72 @@ fn typing_in_direct_is_marked_as_typed() {
 }
 
 const PORT: &str = "/dev/ttyFAKE0";
+
+/// gh #433: in a session without the app nobody can continue the script. It must not
+/// even ask, because the session of v0.1.0 never answers.
+#[test]
+fn a_breakpoint_without_the_app_ends_the_script() {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../python/examples/at_modem_test.py"
+    );
+    let mut world = World::new(&[], None);
+    world.add_background(A, PORT, None);
+    let out = world.cli(&["script", "run", script]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("breakpoint() needs the Bothwire app"),
+        "{}",
+        stderr(&out)
+    );
+    let commands = world.commands(A);
+    assert!(commands.iter().any(|c| c["cmd"] == "log"));
+    assert!(commands.iter().all(|c| c["cmd"] != "breakpoint"));
+
+    // In the app it is asked for as before.
+    let world = World::new(&[A], None);
+    world.cli(&["script", "run", script]);
+    let commands = world.commands(A);
+    assert!(commands.iter().any(|c| c["cmd"] == "breakpoint"));
+}
+
+/// gh #433
+#[test]
+fn follow_shows_what_scripts_log() {
+    let world = World::new(&[], None);
+    let listener = UnixListener::bind(world.socket(A)).unwrap();
+    let mut child = world
+        .command(env!("CARGO_BIN_EXE_bothwire"))
+        .args(["follow", "--script-log", "--session", A])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Any connection may be a look at whether the session is alive.
+    let (stream, asked) = listener
+        .incoming()
+        .flatten()
+        .find_map(|stream| {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            line.contains("subscribe").then_some((stream, line))
+        })
+        .unwrap();
+    assert!(asked.contains(r#"["script-log"]"#), "{asked}");
+    let log = json!({"event": "script-log", "data": {"level": "pass", "text": "it works"}});
+    // The session's own error ends it, as from a version without this channel.
+    let refused = json!({"ok": false, "error": "Invalid channels: script-log"});
+    write!(&stream, "{log}\n{refused}\n").unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.stdout, b"[script:pass] it works\n");
+    assert!(stderr(&out).contains("Error: Invalid channels"));
+    assert_eq!(out.status.code(), Some(1));
+}
 
 fn stdout_json(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))

@@ -150,6 +150,8 @@ the call fails and lists them; the server never picks one for you.
 - **A session stays open until it is closed**, also after the agent has finished. If
   an agent left one behind, `bothwire sessions list` shows it and
   `bothwire sessions close <port>` ends it.
+- A Python script can use a background session too. `bothwire follow --script-log` shows
+  what it logs; `breakpoint()` is an error there, because it needs the app.
 - `wait_for` matches only data that came after the last send (yours, or anyone's in
   that session) and that no read or command of yours has returned, or data after
   `cursor`. So waiting for a prompt does not find the previous one.
