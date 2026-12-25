@@ -11,7 +11,8 @@ import { THEMES } from "../theme";
 
 // `import.meta.url` is an http:// URL under the jsdom environment, so resolve
 // from the project root (vitest's cwd) instead.
-const CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+// Git for Windows checks the file out with CRLF.
+const CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8").replaceAll("\r\n", "\n");
 
 /** Extract the declarations of a top-level rule by its exact selector. */
 function block(selector: string): string {
