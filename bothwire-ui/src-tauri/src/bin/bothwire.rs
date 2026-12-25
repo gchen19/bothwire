@@ -2708,7 +2708,7 @@ struct ConfigArgs {
     // available at the top level so `bothwire config --json` works the same
     // as `bothwire config get --json`.
     /// Output as JSON (used when no subcommand is given, equivalent to `get`)
-    #[arg(long)]
+    #[arg(long, global = true)]
     json: bool,
 
     /// Target session ID (used when no subcommand is given, equivalent to `get`)
@@ -6008,6 +6008,10 @@ mod tests {
             Commands::Status(a) => a.json,
             Commands::Send(a) => a.json,
             Commands::Sessions(a) => a.json,
+            Commands::Config(ConfigArgs {
+                action: Some(ConfigAction::Get(a)),
+                ..
+            }) => a.json,
             Commands::Router(RouterArgs {
                 action: RouterAction::Status(a),
                 ..
@@ -6031,6 +6035,7 @@ mod tests {
         // An option of the group counts for each of its commands.
         assert!(!json(&on, "bothwire sessions --json=false list"));
         assert!(!json(&on, "bothwire router --json=false status"));
+        assert!(!json(&on, "bothwire config --json=false get"));
         assert!(json(&off, "bothwire router --json status"));
     }
 
