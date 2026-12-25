@@ -5,7 +5,7 @@ name = "bothwire-ui"
 # bundle derives it from here; package.json is kept in lockstep and both are
 # enforced by scripts/check-version.mjs in CI. Bump here (and package.json)
 # before tagging a release.
-version = "0.1.0-1"
+version = "0.1.0-2"
 description = "Serial terminal for embedded work: desktop app, CLI and MCP server"
 homepage = "https://github.com/gchen19/bothwire"
 repository = "https://github.com/gchen19/bothwire"
