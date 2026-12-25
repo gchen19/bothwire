@@ -13,6 +13,21 @@ Add entries under **Unreleased** as you merge. `npm run release:bump --
 
 ## [Unreleased]
 
+## [0.1.0-2] - 2026-12-25
+
+Second pre-release. It fixes the known problems of 0.1.0-1, and it is the first version
+with a bundle that installs the MCP server in Claude Desktop.
+
+**This version has not been tested on real boards yet.** Reconnecting, two devices at
+once and file transfers, also with the device unplugged halfway, were tested on Linux
+with emulated USB adapters. On macOS and Windows it has not been tried with a serial
+device. If you use it with your hardware, please
+[say how it went](https://github.com/gchen19/bothwire/issues).
+
+The programs in the bundle are not signed. macOS or Windows may refuse to start them, and
+Claude Desktop then says only that the server failed to connect. If that happens, use the
+installer.
+
 ### Added
 - `bothwire-mcp.mcpb`, one file with the MCP server for macOS, Windows and Linux.
   Claude Desktop installs it with a double-click, without the app and without editing
