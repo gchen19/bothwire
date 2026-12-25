@@ -14,6 +14,7 @@ import {
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
 import { canSaveAsProfile, type SessionInfo } from "./Sidebar";
+import { sessionLabel } from "../utils/sessionFolder";
 
 interface TabStripProps {
   sessions: SessionInfo[];
@@ -52,6 +53,8 @@ function TabStrip({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
+  /** What the rename started from. */
+  const renameStart = useRef("");
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, sessionId: string) => {
@@ -87,7 +90,9 @@ function TabStrip({
   const startRename = useCallback(
     (session: SessionInfo) => {
       setRenamingId(session.id);
-      setRenameValue(session.customName || session.portName);
+      const { name, folder } = sessionLabel(session);
+      renameStart.current = name || folder;
+      setRenameValue(renameStart.current);
     },
     []
   );
@@ -95,7 +100,8 @@ function TabStrip({
   const commitRename = useCallback(() => {
     if (renamingId !== null) {
       const trimmed = renameValue.trim();
-      if (trimmed.length > 0 && onRenameSession) {
+      // Unchanged is not a name: the folder would stop following the shell.
+      if (trimmed.length > 0 && trimmed !== renameStart.current.trim() && onRenameSession) {
         onRenameSession(renamingId, trimmed);
       }
     }
@@ -126,11 +132,11 @@ function TabStrip({
             : getSessionIcon
             ? getSessionIcon(session.sessionType || "serial")
             : getDefaultIcon(session.sessionType || "serial");
-          const label = session.customName || session.portName;
+          const label = sessionLabel(session);
           const isRenaming = renamingId === session.id;
           // Modbus tabs put transport + endpoint in the tooltip — the tab
           // itself is too narrow to show a second line (gh #191).
-          const tooltip = session.subtitle ? `${label} — ${session.subtitle}` : label;
+          const tooltip = session.subtitle ? `${label.full} — ${session.subtitle}` : label.full;
 
           return (
             <div
@@ -139,7 +145,7 @@ function TabStrip({
                 session.connected ? "" : "disconnected"
               } ${session.driven ? "driven" : ""} ${
                 session.external ? "external" : ""
-              }`}
+              } ${label.name && label.folder ? "with-folder" : ""}`}
               data-connected={session.connected ? "true" : "false"}
               data-driven={session.driven ? "true" : "false"}
               data-external={session.external ? "true" : "false"}
@@ -178,7 +184,10 @@ function TabStrip({
                   data-testid={`tab-rename-input-${session.id}`}
                 />
               ) : (
-                <span className="tab-label">{label}</span>
+                <>
+                  {label.name && <span className="tab-label">{label.name}</span>}
+                  {label.folder && <span className="tab-label tab-folder">{label.folder}</span>}
+                </>
               )}
               {session.driven && (
                 <Lightning
@@ -239,7 +248,7 @@ function TabStrip({
           onClose={() => setContextMenu(null)}
           label={(() => {
             const s = sessions.find((x) => x.id === contextMenu.sessionId);
-            return s ? s.customName || s.portName : undefined;
+            return s && sessionLabel(s).text;
           })()}
           items={[
             ...(onRenameSession

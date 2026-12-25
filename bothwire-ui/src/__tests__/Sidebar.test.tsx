@@ -380,4 +380,55 @@ describe("Sidebar", () => {
       );
     });
   });
+
+  // gh #445
+  describe("the folder of a shell", () => {
+    const folder = { path: "/home/ann/projects/firmware/src", label: "~/projects/firmware/src" };
+    const shell = {
+      id: "sh",
+      sessionType: "shell",
+      portName: "Local Shell",
+      baudRate: 0,
+      connected: true,
+      folder,
+    };
+    const ssh = { ...shell, id: "ssh", sessionType: "ssh", portName: "ann@web" };
+    const lines = (id: string) =>
+      Array.from(
+        screen.getByTestId(`sidebar-session-${id}`).querySelectorAll(".session-info span"),
+        (el) => el.textContent
+      );
+
+    it("is the first line for a shell and the second for SSH", () => {
+      render(<Sidebar {...defaultProps} sessions={[shell, ssh]} />);
+      expect(lines("sh")).toEqual(["…/firmware/src", "Local Shell"]);
+      expect(lines("ssh")).toEqual(["ann@web", "…/firmware/src"]);
+      expect(screen.getByTestId("sidebar-session-ssh")).toHaveAttribute(
+        "title",
+        "ann@web — /home/ann/projects/firmware/src"
+      );
+    });
+
+    it("has more room in a wider pane", () => {
+      render(<Sidebar {...defaultProps} sessions={[shell]} width={400} />);
+      expect(lines("sh")[0]).toBe("~/projects/firmware/src");
+    });
+
+    it("gives way to the user's name, and the host stays", () => {
+      const named = [
+        { ...shell, customName: "Build" },
+        { ...ssh, customName: "Site" },
+      ];
+      render(<Sidebar {...defaultProps} sessions={named} />);
+      expect(lines("sh")).toEqual(["Build", "Local Shell"]);
+      expect(lines("ssh")).toEqual(["Site", "ann@web"]);
+    });
+
+    it("is read in full on the icon rail", () => {
+      render(<Sidebar {...defaultProps} sessions={[shell]} mode="rail" />);
+      expect(
+        screen.getByRole("button", { name: "Local Shell — /home/ann/projects/firmware/src" })
+      ).toBeInTheDocument();
+    });
+  });
 });

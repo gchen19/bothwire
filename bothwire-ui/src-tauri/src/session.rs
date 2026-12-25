@@ -12,6 +12,7 @@ use crate::reconnect::PortLink;
 use crate::rx_coalescer::RxCoalescer;
 use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use crate::serial::{SerialSession, SerialWriter, WriteError};
+use crate::shell_folder::ShownFolder;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
@@ -165,6 +166,8 @@ pub struct SessionEntry {
     /// Which device this port is, and when it was last lost and returned
     /// (gh #302, #360).
     pub port_link: Arc<PortLink>,
+    /// The folder a shell or SSH session is in (gh #445).
+    pub folder: ShownFolder,
 }
 
 // Keep backward-compatible `port` accessor for code that references it
@@ -197,6 +200,7 @@ impl SessionEntry {
             auto_reconnect: Arc::new(AtomicBool::new(false)),
             reconnect_attempt: Arc::new(AtomicU32::new(0)),
             port_link: Arc::new(PortLink::default()),
+            folder: ShownFolder::default(),
         }
     }
 
@@ -220,6 +224,7 @@ impl SessionEntry {
             auto_reconnect: Arc::new(AtomicBool::new(false)),
             reconnect_attempt: Arc::new(AtomicU32::new(0)),
             port_link: Arc::new(PortLink::default()),
+            folder: ShownFolder::default(),
         }
     }
 
@@ -286,6 +291,28 @@ impl SessionEntry {
         match &self.backend {
             SessionBackend::Serial(_) => self.with_serial(|s| s.is_connected()).unwrap_or(false),
             SessionBackend::Pty(pty) => pty.is_running(),
+        }
+    }
+
+    /// Look which folder a local shell is in now. Returns whether it changed.
+    pub fn look_at_folder(&mut self) -> bool {
+        let look = match &self.backend {
+            SessionBackend::Pty(pty) if self.session_type == "shell" => pty.look_at_shell(),
+            _ => None,
+        };
+        look.is_some_and(|look| self.folder.looked(look))
+    }
+
+    /// The session's terminal received a folder (OSC 7). Returns whether that
+    /// changed the one to show. Only shells and SSH sessions are in a folder; a
+    /// device that sends one is ignored.
+    pub fn told_folder(&mut self, host: &str, path: &str) -> bool {
+        match (&self.backend, self.session_type.as_str()) {
+            (SessionBackend::Pty(pty), "shell") => {
+                self.folder.told_in_shell(pty.look_at_shell(), host, path)
+            }
+            (SessionBackend::Pty(_), "ssh") => self.folder.told_over_ssh(host, path),
+            _ => false,
         }
     }
 
@@ -356,6 +383,24 @@ mod tests {
         assert_eq!(hex.entry_count(), 0);
         assert_eq!(decoder.list().len(), 5); // 5 built-in decoders
         assert!(!logger.is_active());
+    }
+
+    /// A device can send any bytes, also OSC 7 (gh #445).
+    #[test]
+    fn only_a_shell_and_an_ssh_session_are_in_a_folder() {
+        let config = crate::serial::SerialConfig::default();
+        let serial = SerialSession::disconnected_for_test("/dev/null-folder-test", &config);
+        let mut entry = SessionEntry::new("s".into(), "port".into(), 115200, serial);
+        assert!(!entry.told_folder("", "/tmp"));
+        assert!(!entry.look_at_folder());
+        assert_eq!(entry.folder.get(), None);
+
+        let shell = PtySession::open_shell().unwrap();
+        let mut entry = SessionEntry::new_pty("s".into(), "ssh".into(), "me@far".into(), shell);
+        assert!(!entry.look_at_folder(), "the process here is ssh itself");
+        assert!(entry.told_folder("far", "/srv"));
+        assert!(!entry.told_folder("far", "/srv"), "nothing changed");
+        assert_eq!(entry.folder.get().unwrap().path, "/srv");
     }
 
     #[test]

@@ -108,6 +108,23 @@ describe("reconcileSessions", () => {
   });
 });
 
+describe("the folder of a session (gh #445)", () => {
+  const folder = { path: "/tmp", label: "/tmp" };
+
+  it("is always the backend's", () => {
+    const listed = reconcileSessions([], [row("a", { sessionType: "shell", folder })]);
+    expect(listed[0].folder).toEqual(folder);
+    const moved = { path: "/etc", label: "/etc" };
+    const next = reconcileSessions(listed, [row("a", { sessionType: "shell", folder: moved })]);
+    expect(next[0].folder).toEqual(moved);
+  });
+
+  it("survives the connect that resolves after the list came", () => {
+    const listed = [serial("a", { sessionType: "shell", folder })];
+    expect(upsertSession(listed, serial("a", { sessionType: "shell" }))[0].folder).toEqual(folder);
+  });
+});
+
 describe("upsertSession", () => {
   it("appends a session that is not listed", () => {
     expect(upsertSession([serial("a")], serial("b")).map((s) => s.id)).toEqual([

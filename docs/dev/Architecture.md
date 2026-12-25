@@ -57,12 +57,27 @@ an `Outcome`. A send whose blocks were all accepted but whose end was not confir
 A decoder keeps the two directions apart (`PerDirection` in `decoders/mod.rs`), because a
 command can go out while a line is still coming in.
 
+## The folder of a shell
+
+The tab of a shell shows the folder it is in (`shell_folder.rs`). On macOS and Linux the
+shell process is asked for it after its output has settled, so the shell needs no setup.
+A shell can also send it (OSC 7), and that is the only source over SSH and on Windows.
+`useTerminals.ts` reads it from the output and passes it on with `report_folder`. In a
+local shell on macOS and Linux it counts only while another program, such as `ssh`, has
+the terminal. When the shell is back, so is its own folder. Serial sessions have no
+folder, whatever the device sends.
+
+The interface gets the folder with the list of sessions (`list_sessions`,
+`sessions-changed`), and only shows it: a name that the user gave stays, and no file
+holds a folder. `sessionFolder.ts` makes the label.
+
 ## Rust modules
 
 | Module (in `src-tauri/src/`) | What it does |
 |---|---|
 | `lib.rs` | The Tauri commands that the interface calls, and the list of open sessions |
 | `session.rs`, `serial.rs`, `pty_session.rs` | A session and what it is connected to |
+| `shell_folder.rs` | Which folder a shell or SSH session is in |
 | `reconnect.rs` | Finds a device again after it was unplugged, by USB identity |
 | `hex_store.rs`, `receive_buffer.rs`, `logger.rs` | What was received, for the hex view, for scripts and for log files |
 | `decoders/` | AT, NMEA 0183, Modbus RTU and ASCII, binary frames, JSON plugins, protocol dictionaries |

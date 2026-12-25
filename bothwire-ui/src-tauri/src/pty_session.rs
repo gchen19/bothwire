@@ -3,6 +3,7 @@
 //! Uses the `portable-pty` crate for cross-platform pseudo-terminal support.
 //! SSH spawns the system `ssh` binary (same approach as the Swift app).
 
+use crate::shell_folder::{folder_of_process, ShellLook};
 use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -283,6 +284,36 @@ impl PtySession {
         } else {
             false
         }
+    }
+
+    /// Which folder the process of a local shell is in, and whether it has the
+    /// terminal. `None` once it has exited, and where that cannot be read
+    /// (always on Windows).
+    pub fn look_at_shell(&self) -> Option<ShellLook> {
+        let mut guard = self.child.lock().unwrap();
+        let child = guard.as_mut()?;
+        // Held until the folder is read: until the exit is collected, no other
+        // process can get the same number.
+        if !matches!(child.try_wait(), Ok(None)) {
+            return None;
+        }
+        let pid = child.process_id()?;
+        Some(ShellLook {
+            folder: folder_of_process(pid)?,
+            in_front: self.has_terminal(pid),
+        })
+    }
+
+    #[cfg(unix)]
+    fn has_terminal(&self, pid: u32) -> bool {
+        let master = self.master.lock().unwrap();
+        let front = master.as_ref().and_then(|m| m.process_group_leader());
+        front.is_none_or(|front| front as u32 == pid)
+    }
+
+    #[cfg(not(unix))]
+    fn has_terminal(&self, _pid: u32) -> bool {
+        true
     }
 
     /// Get byte counters.

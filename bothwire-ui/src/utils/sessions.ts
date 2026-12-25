@@ -13,6 +13,7 @@
 // the backend has never heard of is preserved rather than dropped.
 
 import type { SessionInfo } from "../components/Sidebar";
+import type { SessionFolder } from "./sessionFolder";
 
 /** A row as `list_sessions` / the `sessions-changed` event returns it. */
 export interface BackendSession {
@@ -23,6 +24,7 @@ export interface BackendSession {
   baud?: number;
   connected?: boolean;
   clientCount?: number;
+  folder?: SessionFolder;
 }
 
 /**
@@ -53,6 +55,7 @@ function toSessionInfo(row: BackendSession, previous?: SessionInfo): SessionInfo
     clientCount: row.clientCount ?? previous?.clientCount ?? 0,
     // Renames live only in the UI, so they must survive every reconcile.
     ...(previous?.customName ? { customName: previous.customName } : {}),
+    ...(row.folder ? { folder: row.folder } : {}),
   };
 }
 
@@ -104,8 +107,9 @@ export function upsertSession(
   if (index === -1) return [...current, session];
   const next = [...current];
   // The freshly-created row is more specific than the reconciled one (it has
-  // the dialog's port/baud), but never clobber a rename.
-  next[index] = { ...session, ...(current[index].customName ? { customName: current[index].customName } : {}) };
+  // the dialog's port/baud), but never clobber a rename or the folder.
+  const { customName, folder } = current[index];
+  next[index] = { ...session, ...(customName ? { customName } : {}), ...(folder ? { folder } : {}) };
   return next;
 }
 

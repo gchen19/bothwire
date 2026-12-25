@@ -13,6 +13,7 @@ import {
 } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
 import ContextMenu from "./ContextMenu";
+import { sessionLabel, type SessionFolder } from "../utils/sessionFolder";
 
 export interface SessionInfo {
   id: string;
@@ -22,6 +23,8 @@ export interface SessionInfo {
   connected: boolean;
   /** Optional user-supplied display name (set via rename). Falls back to portName. */
   customName?: string;
+  /** Where a shell or SSH session is, if known (gh #445). Only shown, never saved. */
+  folder?: SessionFolder;
   /**
    * Pre-rendered second line for session types whose subtitle can't be derived
    * from portName/baudRate — e.g. Modbus shows "RTU /dev/cu.usbserial-X @ 19200"
@@ -106,6 +109,12 @@ export function clampSidebarWidth(width: number): number {
     SIDEBAR_MIN_WIDTH,
     Math.min(SIDEBAR_MAX_WIDTH, Math.round(width))
   );
+}
+
+/** How many characters of a folder fit in a row: without the icon, the close
+ *  button and the space around them, at 7px each. */
+function folderChars(width: number): number {
+  return Math.floor((clampSidebarWidth(width) - 72) / 7);
 }
 
 /**
@@ -247,7 +256,7 @@ function Sidebar({
       onClose={() => setContextMenu(null)}
       label={(() => {
         const s = sessions.find((x) => x.id === contextMenu.sessionId);
-        return s ? s.customName || s.portName : undefined;
+        return s && sessionLabel(s).text;
       })()}
       items={
         sessions.find((s) => s.id === contextMenu.sessionId)?.external
@@ -307,7 +316,7 @@ function Sidebar({
         <div className="sidebar-rail-sessions">
           {sessions.map((session) => {
             const IconComponent = iconFor(session);
-            const label = session.customName || session.portName;
+            const label = sessionLabel(session).full;
             const selected = session.id === selectedSessionId;
             return (
               <button
@@ -368,6 +377,9 @@ function Sidebar({
 
         {sessions.map((session) => {
           const IconComponent = iconFor(session);
+          // A row has two lines: a host and a folder share them.
+          const label = sessionLabel(session, folderChars(width));
+          const folderLine = label.name && label.folder;
           const subtitle =
             session.subtitle ??
             (session.sessionType === "shell"
@@ -404,9 +416,12 @@ function Sidebar({
               title={
                 session.external
                   ? t("sidebar.externalSessionHint")
-                  : session.connected
-                  ? undefined
-                  : t("sidebar.sessionDisconnected")
+                  : [
+                      session.folder && label.full,
+                      !session.connected && t("sidebar.sessionDisconnected"),
+                    ]
+                      .filter(Boolean)
+                      .join(" — ") || undefined
               }
             >
               <IconComponent
@@ -414,8 +429,10 @@ function Sidebar({
                 className={`session-icon ${session.connected ? "connected" : ""}`}
               />
               <div className="session-info">
-                <span className="session-port">{session.customName || session.portName}</span>
-                <span className="session-baud">{subtitle}</span>
+                <span className="session-port">{label.name || label.folder}</span>
+                <span className={`session-baud ${folderLine ? "session-folder" : ""}`}>
+                  {folderLine || subtitle}
+                </span>
               </div>
               {session.driven && (
                 <Lightning

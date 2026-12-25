@@ -41,6 +41,10 @@ vi.mock("@xterm/xterm", () => ({
       this.type = cb;
     }
     onTitleChange() {}
+    osc: Record<number, (data: string) => boolean> = {};
+    parser = {
+      registerOscHandler: (id: number, cb: (data: string) => boolean) => void (this.osc[id] = cb),
+    };
     onResize() {}
     write(data: string) {
       this.text += data;
@@ -483,5 +487,28 @@ describe("focus follows the user into the terminal (gh #357)", () => {
     backend.agentCloses("b");
     await act(async () => {});
     expect(terminalHasFocus()).toBe(false);
+  });
+});
+
+describe("the folder a shell sends (gh #445)", () => {
+  it("is reported for the session it came from, on screen or not, and only the last of many", async () => {
+    await renderWith("a", "b");
+    backend.sends("b", "$ ");
+    const osc7 = (xterm.all.find((term) => term.text === "$ ") as any).osc[7];
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 1000; i++) osc7(`file://web/srv/${i}`);
+      osc7("not a folder");
+      vi.advanceTimersByTime(1000);
+      osc7("file:///tmp");
+      vi.advanceTimersByTime(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    const reports = vi.mocked(invoke).mock.calls.filter((c) => c[0] === "report_folder");
+    expect(reports.map((c) => c[1])).toEqual([
+      { sessionId: "b", host: "web", path: "/srv/999" },
+      { sessionId: "b", host: "", path: "/tmp" },
+    ]);
   });
 });

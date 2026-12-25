@@ -4,6 +4,11 @@ import { listen } from "@tauri-apps/api/event";
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { xtermTheme } from "../theme";
+import { parseOsc7 } from "../utils/sessionFolder";
+
+/** A listing full of prompts can hold thousands of folders. Report only the last
+ *  one that came in this many ms. */
+const FOLDER_REPORT_MS = 100;
 
 interface SessionTerminal {
   term: Terminal;
@@ -13,6 +18,8 @@ interface SessionTerminal {
   opened: boolean;
   /** Set by the device or shell with an OSC escape sequence. */
   title: string;
+  /** From OSC 7, not reported yet. */
+  folder: { host: string; path: string } | null;
 }
 
 interface UseTerminalsArgs {
@@ -80,7 +87,7 @@ export default function useTerminals({ sessionIds, shownId, echo }: UseTerminals
       const host = document.createElement("div");
       host.className = "terminal-host";
       host.style.display = "none";
-      const entry: SessionTerminal = { term, fit, host, opened: false, title: "" };
+      const entry: SessionTerminal = { term, fit, host, opened: false, title: "", folder: null };
 
       term.onData((data) => {
         const shown = echoRef.current(id, data);
@@ -91,6 +98,21 @@ export default function useTerminals({ sessionIds, shownId, echo }: UseTerminals
         if (!title) return;
         entry.title = title;
         if (shownRef.current === id) showTitle(title);
+      });
+      // OSC 7: the folder of a shell (gh #445). The backend ignores it from a
+      // device, and knows whether it comes from the shell or an ssh in it.
+      term.parser.registerOscHandler(7, (data) => {
+        const folder = parseOsc7(data);
+        if (!folder) return true;
+        if (!entry.folder) {
+          setTimeout(() => {
+            const last = entry.folder;
+            entry.folder = null;
+            if (last) invoke("report_folder", { sessionId: id, ...last }).catch(() => {});
+          }, FOLDER_REPORT_MS);
+        }
+        entry.folder = folder;
+        return true;
       });
       // A PTY has to know its size, or full-screen programs draw to the wrong one.
       term.onResize(({ cols, rows }) => {

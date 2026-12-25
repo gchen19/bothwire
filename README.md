@@ -109,7 +109,8 @@ baud." The agent can send anything to your device, so read
 ## Features
 
 - **Sessions:** serial ports, SSH and local shells, in tabs or a sidebar, with saved
-  profiles. A device that was unplugged is found again, even under a new port name.
+  profiles. A device that was unplugged is found again, even under a new port name. A shell
+  shows the folder it is in.
 - **Hex view** of both directions, with colours you can choose.
 - **Decoders:** AT commands, NMEA 0183, Modbus RTU and ASCII, binary frames, and
   [your own protocols](docs/protocol-dictionary.md) described in JSON.

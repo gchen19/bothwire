@@ -187,4 +187,63 @@ describe("TabStrip", () => {
       expect(tab).toHaveAttribute("title", "/dev/ttyUSB0");
     });
   });
+
+  // gh #445
+  describe("the folder of a shell", () => {
+    const folder = { path: "/home/ann/projects/firmware/src", label: "~/projects/firmware/src" };
+    const shell: SessionInfo = {
+      id: "sh",
+      sessionType: "shell",
+      portName: "Local Shell",
+      baudRate: 0,
+      connected: true,
+      folder,
+    };
+    const ssh: SessionInfo = { ...shell, id: "ssh", sessionType: "ssh", portName: "ann@web" };
+
+    it("is the label of the tab, and in full its tooltip", () => {
+      render(<TabStrip {...defaultProps} sessions={[shell]} />);
+      expect(screen.getByTestId("tab-sh")).toHaveTextContent(/^…\/firmware\/src$/);
+      expect(screen.getByTestId("tab-sh")).toHaveAttribute(
+        "title",
+        "Local Shell — /home/ann/projects/firmware/src"
+      );
+    });
+
+    it("comes after the host of an SSH session", () => {
+      render(<TabStrip {...defaultProps} sessions={[ssh]} />);
+      expect(screen.getByText("ann@web")).toBeInTheDocument();
+      expect(screen.getByText("…/firmware/src")).toBeInTheDocument();
+    });
+
+    it("gives way to the user's name", () => {
+      render(<TabStrip {...defaultProps} sessions={[{ ...shell, customName: "Build" }]} />);
+      expect(screen.getByTestId("tab-sh")).toHaveTextContent(/^Build$/);
+    });
+
+    it.each(["{Enter}", "{Escape}", "{Tab}"])(
+      "is not made a name by a rename that changes nothing and ends with %s",
+      async (key) => {
+        const user = userEvent.setup();
+        render(<TabStrip {...defaultProps} sessions={[shell]} />);
+        screen.getByTestId("tab-sh").focus();
+        await user.keyboard("{F2}");
+        expect(screen.getByTestId("tab-rename-input-sh")).toHaveValue("…/firmware/src");
+        await user.keyboard(key);
+        expect(screen.queryByTestId("tab-rename-input-sh")).not.toBeInTheDocument();
+        expect(defaultProps.onRenameSession).not.toHaveBeenCalled();
+      }
+    );
+
+    it("is left out when an SSH session is renamed", async () => {
+      const user = userEvent.setup();
+      render(<TabStrip {...defaultProps} sessions={[ssh]} />);
+      await user.dblClick(screen.getByText("ann@web"));
+      const input = screen.getByTestId("tab-rename-input-ssh");
+      expect(input).toHaveValue("ann@web");
+      await user.clear(input);
+      await user.type(input, "Web{Enter}");
+      expect(defaultProps.onRenameSession).toHaveBeenCalledWith("ssh", "Web");
+    });
+  });
 });
