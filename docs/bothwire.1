@@ -164,7 +164,10 @@ List the serial sessions on this machine: the app's and the background ones.
 .B bothwire ports
 [\-\-json]
 .PP
-List the serial ports.
+List the serial ports: USB ports first, then the others, each in numerical order.
+On Linux, built-in ports
+.RI ( /dev/ttyS* )
+without hardware are left out. They can still be opened by their path.
 .SS send
 .B bothwire send
 TEXT [\-\-hex] [\-\-raw] [\-\-json] [\-\-session ID]

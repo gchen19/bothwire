@@ -283,9 +283,8 @@ describe("HomeLauncher", () => {
     expect(vi.mocked(invoke).mock.calls.length).toBe(before);
   });
   it("shows the plausible ports first and keeps the rest in the dialog", async () => {
-    // A real box enumerates every /dev/ttyS* stub whether or not a UART is
-    // behind it — this repo's own CI machine reports forty-odd. Listing them
-    // all on the home screen would be worse than the void it replaces.
+    // A machine with a multi-port card has many. Listing them all on the home
+    // screen would be worse than the void it replaces.
     const many: PortRow[] = [
       ...Array.from({ length: 8 }, (_, i) => ({ path: `/dev/ttyS${i}`, port_type: "unknown" })),
       { path: "/dev/ttyUSB0", description: "Quad RS232-HS", port_type: "usb" },
@@ -312,7 +311,7 @@ describe("HomeLauncher", () => {
 });
 
 describe("rankPorts", () => {
-  it("ranks USB and virtual ports above bare ttyS stubs, order preserved", () => {
+  it("ranks USB and virtual ports above built-in ones, order preserved", () => {
     const ranked = rankPorts([
       { path: "/dev/ttyS0", port_type: "unknown" },
       { path: "/dev/ttyUSB1", port_type: "usb" },
@@ -327,13 +326,13 @@ describe("rankPorts", () => {
     ]);
   });
 
-  it("keeps a ttyS port that reports a real device above a bare one", () => {
-    // "Almost always a stub" is not "always": an industrial PC really does have
-    // working ttyS ports, and one that names a device is evidence of that.
+  it("keeps built-in ports in numerical order, on a card or not (gh #444)", () => {
+    // The backend lists only ports with hardware, so none of them is a guess.
     const ranked = rankPorts([
       { path: "/dev/ttyS0", port_type: "unknown" },
-      { path: "/dev/ttyS1", port_type: "pci", description: "16550A" },
+      { path: "/dev/ttyS4", port_type: "pci" },
+      { path: "/dev/ttyS10", port_type: "unknown" },
     ]);
-    expect(ranked[0].path).toBe("/dev/ttyS1");
+    expect(ranked.map((p) => p.path)).toEqual(["/dev/ttyS0", "/dev/ttyS4", "/dev/ttyS10"]);
   });
 });
