@@ -2235,7 +2235,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
     if let Some(s) = session {
         s.close();
     }
-    script_server.stop();
+    script_server.finish();
 }
 
 // ── Send ─────────────────────────────────────────────────────────────────────

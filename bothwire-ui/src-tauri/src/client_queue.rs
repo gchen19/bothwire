@@ -9,7 +9,7 @@
 use crate::ipc::LocalWriter;
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 
 /// How much may wait for one client. A device at 3 Mbaud makes some 30,000 events
 /// a second on all channels, so a client can fall seconds behind and miss nothing.
@@ -35,6 +35,8 @@ struct State {
     /// queue is free, so that a slow client gets a few long gaps, not many short ones.
     full: bool,
     answer_waiting: bool,
+    /// The thread has taken something out that the socket does not have yet.
+    writing: bool,
     /// Nothing is added any more. What waits is still written.
     closed: bool,
 }
@@ -79,6 +81,18 @@ impl EventQueue {
     }
 }
 
+/// Tells whether a client has yet to read something, without keeping its queue.
+pub(crate) struct Unwritten(Weak<Queue>);
+
+impl Unwritten {
+    pub(crate) fn any(&self) -> bool {
+        self.0.upgrade().is_some_and(|queue| {
+            let state = queue.state.lock().unwrap();
+            state.writing || !state.entries.is_empty()
+        })
+    }
+}
+
 /// Everything that is written to one client. The connection ends after what still
 /// waits when this is dropped, or when `writer` is shut down.
 pub(crate) struct ClientWriter(Arc<Queue>);
@@ -93,6 +107,10 @@ impl ClientWriter {
 
     pub(crate) fn events(&self) -> EventQueue {
         EventQueue(self.0.clone())
+    }
+
+    pub(crate) fn unwritten(&self) -> Unwritten {
+        Unwritten(Arc::downgrade(&self.0))
     }
 
     /// Writes the answer to a command, after the events that came before it. Waits
@@ -125,6 +143,7 @@ fn write_queue(queue: &Queue, mut writer: &LocalWriter) {
     while let Some((batch, has_answer)) = next_batch(queue) {
         let written = writer.write_all(&batch).and_then(|_| writer.flush());
         let mut state = queue.state.lock().unwrap();
+        state.writing = false;
         if written.is_err() {
             state.closed = true;
             state.entries.clear();
@@ -142,6 +161,7 @@ fn next_batch(queue: &Queue) -> Option<(Vec<u8>, bool)> {
     while state.entries.is_empty() && !state.closed {
         state = queue.changed.wait(state).unwrap();
     }
+    state.writing = !state.entries.is_empty();
     let mut batch = Vec::new();
     while batch.len() < BATCH_BYTES {
         let has_answer = match state.entries.pop_front() {
@@ -175,7 +195,6 @@ mod tests {
     use super::*;
     use crate::ipc::LocalStream;
     use std::io::{BufRead, BufReader};
-    use std::sync::Weak;
     use std::time::{Duration, Instant};
 
     fn client() -> (LocalStream, ClientWriter, Weak<LocalWriter>) {

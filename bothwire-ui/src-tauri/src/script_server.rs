@@ -12,7 +12,7 @@
 //! longer blocks a status probe (`session_info`, `health`) on another — the
 //! property the MCP's per-session liveness pre-flight relies on (gh #171).
 
-use crate::client_queue::{ClientWriter, EventQueue};
+use crate::client_queue::{ClientWriter, EventQueue, Unwritten};
 use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
 use crate::hex_store::{HexEntry, HexStore};
 use crate::logger::{LogFormat, SessionLogger};
@@ -429,7 +429,11 @@ pub struct ScriptServer {
     session_id: String,
     listener_handle: Option<JoinHandle<()>>,
     running: Arc<AtomicBool>,
+    clients: Clients,
 }
+
+/// The connections of a server, and whether they have yet to read something.
+type Clients = Arc<Mutex<Vec<(Weak<LocalWriter>, Unwritten)>>>;
 
 impl ScriptServer {
     /// Create a new ScriptServer (does NOT start listening yet).
@@ -439,6 +443,7 @@ impl ScriptServer {
             session_id: session_id.to_string(),
             listener_handle: None,
             running: Arc::new(AtomicBool::new(false)),
+            clients: Clients::default(),
         }
     }
 
@@ -450,6 +455,7 @@ impl ScriptServer {
             session_id: String::new(),
             listener_handle: None,
             running: Arc::new(AtomicBool::new(false)),
+            clients: Clients::default(),
         }
     }
 
@@ -489,10 +495,10 @@ impl ScriptServer {
         let running = self.running.clone();
         let socket_path = self.socket_path.clone();
         let session_id = self.session_id.clone();
+        let clients = self.clients.clone();
 
         let handle = std::thread::spawn(move || {
             log::info!("ScriptServer: listening on {}", socket_path);
-            let mut clients: Vec<Weak<LocalWriter>> = Vec::new();
 
             while running.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -514,8 +520,13 @@ impl ScriptServer {
                                 continue;
                             }
                         };
-                        clients.retain(|client| client.strong_count() > 0);
-                        clients.push(Arc::downgrade(&writer));
+                        let client = Arc::downgrade(&writer);
+                        let out = ClientWriter::start(writer);
+                        {
+                            let mut clients = clients.lock().unwrap();
+                            clients.retain(|(client, _)| client.strong_count() > 0);
+                            clients.push((client, out.unwritten()));
+                        }
 
                         // Spawn a per-client handler thread so multiple clients
                         // are served concurrently — a long `wait_for` on one
@@ -536,7 +547,7 @@ impl ScriptServer {
                             // covered.
                             handle_client(
                                 reader,
-                                writer,
+                                out,
                                 &client_deps,
                                 &client_running,
                                 &client_session,
@@ -558,7 +569,7 @@ impl ScriptServer {
             // Clean up socket file
             let _ = std::fs::remove_file(&socket_path);
             log::info!("ScriptServer: stopped");
-            std::thread::spawn(move || let_go_of(clients, &running));
+            std::thread::spawn(move || let_go_of(&clients, &running));
         });
 
         self.listener_handle = Some(handle);
@@ -578,6 +589,18 @@ impl ScriptServer {
         // Ensure socket file is removed
         let _ = std::fs::remove_file(&self.socket_path);
     }
+
+    /// Stop the server, and wait until the clients have what is left for them, for
+    /// at most [`CLOSE_GRACE`]. For a process that ends with its session: what
+    /// still waits then would be lost.
+    pub fn finish(&mut self) {
+        self.stop();
+        let end = Instant::now() + CLOSE_GRACE;
+        let unwritten = || self.clients.lock().unwrap().iter().any(|(_, u)| u.any());
+        while Instant::now() < end && unwritten() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl Drop for ScriptServer {
@@ -593,16 +616,22 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// Ends the connections of a session that has closed. Most end by themselves. The
 /// others belong to clients that do not read (gh #456) and, on Windows, to those
 /// that do not write, because a read has no timeout there.
-fn let_go_of(clients: Vec<Weak<LocalWriter>>, running: &AtomicBool) {
+fn let_go_of(clients: &Clients, running: &AtomicBool) {
     let mut end = Instant::now() + CLOSE_GRACE;
-    while Instant::now() < end && clients.iter().any(|c| c.strong_count() > 0) {
+    let connected = |(c, _): &(Weak<LocalWriter>, _)| c.strong_count() > 0;
+    while Instant::now() < end && clients.lock().unwrap().iter().any(connected) {
         // Set only when the listener failed: the session itself goes on.
         if running.load(Ordering::Relaxed) {
             end = Instant::now() + CLOSE_GRACE;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    for client in clients.iter().filter_map(Weak::upgrade) {
+    for client in clients
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(c, _)| c.upgrade())
+    {
         let _ = client.shutdown();
     }
 }
@@ -654,7 +683,7 @@ impl Drop for AttachedClientGuard<'_> {
 
 fn handle_client(
     reader: LocalReader,
-    writer: Arc<LocalWriter>,
+    out: ClientWriter,
     deps: &Arc<ScriptDeps>,
     running: &Arc<AtomicBool>,
     session_id: &str,
@@ -666,7 +695,6 @@ fn handle_client(
         client_id: 0,
     };
     let reader = BufReader::new(reader);
-    let out = ClientWriter::start(writer);
     let subs: Arc<Mutex<ClientSubscriptions>> =
         Arc::new(Mutex::new(ClientSubscriptions::default()));
 
@@ -4613,6 +4641,42 @@ mod tests {
         }
         assert!(deps.rx_observers.is_empty());
         drop(stopped);
+    }
+
+    /// `bothwire direct` ends with its session. What a client has yet to read must
+    /// not get lost with it.
+    #[test]
+    fn test_finishing_waits_for_a_client_that_is_behind() {
+        let (mut server, path, deps) = live_server("finish-behind");
+        let mut behind = SlowClient::connect(&path);
+        behind.subscribe(&["rx"]);
+        for _ in 0..100 {
+            deps.rx_observers.dispatch(&[0x41; 32 * 1024]);
+        }
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            for _ in 0..100 {
+                assert_eq!(behind.next()["event"], "rx");
+            }
+            behind
+        });
+        let unwritten =
+            |server: &ScriptServer| server.clients.lock().unwrap().iter().any(|(_, u)| u.any());
+        assert!(unwritten(&server));
+        server.finish();
+        assert!(!unwritten(&server));
+        drop(reading.join().unwrap());
+    }
+
+    #[test]
+    fn test_finishing_does_not_wait_for_an_idle_client() {
+        let (mut server, path, _deps) = live_server("finish-idle");
+        let mut idle = SlowClient::connect(&path);
+        idle.subscribe(&["rx"]);
+        let started = Instant::now();
+        server.finish();
+        assert!(started.elapsed() < CLOSE_GRACE / 2);
+        drop(idle);
     }
 
     #[test]

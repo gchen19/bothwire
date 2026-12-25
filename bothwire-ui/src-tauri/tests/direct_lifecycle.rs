@@ -496,6 +496,61 @@ fn scripts_log_to_the_terminal_and_cannot_stop_at_a_breakpoint() {
     assert_eq!(read(&data), "login: ");
 }
 
+/// gh #456: the session ended with its process, and what a slow client had yet to
+/// read was lost.
+#[test]
+fn a_client_that_is_behind_gets_the_rest_when_the_session_ends() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut device, port) = create_pty_pair();
+    let mut direct = Command::new(env!("CARGO_BIN_EXE_bothwire"));
+    direct
+        .args(["direct", &port, "--background"])
+        .env("BOTHWIRE_SOCKET_DIR", dir.path())
+        .env("BOTHWIRE_MCP_REGISTRY", "/dev/null")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut direct = KillOnDrop(direct.spawn().expect("spawn bothwire direct"));
+    let connect = || {
+        let entries = std::fs::read_dir(dir.path()).unwrap().flatten();
+        let mut sockets = entries.map(|e| e.path());
+        let socket = sockets.find(|p| p.extension().is_some_and(|e| e == "sock"))?;
+        std::os::unix::net::UnixStream::connect(socket).ok()
+    };
+    assert!(wait_until(Duration::from_secs(20), || connect().is_some()));
+    let ask = |stream: &mut BufReader<std::os::unix::net::UnixStream>, command: &str| {
+        writeln!(stream.get_mut(), "{command}").unwrap();
+        let mut answer = String::new();
+        stream.read_line(&mut answer).expect("an answer");
+        serde_json::from_str::<serde_json::Value>(&answer).unwrap()
+    };
+    let mut behind = BufReader::new(connect().unwrap());
+    let mut other = BufReader::new(connect().unwrap());
+    let subscribe = r#"{"cmd": "subscribe", "channels": ["rx"]}"#;
+    assert_eq!(ask(&mut behind, subscribe)["ok"], true);
+
+    // As events several times this, and far more than fits in the socket.
+    let sent = [b'x'; 1024 * 1024];
+    device.write_all(&sent).unwrap();
+    assert!(wait_until(Duration::from_secs(20), || {
+        ask(&mut other, r#"{"cmd": "session_info"}"#)["bytes_received"] == sent.len()
+    }));
+    assert_eq!(ask(&mut other, r#"{"cmd": "shutdown"}"#)["ok"], true);
+    // Without the fix, the process is gone by then.
+    std::thread::sleep(Duration::from_millis(1000));
+
+    let mut received = 0;
+    for line in behind.lines().map_while(Result::ok) {
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["event"], "rx", "{line}");
+        received += event["data"]["length"].as_u64().unwrap();
+    }
+    assert_eq!(received, sent.len() as u64);
+    assert!(wait_until(SHUTDOWN_TIMEOUT, || {
+        direct.0.try_wait().unwrap().is_some()
+    }));
+}
+
 struct KillOnDrop(Child);
 
 impl Drop for KillOnDrop {
