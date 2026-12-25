@@ -26,6 +26,7 @@ pub mod scripts;
 pub mod serial;
 pub mod session;
 pub mod settings;
+pub mod shell_folder;
 pub mod stream;
 #[cfg(test)]
 mod test_port;
@@ -103,6 +104,9 @@ struct SessionInfoResponse {
     /// "driven from outside" state without waiting for the next transition.
     #[serde(rename = "clientCount")]
     client_count: usize,
+    /// Where a shell or SSH session is, if known (gh #445).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<shell_folder::Folder>,
 }
 
 /// Snapshot the session registry in the shape `list_sessions` returns.
@@ -126,6 +130,7 @@ fn session_list_snapshot(
                 .as_ref()
                 .map(|d| d.attached_clients.load(Ordering::SeqCst))
                 .unwrap_or(0),
+            folder: e.folder.get().cloned(),
         })
         .collect()
 }
@@ -629,7 +634,21 @@ fn create_shell_session_impl(
     );
     entry.rx_coalescer = Some(coalescer);
 
-    register_and_start_reader(sessions, entry, reader);
+    // Elsewhere a process cannot be asked for its folder.
+    let look = cfg!(any(target_os = "macos", target_os = "linux")).then(|| {
+        let (app, changed) = (app.clone(), sessions.clone());
+        follow_shell_folder(
+            sessions.clone(),
+            session_id.clone(),
+            Arc::new(move || emit_sessions_changed(&app, &changed)),
+        )
+    });
+    register_and_start_reader(sessions, entry, move |data: &[u8]| {
+        reader(data);
+        if let Some(look) = &look {
+            look();
+        }
+    });
 
     log::info!("Opened local shell (session {})", session_id);
     start_status_poller(
@@ -641,6 +660,26 @@ fn create_shell_session_impl(
     emit_sessions_changed(app, sessions);
 
     Ok(session_id)
+}
+
+/// Keep up with the folder a local shell is in (gh #445). The returned function
+/// says that the shell printed something. `changed` is called when the folder is
+/// another one, without the lock on the sessions.
+fn follow_shell_folder(
+    sessions: SessionsMap,
+    session_id: String,
+    changed: app_control_server::NotifySessionsChangedFn,
+) -> impl Fn() + Send + 'static {
+    shell_folder::after_output(move || {
+        let moved = sessions
+            .lock()
+            .unwrap()
+            .get_mut(&session_id)
+            .is_some_and(SessionEntry::look_at_folder);
+        if moved {
+            changed();
+        }
+    })
 }
 
 /// Build what a session's background reader needs: the RX callback, for
@@ -1243,6 +1282,27 @@ fn connect_ssh(
     emit_sessions_changed(&app, &state.sessions);
 
     Ok(session_id)
+}
+
+/// A session's terminal received OSC 7, which names a folder and the computer it
+/// is on (gh #445).
+#[tauri::command]
+fn report_folder(
+    session_id: String,
+    host: String,
+    path: String,
+    state: State<AppState>,
+    app: AppHandle,
+) {
+    let changed = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get_mut(&session_id)
+        .is_some_and(|e| e.told_folder(&host, &path));
+    if changed {
+        emit_sessions_changed(&app, &state.sessions);
+    }
 }
 
 #[tauri::command]
@@ -3753,6 +3813,7 @@ fn modbus_session_rows(
             // Modbus sessions have no ScriptServer, so nothing can attach to
             // them the way a script/CLI/agent attaches to a serial session.
             client_count: 0,
+            folder: None,
         })
         .collect()
 }
@@ -4631,6 +4692,7 @@ pub fn run() {
             connect,
             connect_shell,
             connect_ssh,
+            report_folder,
             resize_terminal,
             disconnect,
             send_data,
@@ -7013,9 +7075,172 @@ mod tests {
                 connected: e.is_connected(),
                 transport: None,
                 client_count: 0,
+                folder: None,
             })
             .collect();
         assert!(list.is_empty());
+    }
+
+    /// A real shell, and the folder that is shown for it (gh #445).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    mod shell_folder {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Instant;
+
+        struct Shell {
+            sessions: SessionsMap,
+            changes: Arc<AtomicUsize>,
+        }
+
+        impl Shell {
+            fn open() -> Self {
+                let sessions: SessionsMap = Arc::default();
+                let changes = Arc::new(AtomicUsize::new(0));
+                let c = changes.clone();
+                let count = Arc::new(move || {
+                    c.fetch_add(1, Ordering::SeqCst);
+                });
+                let look = follow_shell_folder(sessions.clone(), "s".into(), count);
+                let pty = PtySession::open_shell().unwrap();
+                let entry = SessionEntry::new_pty("s".into(), "shell".into(), "s".into(), pty);
+                register_and_start_reader(&sessions, entry, move |_: &[u8]| look());
+                let shell = Self { sessions, changes };
+                shell.wait("no folder at the start", |e| e.folder.get().is_some());
+                shell
+            }
+
+            fn with<T>(&self, f: impl FnOnce(&mut SessionEntry) -> T) -> T {
+                f(self.sessions.lock().unwrap().get_mut("s").unwrap())
+            }
+
+            fn type_in(&self, line: &str) {
+                self.with(|e| e.write(line.as_bytes())).unwrap();
+            }
+
+            /// For up to 20 s, since a busy machine can take seconds to start a
+            /// program (gh #402). Returns when it was so.
+            fn wait(&self, problem: &str, so: impl Fn(&mut SessionEntry) -> bool) -> Instant {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !self.with(&so) {
+                    assert!(Instant::now() < deadline, "{problem}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Instant::now()
+            }
+
+            fn shows(&self, folder: &str) {
+                self.wait(&format!("{folder} is not shown"), |e| {
+                    e.folder.get().is_some_and(|f| f.path == folder)
+                });
+            }
+
+            /// Type `cd` and check that the new folder is shown in time.
+            fn goes_to(&self, folder: &str) {
+                self.type_in(&format!("cd '{folder}'\n"));
+                // From when the shell is there, however long it took.
+                let there = self.wait("cd did nothing", |e| match &e.backend {
+                    SessionBackend::Pty(pty) => pty
+                        .look_at_shell()
+                        .is_some_and(|look| look.folder == folder),
+                    _ => false,
+                });
+                self.shows(folder);
+                let took = there.elapsed();
+                assert!(took < Duration::from_secs(2), "shown after {took:?}");
+            }
+        }
+
+        impl Drop for Shell {
+            fn drop(&mut self) {
+                let entry = self.sessions.lock().unwrap().remove("s");
+                drop(entry);
+            }
+        }
+
+        /// Two folders, and the temporary one that holds them.
+        fn folders() -> (tempfile::TempDir, String, String) {
+            let tmp = tempfile::tempdir().unwrap();
+            let make = |name: &str| {
+                let folder = tmp.path().join(name);
+                std::fs::create_dir(&folder).unwrap();
+                let folder = folder.canonicalize().unwrap();
+                folder.to_string_lossy().into_owned()
+            };
+            let (a, b) = (make("one"), make("two \u{e9}"));
+            (tmp, a, b)
+        }
+
+        #[test]
+        fn cd_changes_it() {
+            let (_tmp, one, two) = folders();
+            let shell = Shell::open();
+            shell.goes_to(&one);
+            let list = session_list_snapshot(&shell.sessions);
+            assert_eq!(list[0].folder.as_ref().unwrap().path, one);
+
+            // Output alone is no news for the interface.
+            let before = shell.changes.load(Ordering::SeqCst);
+            for _ in 0..3 {
+                shell.type_in("echo hello\n");
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            assert_eq!(shell.changes.load(Ordering::SeqCst), before);
+            shell.goes_to(&two);
+        }
+
+        #[test]
+        fn cd_changes_it_while_a_job_prints_without_a_pause() {
+            let (_tmp, one, two) = folders();
+            let shell = Shell::open();
+            shell.type_in(
+                "sh -c 'i=0; while [ $i -lt 1500 ]; do echo x; sleep 0.01; i=$((i+1)); done' &\n",
+            );
+            shell.goes_to(&one);
+            shell.goes_to(&two);
+        }
+
+        #[test]
+        fn a_program_can_tell_another_one_until_it_ends() {
+            let (_tmp, one, _) = folders();
+            let shell = Shell::open();
+            shell.goes_to(&one);
+            // Nothing has the terminal but the shell.
+            shell.wait("the shell is busy", |e| match &e.backend {
+                SessionBackend::Pty(pty) => {
+                    pty.look_at_shell().is_some_and(|l| l.program.is_none())
+                }
+                _ => false,
+            });
+            assert!(!shell.with(|e| e.told_folder("far.example", "/srv")));
+
+            shell.type_in("cat\n");
+            shell.wait("cat never got the terminal", |e| {
+                e.told_folder("far.example", "/srv")
+            });
+            let folder = shell.with(|e| e.folder.get().cloned()).unwrap();
+            assert_eq!(folder.host.as_deref(), Some("far.example"));
+            shell.type_in("still there\n");
+            std::thread::sleep(Duration::from_millis(500));
+            shell.shows("/srv");
+
+            shell.type_in("\x04");
+            shell.shows(&one);
+        }
+
+        /// As in `ssh host; make`, where the shell is not back for a long time.
+        #[test]
+        fn the_folder_of_a_program_goes_with_it_when_another_one_follows() {
+            let (_tmp, one, _) = folders();
+            let shell = Shell::open();
+            shell.goes_to(&one);
+            shell.type_in("cat; sh -c 'echo x; sleep 60'\n");
+            shell.wait("cat never got the terminal", |e| {
+                e.told_folder("far.example", "/srv")
+            });
+            shell.type_in("\x04");
+            shell.shows(&one);
+        }
     }
 
     #[test]
@@ -8005,6 +8230,7 @@ mod tests {
                 connected: true,
                 transport: None,
                 client_count: 0,
+                folder: None,
             };
             let json = serde_json::to_value(&regular).unwrap();
             assert!(json.get("transport").is_none());

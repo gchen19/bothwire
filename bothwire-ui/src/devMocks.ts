@@ -42,6 +42,7 @@ interface BackendSession {
   baud?: number;
   connected?: boolean;
   clientCount?: number;
+  folder?: { path: string; label: string; host?: string };
 }
 
 /** A row as `discover_external_sessions` returns it (mirrors gh #186). */
@@ -456,6 +457,16 @@ const HANDLERS: Record<string, Handler> = {
   decoder_clear: () => null,
   router_decoder_clear: () => null,
   resize_terminal: () => null,
+  report_folder: (args) => {
+    const f = currentFixture();
+    const session = f.sessions.find((s) => s.id === args.sessionId);
+    if (session?.sessionType === "shell" || session?.sessionType === "ssh") {
+      const path = String(args.path);
+      session.folder = { path, label: path, host: (args.host as string) || undefined };
+      void emit("sessions-changed", f.sessions);
+    }
+    return null;
+  },
   modem_status: () => ({ cts: true, dsr: true, dcd: false, ri: false }),
 
   // Echo what was typed back as RX. A real device may or may not echo, but a

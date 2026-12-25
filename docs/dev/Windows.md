@@ -98,6 +98,7 @@ Named pipes behave differently in ways that compile and then hang:
 
 ## Other differences
 
-- Local shell sessions start `%COMSPEC%`, usually `cmd.exe`.
+- Local shell sessions start `%COMSPEC%`, usually `cmd.exe`. Their tab shows the folder
+  only if the shell sends it (OSC 7), because Windows has no simple way to ask a process.
 - Scripts are run with `py -3`, then `python`, then `python3`, whichever is found.
 - The installers do not put the CLI or the MCP server on `PATH`.

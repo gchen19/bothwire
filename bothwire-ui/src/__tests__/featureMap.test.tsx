@@ -43,6 +43,7 @@ vi.mock("@xterm/xterm", () => {
     loadAddon = vi.fn();
     onData = vi.fn();
     onTitleChange = vi.fn();
+    parser = { registerOscHandler: vi.fn() };
     onResize = vi.fn();
     write = vi.fn();
     writeln = vi.fn();

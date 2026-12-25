@@ -598,6 +598,12 @@ html, body, #root {
   color: var(--fg-faint);
 }
 
+.session-folder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* --fg-faint is 4.25:1 on the dark selection tint, under the 4.5:1 floor. */
 .sidebar-session.selected .session-baud {
   color: var(--fg-muted);
@@ -676,6 +682,16 @@ html, body, #root {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A host and a folder (gh #445): the host keeps the room it has without one. */
+.tab.with-folder {
+  max-width: 340px;
+}
+
+.tab.with-folder .tab-label:not(.tab-folder) {
+  flex-shrink: 0;
+  max-width: 137px;
 }
 
 /* Matches the sidebar treatment for a dropped session (gh #179). */
