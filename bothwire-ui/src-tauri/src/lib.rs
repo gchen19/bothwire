@@ -5315,6 +5315,10 @@ mod tests {
             let took = started.elapsed();
             assert_eq!(ended.state, TransferState::Failed(message.into()));
             assert!(took < Duration::from_secs(1), "{event:?}: {took:?}");
+            // The reader may still be ending, and must not be the last to have the session.
+            if let Some(entry) = sessions.lock().unwrap().get_mut("a") {
+                entry.shutdown();
+            }
             coalescer.stop();
         }
     }
