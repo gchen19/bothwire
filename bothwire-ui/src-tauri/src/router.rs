@@ -427,15 +427,28 @@ impl RouterEngine {
     }
 
     /// Pause forwarding without closing ports.
-    pub fn pause(&self) {
+    pub fn pause(&self) -> Result<(), String> {
+        self.require_open()?;
         self.paused.store(true, Ordering::Relaxed);
         *self.state.lock().unwrap() = RouterState::Paused;
+        Ok(())
     }
 
     /// Resume forwarding.
-    pub fn resume(&self) {
+    pub fn resume(&self) -> Result<(), String> {
+        self.require_open()?;
         self.paused.store(false, Ordering::Relaxed);
         *self.state.lock().unwrap() = RouterState::Running;
+        Ok(())
+    }
+
+    /// Without this, `resume` would call a router without ports running, and `start`
+    /// would then refuse to open them.
+    fn require_open(&self) -> Result<(), String> {
+        match *self.port_a.lock().unwrap() {
+            Some(_) => Ok(()),
+            None => Err("No router is running".to_string()),
+        }
     }
 
     /// Emergency stop — immediately halt forwarding.
@@ -929,7 +942,7 @@ mod tests {
             engine.start(config).unwrap();
 
             // Pause
-            engine.pause();
+            engine.pause().unwrap();
             assert_eq!(engine.status().state, RouterState::Paused);
 
             // Write while paused — data should NOT be forwarded
@@ -950,7 +963,7 @@ mod tests {
             assert_eq!(n, 0, "Data should not be forwarded while paused");
 
             // Resume
-            engine.resume();
+            engine.resume().unwrap();
             assert_eq!(engine.status().state, RouterState::Running);
 
             // Write after resume — should forward

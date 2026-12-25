@@ -3174,19 +3174,19 @@ struct RouterArgs {
 enum RouterAction {
     /// Start the router bridge between two serial ports
     Start(RouterStartArgs),
-    /// Stop the router
+    /// Stop the app's router and close its ports
     Stop,
-    /// Pause forwarding (ports stay open)
+    /// Pause the app's router (ports stay open, data that arrives is dropped)
     Pause,
-    /// Resume forwarding
+    /// Resume the app's router
     Resume,
-    /// Emergency stop — immediately halt all forwarding
+    /// Emergency stop — immediately halt all forwarding of the app's router
     EmergencyStop,
-    /// Show router status
+    /// Show the status of the app's router
     Status(RouterStatusArgs),
-    /// Show traffic log
+    /// Show the traffic log of the app's router
     Traffic(RouterTrafficArgs),
-    /// Clear traffic log
+    /// Clear the traffic log of the app's router
     Clear,
 }
 
@@ -3238,23 +3238,148 @@ struct RouterStatusArgs {
     json: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, ValueEnum)]
+enum TrafficDirection {
+    #[value(name = "a2b")]
+    AToB,
+    #[value(name = "b2a")]
+    BToA,
+}
+
+impl TrafficDirection {
+    /// The `direction` of a traffic entry.
+    fn label(self) -> &'static str {
+        match self {
+            TrafficDirection::AToB => "A\u{2192}B",
+            TrafficDirection::BToA => "B\u{2192}A",
+        }
+    }
+}
+
 #[derive(clap::Args)]
 struct RouterTrafficArgs {
-    /// Output as JSON
+    /// Output as JSON (with --follow, one object per line)
     #[arg(long)]
     json: bool,
 
-    /// Maximum number of entries to show
+    /// Maximum number of entries to show (with --follow, end after them)
     #[arg(long)]
     limit: Option<usize>,
 
-    /// Filter by direction: "a2b" or "b2a"
-    #[arg(long)]
-    direction: Option<String>,
+    /// Show one direction only
+    #[arg(long, value_enum, ignore_case = true)]
+    direction: Option<TrafficDirection>,
 
-    /// Follow traffic log (like tail -f)
+    /// Keep printing new entries until Ctrl+C (like tail -f)
     #[arg(long)]
     follow: bool,
+}
+
+/// Send a command to the router of the app and return its answer. Without the app, or
+/// when the answer is an error, say so and exit with code 1.
+fn ask_router(cmd: &serde_json::Value, json: bool, follow: bool) -> serde_json::Value {
+    let path = app_socket_path();
+    let error = match send_socket_command(&path, cmd) {
+        Ok(resp) if resp["ok"] == true => return resp,
+        Ok(resp) => resp["error"]
+            .as_str()
+            .unwrap_or("Unknown error")
+            .to_string(),
+        Err(e) => match LocalStream::connect(&path) {
+            Err(c) if ipc::error_means_not_running(c.kind()) && follow => {
+                "The Bothwire app is not running.".to_string()
+            }
+            Err(c) if ipc::error_means_not_running(c.kind()) => {
+                "The Bothwire app is not running. This command is for the router in the app. \
+                 To end a router started with 'bothwire router start', press Ctrl+C where it runs."
+                    .to_string()
+            }
+            _ => e,
+        },
+    };
+    if json {
+        let out = json!({ "ok": false, "error": error });
+        if follow {
+            println!("{}", out);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        }
+    } else {
+        eprintln!("Error: {}", error);
+    }
+    std::process::exit(1);
+}
+
+/// A router command whose answer says no more than that it worked.
+fn control_router(cmd: &str, json: bool, success_msg: &str) {
+    let resp = ask_router(&json!({ "cmd": cmd }), json, false);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+    } else {
+        println!("{}", success_msg);
+    }
+}
+
+/// Reduce a `router_traffic` answer to one direction, and then to `limit` entries.
+fn select_traffic(
+    resp: &mut serde_json::Value,
+    direction: Option<TrafficDirection>,
+    limit: Option<usize>,
+) {
+    let mut entries = resp["entries"].as_array().cloned().unwrap_or_default();
+    if let Some(direction) = direction {
+        entries.retain(|e| e["direction"] == direction.label());
+    }
+    if let Some(limit) = limit.filter(|l| *l < entries.len()) {
+        resp["next_index"] = entries[limit]["index"].clone();
+        resp["truncated"] = json!(true);
+        entries.truncate(limit);
+    }
+    resp["count"] = json!(entries.len());
+    resp["entries"] = json!(entries);
+}
+
+/// Print the entries of a `router_traffic` answer, and return how many there were.
+fn print_traffic(resp: &serde_json::Value, json: bool) -> usize {
+    let entries = resp["entries"].as_array().map_or(&[][..], |e| e);
+    for entry in entries {
+        print_event(&json!({ "event": "traffic", "data": entry }), json);
+    }
+    entries.len()
+}
+
+fn follow_router_traffic(args: &RouterTrafficArgs) {
+    // Not a flag for the loop: that would wait for an app that is busy.
+    ctrlc::set_handler(|| std::process::exit(0)).expect("Error setting Ctrl-C handler");
+
+    if !args.json {
+        eprintln!("Streaming traffic... Press Ctrl+C to stop.");
+    }
+
+    let mut since = 0;
+    let mut left = args.limit;
+    loop {
+        let cmd = json!({ "cmd": "router_traffic", "since": since });
+        let mut resp = ask_router(&cmd, args.json, true);
+        // Clearing the log does not reset the numbers, but another app starts at 0.
+        if resp["next_index"].as_u64().is_some_and(|next| next < since) {
+            since = 0;
+            continue;
+        }
+        // Not `next_index`: an entry added while the app answers can be counted there
+        // and be missing from `entries`.
+        let last = resp["entries"].as_array().and_then(|e| e.last());
+        if let Some(index) = last.and_then(|e| e["index"].as_u64()) {
+            since = index + 1;
+        }
+        select_traffic(&mut resp, args.direction, left);
+        let shown = print_traffic(&resp, args.json);
+        left = left.map(|l| l - shown);
+        if left == Some(0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 fn run_router(args: &RouterArgs) {
@@ -3353,182 +3478,54 @@ fn run_router(args: &RouterArgs) {
                 );
             }
         }
-        RouterAction::Stop => {
-            // For headless router, stop is handled by Ctrl+C in the start command.
-            // This subcommand could be extended to talk to a running GUI app.
-            let msg = "Use Ctrl+C to stop a running headless router, or use the GUI.";
-            if args.json {
-                let out = json!({ "ok": false, "error": msg });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                eprintln!("{}", msg);
-            }
-        }
-        RouterAction::Pause => {
-            let msg = "Pause is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.";
-            if args.json {
-                let out = json!({ "ok": false, "error": msg });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                eprintln!("{}", msg);
-            }
-        }
-        RouterAction::Resume => {
-            let msg = "Resume is available in follow mode via the GUI. Headless routers use Ctrl+C to stop.";
-            if args.json {
-                let out = json!({ "ok": false, "error": msg });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                eprintln!("{}", msg);
-            }
-        }
+        RouterAction::Stop => control_router("router_stop", args.json, "Router stopped."),
+        RouterAction::Pause => control_router("router_pause", args.json, "Router paused."),
+        RouterAction::Resume => control_router("router_resume", args.json, "Router resumed."),
         RouterAction::EmergencyStop => {
-            let msg = "Use Ctrl+C to stop a running headless router.";
-            if args.json {
-                let out = json!({ "ok": false, "error": msg });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                eprintln!("{}", msg);
-            }
+            control_router("router_emergency_stop", args.json, "Router stopped.")
         }
         RouterAction::Status(status_args) => {
-            // Try to get router status from the GUI app socket
-            let app_socket = ipc::app_socket_path();
-            if !ipc::socket_available(&app_socket) {
-                eprintln!("Bothwire app is not running (no app socket found).");
-                std::process::exit(1);
+            let resp = ask_router(&json!({ "cmd": "router_status" }), status_args.json, false);
+            if status_args.json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                return;
             }
-            let cmd = json!({ "cmd": "router_status" });
-            match send_socket_command(&app_socket, &cmd) {
-                Ok(resp) => {
-                    if status_args.json {
-                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
-                    } else {
-                        let state = resp
-                            .get("state")
-                            .and_then(|v| v.get("state"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Unknown");
-                        let a2b = resp
-                            .get("bytes_a_to_b")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        let b2a = resp
-                            .get("bytes_b_to_a")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        let port_a = resp.get("port_a").and_then(|v| v.as_str()).unwrap_or("?");
-                        let port_b = resp.get("port_b").and_then(|v| v.as_str()).unwrap_or("?");
-                        let count = resp
-                            .get("entry_count")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
+            let status = &resp["status"];
+            let text = |v: &serde_json::Value| v.as_str().unwrap_or("?").to_string();
+            let number = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
 
-                        println!("State:      {}", state);
-                        println!("Port A:     {}", port_a);
-                        println!("Port B:     {}", port_b);
-                        println!("A\u{2192}B:       {} bytes", a2b);
-                        println!("B\u{2192}A:       {} bytes", b2a);
-                        println!("Entries:    {}", count);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Error: {}", e);
-                    std::process::exit(1);
-                }
+            let mut state = text(&status["state"]["state"]);
+            if let Some(message) = status["state"]["message"].as_str() {
+                state = format!("{}: {}", state, message);
             }
+            println!("State:      {}", state);
+            println!("Port A:     {}", text(&status["port_a"]));
+            println!("Port B:     {}", text(&status["port_b"]));
+            println!(
+                "A\u{2192}B:       {} bytes",
+                number(&status["bytes_a_to_b"])
+            );
+            println!(
+                "B\u{2192}A:       {} bytes",
+                number(&status["bytes_b_to_a"])
+            );
+            println!("Entries:    {}", number(&status["entry_count"]));
         }
         RouterAction::Traffic(traffic_args) => {
-            // Try to get router traffic from the GUI app socket
-            let app_socket = ipc::app_socket_path();
-            if !ipc::socket_available(&app_socket) {
-                eprintln!("Bothwire app is not running (no app socket found).");
-                std::process::exit(1);
+            if traffic_args.follow {
+                follow_router_traffic(traffic_args);
+                return;
             }
             let cmd = json!({ "cmd": "router_traffic" });
-            match send_socket_command(&app_socket, &cmd) {
-                Ok(resp) => {
-                    if traffic_args.json {
-                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
-                    } else if let Some(entries) = resp.get("entries").and_then(|v| v.as_array()) {
-                        let mut shown = 0usize;
-                        for entry in entries {
-                            let dir = entry
-                                .get("direction")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("?");
-
-                            // Direction filter
-                            if let Some(ref filter) = traffic_args.direction {
-                                match filter.as_str() {
-                                    "a2b" | "A2B" if !dir.contains("A") => continue,
-                                    "b2a" | "B2A" if !dir.contains("B\u{2192}") => continue,
-                                    _ => {}
-                                }
-                            }
-
-                            let hex = entry.get("hex").and_then(|v| v.as_str()).unwrap_or("");
-                            let ascii = entry.get("ascii").and_then(|v| v.as_str()).unwrap_or("");
-                            let ts = entry
-                                .get("timestamp")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0);
-                            let secs = ts as u64 % 86400;
-                            let h = secs / 3600;
-                            let m = (secs % 3600) / 60;
-                            let s = secs % 60;
-                            let ms = ((ts - ts.floor()) * 1000.0) as u64;
-
-                            println!(
-                                "{:02}:{:02}:{:02}.{:03} {} {}  {}",
-                                h, m, s, ms, dir, hex, ascii
-                            );
-
-                            shown += 1;
-                            if let Some(limit) = traffic_args.limit {
-                                if shown >= limit {
-                                    break;
-                                }
-                            }
-                        }
-                        if shown == 0 {
-                            println!("No traffic entries.");
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Error: {}", e);
-                    std::process::exit(1);
-                }
+            let mut resp = ask_router(&cmd, traffic_args.json, false);
+            select_traffic(&mut resp, traffic_args.direction, traffic_args.limit);
+            if traffic_args.json {
+                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+            } else if print_traffic(&resp, false) == 0 {
+                println!("No traffic entries.");
             }
         }
-        RouterAction::Clear => {
-            let app_socket = ipc::app_socket_path();
-            if !ipc::socket_available(&app_socket) {
-                let msg = "Bothwire app is not running (no app socket found).";
-                if args.json {
-                    let out = json!({ "ok": false, "error": msg });
-                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                } else {
-                    eprintln!("{}", msg);
-                }
-                std::process::exit(1);
-            }
-            let cmd = json!({ "cmd": "router_clear" });
-            match send_socket_command(&app_socket, &cmd) {
-                Ok(resp) => {
-                    if args.json {
-                        println!("{}", serde_json::to_string_pretty(&resp).unwrap());
-                    } else {
-                        println!("Traffic log cleared.");
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Error: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        }
+        RouterAction::Clear => control_router("router_clear", args.json, "Traffic log cleared."),
     }
 }
 
@@ -4868,6 +4865,20 @@ fn print_event(event: &serde_json::Value, json_mode: bool) {
                     println!("  {}: {}", name, value);
                 }
             }
+        }
+        "traffic" => {
+            let ts = data["timestamp"].as_f64().unwrap_or(0.0);
+            let secs = ts as u64 % 86400;
+            println!(
+                "{:02}:{:02}:{:02}.{:03} {} {}  {}",
+                secs / 3600,
+                (secs % 3600) / 60,
+                secs % 60,
+                ((ts - ts.floor()) * 1000.0) as u64,
+                data["direction"].as_str().unwrap_or("?"),
+                data["hex"].as_str().unwrap_or(""),
+                data["ascii"].as_str().unwrap_or("")
+            );
         }
         "rx" => {
             if let Some(text) = data.get("text").and_then(|v| v.as_str()) {
@@ -6257,7 +6268,7 @@ mod tests {
                 RouterAction::Traffic(t) => {
                     assert!(t.json);
                     assert_eq!(t.limit, Some(100));
-                    assert_eq!(t.direction.as_deref(), Some("a2b"));
+                    assert_eq!(t.direction, Some(TrafficDirection::AToB));
                     assert!(t.follow);
                 }
                 _ => panic!("Expected Traffic"),

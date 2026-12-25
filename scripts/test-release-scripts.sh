@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests for the scripts release.yml and docs/dev/RELEASING.md rely on (gh #364,
-# #367): the version bump, the glibc floor, macOS signing and the draft release.
+# #367): the version bump, the glibc floor, macOS signing, the MCP bundle and the
+# draft release.
 #
 # They otherwise run only on a `v*` tag, and signing not even then until there
 # is a certificate. Hermetic, a few seconds, Linux or macOS: gh, codesign,
@@ -115,6 +116,49 @@ check "a rejected submission fails, whatever notarytool exits with" "[ $? -ne 0 
 DROP=A=1 sign "${CERT[@]}" "${API[@]}"
 check "notarization announced but not possible fails" "[ $? -ne 0 ]"
 
+echo "== MCP bundle =="
+mkdir "$WORK/mcp"
+for f in bothwire{,-mcp}-{macos-universal,linux-x86_64,windows-x86_64.exe}; do echo "$f" > "$WORK/mcp/$f"; done
+mcpb() { python3 "$ROOT/scripts/release/build-mcpb.py" "$WORK/mcp" --version 1.2.3-4 --repo o/r > "$WORK/out" 2>&1; }
+mcpb; check "is built" "[ $? -eq 0 ]"
+cat > "$WORK/bundle.py" <<'P'
+import hashlib, json, sys, zipfile
+dist, snapshot, question = sys.argv[1:]
+bundle = zipfile.ZipFile(f"{dist}/bothwire-mcp.mcpb")
+manifest = json.loads(bundle.read("manifest.json"))
+entry = json.load(open(f"{dist}/server.json", encoding="utf-8"))
+package = entry["packages"][0]
+config = manifest["server"]["mcp_config"]
+if question == "programs":
+    for system, asset in {"darwin": "macos-universal", "linux": "linux-x86_64", "win32": "windows-x86_64.exe"}.items():
+        command = config["platform_overrides"].get(system, config)["command"].replace("${__dirname}/", "")
+        for name, stem in {command: "bothwire-mcp", command.replace("bothwire-mcp", "bothwire"): "bothwire"}.items():
+            assert name.startswith(f"server/{system}/"), name
+            assert bundle.read(name).decode().strip() == f"{stem}-{asset}", name
+            assert bundle.getinfo(name).external_attr >> 16 == 0o100755, name
+elif question == "manifest":
+    assert manifest["version"] == "1.2.3-4"
+    assert {manifest["icon"], "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.txt"} <= set(bundle.namelist())
+    assert set(manifest["compatibility"]["platforms"]) == {"darwin", "linux", "win32"}
+elif question == "tools":
+    basic = json.loads(open(snapshot, encoding="utf-8").read().split("---\n", 2)[2])
+    assert {t["name"] for t in manifest["tools"]} == {t["name"] for t in basic}
+elif question == "registry":
+    assert entry["version"] == package["version"] == "1.2.3-4"
+    assert package["identifier"] == "https://github.com/o/r/releases/download/v1.2.3-4/bothwire-mcp.mcpb"
+    assert package["fileSha256"] == hashlib.sha256(open(f"{dist}/bothwire-mcp.mcpb", "rb").read()).hexdigest()
+    assert len(entry["description"]) <= 100  # the registry's limit
+P
+bundle() { python3 "$WORK/bundle.py" "$WORK/mcp" "$ROOT/bothwire-ui/src-tauri/tests/snapshots/mcp_stdio__basic_tools_list.snap" "$1"; }
+check "starts the right program on each system, with the CLI beside it" "bundle programs"
+check "has the version, the icon and the licences" "bundle manifest"
+check "names the tools that the server offers by default" "bundle tools"
+check "the registry entry is for exactly this file" "bundle registry"
+cp "$WORK/mcp/bothwire-mcp.mcpb" "$WORK/first.mcpb"; touch "$WORK/mcp"/*; mcpb
+check "the same files give the same bundle" 'cmp -s "$WORK/first.mcpb" "$WORK/mcp/bothwire-mcp.mcpb"'
+rm "$WORK/mcp/bothwire-windows-x86_64.exe"; mcpb
+check "a missing program fails and is named" '[ $? -ne 0 ] && grep -q "bothwire-windows-x86_64.exe" "$WORK/out"'
+
 echo "== draft release =="
 # STATE holds absent, draft, published or broken; PREVIOUS the last release's tag.
 stub gh <<'S'
@@ -140,9 +184,9 @@ dist="$WORK/dist"; mkdir "$dist"
 for f in Bothwire_1.2.3_universal.dmg Bothwire-macos-universal.app.tar.gz bothwire-macos-universal bothwire-mcp-macos-universal \
     Bothwire_1.2.3_x64-setup.exe Bothwire_1.2.3_x64_en-US.msi bothwire-ui-windows-x86_64.exe bothwire-windows-x86_64.exe bothwire-mcp-windows-x86_64.exe \
     Bothwire_1.2.3_amd64.deb Bothwire-1.2.3-1.x86_64.rpm bothwire-ui-linux-x86_64 bothwire-linux-x86_64 bothwire-mcp-linux-x86_64 \
-    LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do echo "$f" > "$dist/$f"; done
+    bothwire-mcp.mcpb server.json LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do echo "$f" > "$dist/$f"; done
 draft absent assemble "$dist"
-check "a full set of files is hashed" '[ $? -eq 0 ] && [ "$(wc -l < "$dist/SHA256SUMS")" -eq 17 ] && ! grep -q SHA256SUMS "$dist/SHA256SUMS"'
+check "a full set of files is hashed" '[ $? -eq 0 ] && [ "$(wc -l < "$dist/SHA256SUMS")" -eq 19 ] && ! grep -q SHA256SUMS "$dist/SHA256SUMS"'
 rm "$dist/bothwire-mcp-windows-x86_64.exe"
 draft absent assemble "$dist"
 check "a missing binary fails and is named" '[ $? -ne 0 ] && grep -q "bothwire-mcp-windows" "$WORK/out"'

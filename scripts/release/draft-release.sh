@@ -22,6 +22,7 @@ REQUIRED=(
     'Bothwire_*.dmg' 'Bothwire-macos-*.app.tar.gz' 'bothwire-macos-*' 'bothwire-mcp-macos-*'
     'Bothwire_*-setup.exe' 'Bothwire_*.msi' 'bothwire-ui-windows-*.exe' 'bothwire-windows-*.exe' 'bothwire-mcp-windows-*.exe'
     'Bothwire_*.deb' 'Bothwire-*.rpm' 'bothwire-ui-linux-*' 'bothwire-linux-*' 'bothwire-mcp-linux-*'
+    bothwire-mcp.mcpb server.json
     LICENSE NOTICE THIRD-PARTY-NOTICES.txt
 )
 

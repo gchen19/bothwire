@@ -1,0 +1,72 @@
+{
+  "manifest_version": "0.3",
+  "name": "bothwire",
+  "display_name": "Bothwire",
+  "version": "@VERSION@",
+  "description": "Talk to devices on serial ports: open a port, send commands and read what comes back.",
+  "long_description": "Bothwire lets an AI agent use the serial devices on this computer: UART and USB serial adapters, and the consoles of embedded boards. The Bothwire app does not have to run. When it does, you and the agent see the same sessions.\n\n**What the agent sends reaches your hardware**, and what the device sends reaches the agent. Read [Safety](https://github.com/gchen19/bothwire/blob/main/docs/MCP-Server.md#safety) before you let tools run without asking.\n\nOn Linux your user has to be in the `dialout` group (`uucp` on Arch).",
+  "author": {
+    "name": "George Chen",
+    "url": "https://github.com/gchen19"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gchen19/bothwire"
+  },
+  "homepage": "https://github.com/gchen19/bothwire",
+  "documentation": "https://github.com/gchen19/bothwire/blob/main/docs/MCP-Server.md",
+  "support": "https://github.com/gchen19/bothwire/issues",
+  "icon": "icon.png",
+  "license": "Apache-2.0",
+  "keywords": ["serial", "uart", "usb-serial", "embedded", "firmware"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/darwin/bothwire-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/darwin/bothwire-mcp",
+      "args": [],
+      "env": {
+        "BOTHWIRE_MCP_TOOLS": "${user_config.tools}"
+      },
+      "platform_overrides": {
+        "linux": {
+          "command": "${__dirname}/server/linux/bothwire-mcp"
+        },
+        "win32": {
+          "command": "${__dirname}/server/win32/bothwire-mcp.exe"
+        }
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "serial_open",
+      "description": "Open a serial port and keep what arrives, or list the ports"
+    },
+    {
+      "name": "serial_read",
+      "description": "Read what the device has sent"
+    },
+    {
+      "name": "serial_command",
+      "description": "Send one command and return its reply"
+    },
+    {
+      "name": "serial_close",
+      "description": "Close a session and release its port"
+    }
+  ],
+  "tools_generated": true,
+  "user_config": {
+    "tools": {
+      "type": "string",
+      "title": "Tools",
+      "description": "basic: the four tools that talk to a device. full: all of them, with modem lines, hex view, protocol decoders and the router.",
+      "default": "basic",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "linux", "win32"]
+  }
+}

@@ -24,11 +24,11 @@ which is one open port. A session belongs either to the Bothwire app or to a
 process, and most commands work with both. The commands
 .BR "sessions create" ,
 .BR "sessions select" ,
-.BR profiles ,
-.BR "router status" ,
-.B router traffic
+.B profiles
 and
-.B router clear
+.B router
+(except
+.BR "router start" )
 need the app. The
 .B modbus
 and
@@ -426,7 +426,8 @@ PORT_A PORT_B [\-\-baud\-a N] [\-\-baud\-b N] [\-\-data\-bits N] [\-\-stop\-bits
 Connect two ports, so that each gets what the other receives, and record the traffic.
 .TP
 .B start
-Open both ports in this process and forward until Ctrl+C.
+Open both ports in this process and forward until Ctrl+C. This router is not the
+app's, so the other commands do not see it.
 .TP
 .B status
 Print the state of the app's router.
@@ -437,8 +438,12 @@ Print the traffic that the app's router recorded.
 .B clear
 Empty that record.
 .TP
-.B stop, pause, resume, emergency\-stop
-See BUGS.
+.B stop, emergency\-stop
+Stop the app's router and close both ports.
+.TP
+.B pause, resume
+Pause the app's router, and continue. Data that arrives while it is paused is
+dropped.
 .TP
 .B \-\-baud\-a N, \-\-baud\-b N
 The baud rate of each port. The default is 115200.
@@ -450,13 +455,17 @@ For both ports, as for
 .B \-\-follow
 With
 .BR "router start" ,
-print the traffic as it passes.
+print the traffic as it passes. With
+.BR "router traffic" ,
+print what is recorded, then new entries as they arrive, until Ctrl+C. It ends with
+exit status 1 when the app does. With \-\-json, each entry is one line:
+{"event": "traffic", "data": ENTRY}.
 .TP
 .B \-\-limit N
-Print at most N entries.
+Print at most N entries. With \-\-follow, end after the last of them.
 .TP
 .B \-\-direction a2b|b2a
-Print one direction.
+Print one direction. The limit then counts the entries of this direction.
 .SS modbus
 .B bothwire modbus read\-holding
 ADDRESS [\-\-count N] \fICONNECTION\fR [\-\-json]
@@ -672,19 +681,7 @@ bothwire modbus read\-holding 0 \-\-count 2 \-\-rtu /dev/ttyUSB0 \-\-baud 9600 \
 .fi
 .RE
 .SH BUGS
-.BR "router stop" ,
-.BR "router pause" ,
-.B router resume
-and
-.B router emergency\-stop
-only print how to do it. Press Ctrl+C where
-.B router start
-runs, or use the app.
-.PP
-.B router traffic
-accepts \-\-follow but does not follow, and \-\-direction a2b prints both directions.
-.PP
-Report others at https://github.com/gchen19/bothwire/issues.
+Report them at https://github.com/gchen19/bothwire/issues.
 .SH AUTHOR
 George Chen
 .SH SEE ALSO

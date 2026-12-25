@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.gchen19/bothwire",
+  "title": "Bothwire",
+  "description": "Talk to devices on serial ports: open a port, send commands and read what comes back.",
+  "version": "@VERSION@",
+  "websiteUrl": "https://github.com/gchen19/bothwire/blob/main/docs/MCP-Server.md",
+  "repository": {
+    "url": "https://github.com/gchen19/bothwire",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/@REPO@/releases/download/v@VERSION@/bothwire-mcp.mcpb",
+      "version": "@VERSION@",
+      "fileSha256": "@SHA256@",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "BOTHWIRE_MCP_TOOLS",
+          "description": "Which tools to offer: the four basic ones, or all of them",
+          "default": "basic",
+          "choices": ["basic", "full"]
+        }
+      ]
+    }
+  ]
+}

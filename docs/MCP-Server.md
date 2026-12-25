@@ -36,6 +36,18 @@ the server failed to connect.
 | Windows `-setup.exe` | `%LOCALAPPDATA%\Bothwire\bothwire-mcp.exe` |
 | Windows `.msi` | `C:\Program Files\Bothwire\bothwire-mcp.exe` |
 
+### As a bundle for Claude Desktop
+
+Releases after 0.1.0-1 have `bothwire-mcp.mcpb`, which holds the MCP server and the
+CLI it needs. You do not need the app or a configuration file: download it, open it
+with Claude Desktop and confirm. If a double-click does not open it, use **Settings →
+Extensions → Advanced settings → Install Extension…**. The **Tools** setting is
+[`basic` or `full`](#which-tools-are-offered).
+
+It runs on macOS (Apple silicon and Intel), and on Windows and Linux on x86_64. It is
+not code-signed yet, so macOS or Windows may refuse to start the server, and the client
+then says only that it failed to connect. If that happens, use the installer.
+
 ## Connect a client
 
 The examples use `/usr/local/bin/bothwire-mcp`. Replace it with your path from the

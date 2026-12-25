@@ -25,6 +25,7 @@ is the process around it. Tracking epic: gh #148.
 5. Run the clean-machine checks below (gh #147) against the draft's assets.
 6. Publish the draft from the Releases page. Only then is it on that page for
    everybody. Up to here everything can be redone, and after it nothing can.
+7. Optional: [list the version in the MCP Registry](#mcp-registry).
 
 To try the pipeline without releasing anything, run the workflow by hand on a
 branch (Actions → Release → *Run workflow*, or
@@ -95,6 +96,13 @@ gh api "repos/$GH_REPO/actions/runs/<run-id>/artifacts" --jq '.artifacts[].id' |
 | macOS | `Bothwire_<ver>_universal.dmg`, `Bothwire-macos-universal.app.tar.gz` | `bothwire-macos-universal`, `bothwire-mcp-macos-universal` |
 | Windows | `Bothwire_<ver>_x64-setup.exe` (NSIS), `Bothwire_<ver>_x64_en-US.msi` | `bothwire-ui-windows-<arch>.exe` (portable), `bothwire-windows-<arch>.exe`, `bothwire-mcp-windows-<arch>.exe` |
 | Linux | `.deb`, `.rpm` | `bothwire-ui-linux-<arch>`, `bothwire-linux-<arch>`, `bothwire-mcp-linux-<arch>` |
+
+Plus `bothwire-mcp.mcpb`, the MCP server and the CLI for all three systems in one
+[MCP bundle](https://github.com/modelcontextprotocol/mcpb), and `server.json`, its entry
+for the [MCP Registry](#mcp-registry). Both are made by
+[`scripts/release/build-mcpb.py`](../../scripts/release/build-mcpb.py) from the standalone
+binaries and the templates in `scripts/release/mcpb/`. A bundle can choose a program by
+system but not by processor, so arm64 builds (gh #143) will need a bundle of their own.
 
 Plus `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`, and `SHA256SUMS` over
 every asset. If anything on this list is missing, the last job fails and no
@@ -249,9 +257,31 @@ file that `gh` or `curl` fetched.
       tag's version; `bothwire ports` lists ports.
 - [ ] Open a serial session against a device or a `socat` pair; send and
       receive.
+- [ ] macOS and Windows: `bothwire-mcp.mcpb`, downloaded with a browser, installs in
+      Claude Desktop, and the agent can list the ports. The programs in it are the
+      standalone ones, so while they are unsigned the system may refuse to start them.
 - [ ] `sha256sum -c SHA256SUMS` passes on the downloaded files.
 - [ ] The notes have an **Installing** section with the warning steps for exactly
       the platforms that are unsigned. In the first release nothing follows it.
+
+## MCP Registry
+
+The [MCP Registry](https://modelcontextprotocol.io/registry/about) lists servers for MCP
+clients. It keeps only the entry, and clients download the bundle from the release. The
+workflow never publishes there. A person does, **after** the release is public, because
+the registry checks that the bundle can be downloaded:
+
+```bash
+brew install mcp-publisher
+cd "$(mktemp -d)"
+GH_TOKEN=$(gh auth token -u gchen19) gh release download v0.2.0 -R gchen19/bothwire -p server.json
+mcp-publisher login github     # as gchen19, who owns the name io.github.gchen19/bothwire
+mcp-publisher publish
+```
+
+Use the release's own `server.json`: it has the SHA-256 of exactly that bundle, and
+clients refuse a file that does not match. A published version cannot be changed, so a
+mistake needs a new release. The registry is still a preview and may lose its data.
 
 ## Not done yet
 

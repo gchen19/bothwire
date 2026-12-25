@@ -13,6 +13,52 @@ Add entries under **Unreleased** as you merge. `npm run release:bump --
 
 ## [Unreleased]
 
+### Added
+- `bothwire-mcp.mcpb`, one file with the MCP server for macOS, Windows and Linux.
+  Claude Desktop installs it with a double-click, without the app and without editing
+  a configuration file (#146).
+- The tab of a shell session and its row in the sessions pane show the folder it is
+  in, on macOS and Linux without any setup in the shell. SSH sessions, and shells on
+  Windows, show it if the shell sends it (OSC 7). A name you gave a session stays
+  (#445).
+
+### Changed
+- Python scripts: a call that the session refuses, for example `send()` when the
+  device is gone, now raises `BothwireError` with the reason. Most calls used to
+  ignore it, so a script that relied on that now stops there (#457).
+- On every system USB ports come first and ports are in numerical order, in the app,
+  the CLI and the MCP server (#444).
+
+### Fixed
+- `bothwire router stop`, `pause`, `resume` and `emergency-stop` control the app's
+  router instead of doing nothing, `router traffic --follow` keeps printing new
+  entries, `--direction` shows one direction only, and `router status` shows the
+  real state (#432).
+- The values of `bothwire settings` are now used: they are the defaults for the baud
+  rate, data bits, stop bits, parity, flow control and `--json` in every command
+  that has those options. An option on the command line wins, and `--json=false`
+  gets text for one command. `settings set` refuses values that no command can use
+  (#431).
+- In a session without the app, `breakpoint()` in a Python script is now an error
+  instead of an endless wait, and `log()` can be read: `bothwire direct` prints it,
+  and the new `bothwire follow --script-log` shows it for any session (#433).
+- A file transfer ends at once when the device is unplugged or the session is
+  disconnected, and says so. Before, it could go on for up to 30 seconds and then
+  show an unrelated error. A received file that is already complete is saved (#443).
+- A client that stops reading, such as `bothwire follow` after Ctrl+Z or in a pager,
+  no longer stops its session. It misses events instead, and is told how many
+  (#456).
+- On Linux the list of ports leaves out built-in ports (`/dev/ttyS*`) that have no
+  hardware, which were up to 32 (#444).
+- Buttons, badges, coloured marks and hint texts can be read in both themes. Main
+  buttons have white text in the light theme too, the switched-on "Hide log" entry
+  in the script menu is no longer invisible, and lit CTS, DSR and DCD lights stand
+  out on the status bar (#455).
+- The details of the selected macro in the macro editor, the second line of a
+  disconnected session, the question before deleting a profile and red decoder names
+  can be read in both themes. The Name, Shortcut and action type fields of the macro
+  editor have names for screen readers (#383).
+
 ## [0.1.0-1] - 2026-12-25
 
 First public build, as a pre-release. Bothwire is a serial terminal for embedded
