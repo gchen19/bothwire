@@ -270,7 +270,7 @@ suite("Bothwire UI visual regression", () => {
     //
     // Its content is deterministic here only because `scripts/e2e.sh` exports
     // BOTHWIRE_PORTS_ONLY=1 — see `available_ports` in src-tauri/src/serial.rs.
-    // Without it this box contributes forty-odd ports of real hardware.
+    // Without it this box contributes the ports of its real hardware.
     const ports = await $('[data-testid="home-ports"]');
     await ports.waitForExist({ timeout: 15_000 });
     await browser.pause(800);

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serialport::{self, ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -731,15 +732,50 @@ fn port_order(path: &str) -> (String, u64, String) {
     (stem.to_ascii_lowercase(), number, path.to_string())
 }
 
-/// List available serial ports on the system
+/// Whether `path` is a built-in Linux port with no hardware behind it (gh #444).
+///
+/// Linux sets up a fixed number of `/dev/ttyS*` for the serial8250 driver, 32 on many
+/// PCs, before it knows which exist. The ones without a UART have the type 0 until
+/// `setserial` gives them another. Any other driver makes a port only for a device it
+/// found. If something cannot be read, the port counts as real.
+///
+/// `sys_tty` is `/sys/class/tty`.
+fn has_no_uart(sys_tty: &Path, path: &str) -> bool {
+    let number = path.strip_prefix("/dev/ttyS").unwrap_or_default();
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return false; // another kind, such as ttySC0 or ttySTM0
+    }
+    let port = sys_tty.join(format!("ttyS{number}"));
+    if !std::fs::read_to_string(port.join("type")).is_ok_and(|t| t.trim() == "0") {
+        return false;
+    }
+    // Since Linux 6.5 the driver is not on the device itself but two levels further up.
+    std::fs::canonicalize(port.join("device")).is_ok_and(|device| {
+        device.ancestors().any(|dir| {
+            std::fs::read_to_string(dir.join("uevent"))
+                .is_ok_and(|text| text.lines().any(|line| line == "DRIVER=serial8250"))
+        })
+    })
+}
+
+/// Leaves out the ports without hardware and sorts the rest: USB ports, which are known
+/// devices, first, then by name. The system's own order is of no use: Linux goes by where
+/// a port is connected, and on Windows some ports change places each time.
+fn tidy_ports(mut ports: Vec<PortInfo>, sys_tty: &Path) -> Vec<PortInfo> {
+    ports.retain(|p| !has_no_uart(sys_tty, &p.path));
+    ports.sort_by_cached_key(|p| (p.port_type != "usb", port_order(&p.path)));
+    ports
+}
+
+/// List available serial ports on the system. The list is only an offer: a port that is
+/// not in it can still be opened by its path.
 pub fn available_ports() -> Result<Vec<PortInfo>, String> {
     // Test hook: BOTHWIRE_PORTS_ONLY suppresses the real hardware scan, so the
     // list is exactly BOTHWIRE_EXTRA_PORTS and nothing else. Unset in production.
     //
     // Without it a screen that *renders* the port list cannot have a visual
-    // baseline: this repo's own CI box reports forty-odd ports — four FTDI
-    // channels from the Modbus HIL bench plus every /dev/ttyS* stub Linux
-    // enumerates whether or not a UART exists behind it — and a different
+    // baseline: this repo's own CI box reports its real ports — four FTDI
+    // channels from the Modbus HIL bench plus its built-in ones — and a different
     // machine reports a different set. That is a property of the hardware, not
     // of the UI (gh #240).
     let scan_hardware = std::env::var("BOTHWIRE_PORTS_ONLY").is_err();
@@ -750,7 +786,7 @@ pub fn available_ports() -> Result<Vec<PortInfo>, String> {
         Vec::new()
     };
 
-    let mut result: Vec<PortInfo> = ports
+    let ports: Vec<PortInfo> = ports
         .into_iter()
         .map(|p| {
             let (description, manufacturer, vendor_id, product_id, serial_number, port_type) =
@@ -784,11 +820,7 @@ pub fn available_ports() -> Result<Vec<PortInfo>, String> {
             }
         })
         .collect();
-    // On Windows serialport keeps some ports in a hash set, so they come in another
-    // order each time. USB ports, which are known devices, stay first.
-    if cfg!(windows) {
-        result.sort_by_cached_key(|p| (p.port_type == "unknown", port_order(&p.path)));
-    }
+    let mut result = tidy_ports(ports, Path::new("/sys/class/tty"));
 
     // Test hook: BOTHWIRE_EXTRA_PORTS (comma-separated paths) lets E2E tests
     // expose a virtual serial port (e.g. a pty created by the harness) in the
@@ -837,7 +869,7 @@ mod tests {
         // SAFETY: single test touching these vars; restored before returning.
         unsafe {
             std::env::set_var("BOTHWIRE_PORTS_ONLY", "1");
-            std::env::set_var("BOTHWIRE_EXTRA_PORTS", "/tmp/pty-a,/tmp/pty-b");
+            std::env::set_var("BOTHWIRE_EXTRA_PORTS", "/tmp/pty-a,/tmp/pty-b,/dev/ttyS9");
         }
         let ports = available_ports().unwrap();
         unsafe {
@@ -845,8 +877,7 @@ mod tests {
             std::env::remove_var("BOTHWIRE_EXTRA_PORTS");
         }
 
-        let paths: Vec<_> = ports.iter().map(|p| p.path.as_str()).collect();
-        assert_eq!(paths, vec!["/tmp/pty-a", "/tmp/pty-b"]);
+        assert_eq!(paths(&ports), ["/tmp/pty-a", "/tmp/pty-b", "/dev/ttyS9"]);
         assert!(ports.iter().all(|p| p.port_type == "virtual"));
         assert!(ports.iter().all(|p| p.serial_number.is_none()));
 
@@ -871,6 +902,11 @@ mod tests {
         assert_eq!(ports[0].vendor_id.as_deref(), Some("2fe3"));
         assert_eq!(ports[0].product_id.as_deref(), Some("0004"));
         assert_eq!(ports[0].serial_number.as_deref(), Some("00C0FFEE"));
+
+        // Without the hook: this machine's own ports, if it has any, tidied (gh #444).
+        let ports = available_ports().unwrap();
+        let tidied = tidy_ports(ports.clone(), Path::new("/sys/class/tty"));
+        assert_eq!(paths(&ports), paths(&tidied));
     }
 
     #[test]
@@ -895,6 +931,148 @@ mod tests {
                 "COM3",
                 "com4",
                 "COM12"
+            ]
+        );
+    }
+
+    fn port(path: &str, port_type: &str) -> PortInfo {
+        PortInfo {
+            path: path.to_string(),
+            description: None,
+            manufacturer: None,
+            vendor_id: None,
+            product_id: None,
+            serial_number: None,
+            port_type: port_type.to_string(),
+        }
+    }
+
+    fn paths(ports: &[PortInfo]) -> Vec<&str> {
+        ports.iter().map(|p| p.path.as_str()).collect()
+    }
+
+    /// Adds a port to a made-up `/sys/class/tty`, as Linux before 6.5 lays it out.
+    fn add_tty(sys_tty: &Path, name: &str, driver: &str, uart_type: Option<&str>) {
+        let device = sys_tty.join(name).join("device");
+        std::fs::create_dir_all(&device).unwrap();
+        let uevent = format!("DRIVER={driver}\nMODALIAS=platform:{driver}\n");
+        std::fs::write(device.join("uevent"), uevent).unwrap();
+        if let Some(uart_type) = uart_type {
+            std::fs::write(sys_tty.join(name).join("type"), format!("{uart_type}\n")).unwrap();
+        }
+    }
+
+    /// The list from the issue: 32 built-in ports, of which two exist (gh #444).
+    #[test]
+    fn test_built_in_ports_without_hardware_are_left_out() {
+        let sys = tempfile::tempdir().unwrap();
+        let mut ports = vec![port("/dev/ttyUSB10", "usb"), port("/dev/ttyUSB2", "usb")];
+        // In the order Linux gives: by name as text, and the one from the BIOS last.
+        let mut numbers: Vec<String> = (1..32).map(|n| n.to_string()).collect();
+        numbers.sort();
+        for n in numbers.iter().map(String::as_str).chain(["0"]) {
+            let (driver, uart_type) = match n {
+                "0" => ("serial", "4"),
+                "10" | "2" => ("serial8250", "4"),
+                _ => ("serial8250", "0"),
+            };
+            add_tty(sys.path(), &format!("ttyS{n}"), driver, Some(uart_type));
+            ports.push(port(&format!("/dev/ttyS{n}"), "unknown"));
+        }
+        let listed = tidy_ports(ports.clone(), sys.path());
+        assert_eq!(
+            paths(&listed),
+            [
+                "/dev/ttyUSB2",
+                "/dev/ttyUSB10",
+                "/dev/ttyS0",
+                "/dev/ttyS2",
+                "/dev/ttyS10"
+            ]
+        );
+
+        // `setserial` gives a port its type later, and the next look finds it.
+        std::fs::write(sys.path().join("ttyS7/type"), "4\n").unwrap();
+        let listed = tidy_ports(ports, sys.path());
+        assert!(paths(&listed).contains(&"/dev/ttyS7"));
+    }
+
+    /// Only a clear "no UART" from the driver that makes empty ports hides one.
+    #[test]
+    fn test_a_port_that_may_be_real_stays() {
+        let sys = tempfile::tempdir().unwrap();
+        let dir = sys.path();
+        add_tty(dir, "ttyS0", "serial8250", Some("0"));
+        assert!(has_no_uart(dir, "/dev/ttyS0"));
+
+        add_tty(dir, "ttyS1", "serial8250", None);
+        add_tty(dir, "ttyS2", "serial8250", Some(""));
+        add_tty(dir, "ttyS3", "dw-apb-uart", Some("0"));
+        add_tty(dir, "ttyS4", "serial8250", None);
+        std::fs::create_dir(dir.join("ttyS4/type")).unwrap(); // cannot be read
+        add_tty(dir, "ttyS5", "serial8250", Some("0"));
+        std::fs::remove_dir_all(dir.join("ttyS5/device")).unwrap();
+        for name in ["ttyAMA0", "ttySC0", "ttySTM0", "ttyO0", "ttyUSB0"] {
+            add_tty(dir, name, "serial8250", Some("0"));
+        }
+        for name in [
+            "ttyS1", "ttyS2", "ttyS3", "ttyS4", "ttyS5", "ttyS6", "ttyAMA0", "ttySC0", "ttySTM0",
+            "ttyO0", "ttyUSB0",
+        ] {
+            assert!(!has_no_uart(dir, &format!("/dev/{name}")), "{name}");
+        }
+        assert!(!has_no_uart(dir, "COM3"));
+        assert!(!has_no_uart(&dir.join("missing"), "/dev/ttyS0"));
+    }
+
+    /// Since Linux 6.5 there are two more levels between a port and its driver.
+    #[cfg(unix)]
+    #[test]
+    fn test_an_empty_port_is_found_through_the_links_of_a_new_kernel() {
+        let sys = tempfile::tempdir().unwrap();
+        let sys_tty = sys.path().join("class/tty");
+        std::fs::create_dir_all(&sys_tty).unwrap();
+        for (name, parent, driver) in [
+            ("ttyS4", "platform/serial8250", "serial8250"),
+            ("ttyS5", "pci0000:00/0000:00:16.3", "serial"),
+        ] {
+            let parent = sys.path().join("devices").join(parent);
+            let device = parent.join("ctrl:0/port:0.4");
+            let tty = device.join("tty").join(name);
+            std::fs::create_dir_all(&tty).unwrap();
+            std::fs::write(parent.join("uevent"), format!("DRIVER={driver}\n")).unwrap();
+            std::fs::write(device.join("uevent"), "DEVTYPE=port\nDRIVER=port\n").unwrap();
+            std::fs::write(tty.join("type"), "0\n").unwrap();
+            std::os::unix::fs::symlink("../../../port:0.4", tty.join("device")).unwrap();
+            std::os::unix::fs::symlink(&tty, sys_tty.join(name)).unwrap();
+        }
+        assert!(has_no_uart(&sys_tty, "/dev/ttyS4"));
+        assert!(!has_no_uart(&sys_tty, "/dev/ttyS5"));
+    }
+
+    /// USB first, then everything else by name, whatever the system calls it.
+    #[test]
+    fn test_ports_are_sorted_alike_on_every_system() {
+        let ports = vec![
+            port("/dev/ttyS10", "unknown"),
+            port("/dev/ttyS4", "pci"),
+            port("/dev/ttyUSB0", "usb"),
+            port("/dev/ttyS2", "unknown"),
+            port("/dev/rfcomm0", "bluetooth"),
+            port("/dev/ttyAMA0", "unknown"),
+            port("/dev/ttyACM1", "usb"),
+        ];
+        let listed = tidy_ports(ports, Path::new("/nonexistent"));
+        assert_eq!(
+            paths(&listed),
+            [
+                "/dev/ttyACM1",
+                "/dev/ttyUSB0",
+                "/dev/rfcomm0",
+                "/dev/ttyAMA0",
+                "/dev/ttyS2",
+                "/dev/ttyS4",
+                "/dev/ttyS10"
             ]
         );
     }

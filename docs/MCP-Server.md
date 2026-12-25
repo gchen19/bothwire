@@ -186,7 +186,7 @@ The tools below need `full`.
 
 | Tool | What it does |
 |---|---|
-| `ports_list` | Lists the serial ports, as `serial_open` without a port does. |
+| `ports_list` | Lists the serial ports, as `serial_open` without a port does: USB ports first, in numerical order. On Linux, built-in ports (`/dev/ttyS*`) without hardware are left out. You can still give the path of one, but Linux may refuse to open it. |
 | `serial_send` | Sends text, or hex bytes with `hex: true`, and does not wait. The text takes the same escapes as `serial_command`. Returns `cursor`, the position where the reply starts. |
 
 ### Sessions and modem lines

@@ -32,28 +32,22 @@ interface PortInfo {
 /**
  * How many detected ports the launcher will show.
  *
- * The list is a shortcut, not an inventory: this repo's own CI box enumerates
- * forty-odd ports, because Linux reports every `/dev/ttyS*` stub whether or not
- * a UART exists behind it. Forty rows on the home screen would be worse than
- * the void this replaces, so the rest stay in the dialog, which is the right
+ * The list is a shortcut, not an inventory: a machine with a multi-port card or
+ * a rack of adapters has dozens. That many rows on the home screen would be worse
+ * than the void this replaces, so the rest stay in the dialog, which is the right
  * place for a complete list.
  */
 const MAX_PORTS_SHOWN = 6;
 
 /**
- * Most-likely-first, keeping enumeration order within each group.
+ * Most-likely-first, keeping the backend's numerical order within each group.
  *
- * A USB adapter is something someone plugged in on purpose; `/dev/ttyS4` is
- * almost always a motherboard stub with nothing behind it. Ranking rather than
- * filtering, because "almost always" is not "always" — an industrial PC really
- * does have working `ttyS` ports, and they are still reachable, just lower.
+ * A USB adapter is something someone plugged in on purpose; a built-in port is
+ * there whether or not anything is connected to it. The backend already leaves
+ * out built-in ports without hardware (gh #444).
  */
 export function rankPorts(ports: PortInfo[]): PortInfo[] {
-  const rank = (p: PortInfo) => {
-    if (p.port_type === "usb" || p.port_type === "virtual") return 0;
-    if (/\/tty(S|USB)?\d+$/.test(p.path) && p.port_type === "unknown" && !p.description) return 2;
-    return 1;
-  };
+  const rank = (p: PortInfo) => (p.port_type === "usb" || p.port_type === "virtual" ? 0 : 1);
   return ports
     .map((p, i) => ({ p, i, r: rank(p) }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
