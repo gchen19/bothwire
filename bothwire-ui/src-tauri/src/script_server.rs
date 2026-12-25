@@ -3635,6 +3635,69 @@ mod tests {
         server.stop();
     }
 
+    /// gh #457: `send()` used to return as if the text had gone out. Run as
+    /// `bothwire script run` and `batch` do it, which go by the exit code.
+    #[test]
+    fn test_a_python_script_ends_when_the_session_refuses_a_command() {
+        if crate::scripts::resolve_python().is_none() {
+            eprintln!("skipping: no Python interpreter on PATH");
+            return;
+        }
+        let socket_path = ipc::socket_path(&format!("test-refuse-{}", std::process::id()));
+        let mut server = ScriptServer::with_path(&socket_path);
+        let deps = make_arc_deps();
+        deps.receive_buffer.feed(b"partial");
+        server.start(deps);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("refused.py");
+        let package = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");
+        std::fs::write(
+            &script,
+            format!(
+                r#"
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, {package:?})
+from bothwire import Bothwire, BothwireError, TimeoutError
+ser = Bothwire()
+try:
+    ser.wait_for("OK", timeout=0.1)
+except TimeoutError as e:
+    print("timeout:", e.buffer)
+try:
+    ser.wait_for_regex("(", timeout=0.1)
+except BothwireError as e:
+    print("regex:", type(e).__name__)
+ser.send_bytes(b"AT")
+print("went on")
+"#
+            ),
+        )
+        .unwrap();
+
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let lines_cb = lines.clone();
+        let exit_code = crate::scripts::execute_script(&script, &socket_path, move |ev| {
+            use crate::scripts::ScriptEvent::{Stderr, Stdout};
+            let (Stdout(line) | Stderr(line)) = ev;
+            lines_cb.lock().unwrap().push(line);
+        });
+        server.stop();
+
+        let lines = lines.lock().unwrap();
+        let has = |text: &str| lines.iter().any(|l| l == text);
+        assert_eq!(exit_code, 1, "{lines:?}");
+        assert!(has("timeout: partial"), "{lines:?}");
+        assert!(has("regex: BothwireError"), "{lines:?}");
+        assert!(
+            has("bothwire.client.BothwireError: No serial connection"),
+            "{lines:?}"
+        );
+        assert!(!has("went on"), "{lines:?}");
+    }
+
     // ── Concurrency / pause-gate tests (gh #171) ──────────────────────
 
     #[test]

@@ -87,6 +87,8 @@ stops at the first failure unless you turn that off (`--no-stop-on-failure`).
 | `send_hex("FF 01 03")` | Sends hex bytes. |
 | `send_bytes(b"\xff\x01")` | Sends bytes, exactly as given. |
 
+If the text cannot be sent, these raise [`BothwireError`](#errors).
+
 ### Wait for an answer
 
 | Method | What it does |
@@ -122,6 +124,9 @@ them.
 | `set_dtr(True)`, `set_rts(True)` | Sets the DTR or RTS line. |
 | `modem_status()` | Returns `{"cts": bool, "dsr": bool, "dcd": bool, "ri": bool}`. |
 
+Many virtual ports have no such lines. There, the calls that set or read them raise
+`BothwireError`.
+
 ### Control the run
 
 | Method | What it does |
@@ -150,9 +155,32 @@ file, add `> script.log`.
 
 | Exception | When |
 |---|---|
-| `BothwireError` | The base class; also raised when it cannot connect, and by `breakpoint()` without the app. |
+| `BothwireError` | The base class. Also raised when it cannot connect, when the session refuses a call, and by `breakpoint()` without the app. |
 | `TimeoutError` | A wait ran out. `.buffer` has what arrived. Import it from `bothwire`; it is not Python's own. |
 | `DisconnectedError` | The session closed. |
+
+The session refuses a call when it cannot do it: the device is gone, a file transfer is
+running, the port has no DTR line, a regular expression is not valid, or you clicked
+**Stop**. The error has the session's message. If the script does not catch it, the
+script ends there with exit code 1, and counts as failed.
+
+**Changed after 0.1.0:** most calls used to ignore a refusal. `send()` returned as if the
+text had gone out, `modem_status()` said that every line was off, and a wait raised
+`TimeoutError`. If a script relied on that, for example while a board restarts and its
+port is away, catch the error:
+
+```python
+from bothwire import BothwireError, DisconnectedError
+
+while True:
+    try:
+        ser.send("\r\n")
+        break
+    except DisconnectedError:
+        raise  # the session itself is gone
+    except BothwireError:
+        ser.sleep(0.5)  # the port is not back yet
+```
 
 ## Example
 

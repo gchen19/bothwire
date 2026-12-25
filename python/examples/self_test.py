@@ -13,7 +13,7 @@ The exit code is 1 if a check failed, so a batch counts the script as failed.
 import sys
 import time
 
-from bothwire import Bothwire, TimeoutError
+from bothwire import Bothwire, BothwireError, TimeoutError
 
 ser = Bothwire()
 failures = []
@@ -50,11 +50,14 @@ try:
 except TimeoutError:
     check("a wait for text that does not come times out", True)
 
-# A virtual port has no such lines; the calls then do nothing.
-ser.log(f"Modem lines: {ser.modem_status()}", "info")
-for enabled in (False, True):
-    ser.set_dtr(enabled)
-    ser.set_rts(enabled)
+# Many virtual ports have no such lines, and the calls then raise an error.
+try:
+    ser.log(f"Modem lines: {ser.modem_status()}", "info")
+    for enabled in (False, True):
+        ser.set_dtr(enabled)
+        ser.set_rts(enabled)
+except BothwireError as e:
+    ser.log(f"No modem lines: {e}", "warning")
 ser.send_break()
 
 if failures:
