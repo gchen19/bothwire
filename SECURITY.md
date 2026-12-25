@@ -7,13 +7,21 @@ Report it privately on GitHub: open the repository's
 Please do not open a public issue.
 
 Say what an attacker needs, what they gain, and how to reproduce it, with the version
-(`bothwire --version`) and your system. One person maintains Bothwire. You should get a
-first answer within a week, but there is no guaranteed time for a fix. You will be named
-in the advisory unless you would rather not be.
+(`bothwire --version`) and your system.
+
+One person maintains Bothwire, so:
+
+- Reports are answered and fixed as time allows, the most serious first. No answer time
+  or fix time is promised, and there is no reward.
+- If you hear nothing for two weeks, add a comment to your report. It may have been missed.
+- Please keep the problem private until a release fixes it, or for 90 days if none does.
+- The fix is announced in an advisory and in the changelog. You will be named in the
+  advisory unless you would rather not be.
 
 ## Supported versions
 
-Only the newest release gets security fixes. For now that is a pre-release.
+Only the newest release. Fixes come in a new release, and older versions do not get them.
+For now the newest release is a pre-release.
 
 ## What to expect from Bothwire
 

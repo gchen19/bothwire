@@ -18,4 +18,4 @@ criticise the work and not the person, and do not harass anyone.
 
 The maintainer will look into every report, keep your name private, and may remove
 content, or block a person for a time or for good. The project has one maintainer, so for
-a complaint about him, use the first way.
+a complaint about the maintainer, use the first way.
