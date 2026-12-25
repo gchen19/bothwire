@@ -11,6 +11,7 @@ bothwire-ui/src-tauri/src/script_server.rs.
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -26,8 +27,8 @@ TIMEOUT = {"ok": False, "error": "timeout", "cursor": 0, "buffer": "partial"}
 
 
 class ClientTest(unittest.TestCase):
-    def connect(self, answers=None, default=None):
-        """A client of a session that gives `answers[cmd]`, or else `default`."""
+    def session(self, answers=None, default=None):
+        """The address of a session that gives `answers[cmd]`, or else `default`."""
         answers = answers or {}
         default = default or {"ok": True}
         # Short, because a socket address fits in about 100 bytes.
@@ -53,7 +54,11 @@ class ClientTest(unittest.TestCase):
                     stream.flush()
 
         threading.Thread(target=serve, daemon=True).start()
-        client = Bothwire(path, name="test")
+        return path
+
+    def connect(self, answers=None, default=None):
+        """A client of such a session."""
+        client = Bothwire(self.session(answers, default), name="test")
         self.addCleanup(client.close)
         return client
 
@@ -148,6 +153,23 @@ class ClientTest(unittest.TestCase):
         client = self.connect({"send": None})
         with self.assertRaises(DisconnectedError):
             client.send("AT")
+
+    def test_the_modem_example_goes_on_without_modem_lines(self):
+        # As on a virtual port. That step only shows the lines.
+        path = self.session(
+            {"modem_status": {"ok": False, "error": "CTS error: Not a typewriter"}},
+            default={"ok": True, "match": "OK", "buffer": "OK"},
+        )
+        python = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        result = subprocess.run(
+            [sys.executable, os.path.join(python, "examples", "at_modem_test.py")],
+            env={**os.environ, "BOTHWIRE_SOCKET": path, "PYTHONPATH": python},
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.received[-1]["message"], "=== All tests passed ===")
 
 
 if __name__ == "__main__":

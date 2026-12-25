@@ -8,7 +8,7 @@ Run it from the Script panel of the app: it stops at breakpoints, and only the a
 continue from those.
 """
 
-from bothwire import Bothwire, TimeoutError
+from bothwire import Bothwire, BothwireError, TimeoutError
 
 ser = Bothwire()
 ser.log("=== AT Modem Test Suite ===", "info")
@@ -47,8 +47,11 @@ except TimeoutError:
     ser.log("Signal quality not available (not a cellular modem?)", "warning")
 
 # Test 5: Modem control signals
-status = ser.modem_status()
-ser.log(f"CTS={status['cts']}, DSR={status['dsr']}, DCD={status['dcd']}", "info")
+try:
+    status = ser.modem_status()
+    ser.log(f"CTS={status['cts']}, DSR={status['dsr']}, DCD={status['dcd']}", "info")
+except BothwireError as e:
+    ser.log(f"No modem lines: {e}", "warning")  # as on many virtual ports
 
 # Test 6: Echo test with breakpoint
 ser.breakpoint("About to test ATE commands (echo on/off)")
