@@ -266,7 +266,8 @@ and the session then closes the connection, so that a client that ignores the er
 not go on past the breakpoint.
 
 `subscribe` sends events on the same connection as they happen. The channels are `hex`,
-`decoder`, `rx` and `script-log`, which has what scripts write with `log`:
+`decoder`, `rx` and `script-log`, which has what scripts write with `log`. Scripts do not
+wait for a client that is slow to read `script-log`; it misses lines instead.
 
 ```json
 {"event": "script-log", "data": {"level": "pass", "text": "The modem works", "timestamp": "2026-01-31T12:00:00.000Z"}}

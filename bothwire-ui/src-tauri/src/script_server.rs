@@ -561,6 +561,9 @@ impl Drop for ScriptServer {
     }
 }
 
+/// How many events of the script log wait for a client that is slow to read.
+const SCRIPT_LOG_QUEUE: usize = 1000;
+
 /// Per-client state: tokens of registered observers so they can be torn
 /// down on disconnect or when `unsubscribe` is received.
 #[derive(Default)]
@@ -1000,11 +1003,19 @@ fn handle_subscribe(
     }
 
     if requested.iter().any(|s| s == "script-log") {
+        // Written by a thread of its own: a client that does not read, such as a
+        // suspended `bothwire follow`, misses events instead of stopping the script.
         let w = writer.clone();
+        let (queue, events) = std::sync::mpsc::sync_channel::<String>(SCRIPT_LOG_QUEUE);
+        std::thread::spawn(move || {
+            for line in events {
+                write_raw(&w, &line);
+            }
+        });
         let token = deps
             .script_log_observers
             .register(Box::new(move |line: &[u8]| {
-                write_raw(&w, &String::from_utf8_lossy(line));
+                let _ = queue.try_send(String::from_utf8_lossy(line).into_owned());
             }));
         subs.lock().unwrap().script_log_token = Some(token);
     }
@@ -4320,6 +4331,31 @@ mod tests {
 
         teardown_subscriptions(&subs, &deps);
         assert!(deps.script_log_observers.is_empty());
+    }
+
+    /// A suspended `bothwire follow --script-log` must not stop the script (gh #433).
+    #[test]
+    fn test_a_client_that_does_not_read_the_script_log_does_not_block_it() {
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+        let parsed = serde_json::json!({"cmd": "subscribe", "channels": ["script-log"]});
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let script_deps = deps.clone();
+        std::thread::spawn(move || {
+            let log = serde_json::json!({"cmd": "log", "message": "x".repeat(1000)}).to_string();
+            for _ in 0..SCRIPT_LOG_QUEUE + 1000 {
+                dispatch_command(&log, &script_deps);
+            }
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(20)).is_ok());
+
+        teardown_subscriptions(&subs, &deps);
+        drop(client_side);
     }
 
     #[test]
