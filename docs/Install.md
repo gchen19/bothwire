@@ -16,7 +16,6 @@ you used Bothwire under its old name, read [Upgrading from Binate](Upgrading.md)
 ## Prebuilt downloads
 
 Releases are on the [Releases page](https://github.com/gchen19/bothwire/releases).
-Until the first one is published, [build from source](#build-from-source).
 
 | System | Installer | Standalone programs |
 |---|---|---|

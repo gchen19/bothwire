@@ -28,12 +28,11 @@ device, and type into it yourself.
 
 The name is both wires, TX and RX, and both users of a port, a person and an agent.
 
-> **Status:** the first pre-release is 0.1.0-1. It has not been tested on real boards
-> yet, only on Linux with emulated USB adapters. On macOS and Windows it has not been
-> tried with a serial device. Until it is on the
-> [Releases page](https://github.com/gchen19/bothwire/releases),
-> [build it from source](docs/Install.md#build-from-source). Builds are **not signed**, so
-> macOS and Windows warn you the first time.
+> **Status:** the newest version is the pre-release
+> [0.1.0-1](https://github.com/gchen19/bothwire/releases/tag/v0.1.0-1). It has not been
+> tested on real boards yet, only on Linux with emulated USB adapters. On macOS and
+> Windows it has not been tried with a serial device. Builds are **not signed**, so macOS
+> and Windows warn you the first time.
 
 ## Install
 
