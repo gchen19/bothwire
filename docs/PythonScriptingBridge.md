@@ -126,15 +126,31 @@ them.
 
 | Method | What it does |
 |---|---|
-| `breakpoint("message")` | Pauses the script and shows the message until you click **Continue**. Only in the app: in a `bothwire direct` session nothing can continue it, and the script hangs. |
-| `log("message", "info")` | Writes to the script log in the app. Levels: `info`, `warning`, `error`, `pass`, `fail`. From a terminal, use `print`. |
+| `breakpoint("message")` | Pauses the script and shows the message until you click **Continue**. Only in the app. In a session without it, nobody can continue the script, so the call raises `BothwireError`. |
+| `log("message", "info")` | Writes to the script log in the app, or to the terminal of `bothwire direct` ([below](#read-the-log-without-the-app)). Levels: `info`, `warning`, `error`, `pass`, `fail`. |
 | `sleep(seconds)` | Waits, and respects pause and stop. |
+
+#### Read the log without the app
+
+`bothwire direct` prints what a script logs, as `[script:pass] The modem works`. It goes
+to standard error, so that standard output has only the device's data. With
+`--background` it is printed only if standard error is a terminal.
+
+For any session, also one that the MCP server opened, start this in a second terminal
+before the script:
+
+```bash
+bothwire follow --script-log
+```
+
+It shows what is logged from then on. Nothing keeps older lines, so to have them in a
+file, add `> script.log`.
 
 ### Errors
 
 | Exception | When |
 |---|---|
-| `BothwireError` | The base class; also raised when it cannot connect. |
+| `BothwireError` | The base class; also raised when it cannot connect, and by `breakpoint()` without the app. |
 | `TimeoutError` | A wait ran out. `.buffer` has what arrived. Import it from `bothwire`; it is not Python's own. |
 | `DisconnectedError` | The session closed. |
 
@@ -195,6 +211,8 @@ Several clients can be connected at once.
 {"cmd": "shutdown"}
 {"cmd": "client_hello", "name": "my-test.py", "kind": "script", "pid": 4242}
 {"cmd": "activity_log", "limit": 50}
+{"cmd": "subscribe", "channels": ["script-log"]}
+{"cmd": "unsubscribe"}
 ```
 
 `send` sends its text as UTF-8. Use `send_hex` for any other bytes: JSON has no way to
@@ -241,6 +259,19 @@ client sends it automatically on connect (pass `Bothwire(name="…")` to overrid
 It is optional: a client that never says hello shows up as `client <n>`. `activity_log` returns recent attach/detach and write commands
 with their attribution, and how file transfers in the app ended; like `ping`, it is a *probe* — polling it does not mark you
 as a client driving the session.
+
+`breakpoint` answers when someone clicks **Continue** in the app. In a session without
+the app (`"host": "direct"` in the answer to `ping`) it answers at once with an error,
+and the session then closes the connection, so that a client that ignores the error does
+not go on past the breakpoint.
+
+`subscribe` sends events on the same connection as they happen. The channels are `hex`,
+`decoder`, `rx` and `script-log`, which has what scripts write with `log`. Scripts do not
+wait for a client that is slow to read `script-log`; it misses lines instead.
+
+```json
+{"event": "script-log", "data": {"level": "pass", "text": "The modem works", "timestamp": "2026-01-31T12:00:00.000Z"}}
+```
 
 `shutdown` asks the session's owner to end it: a headless `bothwire direct` takes its
 normal Ctrl-C exit path, and the app closes the session in its registry. It is the

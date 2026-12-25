@@ -429,6 +429,73 @@ fn a_foreground_session_reconnects_and_ends_with_the_exit_key() {
     assert!(line_mode(&tty), "the terminal must be as it was");
 }
 
+/// gh #433: without the app, what a script logs is on the terminal and not among the
+/// device's data, and a breakpoint is an error instead of an endless wait.
+#[test]
+fn scripts_log_to_the_terminal_and_cannot_stop_at_a_breakpoint() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (data, messages) = (dir.path().join("stdout"), dir.path().join("stderr"));
+    let read = |file: &std::path::Path| std::fs::read_to_string(file).unwrap_or_default();
+    let (mut device, port) = create_pty_pair();
+    let mut direct = Command::new(env!("CARGO_BIN_EXE_bothwire"));
+    direct
+        .args(["direct", &port])
+        .env("BOTHWIRE_SOCKET_DIR", dir.path())
+        .env("BOTHWIRE_MCP_REGISTRY", "/dev/null")
+        // Kept open: the session has no need of a keyboard.
+        .stdin(Stdio::piped())
+        .stdout(std::fs::File::create(&data).unwrap())
+        .stderr(std::fs::File::create(&messages).unwrap());
+    // No controlling terminal: raw mode is not for the one that runs the tests.
+    unsafe {
+        direct.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    };
+    let _child = KillOnDrop(direct.spawn().expect("spawn bothwire direct"));
+    let socket = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "sock"))
+    };
+    assert!(
+        wait_until(Duration::from_secs(20), || read(&messages)
+            .contains("Connected to")),
+        "{}",
+        read(&messages)
+    );
+    device.write_all(b"login: ").unwrap();
+    assert!(wait_until(Duration::from_secs(5), || read(&data) == "login: "));
+
+    let session = std::os::unix::net::UnixStream::connect(socket().expect("a socket")).unwrap();
+    session
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut answers = BufReader::new(&session);
+    let mut ask = |command: &str| {
+        writeln!(&session, "{command}").unwrap();
+        let mut answer = String::new();
+        answers.read_line(&mut answer).expect("an answer");
+        answer
+    };
+    for text in ["one", "two"] {
+        let log = format!(r#"{{"cmd": "log", "message": "{text}", "level": "pass"}}"#);
+        assert!(ask(&log).contains(r#""ok":true"#));
+    }
+    let stopped = ask(r#"{"cmd": "breakpoint", "message": "Ready?"}"#);
+    assert!(stopped.contains("need the Bothwire app"), "{stopped}");
+
+    let said = read(&messages);
+    assert!(
+        said.contains("\r\n[script:pass] one\r\n[script:pass] two\r\n"),
+        "{said:?}"
+    );
+    assert_eq!(read(&data), "login: ");
+}
+
 struct KillOnDrop(Child);
 
 impl Drop for KillOnDrop {

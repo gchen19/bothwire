@@ -142,9 +142,12 @@ pub struct ScriptDeps {
     /// raw RX bytes. Defaults to an empty dispatcher; subscribe handlers
     /// register into it.
     pub rx_observers: Arc<RxObservers>,
+    /// The clients subscribed to `script-log`. Each gets the finished event
+    /// line of every `log` command.
+    pub script_log_observers: Arc<RxObservers>,
     /// Called whenever the script sends a `log` or `breakpoint` command so
     /// the owner's UI can surface it. Default is a no-op (see `null_sink`)
-    /// for CLI/test contexts that don't need events.
+    /// for tests that don't need events.
     pub event_sink: Arc<EventSink>,
     /// Gate the script blocks on when it hits a breakpoint. The owner's UI
     /// releases it via `BreakpointGate::release`.
@@ -210,8 +213,8 @@ fn emit_client_count(deps: &ScriptDeps, session_id: &str, delta: i32) {
 }
 
 /// Callback invoked for script-initiated events (log messages, breakpoints).
-/// The owner wires this to `AppHandle::emit` in the GUI or a stdout printer
-/// in the CLI.
+/// The owner wires this to `AppHandle::emit` in the GUI, or to stderr in
+/// `bothwire direct`.
 pub type EventSink = dyn Fn(&str, serde_json::Value) + Send + Sync;
 
 /// A no-op EventSink for contexts that don't forward events.
@@ -558,6 +561,9 @@ impl Drop for ScriptServer {
     }
 }
 
+/// How many events of the script log wait for a client that is slow to read.
+const SCRIPT_LOG_QUEUE: usize = 1000;
+
 /// Per-client state: tokens of registered observers so they can be torn
 /// down on disconnect or when `unsubscribe` is received.
 #[derive(Default)]
@@ -565,6 +571,7 @@ struct ClientSubscriptions {
     hex_token: Option<Uuid>,
     decoder_token: Option<Uuid>,
     rx_token: Option<Uuid>,
+    script_log_token: Option<Uuid>,
 }
 
 /// Handle a single connected client — read lines, dispatch commands, write responses.
@@ -718,6 +725,11 @@ fn handle_client(
         }
 
         if write_line(&writer, &response).is_err() {
+            break;
+        }
+        // The Python client of v0.1.0 ignores the error, and would go on to what
+        // the breakpoint was to guard (gh #433).
+        if cmd == "breakpoint" && deps.host_pid.is_some() {
             break;
         }
     }
@@ -927,7 +939,10 @@ fn handle_subscribe(
         _ => return error_response("Missing or empty 'channels' array"),
     };
 
-    let valid: std::collections::HashSet<&str> = ["hex", "decoder", "rx"].iter().copied().collect();
+    let valid: std::collections::HashSet<&str> = ["hex", "decoder", "rx", "script-log"]
+        .iter()
+        .copied()
+        .collect();
     let mut requested: Vec<String> = Vec::new();
     for v in channels {
         match v.as_str() {
@@ -938,7 +953,7 @@ fn handle_subscribe(
             }
             Some(s) => {
                 return error_response(&format!(
-                    "Invalid channels: {}. Valid: hex, decoder, rx",
+                    "Invalid channels: {}. Valid: hex, decoder, rx, script-log",
                     s
                 ));
             }
@@ -987,18 +1002,37 @@ fn handle_subscribe(
         subs.lock().unwrap().rx_token = Some(token);
     }
 
+    if requested.iter().any(|s| s == "script-log") {
+        // Written by a thread of its own: a client that does not read, such as a
+        // suspended `bothwire follow`, misses events instead of stopping the script.
+        let w = writer.clone();
+        let (queue, events) = std::sync::mpsc::sync_channel::<String>(SCRIPT_LOG_QUEUE);
+        std::thread::spawn(move || {
+            for line in events {
+                write_raw(&w, &line);
+            }
+        });
+        let token = deps
+            .script_log_observers
+            .register(Box::new(move |line: &[u8]| {
+                let _ = queue.try_send(String::from_utf8_lossy(line).into_owned());
+            }));
+        subs.lock().unwrap().script_log_token = Some(token);
+    }
+
     let mut sorted = requested.clone();
     sorted.sort();
     serde_json::json!({"ok": true, "subscribed": sorted}).to_string()
 }
 
 fn teardown_subscriptions(subs: &Arc<Mutex<ClientSubscriptions>>, deps: &ScriptDeps) {
-    let (hex_t, dec_t, rx_t) = {
+    let (hex_t, dec_t, rx_t, log_t) = {
         let mut s = subs.lock().unwrap();
         (
             s.hex_token.take(),
             s.decoder_token.take(),
             s.rx_token.take(),
+            s.script_log_token.take(),
         )
     };
     if let Some(t) = hex_t {
@@ -1013,6 +1047,9 @@ fn teardown_subscriptions(subs: &Arc<Mutex<ClientSubscriptions>>, deps: &ScriptD
     }
     if let Some(t) = rx_t {
         deps.rx_observers.remove(&t);
+    }
+    if let Some(t) = log_t {
+        deps.script_log_observers.remove(&t);
     }
 }
 
@@ -1839,6 +1876,12 @@ fn handle_log(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
             "tsMs": now_ms(),
         }),
     );
+    let event = serde_json::json!({
+        "event": "script-log",
+        "data": {"level": level, "text": message, "timestamp": iso8601_now()},
+    });
+    deps.script_log_observers
+        .dispatch(format!("{event}\n").as_bytes());
     ok_response()
 }
 
@@ -1851,8 +1894,15 @@ fn now_ms() -> u64 {
 
 /// Pause the script until the owner's UI releases the breakpoint. The script
 /// blocks here until `BreakpointGate::release` (Continue) or `::abort`
-/// (Stop) is called.
+/// (Stop) is called. A session without the app has nobody to do that, so there
+/// it is an error (gh #433).
 fn handle_breakpoint(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
+    if deps.host_pid.is_some() {
+        return error_response(
+            "Breakpoints need the Bothwire app, because only its Continue button can end one. \
+             Open the port in the app, or remove the breakpoint.",
+        );
+    }
     let message = parsed
         .get("message")
         .and_then(|v| v.as_str())
@@ -2199,6 +2249,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -2232,6 +2283,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -2414,6 +2466,47 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["aborted"], true);
+    }
+
+    /// gh #433: `bothwire direct` has no Continue button, so the script waited for
+    /// ever. A client that ignores the error must not get past the breakpoint.
+    #[test]
+    fn test_breakpoint_without_the_app_is_an_error_and_ends_the_connection() {
+        let socket_path = ipc::socket_path(&format!("test-bp-{}", std::process::id()));
+        let mut server = ScriptServer::with_path(&socket_path);
+        let mut deps = make_deps();
+        deps.host_pid = Some(1);
+        server.start(Arc::new(deps));
+        std::thread::sleep(Duration::from_millis(200));
+
+        let stream = LocalStream::connect(&socket_path).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (reader, mut writer) = stream.into_split().expect("split");
+        writer
+            .write_all(b"{\"cmd\":\"breakpoint\",\"message\":\"About to erase\"}\n")
+            .unwrap();
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("an answer");
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"]
+            .as_str()
+            .unwrap()
+            .contains("need the Bothwire app"));
+
+        // An end or a reset, but not a timeout: that would be an open connection.
+        line.clear();
+        if let Err(e) = reader.read_line(&mut line) {
+            use std::io::ErrorKind::{TimedOut, WouldBlock};
+            assert!(!matches!(e.kind(), TimedOut | WouldBlock), "still open");
+        }
+        assert_eq!(line, "");
+        drop(reader);
+        drop(writer);
+        server.stop();
     }
 
     #[test]
@@ -2720,6 +2813,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -2745,6 +2839,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -2786,6 +2881,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -3473,6 +3569,7 @@ mod tests {
             receive_buffer,
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -3984,6 +4081,7 @@ mod tests {
             receive_buffer: Arc::new(ReceiveBuffer::new()),
             logger: Arc::new(Mutex::new(SessionLogger::new())),
             rx_observers: Arc::new(RxObservers::new()),
+            script_log_observers: Arc::new(RxObservers::new()),
             event_sink: null_sink(),
             breakpoint_gate: Arc::new(BreakpointGate::new()),
             step_gate: Arc::new(StepGate::new()),
@@ -4205,6 +4303,59 @@ mod tests {
         assert_eq!(v["event"], "rx");
         assert_eq!(v["data"]["text"], "hello\r\n");
         assert_eq!(v["data"]["length"], 7);
+    }
+
+    /// gh #433
+    #[test]
+    fn test_subscribed_client_receives_script_log_event() {
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        client_side
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .ok();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+
+        let parsed = serde_json::json!({"cmd": "subscribe", "channels": ["script-log"]});
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+        dispatch_command(r#"{"cmd":"log","message":"25 °C","level":"pass"}"#, &deps);
+
+        let mut line = String::new();
+        BufReader::new(client_side)
+            .read_line(&mut line)
+            .expect("read event line");
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["event"], "script-log");
+        assert_eq!(v["data"]["level"], "pass");
+        assert_eq!(v["data"]["text"], "25 °C");
+
+        teardown_subscriptions(&subs, &deps);
+        assert!(deps.script_log_observers.is_empty());
+    }
+
+    /// A suspended `bothwire follow --script-log` must not stop the script (gh #433).
+    #[test]
+    fn test_a_client_that_does_not_read_the_script_log_does_not_block_it() {
+        let deps = make_arc_deps();
+        let (client_side, server_side) = unix_pair();
+        let writer = Arc::new(Mutex::new(server_side));
+        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
+        let parsed = serde_json::json!({"cmd": "subscribe", "channels": ["script-log"]});
+        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let script_deps = deps.clone();
+        std::thread::spawn(move || {
+            let log = serde_json::json!({"cmd": "log", "message": "x".repeat(1000)}).to_string();
+            for _ in 0..SCRIPT_LOG_QUEUE + 1000 {
+                dispatch_command(&log, &script_deps);
+            }
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(20)).is_ok());
+
+        teardown_subscriptions(&subs, &deps);
+        drop(client_side);
     }
 
     #[test]
