@@ -203,7 +203,7 @@ describe("theme tokens", () => {
         expect(
           ratio,
           `${name} ${token} (${t[token]}) is ${ratio.toFixed(2)}:1 on ${bg}`
-        ).toBeGreaterThanOrEqual(3);
+        ).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
@@ -310,20 +310,153 @@ describe("theme tokens", () => {
     }
   });
 
-  it("keeps every decoder name colour legible on a hovered message", () => {
+  /**
+   * Text on a filled button, badge or box, and coloured text on a pane:
+   * [background, texts], read the same way (gh #455). Buttons are listed at rest
+   * and under the mouse; none has a style of its own for focus or while pressed.
+   */
+  const FILLS: [string, string[]][] = [
+    // Buttons
+    [".btn-connect", [".btn-connect"]],
+    [".btn-connect:hover:not(:disabled)", [".btn-connect"]],
+    [".btn-delete-yes", [".btn-delete-yes"]],
+    [".btn-delete-yes:hover", [".btn-delete-yes"]],
+    [".btn-cancel", [".btn-cancel"]],
+    [".btn-cancel:hover", [".btn-cancel"]],
+    [".segmented-btn", [".segmented-btn"]],
+    [".segmented-btn:hover", [".segmented-btn:hover"]],
+    [".segmented-btn.active", [".segmented-btn.active"]],
+    [".modbus-mode-btn.active", [".modbus-mode-btn.active"]],
+    [".modbus-read-btn", [".modbus-read-btn"]],
+    [".modbus-read-btn:hover:not(:disabled)", [".modbus-read-btn"]],
+    [".toolbar-btn", [".toolbar-btn", ".toolbar-btn.active", ".router-emergency-btn"]],
+    [".toolbar-btn:hover:not(:disabled)", [".toolbar-btn", ".toolbar-btn.active:hover:not(:disabled)"]],
+    [".router-emergency-btn:hover", [".router-emergency-btn:hover"]],
+    ['.toolbar-toggle[aria-pressed="true"]', ['.toolbar-toggle[aria-pressed="true"]']],
+    [".keybinding-key", [".keybinding-key", ".keybinding-key.conflict"]],
+    [".keybinding-key.recording", [".keybinding-key.recording"]],
+    // Badges and message boxes
+    [".status-throttled", [".status-throttled"]],
+    [".status-driven", [".status-driven"]],
+    [".router-state-idle", [".router-state-idle"]],
+    [".router-state-running", [".router-state-running"]],
+    [".router-state-paused", [".router-state-paused"]],
+    [".router-state-stopped", [".router-state-stopped"]],
+    [".router-state-error", [".router-state-error"]],
+    [".script-panel-error", [".script-panel-error"]],
+    [".batch-error", [".batch-error"]],
+    [".modbus-error", [".modbus-error"]],
+    [
+      ".script-breakpoint-banner",
+      [".script-breakpoint-banner", ".script-breakpoint-banner-text strong"],
+    ],
+    // Marks and coloured text
+    [".hex-view", [".hex-dir-tx", ".hex-dir-rx"]],
+    [".hex-view-toolbar", [".hex-tx-dot", ".hex-rx-dot"]],
+    [".decoder-pane", [".hex-dir-tx", ".hex-dir-rx"]],
+    [".decoder-fields", [".decoder-field-name", ".decoder-field-value"]],
+    [".router-counters", [".router-counter.a-to-b", ".router-counter.b-to-a"]],
+    [
+      ".activity-panel",
+      [
+        ".activity-session",
+        ".activity-action",
+        ".activity-panel-error",
+        ".activity-entry.failed .activity-action,\n.activity-entry.failed .activity-detail",
+      ],
+    ],
+    [
+      ".modbus-frame-log",
+      ["cyan", "green", "yellow", "gray"].map((c) => `.modbus-frame-${c} .modbus-frame-summary`),
+    ],
+    [
+      ".script-panel-log",
+      ["info", "warning", "error", "pass", "fail", "stdout", "stderr"]
+        .map((l) => `.script-log-line.level-${l} .script-log-level`)
+        .concat(["error", "pass", "fail", "stdout", "stderr"].map((l) => `.script-log-line.level-${l}`)),
+    ],
+    [
+      ".script-panel-editor",
+      ["keyword", "string", "comment", "number", "decorator", "builtin"].map((k) => `.py-${k}`),
+    ],
+    [".script-panel-editor-gutter", [".script-panel-editor-gutter"]],
+    [".batch-select-bar", [".batch-select-bar button"]],
+    [".batch-progress-bar", [".tally-pass", ".tally-fail"]],
+    [".dialog", [".settings-error"]],
+    // The webview's own placeholder grey is 2.35:1 on a white field.
+    [".form-input", ["::placeholder"]],
+    [".decoder-search", ["::placeholder"]],
+  ];
+
+  it.each(FILLS)("keeps the text on %s legible in every theme", (fill, texts) => {
+    const bg = tokenOf(fill, "background");
+    for (const theme of THEMES) {
+      const t = tokens(selectorFor(theme.name));
+      for (const text of texts) {
+        const fg = tokenOf(text, "color");
+        const ratio = contrast(t[fg], t[bg]);
+        expect(
+          ratio,
+          `${theme.name}: ${text} (${fg}) is ${ratio.toFixed(2)}:1 on ${bg}`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("keeps a pressed toolbar toggle legible under the mouse", () => {
+    // Its hover is a filter, which brightens the text and the fill alike.
+    const amount = Number(
+      /\[aria-pressed="true"\]:hover:not\(:disabled\) \{[^}]*brightness\(([\d.]+)\)/.exec(CSS)?.[1]
+    );
+    const brighten = (hex: string) =>
+      "#" +
+      (hex.length === 4 ? [...hex.slice(1)].map((c) => c + c) : hex.slice(1).match(/../g)!)
+        .map((c) => Math.min(255, Math.round(parseInt(c, 16) * amount)))
+        .map((c) => c.toString(16).padStart(2, "0"))
+        .join("");
+    for (const theme of THEMES) {
+      const t = tokens(selectorFor(theme.name));
+      const ratio = contrast(brighten(t["--accent-fg"]), brighten(t["--accent"]));
+      expect(ratio, `${theme.name}: ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("keeps the reason a transfer failed legible", () => {
+    // Coloured in code. The box is --surface-4, as is the dialog.
+    for (const [file, testId] of [
+      ["TransferProgress", "transfer-error-message"],
+      ["TransferDialog", "transfer-error"],
+    ]) {
+      const source = readFileSync(resolve(process.cwd(), `src/components/${file}.tsx`), "utf8");
+      const element = source
+        .split(/<div\b/)
+        .find((part) => part.includes(`data-testid="${testId}"`));
+      const fg = /color: "var\((--[\w-]+)\)"/.exec(element ?? "")?.[1];
+      expect(fg, `${file}: no colour found`).toBeDefined();
+      for (const theme of THEMES) {
+        const t = tokens(selectorFor(theme.name));
+        const ratio = contrast(t[fg!], t["--surface-4"]);
+        expect(ratio, `${theme.name}: ${fg} is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("keeps every decoder name colour legible, on a hovered message too", () => {
     // These are picked in code, by the colour name a decoder gives.
     const source = readFileSync(resolve(process.cwd(), "src/components/DecoderPane.tsx"), "utf8");
     const palette = [...source.matchAll(/^ {4}(\w+): readToken\("(--[\w-]+)"/gm)];
     expect(palette.length).toBeGreaterThan(0);
-    const bg = tokenOf(".decoder-message-header:hover", "background");
-    for (const theme of THEMES) {
-      const t = tokens(selectorFor(theme.name));
-      for (const [, name, fg] of palette) {
-        const ratio = contrast(t[fg], t[bg]);
-        expect(
-          ratio,
-          `${theme.name}: ${name} (${fg}) is ${ratio.toFixed(2)}:1 on ${bg}`
-        ).toBeGreaterThanOrEqual(4.5);
+    for (const row of [".decoder-pane", ".decoder-message-header:hover"]) {
+      const bg = tokenOf(row, "background");
+      for (const theme of THEMES) {
+        const t = tokens(selectorFor(theme.name));
+        for (const [, name, fg] of palette) {
+          const ratio = contrast(t[fg], t[bg]);
+          expect(
+            ratio,
+            `${theme.name}: ${name} (${fg}) is ${ratio.toFixed(2)}:1 on ${bg}`
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
   });

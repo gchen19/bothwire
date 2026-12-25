@@ -58,3 +58,21 @@ test("a popover taller than the window scrolls inside it", async ({ page }) => {
   await page.mouse.wheel(0, 500);
   await expect(page.getByTestId("transfer-btn")).toBeInViewport({ ratio: 1 });
 });
+
+test("a switched-on control in the ⋯ menu keeps its fill, which its text colour needs", async ({ page }) => {
+  await boot(page, "serial");
+  await page.getByTestId("script-toggle").click();
+  await page.getByTestId("script-overflow").click();
+  const toggle = page.getByTestId("script-log-toggle");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  const accent = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement("i"));
+    probe.style.background = "var(--accent)";
+    return getComputedStyle(probe).backgroundColor;
+  });
+  await expect(toggle).toHaveCSS("background-color", accent);
+  await toggle.hover();
+  // Longer than the transition, so that the fill it had before cannot pass.
+  await page.waitForTimeout(300);
+  await expect(toggle).toHaveCSS("background-color", accent);
+});

@@ -50,9 +50,9 @@ interface Violation {
   nodes: { target: unknown[] }[];
 }
 
-/** Run axe against the current screen, or one part of it, and report what it found. */
-async function audit(screen: string, part?: string): Promise<Violation[]> {
-  const builder = new AxeBuilder({ client: browser })
+/** Run axe against the current screen and report what it found. */
+async function audit(screen: string): Promise<Violation[]> {
+  const results = await new AxeBuilder({ client: browser })
     // Legacy mode runs axe in the top document only, without switching
     // WebDriver contexts to walk frames. tauri-driver's wry target does not
     // expose window handles the way a browser does, so the default path fails
@@ -62,9 +62,8 @@ async function audit(screen: string, part?: string): Promise<Violation[]> {
     // The xterm canvas is a rendering surface, not a document: axe flags its
     // internal helper nodes (the hidden textarea, the accessibility tree xterm
     // maintains itself) in ways the app cannot act on.
-    .exclude(".terminal-container");
-  if (part) builder.include(part);
-  const results = await builder.analyze();
+    .exclude(".terminal-container")
+    .analyze();
 
   const violations = results.violations as unknown as Violation[];
   for (const v of violations) {
@@ -182,10 +181,10 @@ suite("Bothwire UI accessibility", () => {
     await $(".macro-editor-item.selected").waitForExist({ timeout: 10_000 });
     await setTheme("dark");
     findings.set("macro-editor", await audit("macro-editor"));
-    // Only the list in the light theme: the form's Save button, like every
-    // dialog's main button, is still black on blue there (3.33:1).
+    // The light theme too: its Save button, like every dialog's main button, was
+    // once black on blue (gh #455).
     await setTheme("light");
-    findings.set("macro-editor-light", await audit("macro-editor-light", ".macro-editor-list"));
+    findings.set("macro-editor-light", await audit("macro-editor-light"));
     await setTheme("dark");
     await tap('[data-testid="macro-editor-close"]');
   });

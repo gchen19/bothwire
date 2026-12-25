@@ -273,7 +273,7 @@ export default function TransferProgress({ onClose }: TransferProgressProps) {
         {isFailed && progress.state.message && (
           <div
             style={{
-              color: "var(--xfer-err)",
+              color: "var(--err-text)",
               fontSize: "12px",
               marginTop: "8px",
             }}

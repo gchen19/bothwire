@@ -21,11 +21,13 @@ html {
   --state-running-glow: #3ea0ff80;
   --selection-bg: #094771;
   --accent-blue: #007acc;
-  /* The status bar is --accent-blue in *both* themes, so its foreground is not
-     theme-dependent — it is white either way. It used to inherit --fg-bright,
-     which is #000 in the light theme: black on blue, 3.33:1 (gh #273). */
+  /* Text on a solid blue or red fill: the status bar, main buttons, the active
+     segment, delete buttons. Those fills are deep in *both* themes, so it is white
+     either way. --fg-bright is #000 in the light theme: black on blue, 3.33:1
+     (gh #273, gh #455). */
   --status-fg: #fff;
-  --accent-blue-bright: #0098ff;
+  /* Darker, not brighter: white on --accent-blue has nothing to spare (4.51:1). */
+  --accent-blue-hover: #006bb3;
   --state-running: #3ea0ff;
   --accent-cyan: #4fc3f7;
   --info-blue: #569cd6;
@@ -91,7 +93,7 @@ html {
   --ok-bg: #1a3a2a;
 
   /* Red */
-  --err: #e05050;
+  --err: #cb4848;
   --err-2: #e06c75;
   --err-bright: #ff5050;
   --err-text: #ff7676;
@@ -114,7 +116,6 @@ html {
   --syntax-variable: #9cdcfe;
   --syntax-class: #e5c07b;
   --syntax-comment: #6a9955;
-  --syntax-error: #f44747;
 
   /* Terminal (xterm) — read at runtime by App.tsx via getComputedStyle */
   --terminal-bg: #1e1e1e;
@@ -194,11 +195,11 @@ html {
   --selection-bg: #cfe3fb;
   --accent-blue: #005fb8;
   --status-fg: #fff;
-  --accent-blue-bright: #0078d4;
+  --accent-blue-hover: #00509c;
   --state-running: #0a7ea4;
   --accent-cyan: #0a7ea4;
-  --info-blue: #0070c1;
-  --link: #0066bf;
+  --info-blue: #0065af;
+  --link: #0063ba;
   --info-bg: #e7f3ff;
   --info-border: #b3d4f0;
   /* Kept distinct — Modbus action button hover/active tint. */
@@ -206,7 +207,7 @@ html {
 
   /* Yellow / warn — darkened so it reads on white */
   --warn-amber-glow: #b5890080;
-  --warn-bright: #8a6900;
+  --warn-bright: #846400;
   --warn: #7a5c00;
   --warn-amber: #b58900;
   --warn-amber-2: #9a6f00;
@@ -215,7 +216,8 @@ html {
   --warn-bg-soft: #f8eecb;
 
   /* Surface scale — white editor + light-gray chrome (see dark block for the
-     semantic meaning of each level). */
+     semantic meaning of each level). --surface-1 is the darkest of them, so it is
+     what a text colour of this theme must be readable on (gh #455). */
   --surface-1: #e2e2e2;
   --bg: #ffffff;
   --surface-3: #f3f3f3;
@@ -235,10 +237,10 @@ html {
   --fg-disabled: #a0a0a0;
 
   /* Teal-green / accent — darkened for white-bg contrast */
-  --accent: #0a7d6e;
+  --accent: #097063;
   --accent-fg: #fff;
   --ok: #1a7f37;
-  --ok-bright: #2da44e;
+  --ok-bright: #1f7236;
   --ok-text: #116329;
   --ok-text-bright: #0a5223;
   --ok-bg: #dafbe1;
@@ -249,11 +251,11 @@ html {
   --err-bright: #e5484d;
   --err-text: #a40e26;
   --err-text-2: #b42318;
-  --err-text-soft: #c4361f;
-  --err-text-softer: #d23f2a;
+  --err-text-soft: #b0311c;
+  --err-text-softer: #b53624;
   --err-orange: #bc4c00;
   --err-orange-soft: #a84300;
-  --warn-orange: #bc4c00;
+  --warn-orange: #a94400;
   --warn-orange-2: #a84300;
   /* Error-background ramp: strong (borders/emphasis) → fill → soft fill */
   --err-bg-strong: #ffd5d0;
@@ -261,13 +263,12 @@ html {
   --err-bg-soft: #ffece9;
 
   /* Syntax — VS Code Light+ */
-  --syntax-keyword: #af00db;
+  --syntax-keyword: #a500cf;
   --syntax-string: #a31515;
   --syntax-function: #795e26;
   --syntax-variable: #001080;
   --syntax-class: #267f99;
-  --syntax-comment: #008000;
-  --syntax-error: #cd3131;
+  --syntax-comment: #007400;
 
   /* Terminal — light editor surface */
   --terminal-bg: #ffffff;
@@ -297,12 +298,10 @@ html {
   --ansi-bright-cyan: #00627a;
   --ansi-bright-white: #767676;
 
-  /* Hex byte palette — darkened for white-bg contrast. `printable` is the
-     most common byte class in the view and sat at 3.58:1 on --surface-1;
-     nudged to 4.72:1 (gh #180). */
+  /* Hex byte palette — each clears 4.5:1 on --surface-1 (gh #180, gh #455). */
   --hex-printable: #076a89;
-  --hex-control: #cf222e;
-  --hex-high: #8a6900;
+  --hex-control: #c1202b;
+  --hex-high: #7d5f00;
 
   /* File-transfer modal accents */
   --xfer-ok: #1a7f37;
@@ -789,6 +788,10 @@ html, body, #root {
   color: var(--accent);
 }
 
+.toolbar-btn.active:hover:not(:disabled) {
+  color: var(--fg);
+}
+
 .toolbar-separator {
   width: 1px;
   height: 20px;
@@ -921,12 +924,16 @@ html, body, #root {
   width: 100%;
   justify-content: flex-start;
   border: none;
-  background: transparent;
   padding: 6px;
   font-size: 12px;
 }
+/* Not a pressed toggle: its text colour needs its fill (gh #455). */
+.toolbar-overflow-panel > .toolbar-btn,
+.toolbar-overflow-panel > .toolbar-toggle:not([aria-pressed="true"]) {
+  background: transparent;
+}
 .toolbar-overflow-panel > .toolbar-btn:hover:not(:disabled),
-.toolbar-overflow-panel > .toolbar-toggle:hover:not(:disabled) {
+.toolbar-overflow-panel > .toolbar-toggle:not([aria-pressed="true"]):hover:not(:disabled) {
   background: var(--surface-5);
 }
 
@@ -1503,14 +1510,14 @@ html, body, #root {
 .activity-panel-error {
   padding: 4px 8px;
   font-size: 10px;
-  color: var(--syntax-error);
+  color: var(--err-text);
   border-bottom: 1px solid var(--surface-5);
 }
 
 /* Only the global feed shows this column, so it must not reserve space in the
    single-session view. */
 .activity-session {
-  color: var(--accent-blue);
+  color: var(--info-blue);
   flex: 0 0 auto;
 }
 
@@ -1672,11 +1679,11 @@ html, body, #root {
 }
 
 /* Status-bar badge for the selected session. Sits on --accent-blue like the
-   throttled pill, so it reuses that foreground token rather than a raw hex. */
+   throttled pill, so it reuses those tokens rather than a raw hex. */
 .status-driven {
   font-weight: 600;
   color: var(--status-throttled-fg);
-  background: var(--warn-bright);
+  background: var(--status-throttled-bg);
   border-radius: 3px;
   padding: 0 6px;
   margin-right: 8px;
@@ -2311,7 +2318,7 @@ html, body, #root {
   flex: 0 0 auto;
   padding: 6px 6px 6px 10px;
   background: var(--surface-1);
-  color: var(--border-strong);
+  color: var(--fg-faint);
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.4;
@@ -2339,7 +2346,7 @@ html, body, #root {
 .py-string { color: var(--ok-bright); }
 .py-comment { color: var(--fg-faint); font-style: italic; }
 .py-number { color: var(--warn-orange-2); }
-.py-decorator { color: var(--warn-amber); }
+.py-decorator { color: var(--warn); }
 .py-builtin { color: var(--accent); }
 
 /* ── Batch Script Sidebar ── */
@@ -2687,8 +2694,8 @@ html, body, #root {
   margin-right: 2px;
 }
 .script-log-line.level-info .script-log-level { color: var(--link); }
-.script-log-line.level-warning .script-log-level { color: var(--warn-amber); }
-.script-log-line.level-error .script-log-level { color: var(--err-bright); }
+.script-log-line.level-warning .script-log-level { color: var(--warn); }
+.script-log-line.level-error .script-log-level { color: var(--err-text); }
 .script-log-line.level-error { color: var(--err-text-soft); }
 .script-log-line.level-pass .script-log-level { color: var(--ok-text); }
 .script-log-line.level-pass { color: var(--ok-text-bright); }
@@ -2941,7 +2948,7 @@ html, body, #root {
   border-color: var(--accent-cyan);
 }
 
-.form-input::placeholder {
+::placeholder {
   color: var(--fg-faint);
 }
 
@@ -3142,11 +3149,11 @@ select.form-select {
 .btn-connect {
   background: var(--accent-blue);
   border-color: var(--accent-blue);
-  color: var(--fg-bright);
+  color: var(--status-fg);
 }
 
 .btn-connect:hover:not(:disabled) {
-  background: var(--accent-blue-bright);
+  background: var(--accent-blue-hover);
 }
 
 .btn-connect:disabled {
@@ -3605,13 +3612,13 @@ select.form-select {
 .btn-delete-yes {
   background: var(--err);
   border-color: var(--err);
-  color: var(--fg-bright);
+  color: var(--status-fg);
   padding: 2px 8px;
   font-size: 11px;
 }
 
 .btn-delete-yes:hover {
-  background: var(--err-bright);
+  background: var(--status-lost-bg);
 }
 
 .btn-cancel-small {
@@ -3738,8 +3745,8 @@ select.form-select {
 .router-state-idle { background: var(--surface-5); color: var(--fg-faint); }
 .router-state-running { background: var(--ok-bg); color: var(--accent); }
 .router-state-paused { background: var(--warn-bg); color: var(--syntax-function); }
-.router-state-stopped { background: var(--err-bg-soft); color: var(--err-orange); }
-.router-state-error { background: var(--err-bg-soft); color: var(--err-orange); }
+.router-state-stopped { background: var(--err-bg-soft); color: var(--err-orange-soft); }
+.router-state-error { background: var(--err-bg-soft); color: var(--err-orange-soft); }
 
 .router-toolbar-actions {
   display: flex;
@@ -3752,6 +3759,7 @@ select.form-select {
 }
 .router-emergency-btn:hover {
   background: var(--err-bg-strong) !important;
+  color: var(--err-orange-soft) !important;
 }
 
 .router-counters {
@@ -4143,7 +4151,7 @@ select.form-select {
 
 .segmented-btn.active {
   background: var(--accent-blue);
-  color: var(--fg-bright);
+  color: var(--status-fg);
 }
 
 /* ── Context Menu ── */
@@ -4328,7 +4336,7 @@ select.form-select {
 
 .keybinding-key.conflict {
   border-color: var(--err-2);
-  color: var(--err-2);
+  color: var(--err-text);
 }
 
 .keybinding-unbound {
@@ -4364,7 +4372,7 @@ select.form-select {
 }
 
 .settings-error {
-  color: var(--err-2);
+  color: var(--err-text);
   font-size: 12px;
   margin: 4px 0;
 }
