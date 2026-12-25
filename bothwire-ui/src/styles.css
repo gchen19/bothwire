@@ -2831,10 +2831,10 @@ html, body, #root {
    2.21:1, both under the 3:1 floor for a non-text indicator. So neither half of
    the control was actually legible against the blue.
 
-   The white ring is what gives the dot its boundary contrast (4.51:1 dark,
-   6.31:1 light) while the accent fill keeps the colour; filled-vs-hollow then
-   carries the state without relying on hue, which is the same choice the
-   connection indicator's ●/○/◐ glyphs already make (gh #179). */
+   The dot is white, like the text (4.51:1 dark, 6.31:1 light): an --accent fill
+   is as dark as the bar in the light theme, 1.05:1, and looked hollow (gh #455).
+   Filled-vs-hollow then carries the state without relying on hue, which is the
+   same choice the connection indicator's ●/○/◐ glyphs already make (gh #179). */
 .modem-led {
   font-size: 10px;
   font-weight: 600;
@@ -2854,7 +2854,7 @@ html, body, #root {
 }
 
 .modem-led.active::before {
-  background: var(--accent);
+  background: var(--status-fg);
   box-shadow: 0 0 4px var(--accent);
 }
 

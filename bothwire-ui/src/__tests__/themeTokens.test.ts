@@ -508,6 +508,21 @@ describe("theme tokens", () => {
     }
   });
 
+  it("tells a lit modem light from an unlit one on every status bar", () => {
+    // An unlit one shows the bar through its ring, so the fill is the whole cue.
+    const fill = tokenOf(".modem-led.active::before", "background");
+    for (const theme of THEMES) {
+      const t = tokens(selectorFor(theme.name));
+      for (const bar of ["--accent-blue", "--status-lost-bg", "--status-retry-bg"]) {
+        const ratio = contrast(t[fill], t[bar]);
+        expect(
+          ratio,
+          `${theme.name}: ${fill} is ${ratio.toFixed(2)}:1 on ${bar}`
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
   it("does not de-emphasise anything on the status bar with opacity", () => {
     // Opacity is the failure a token audit cannot see: the composited colour
     // exists only at paint time, so no amount of measuring the tokens finds it.
