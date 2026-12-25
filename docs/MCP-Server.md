@@ -225,6 +225,9 @@ first. Call again to keep watching.
 | `follow_decoder` | Decoded messages of a session. |
 | `follow_traffic` | Data crossing the router. |
 
+An event `dropped` in the answer of `follow_hex` or `follow_decoder` says that `count`
+events are missing there, because they came faster than they were read.
+
 ### Router
 
 The router joins two serial ports and logs what passes between them. It runs

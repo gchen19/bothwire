@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod app_control_server;
 pub mod bus;
+mod client_queue;
 pub mod config_dir;
 pub mod config_file;
 pub mod decoders;
@@ -736,8 +737,8 @@ fn make_reader_callback(
         // (ACK/NAK/CRC frames) don't pollute those views or starve the engine.
         let mut diverted = false;
         // Subscribed socket clients (`bothwire follow`, MCP `follow_*`) are fed
-        // *outside* the sessions lock: the observers write to sockets, and a
-        // slow reader must not stall every other session's RX path (gh #222).
+        // *outside* the sessions lock, so that they cannot stall every other
+        // session's RX path (gh #222).
         let mut observers = None;
         // Feed raw bytes into per-session hex store, decoder engine, logger, and receive buffer
         if let Ok(mut sessions) = sessions_arc.lock() {
