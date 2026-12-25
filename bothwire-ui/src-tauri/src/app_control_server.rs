@@ -393,14 +393,8 @@ pub fn dispatch_command(json_str: &str, deps: &AppControlDeps) -> String {
             e.stop();
             ok_response()
         }),
-        "router_pause" => with_router(deps, |e| {
-            e.pause();
-            ok_response()
-        }),
-        "router_resume" => with_router(deps, |e| {
-            e.resume();
-            ok_response()
-        }),
+        "router_pause" => with_router(deps, |e| result_response(e.pause())),
+        "router_resume" => with_router(deps, |e| result_response(e.resume())),
         "router_emergency_stop" => with_router(deps, |e| {
             e.emergency_stop();
             ok_response()
@@ -816,10 +810,7 @@ fn handle_router_start(parsed: &serde_json::Value, deps: &AppControlDeps) -> Str
             .unwrap_or(false),
     };
 
-    with_router(deps, move |e| match e.start(config) {
-        Ok(()) => ok_response(),
-        Err(err) => error_response(&err),
-    })
+    with_router(deps, move |e| result_response(e.start(config)))
 }
 
 /// `router_status` — engine state, per-direction byte counters, port
@@ -907,6 +898,13 @@ fn traffic_response(
 
 fn ok_response() -> String {
     serde_json::json!({"ok": true}).to_string()
+}
+
+fn result_response(result: Result<(), String>) -> String {
+    match result {
+        Ok(()) => ok_response(),
+        Err(err) => error_response(&err),
+    }
 }
 
 fn error_response(message: &str) -> String {
@@ -1748,12 +1746,10 @@ mod tests {
 
     #[test]
     fn test_router_lifecycle_commands_ok_when_idle() {
-        // stop/pause/resume/emergency_stop/clear are all safe no-ops on an
-        // idle engine — they must return ok rather than erroring.
+        // stop/emergency_stop/clear are all safe no-ops on an idle engine —
+        // they must return ok rather than erroring.
         let deps = make_deps_with_router();
         for cmd in &[
-            r#"{"cmd": "router_pause"}"#,
-            r#"{"cmd": "router_resume"}"#,
             r#"{"cmd": "router_stop"}"#,
             r#"{"cmd": "router_emergency_stop"}"#,
             r#"{"cmd": "router_clear"}"#,
@@ -1762,6 +1758,20 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
             assert_eq!(v["ok"], true, "{} -> {}", cmd, resp);
         }
+    }
+
+    #[test]
+    fn test_router_pause_and_resume_need_a_running_router() {
+        let deps = make_deps_with_router();
+        for cmd in &[r#"{"cmd": "router_pause"}"#, r#"{"cmd": "router_resume"}"#] {
+            let resp = dispatch_command(cmd, &deps);
+            let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(v["error"], "No router is running", "{} -> {}", cmd, resp);
+        }
+        // Not "Running", which would make router_start refuse.
+        let resp = dispatch_command(r#"{"cmd": "router_status"}"#, &deps);
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["status"]["state"]["state"], "Idle");
     }
 
     #[test]
