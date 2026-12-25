@@ -42,7 +42,7 @@ describe("MacroEditor", () => {
     expect(screen.getByTestId("save-macro-btn")).toBeInTheDocument();
   });
 
-  it("names every field of the form", async () => {
+  it("names the Name, Shortcut and action type fields", async () => {
     const { userEvent } = await import("@testing-library/user-event");
     const user = userEvent.setup();
     render(<MacroEditor {...defaultProps} />);
