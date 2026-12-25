@@ -59,7 +59,7 @@ opens ports by running `bothwire`, which it looks for beside itself and then on
 macOS and Linux:
 
 ```bash
-TAG=v0.1.0
+TAG=v0.1.0-1
 PLATFORM=linux-x86_64      # on macOS: macos-universal
 BASE=https://github.com/gchen19/bothwire/releases/download/$TAG
 curl -fLO $BASE/bothwire-$PLATFORM -O $BASE/bothwire-mcp-$PLATFORM -O $BASE/SHA256SUMS
@@ -71,7 +71,7 @@ sudo install -m 0755 bothwire-mcp-$PLATFORM /usr/local/bin/bothwire-mcp
 Windows (PowerShell):
 
 ```powershell
-$tag  = 'v0.1.0'
+$tag  = 'v0.1.0-1'
 $base = "https://github.com/gchen19/bothwire/releases/download/$tag"
 $dir  = "$env:LOCALAPPDATA\Programs\Bothwire-cli"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null

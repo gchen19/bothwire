@@ -13,8 +13,24 @@ Add entries under **Unreleased** as you merge. `npm run release:bump --
 
 ## [Unreleased]
 
-First public release. Bothwire is a serial terminal for embedded work, with a
-desktop app, a command-line tool and an MCP server that share one engine.
+## [0.1.0-1] - 2026-12-25
+
+First public build, as a pre-release. Bothwire is a serial terminal for embedded
+work, with a desktop app, a command-line tool and an MCP server that share one
+engine.
+
+**This version has not been tested on real boards yet.** Reconnecting, two devices
+at once and file transfers were tested on Linux with emulated USB adapters. On macOS
+and Windows, this version has not been tried with a serial device. If you use it with
+your hardware, please [say how it went](https://github.com/gchen19/bothwire/issues).
+
+Known problems:
+- What `bothwire settings` saves is not used by any command (#431).
+- `bothwire router stop`, `pause`, `resume` and `emergency-stop` do nothing. Use the
+  app or the MCP server (#432).
+- In a script that runs without the app, `breakpoint()` hangs and `log()` is lost (#433).
+- A file transfer can take up to 30 seconds to notice that the device was unplugged
+  (#443).
 
 ### Added
 - Desktop app for macOS, Windows and Linux: serial, SSH and local shell
