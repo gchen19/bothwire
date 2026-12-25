@@ -3606,15 +3606,13 @@ fn router_stop(state: State<AppState>) -> Result<(), String> {
 #[tauri::command]
 fn router_pause(state: State<AppState>) -> Result<(), String> {
     let engine = state.router_engine.lock().unwrap();
-    engine.pause();
-    Ok(())
+    engine.pause()
 }
 
 #[tauri::command]
 fn router_resume(state: State<AppState>) -> Result<(), String> {
     let engine = state.router_engine.lock().unwrap();
-    engine.resume();
-    Ok(())
+    engine.resume()
 }
 
 #[tauri::command]
