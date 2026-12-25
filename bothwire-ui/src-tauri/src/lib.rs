@@ -5204,6 +5204,9 @@ mod tests {
             Ok(())
         }
         fn discard(&self) {}
+        fn port_end(&self) -> Option<serial::PortEnd> {
+            None
+        }
     }
 
     /// gh #412
@@ -5304,6 +5307,82 @@ mod tests {
         // The session was closed meanwhile.
         send("gone", ([EOT, 0], TransferEnd::PortGone));
         assert!(events.lock().unwrap().is_empty());
+    }
+
+    /// The session's own reader sees that the port is gone. A reconnect right after that
+    /// does not keep the transfer alive (gh #443).
+    #[test]
+    fn a_transfer_ends_with_the_port_it_started_on() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Event {
+            Unplug,
+            Replug,
+            Disconnect,
+        }
+        for (event, message) in [
+            (Event::Unplug, "The device was unplugged"),
+            (Event::Replug, "The device was unplugged"),
+            (Event::Disconnect, "The session was disconnected"),
+        ] {
+            let port = test_port::Line::default();
+            let (serial, sent) = test_port::session_on(port.clone(), |_| {});
+            let (sessions, coalescer) = start_at_session(serial);
+            let (line, transfer) = {
+                let sessions_now = sessions.lock().unwrap();
+                let entry = &sessions_now["a"];
+                entry.transfer_active.store(true, Ordering::Relaxed);
+                let rx_buffer = entry.transfer_rx_buffer.clone();
+                let writer = transfer_port(entry).unwrap();
+                let transfer = RunningTransfer {
+                    progress: TransferProgress {
+                        direction: TransferDirection::Receive,
+                        ..TransferProgress::idle()
+                    },
+                    file: Vec::new(),
+                    path: "unused".into(),
+                    session_id: "a".into(),
+                    sessions: sessions.clone(),
+                    rx_buffer: rx_buffer.clone(),
+                    transfer_active: entry.transfer_active.clone(),
+                };
+                let line = Line::new(Box::new(writer), rx_buffer, Arc::default());
+                (line, transfer)
+            };
+            let running = std::thread::spawn(move || {
+                let mut last = TransferProgress::idle();
+                transfer.run(&line, |progress| last = progress);
+                last
+            });
+            assert!(wait_until(Duration::from_secs(5), || {
+                !sent.lock().unwrap().is_empty()
+            }));
+            assert!(!running.is_finished());
+
+            let started = std::time::Instant::now();
+            if event == Event::Disconnect {
+                let mut entry = sessions.lock().unwrap().remove("a").unwrap();
+                entry.shutdown();
+            } else {
+                port.gone.store(true, Ordering::Relaxed);
+            }
+            if event == Event::Replug {
+                assert!(wait_until(Duration::from_secs(5), || {
+                    !sessions.lock().unwrap()["a"].is_connected()
+                }));
+                let slot = sessions.lock().unwrap()["a"].serial_handle().unwrap();
+                *slot.lock().unwrap() = Some(test_port::session(|_| {}).0);
+                assert!(sessions.lock().unwrap()["a"].is_connected());
+            }
+            let ended = running.join().unwrap();
+            let took = started.elapsed();
+            assert_eq!(ended.state, TransferState::Failed(message.into()));
+            assert!(took < Duration::from_secs(1), "{event:?}: {took:?}");
+            // The reader may still be ending, and must not be the last to have the session.
+            if let Some(entry) = sessions.lock().unwrap().get_mut("a") {
+                entry.shutdown();
+            }
+            coalescer.stop();
+        }
     }
 
     #[test]

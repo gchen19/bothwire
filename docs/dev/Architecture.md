@@ -49,8 +49,10 @@ A file transfer is the exception. While one runs, the received bytes go to the t
 only, what it sends is not recorded, and the port refuses what anyone else sends
 (`in_transfer` in `serial.rs`). One that is cancelled or fails tells the device
 first, unless the device has ended its side, and drops what the device was still sending,
-before the terminal gets the line back (`transfer/line.rs`). `transfer::run` answers with
-an `Outcome`. A send whose blocks were all accepted but whose end was not confirmed is
+before the terminal gets the line back (`transfer/line.rs`). When the port closes, the
+transfer still takes what had arrived by then, and ends at once. It belongs to the port it
+started on, so a reconnect does not keep it alive. `transfer::run` answers with an
+`Outcome`. A send whose blocks were all accepted but whose end was not confirmed is
 `Unconfirmed`, not `Failed`. The end goes to the interface with the last
 `transfer-progress` event, and to the session's activity log.
 

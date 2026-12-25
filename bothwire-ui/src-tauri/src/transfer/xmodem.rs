@@ -743,8 +743,9 @@ where
                 after = read_after_eot(&mut recv_fn);
                 if is_end(&after) {
                     // If this ACK is lost, the sender has to tell its user that it
-                    // knows no more: nobody is here to answer the next EOT.
-                    send_fn(&[ACK]).map_err(XmodemError::SendFailed)?;
+                    // knows no more: nobody is here to answer the next EOT. The file is
+                    // complete even if the device is gone (gh #443).
+                    let _ = send_fn(&[ACK]);
                     break;
                 }
                 None

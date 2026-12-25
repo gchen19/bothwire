@@ -963,8 +963,8 @@ where
         )));
     }
 
-    // Send ZRINIT
-    send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
+    // Send ZRINIT. The file is complete even if the device is gone (gh #443).
+    let _ = send_fn(&zrinit.to_hex());
 
     // Step 8: Wait for ZFIN
     let mut more_files = false;
@@ -1692,6 +1692,27 @@ mod prop_tests {
             ZHeader::new(ZFrameType::ZFIN).to_hex(),
         ]
         .concat()
+    }
+
+    /// The device is gone when it has sent the whole file (gh #443).
+    #[test]
+    fn a_whole_file_is_kept_when_the_port_is_gone() {
+        let fin = ZHeader::new(ZFrameType::ZFIN).to_hex();
+        let file = small_file();
+        let mut script = Script::new(file[..file.len() - fin.len()].to_vec());
+        let mut answers = 0;
+        let result = receive_zmodem(
+            |_: &[u8]| {
+                answers += 1;
+                match answers {
+                    1 => Ok(()), // ZRPOS
+                    _ => Err("port closed".into()),
+                }
+            },
+            |n, t| script.recv(n, t),
+            |_, _| {},
+        );
+        assert_eq!(result.unwrap().data, b"abc");
     }
 
     /// `sz` was started in the terminal, which got its ZRQINIT (gh #441).

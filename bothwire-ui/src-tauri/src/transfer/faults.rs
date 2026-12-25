@@ -35,6 +35,8 @@ enum Fault {
     Flip(u8),
     /// Add a byte behind it.
     Insert(u8),
+    /// The port is gone before this byte.
+    Unplug,
 }
 
 /// What happens to the byte with this number, of those that one end sends.
@@ -59,12 +61,21 @@ struct State {
     running: usize,
     ends: [End; 2],
     faults: Faults,
+    unplugged: Option<Duration>,
 }
 
 impl State {
     fn has(&self, end: usize, count: usize) -> bool {
         let last = self.ends[end].inbox.get(count - 1);
-        last.is_some_and(|(at, _)| *at <= self.now)
+        let now = self.unplugged.map_or(self.now, |at| self.now.min(at));
+        last.is_some_and(|(at, _)| *at <= now)
+    }
+
+    fn check_port(&self) -> Result<(), String> {
+        match self.unplugged {
+            Some(at) if at <= self.now => Err("port closed".into()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -86,6 +97,7 @@ struct Port<'a> {
 impl Port<'_> {
     fn send(&self, data: &[u8]) -> Result<(), String> {
         let mut state = self.wire.state.lock().unwrap();
+        state.check_port()?;
         let mut at = state.now;
         let before: usize = state.ends[self.end].sent.iter().map(Vec::len).sum();
         state.ends[self.end].sent.push(data.to_vec());
@@ -103,6 +115,10 @@ impl Port<'_> {
                 Some(Fault::Change(other)) => &[other],
                 Some(Fault::Flip(bits)) => &[byte ^ bits],
                 Some(Fault::Insert(other)) => &[byte, other],
+                Some(Fault::Unplug) => {
+                    state.unplugged = Some(at);
+                    break;
+                }
             };
             // A lost byte takes its time as well.
             at += BYTE;
@@ -111,12 +127,11 @@ impl Port<'_> {
                 state.ends[1 - self.end].inbox.push_back((at, b));
             }
         }
-        drop(self.wait(state, usize::MAX, at));
-        Ok(())
+        self.wait(state, usize::MAX, at).check_port()
     }
 
-    /// Exactly `count` bytes, or `None` after `timeout` with nothing taken, as
-    /// `Line::receive` does it.
+    /// Exactly `count` bytes, or `None` after `timeout` or when the port is gone, with
+    /// nothing taken, as `Line::receive` does it.
     fn receive(&self, count: usize, timeout: Duration) -> Option<Vec<u8>> {
         let mut state = self.wire.state.lock().unwrap();
         let deadline = state.now + timeout;
@@ -168,6 +183,7 @@ impl Port<'_> {
     fn hand_over(&self, state: &mut State) {
         let next = |end: &End| {
             let (count, until) = end.waiting?;
+            let until = state.unplugged.map_or(until, |at| until.min(at));
             let here = end.inbox.get(count - 1);
             Some(here.map_or(until, |(at, _)| until.min(*at)))
         };
@@ -198,6 +214,7 @@ struct Ran<D, A> {
     /// When the app's side was done.
     took: Duration,
     sent: Sent,
+    unplugged: Option<Duration>,
 }
 
 fn run<D: Send, A: Send>(
@@ -211,6 +228,7 @@ fn run<D: Send, A: Send>(
             running: DEVICE,
             ends: Default::default(),
             faults,
+            unplugged: None,
         }),
         turn: Condvar::new(),
         start: Instant::now(),
@@ -232,12 +250,15 @@ fn run<D: Send, A: Send>(
         });
         (device.join().unwrap(), app.join().unwrap())
     });
-    let sent = wire.state.into_inner().unwrap().ends.map(|end| end.sent);
+    let state = wire.state.into_inner().unwrap();
+    let unplugged = state.unplugged;
+    let sent = state.ends.map(|end| end.sent);
     Ran {
         device,
         app,
         took,
         sent,
+        unplugged,
     }
 }
 
@@ -641,6 +662,62 @@ fn one_fault_does_not_end_a_transfer_between_our_own_ends() {
             );
             (ran.device, ran.app, ran.sent)
         });
+    }
+}
+
+/// Unplugged at each byte: the app ends within a second, and says that a file is complete
+/// only if it is (gh #443).
+#[test]
+fn an_unplug_ends_a_transfer_at_any_byte() {
+    for (kind, size) in KINDS {
+        let file = file(size);
+        let send = |faults| {
+            let device = |port: Port| device_receives(port, kind, Manner::RefusesEnd);
+            let ran = run(faults, device, |port| app_sends(port, kind, &file));
+            (ran.app, ran.took, ran.sent, ran.unplugged)
+        };
+        let receive = |faults| {
+            let device = |port: Port| device_sends(port, kind, &file);
+            let ran = run(faults, device, |port| app_receives(port, kind));
+            if let Ok(got) = &ran.app {
+                assert!(is_file(got, &file), "{kind:?}: {} bytes", got.len());
+            }
+            (ran.app.map(drop), ran.took, ran.sent, ran.unplugged)
+        };
+        for (transfer, sending) in [
+            (
+                &send as &dyn Fn(Faults) -> (Result<(), String>, _, Sent, _),
+                true,
+            ),
+            (&receive, false),
+        ] {
+            let (_, _, wire, _) = transfer(Vec::new());
+            for end in [DEVICE, APP] {
+                let ends_with = wire[end].iter().rposition(|piece| piece == &[EOT]);
+                let end_at = ends_with.map(|i| wire[end][..i].iter().map(Vec::len).sum::<usize>());
+                let total: usize = wire[end].iter().map(Vec::len).sum();
+                let answers = if kind == Kind::Ymodem { 4 } else { 1 };
+                for at in 0..total {
+                    let (result, took, _, unplugged) = transfer(vec![(end, at, Fault::Unplug)]);
+                    let what = format!("{kind:?}, sending: {sending}, byte {at} from {end}");
+                    let waited = took.saturating_sub(unplugged.unwrap());
+                    assert!(waited < SECOND, "{what}: {waited:?}");
+                    // The sender's last EOT has every block before it.
+                    match (end_at, result) {
+                        (Some(end), Err(e)) if sending && at >= end => {
+                            assert!(e.contains("confirm the end"), "{what}: {e}")
+                        }
+                        (Some(end), Err(e)) if at > end => panic!("{what}: {e}"),
+                        // The app's last answers come after the whole file: that to the
+                        // end, and for YMODEM those around it.
+                        (_, Err(e)) if !sending && end == APP && at + answers >= total => {
+                            panic!("{what}: {e}")
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 }
 

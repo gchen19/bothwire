@@ -141,6 +141,15 @@ impl From<WriteError> for String {
     }
 }
 
+/// How a session's port came to be closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortEnd {
+    /// The device went away.
+    Lost,
+    /// We closed it.
+    Closed,
+}
+
 /// A handle that writes to a session's port without borrowing the session.
 ///
 /// Taken from [`SerialSession::writer`] under whatever lock guards the
@@ -153,6 +162,8 @@ pub struct SerialWriter {
     write_lock: Arc<Mutex<()>>,
     recording: Arc<Recording>,
     in_transfer: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
     bytes_sent: Arc<AtomicU64>,
     timeout: Duration,
     flow_control: String,
@@ -212,6 +223,19 @@ impl SerialWriter {
     ) -> Result<(), WriteError> {
         let turn = self.wait_for_turn(data.len(), give_up)?;
         self.write_in_turn(&turn, data, &mut |_| {}, give_up)
+    }
+
+    /// Whether the port has closed, and how. It stays that way: a reconnect opens a new
+    /// port, with writers of its own. Everything that was received has been passed on
+    /// by then.
+    pub fn port_end(&self) -> Option<PortEnd> {
+        if self.running.load(Ordering::Acquire) {
+            None
+        } else if self.closed.load(Ordering::Relaxed) {
+            Some(PortEnd::Closed)
+        } else {
+            Some(PortEnd::Lost)
+        }
     }
 
     fn refuse_during_transfer(&self, waiting: usize) -> Result<(), WriteError> {
@@ -379,6 +403,8 @@ pub struct SerialSession {
     port_path: String,
     config: Mutex<SerialConfig>,
     running: Arc<AtomicBool>,
+    /// Set if we closed the port while the device was still there.
+    closed: Arc<AtomicBool>,
     bytes_sent: Arc<AtomicU64>,
     bytes_received: Arc<AtomicU64>,
     read_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -442,6 +468,7 @@ impl SerialSession {
             port_path: port_path.to_string(),
             config: Mutex::new(config.clone()),
             running: Arc::new(AtomicBool::new(true)),
+            closed: Arc::default(),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             bytes_received: Arc::new(AtomicU64::new(0)),
             read_thread: Mutex::new(None),
@@ -470,6 +497,7 @@ impl SerialSession {
     fn for_test(port: Option<Box<dyn SerialPort>>, port_path: &str, config: &SerialConfig) -> Self {
         Self {
             running: Arc::new(AtomicBool::new(port.is_some())),
+            closed: Arc::default(),
             port: Arc::new(Mutex::new(port)),
             write_lock: Arc::new(Mutex::new(())),
             recording: Arc::default(),
@@ -581,12 +609,12 @@ impl SerialSession {
                     // would never show the drop (gh #179).
                     Err(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
                         log::info!("Serial port disconnected (broken pipe)");
-                        running.store(false, Ordering::Relaxed);
+                        running.store(false, Ordering::Release);
                         break;
                     }
                     Err(e) => {
                         log::error!("Serial read error: {}", e);
-                        running.store(false, Ordering::Relaxed);
+                        running.store(false, Ordering::Release);
                         break;
                     }
                 }
@@ -620,6 +648,8 @@ impl SerialSession {
             write_lock: self.write_lock.clone(),
             recording: self.recording.clone(),
             in_transfer: self.in_transfer.clone(),
+            running: self.running.clone(),
+            closed: self.closed.clone(),
             bytes_sent: self.bytes_sent.clone(),
             timeout: *self.write_timeout.lock().unwrap(),
             flow_control: self.config.lock().unwrap().flow_control.clone(),
@@ -640,7 +670,10 @@ impl SerialSession {
 
     /// Close the serial port and stop the read thread
     pub fn close(&self) {
-        self.running.store(false, Ordering::Relaxed);
+        if self.running.load(Ordering::Relaxed) {
+            self.closed.store(true, Ordering::Relaxed);
+        }
+        self.running.store(false, Ordering::Release);
 
         // Drop the port to unblock any pending reads
         {
