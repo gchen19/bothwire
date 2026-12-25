@@ -167,7 +167,7 @@ export default function TransferDialog({ open, onClose, sessionId }: TransferDia
           {error && (
             <div
               data-testid="transfer-error"
-              style={{ color: "var(--xfer-err)", fontSize: 12 }}
+              style={{ color: "var(--err-text)", fontSize: 12 }}
             >
               {error}
             </div>
