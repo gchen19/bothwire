@@ -15,6 +15,7 @@
 //! Linux-only: `serialport` can't open a macOS pty, and Windows has no pty.
 #![cfg(target_os = "linux")]
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
@@ -81,7 +82,7 @@ struct Bench {
     /// What the terminal has shown.
     terminal: Wire,
     transfer_active: Arc<AtomicBool>,
-    transfer_received: Wire,
+    transfer_received: Arc<Mutex<VecDeque<u8>>>,
     cancel: Arc<AtomicBool>,
     to_device: Wire,
     from_device: Wire,
@@ -235,19 +236,18 @@ impl Bench {
         // The app's reader, as far as a transfer is concerned.
         let terminal = Wire::default();
         let transfer_active = Arc::new(AtomicBool::new(false));
-        let transfer_received = Wire::default();
+        let transfer_received = Arc::<Mutex<VecDeque<u8>>>::default();
         let (shown, active, taken) = (
             terminal.clone(),
             transfer_active.clone(),
             transfer_received.clone(),
         );
         session.start_reader(move |data| {
-            let owner = if active.load(Ordering::Relaxed) {
-                &taken
+            if active.load(Ordering::Relaxed) {
+                taken.lock().unwrap().extend(data);
             } else {
-                &shown
-            };
-            owner.lock().unwrap().extend_from_slice(data);
+                shown.lock().unwrap().extend_from_slice(data);
+            }
         });
 
         let bench = Self {
@@ -478,6 +478,29 @@ fn ymodem_and_zmodem_complete_in_both_directions() {
         assert!(got == data, "{command}: the file differs");
         bench.assert_console_answers(command);
     }
+}
+
+/// The normal order: `sz` runs before the transfer starts, and its first word went to
+/// the terminal. It says it again only after 20 s (gh #441).
+#[test]
+#[ignore = "needs lrzsz"]
+fn zmodem_receives_at_once_from_a_waiting_sz() {
+    let data = file(2_000_000);
+    let bench = Bench::new();
+    bench.put("file.bin", &data);
+    let start = Instant::now();
+    let later = Duration::from_secs(1);
+    let outcome = bench.transfer("sz file.bin", Zmodem, Receive, &[], later, |_, _| {});
+    let Outcome::Received { data: got, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(got == data, "the file differs");
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        start.elapsed()
+    );
+    bench.assert_console_answers("sz file.bin");
 }
 
 /// We take one file. `sb` must not wait for an answer to the offer of the next.

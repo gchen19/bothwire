@@ -807,6 +807,16 @@ where
     Ok(())
 }
 
+/// How long a sender has to speak first. One that was started before the transfer has
+/// said its ZRQINIT to the terminal, and `sz` takes 20 s to say it again (gh #441).
+const SPEAK_FIRST: Duration = Duration::from_millis(500);
+/// How long it has to answer after we have announced ourselves.
+const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(5);
+/// How long we go on announcing ourselves.
+const SENDER_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most headers that are read while waiting for a file, or for its data.
+const MAX_HEADERS: usize = 30;
+
 /// Receive a file via ZMODEM.
 pub fn receive_zmodem<S, R, P>(
     send_fn: S,
@@ -833,15 +843,6 @@ where
     R: FnMut(usize, std::time::Duration) -> Option<Vec<u8>>,
     P: FnMut(u64, u64),
 {
-    // Step 1: Wait for ZRQINIT
-    let rqinit = incoming
-        .header(std::time::Duration::from_secs(60))
-        .ok_or_else(|| ZmodemError::Timeout("waiting for ZRQINIT".into()))?;
-    if rqinit.frame_type != ZFrameType::ZRQINIT {
-        return Err(ZmodemError::ProtocolError("Expected ZRQINIT".into()));
-    }
-
-    // Step 2: Send ZRINIT
     let zrinit = ZHeader {
         frame_type: ZFrameType::ZRINIT,
         p0: 0,
@@ -849,14 +850,40 @@ where
         p2: 0,
         p3: 0x23, // CANFDX | CANOVIO | CANFC32
     };
-    send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
 
-    // Step 3: Wait for ZFILE
-    let zfile = incoming
-        .header(std::time::Duration::from_secs(30))
-        .ok_or_else(|| ZmodemError::Timeout("waiting for ZFILE".into()))?;
-    if zfile.frame_type != ZFrameType::ZFILE {
-        return Err(ZmodemError::ProtocolError("Expected ZFILE".into()));
+    // Steps 1 to 3: ZRQINIT from the sender, ZRINIT from us, ZFILE from the sender. We
+    // do not wait for the first for long: a sender goes on at a ZRINIT without it.
+    let give_up = std::time::Instant::now() + SENDER_TIMEOUT;
+    let mut wait = SPEAK_FIRST;
+    let mut offered = false;
+    let mut echoes = 0;
+    for _ in 0..MAX_HEADERS {
+        match incoming.header(wait).map(|header| header.frame_type) {
+            Some(ZFrameType::ZFILE) => {
+                offered = true;
+                break;
+            }
+            // Our own, from a device that echoes.
+            Some(ZFrameType::ZRINIT) if echoes > 0 => {
+                echoes -= 1;
+                continue;
+            }
+            Some(ZFrameType::ZRINIT) => {
+                return Err(ZmodemError::ProtocolError(
+                    "The device is waiting to receive a file too".into(),
+                ))
+            }
+            Some(ZFrameType::ZRQINIT) => {}
+            Some(_) => return Err(ZmodemError::ProtocolError("Expected ZFILE".into())),
+            None if incoming.is_cancelled() || std::time::Instant::now() >= give_up => break,
+            None => {}
+        }
+        send_fn(&zrinit.to_hex()).map_err(ZmodemError::SendFailed)?;
+        echoes += 1;
+        wait = ANNOUNCE_INTERVAL;
+    }
+    if !offered {
+        return Err(ZmodemError::Timeout("waiting for ZFILE".into()));
     }
 
     // Read file info subpacket
@@ -871,11 +898,26 @@ where
     let zrpos = ZHeader::with_position(ZFrameType::ZRPOS, 0);
     send_fn(&zrpos.to_hex()).map_err(ZmodemError::SendFailed)?;
 
-    // Step 5: Wait for ZDATA
-    let zdata = incoming
-        .header(std::time::Duration::from_secs(30))
-        .ok_or_else(|| ZmodemError::Timeout("waiting for ZDATA".into()))?;
-    if zdata.frame_type != ZFrameType::ZDATA {
+    // Step 5: Wait for ZDATA. A sender that heard two ZRINIT may offer the file twice.
+    // The second offer gets no answer, or the data would start twice as well.
+    let mut started = false;
+    for _ in 0..MAX_HEADERS {
+        let header = incoming
+            .header(std::time::Duration::from_secs(30))
+            .ok_or_else(|| ZmodemError::Timeout("waiting for ZDATA".into()))?;
+        match header.frame_type {
+            ZFrameType::ZDATA => {
+                started = true;
+                break;
+            }
+            ZFrameType::ZFILE => {
+                incoming.subpacket(std::time::Duration::from_secs(10));
+            }
+            ZFrameType::ZRQINIT => {}
+            _ => break,
+        }
+    }
+    if !started {
         return Err(ZmodemError::ProtocolError("Expected ZDATA".into()));
     }
 
@@ -1637,6 +1679,81 @@ mod prop_tests {
     fn receive(script: &mut Script) -> Result<(Vec<u8>, String, usize), ZmodemError> {
         receive_zmodem(|_: &[u8]| Ok(()), |n, t| script.recv(n, t), |_, _| {})
             .map(|f| (f.data, f.name, f.size))
+    }
+
+    /// What `sz` sends for a file with "abc" in it, from the offer on.
+    fn small_file() -> Vec<u8> {
+        [
+            ZHeader::new(ZFrameType::ZFILE).to_binary32(),
+            build_subpacket(&build_file_info("a.bin", 3), ZCRCW),
+            ZHeader::new(ZFrameType::ZDATA).to_binary32(),
+            build_subpacket(b"abc", ZCRCE),
+            ZHeader::with_position(ZFrameType::ZEOF, 3).to_binary32(),
+            ZHeader::new(ZFrameType::ZFIN).to_hex(),
+        ]
+        .concat()
+    }
+
+    /// `sz` was started in the terminal, which got its ZRQINIT (gh #441).
+    #[test]
+    fn a_sender_that_is_already_waiting_does_not_have_to_ask_again() {
+        let wire = std::cell::RefCell::new(VecDeque::new());
+        let mut waited = Duration::ZERO;
+        let file = receive_zmodem(
+            |sent: &[u8]| {
+                if wire.borrow().is_empty() && sent.windows(3).any(|w| w == b"B01") {
+                    wire.borrow_mut().extend(small_file());
+                }
+                Ok(())
+            },
+            |n, timeout| {
+                let mut wire = wire.borrow_mut();
+                if wire.len() < n {
+                    waited += timeout;
+                    return None;
+                }
+                Some(wire.drain(..n).collect())
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(file.data, b"abc");
+        assert!(waited <= Duration::from_secs(1), "{waited:?}");
+    }
+
+    /// Both sides speak at once: a ZRQINIT that crosses our ZRINIT, the file offered
+    /// twice, and a device that echoes.
+    #[test]
+    fn repeated_headers_do_not_end_a_receive() {
+        let rqinit = ZHeader::new(ZFrameType::ZRQINIT).to_hex();
+        let rinit = ZHeader::new(ZFrameType::ZRINIT).to_hex();
+        let offer = [
+            ZHeader::new(ZFrameType::ZFILE).to_binary32(),
+            build_subpacket(&build_file_info("a.bin", 3), ZCRCW),
+        ]
+        .concat();
+        for before in [
+            [&rqinit[..], &rqinit].concat(),
+            [&rqinit[..], &rinit, &rqinit].concat(),
+            [&rqinit[..], &offer].concat(),
+            offer.clone(),
+        ] {
+            let got = receive(&mut Script::new([before, small_file()].concat()));
+            assert_eq!(got.unwrap().0, b"abc");
+        }
+    }
+
+    #[test]
+    fn a_receive_without_a_sender_ends() {
+        let result = receive(&mut Script::new(Vec::new()));
+        assert!(matches!(result, Err(ZmodemError::Timeout(_))), "{result:?}");
+        // `rz` runs on the device, not `sz`.
+        let rinit = ZHeader::new(ZFrameType::ZRINIT).to_hex();
+        let result = receive(&mut Script::new(rinit));
+        assert!(
+            matches!(result, Err(ZmodemError::ProtocolError(_))),
+            "{result:?}"
+        );
     }
 
     /// `sz` goes on with the next file where the last one ends the session.

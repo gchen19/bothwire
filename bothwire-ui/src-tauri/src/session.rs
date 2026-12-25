@@ -12,6 +12,7 @@ use crate::reconnect::PortLink;
 use crate::rx_coalescer::RxCoalescer;
 use crate::script_server::{ReceiveBuffer, ScriptDeps, ScriptServer};
 use crate::serial::{SerialSession, SerialWriter, WriteError};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
@@ -150,7 +151,7 @@ pub struct SessionEntry {
     /// else sends.
     pub transfer_active: Arc<AtomicBool>,
     /// RX bytes captured for the in-flight transfer's protocol engine to drain.
-    pub transfer_rx_buffer: Arc<Mutex<Vec<u8>>>,
+    pub transfer_rx_buffer: Arc<Mutex<VecDeque<u8>>>,
     /// Reopen this port automatically when it drops (gh #183). Off by default,
     /// matching the legacy SwiftUI app — reconnecting a port the user
     /// deliberately unplugged is worse than making them ask for it.
@@ -192,7 +193,7 @@ impl SessionEntry {
             receive_buffer: None,
             rx_coalescer: None,
             transfer_active,
-            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_rx_buffer: Arc::default(),
             auto_reconnect: Arc::new(AtomicBool::new(false)),
             reconnect_attempt: Arc::new(AtomicU32::new(0)),
             port_link: Arc::new(PortLink::default()),
@@ -215,7 +216,7 @@ impl SessionEntry {
             receive_buffer: None,
             rx_coalescer: None,
             transfer_active: Arc::new(AtomicBool::new(false)),
-            transfer_rx_buffer: Arc::new(Mutex::new(Vec::new())),
+            transfer_rx_buffer: Arc::default(),
             auto_reconnect: Arc::new(AtomicBool::new(false)),
             reconnect_attempt: Arc::new(AtomicU32::new(0)),
             port_link: Arc::new(PortLink::default()),
