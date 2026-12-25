@@ -516,6 +516,7 @@
     "actions": "Actions",
     "addAction": "Add Action",
     "add": "Add",
+    "actionType": "Action type",
     "actionTypeSend": "Send",
     "actionTypeSendHex": "Send Hex",
     "actionTypeDelay": "Delay",

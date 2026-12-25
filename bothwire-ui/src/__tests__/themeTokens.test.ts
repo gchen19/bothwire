@@ -248,15 +248,91 @@ describe("theme tokens", () => {
     }
   });
 
-  it("keeps the selected session's baud rate legible on the selection tint", () => {
-    // --list-active is not in SURFACES: --fg-faint is too faint on it (4.25:1 in
-    // dark), so the row's secondary text steps up to --fg-muted while selected.
-    const rule = /\.sidebar-session\.selected \.session-baud \{\s*color: var\((--[\w-]+)\)/.exec(CSS);
-    expect(rule, "the selected row does not set its own colour").not.toBeNull();
-    for (const selector of [DARK, LIGHT]) {
-      const t = tokens(selector);
-      expect(contrast(t[rule![1]], t["--list-active"])).toBeGreaterThanOrEqual(4.5);
+  /**
+   * A list row's selected or hovered state, and the text in it: [row, texts].
+   * The colours are read from these rules, so a rule that goes missing fails too.
+   * --list-active is not in SURFACES: --fg-faint is too faint on it (4.25:1 in
+   * dark), so secondary text steps up to --fg-muted while its row is selected.
+   */
+  const ROW_STATES: [string, string[]][] = [
+    [".sidebar-session.selected", [".sidebar-session.selected .session-baud"]],
+    [".sidebar-session:hover", [".session-baud"]],
+    [
+      ".macro-editor-item.selected",
+      [".macro-editor-item-name", ".macro-editor-item.selected .macro-editor-item-meta"],
+    ],
+    [".macro-editor-item:hover", [".macro-editor-item-name", ".macro-editor-item-meta"]],
+    [".macro-list-item:hover", [".macro-list-item-name", ".macro-list-item-shortcut"]],
+    [
+      ".profile-item:hover",
+      [
+        ".profile-item-name",
+        ".profile-item-details",
+        ".profile-item-last-used",
+        ".profile-delete-text",
+      ],
+    ],
+    [".home-row:hover:not(:disabled)", [".home-row", ".home-row-meta", ".home-row-when"]],
+    [".batch-row:hover", [".batch-row"]],
+    [".batch-folder-label:hover", [".batch-folder-label:hover"]],
+    [
+      ".decoder-message-header:hover",
+      [".decoder-timestamp", ".decoder-summary", ".hex-dir-tx", ".hex-dir-rx"],
+    ],
+    [
+      ".traffic-row:hover",
+      [".traffic-time", ".traffic-hex", ".traffic-ascii", ".dir-a-to-b", ".dir-b-to-a"],
+    ],
+    [".context-menu-item:hover", [".context-menu-item:hover"]],
+  ];
+
+  /** The token a rule sets `property` to. The selector must be the whole rule's. */
+  function tokenOf(selector: string, property: "color" | "background"): string {
+    const start = CSS.indexOf(`\n${selector} {`);
+    const rule = start === -1 ? "" : CSS.slice(start, CSS.indexOf("}", start));
+    const token = new RegExp(`[\\s;{]${property}: var\\((--[\\w-]+)\\)`).exec(rule)?.[1];
+    if (!token) throw new Error(`"${selector}" does not set its own ${property}`);
+    return token;
+  }
+
+  it.each(ROW_STATES)("keeps the text of %s legible in every theme", (row, texts) => {
+    const bg = tokenOf(row, "background");
+    for (const theme of THEMES) {
+      const t = tokens(selectorFor(theme.name));
+      for (const text of texts) {
+        const fg = tokenOf(text, "color");
+        const ratio = contrast(t[fg], t[bg]);
+        expect(
+          ratio,
+          `${theme.name}: ${text} (${fg}) is ${ratio.toFixed(2)}:1 on ${bg}`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
     }
+  });
+
+  it("keeps every decoder name colour legible on a hovered message", () => {
+    // These are picked in code, by the colour name a decoder gives.
+    const source = readFileSync(resolve(process.cwd(), "src/components/DecoderPane.tsx"), "utf8");
+    const palette = [...source.matchAll(/^ {4}(\w+): readToken\("(--[\w-]+)"/gm)];
+    expect(palette.length).toBeGreaterThan(0);
+    const bg = tokenOf(".decoder-message-header:hover", "background");
+    for (const theme of THEMES) {
+      const t = tokens(selectorFor(theme.name));
+      for (const [, name, fg] of palette) {
+        const ratio = contrast(t[fg], t[bg]);
+        expect(
+          ratio,
+          `${theme.name}: ${name} (${fg}) is ${ratio.toFixed(2)}:1 on ${bg}`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("does not fade the second line of a session with opacity", () => {
+    // At 0.6 a dropped session's line was at most 3.3:1, selected or not, which
+    // the tokens above cannot show.
+    const fading = [...CSS.matchAll(/^([^{}\n]*\.session-baud) \{[^}]*opacity:/gm)].map((m) => m[1]);
+    expect(fading).toEqual([]);
   });
 
   it("keeps the foreground ramp monotonic, so the hierarchy is real", () => {

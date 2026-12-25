@@ -236,7 +236,7 @@ export default function DecoderPane({ routerMode, sessionId }: DecoderPaneProps)
     cyan: readToken("--accent", "#4ec9b0"),
     green: readToken("--syntax-comment", "#6a9955"),
     yellow: readToken("--syntax-function", "#dcdcaa"),
-    red: readToken("--syntax-error", "#f44747"),
+    red: readToken("--err-text", "#ff7676"),
     blue: readToken("--info-blue", "#569cd6"),
     magenta: readToken("--syntax-keyword", "#c586c0"),
     white: readToken("--fg", "#f0f0f0"),
