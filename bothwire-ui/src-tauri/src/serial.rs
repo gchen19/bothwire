@@ -877,8 +877,7 @@ mod tests {
             std::env::remove_var("BOTHWIRE_EXTRA_PORTS");
         }
 
-        let paths: Vec<_> = ports.iter().map(|p| p.path.as_str()).collect();
-        assert_eq!(paths, vec!["/tmp/pty-a", "/tmp/pty-b", "/dev/ttyS9"]);
+        assert_eq!(paths(&ports), ["/tmp/pty-a", "/tmp/pty-b", "/dev/ttyS9"]);
         assert!(ports.iter().all(|p| p.port_type == "virtual"));
         assert!(ports.iter().all(|p| p.serial_number.is_none()));
 
@@ -903,6 +902,11 @@ mod tests {
         assert_eq!(ports[0].vendor_id.as_deref(), Some("2fe3"));
         assert_eq!(ports[0].product_id.as_deref(), Some("0004"));
         assert_eq!(ports[0].serial_number.as_deref(), Some("00C0FFEE"));
+
+        // Without the hook: this machine's own ports, if it has any, tidied (gh #444).
+        let ports = available_ports().unwrap();
+        let tidied = tidy_ports(ports.clone(), Path::new("/sys/class/tty"));
+        assert_eq!(paths(&ports), paths(&tidied));
     }
 
     #[test]
