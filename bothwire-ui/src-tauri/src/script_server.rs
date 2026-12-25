@@ -12,6 +12,7 @@
 //! longer blocks a status probe (`session_info`, `health`) on another — the
 //! property the MCP's per-session liveness pre-flight relies on (gh #171).
 
+use crate::client_queue::{ClientWriter, EventQueue, Unwritten};
 use crate::decoders::{DecodedMessage, DecoderEngine, Direction};
 use crate::hex_store::{HexEntry, HexStore};
 use crate::logger::{LogFormat, SessionLogger};
@@ -20,13 +21,13 @@ use crate::receive_buffer::{WaitFrom, Waited};
 use crate::serial::{SerialConfig, SerialSession};
 use crate::session::SessionWriter;
 
-use crate::ipc::{self, LocalListener, LocalStream, LocalWriter};
+use crate::ipc::{self, LocalListener, LocalReader, LocalWriter};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// RX observer callback type.
@@ -143,7 +144,7 @@ pub struct ScriptDeps {
     /// register into it.
     pub rx_observers: Arc<RxObservers>,
     /// The clients subscribed to `script-log`. Each gets the finished event
-    /// line of every `log` command.
+    /// of every `log` command.
     pub script_log_observers: Arc<RxObservers>,
     /// Called whenever the script sends a `log` or `breakpoint` command so
     /// the owner's UI can surface it. Default is a no-op (see `null_sink`)
@@ -428,7 +429,11 @@ pub struct ScriptServer {
     session_id: String,
     listener_handle: Option<JoinHandle<()>>,
     running: Arc<AtomicBool>,
+    clients: Clients,
 }
+
+/// The connections of a server, and whether they have yet to read something.
+type Clients = Arc<Mutex<Vec<(Weak<LocalWriter>, Unwritten)>>>;
 
 impl ScriptServer {
     /// Create a new ScriptServer (does NOT start listening yet).
@@ -438,6 +443,7 @@ impl ScriptServer {
             session_id: session_id.to_string(),
             listener_handle: None,
             running: Arc::new(AtomicBool::new(false)),
+            clients: Clients::default(),
         }
     }
 
@@ -449,6 +455,7 @@ impl ScriptServer {
             session_id: String::new(),
             listener_handle: None,
             running: Arc::new(AtomicBool::new(false)),
+            clients: Clients::default(),
         }
     }
 
@@ -488,6 +495,7 @@ impl ScriptServer {
         let running = self.running.clone();
         let socket_path = self.socket_path.clone();
         let session_id = self.session_id.clone();
+        let clients = self.clients.clone();
 
         let handle = std::thread::spawn(move || {
             log::info!("ScriptServer: listening on {}", socket_path);
@@ -498,6 +506,27 @@ impl ScriptServer {
                         log::info!("ScriptServer: client connected");
                         // Set blocking mode for the client stream
                         stream.set_nonblocking(false).ok();
+                        // Set a read timeout so the handler periodically checks
+                        // if it should stop
+                        stream
+                            .set_read_timeout(Some(Duration::from_millis(500)))
+                            .ok();
+                        // Split into reader / writer halves (try_clone on Unix,
+                        // named-pipe split on Windows).
+                        let (reader, writer) = match stream.into_split() {
+                            Ok((reader, writer)) => (reader, Arc::new(writer)),
+                            Err(e) => {
+                                log::error!("ScriptServer: split error: {}", e);
+                                continue;
+                            }
+                        };
+                        let client = Arc::downgrade(&writer);
+                        let out = ClientWriter::start(writer);
+                        {
+                            let mut clients = clients.lock().unwrap();
+                            clients.retain(|(client, _)| client.strong_count() > 0);
+                            clients.push((client, out.unwritten()));
+                        }
 
                         // Spawn a per-client handler thread so multiple clients
                         // are served concurrently — a long `wait_for` on one
@@ -516,7 +545,13 @@ impl ScriptServer {
                             // decrement, so every exit path — clean
                             // disconnect, read error, early return — is
                             // covered.
-                            handle_client(stream, &client_deps, &client_running, &client_session);
+                            handle_client(
+                                reader,
+                                out,
+                                &client_deps,
+                                &client_running,
+                                &client_session,
+                            );
                             log::info!("ScriptServer: client disconnected");
                         });
                     }
@@ -534,6 +569,7 @@ impl ScriptServer {
             // Clean up socket file
             let _ = std::fs::remove_file(&socket_path);
             log::info!("ScriptServer: stopped");
+            std::thread::spawn(move || let_go_of(&clients, &running));
         });
 
         self.listener_handle = Some(handle);
@@ -553,6 +589,18 @@ impl ScriptServer {
         // Ensure socket file is removed
         let _ = std::fs::remove_file(&self.socket_path);
     }
+
+    /// Stop the server, and wait until the clients have what is left for them, for
+    /// at most [`CLOSE_GRACE`]. For a process that ends with its session: what
+    /// still waits then would be lost.
+    pub fn finish(&mut self) {
+        self.stop();
+        let end = Instant::now() + CLOSE_GRACE;
+        let unwritten = || self.clients.lock().unwrap().iter().any(|(_, u)| u.any());
+        while Instant::now() < end && unwritten() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl Drop for ScriptServer {
@@ -561,8 +609,32 @@ impl Drop for ScriptServer {
     }
 }
 
-/// How many events of the script log wait for a client that is slow to read.
-const SCRIPT_LOG_QUEUE: usize = 1000;
+/// How long a client has to read what is left for it when the session closes. The
+/// answer to the one that asked for that comes only after the port is closed.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+/// Ends the connections of a session that has closed. Most end by themselves. The
+/// others belong to clients that do not read (gh #456) and, on Windows, to those
+/// that do not write, because a read has no timeout there.
+fn let_go_of(clients: &Clients, running: &AtomicBool) {
+    let mut end = Instant::now() + CLOSE_GRACE;
+    let connected = |(c, _): &(Weak<LocalWriter>, _)| c.strong_count() > 0;
+    while Instant::now() < end && clients.lock().unwrap().iter().any(connected) {
+        // Set only when the listener failed: the session itself goes on.
+        if running.load(Ordering::Relaxed) {
+            end = Instant::now() + CLOSE_GRACE;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for client in clients
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(c, _)| c.upgrade())
+    {
+        let _ = client.shutdown();
+    }
+}
 
 /// Per-client state: tokens of registered observers so they can be torn
 /// down on disconnect or when `unsubscribe` is received.
@@ -610,7 +682,8 @@ impl Drop for AttachedClientGuard<'_> {
 }
 
 fn handle_client(
-    stream: LocalStream,
+    reader: LocalReader,
+    out: ClientWriter,
     deps: &Arc<ScriptDeps>,
     running: &Arc<AtomicBool>,
     session_id: &str,
@@ -621,18 +694,7 @@ fn handle_client(
         counted: false,
         client_id: 0,
     };
-    // Set a read timeout so we periodically check if we should stop
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .ok();
-
-    // Split into reader / writer halves (try_clone on Unix, named-pipe split on
-    // Windows). The read timeout set above is shared with the reader on Unix.
-    let (reader_half, writer_half) = stream.into_split().expect("stream split");
-    let reader = BufReader::new(reader_half);
-    // Shared writer — response thread (this thread) and observer callbacks
-    // (called from the serial reader thread) both write through this mutex.
-    let writer = Arc::new(Mutex::new(writer_half));
+    let reader = BufReader::new(reader);
     let subs: Arc<Mutex<ClientSubscriptions>> =
         Arc::new(Mutex::new(ClientSubscriptions::default()));
 
@@ -656,11 +718,11 @@ fn handle_client(
             continue;
         }
 
-        // Parse once for dispatch so subscribe/unsubscribe can access writer/subs.
+        // Parse once for dispatch so subscribe/unsubscribe can access out/subs.
         let parsed: serde_json::Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => {
-                if write_line(&writer, &error_response("Invalid JSON command")).is_err() {
+                if out.answer(error_response("Invalid JSON command")).is_err() {
                     break;
                 }
                 continue;
@@ -669,7 +731,7 @@ fn handle_client(
         let cmd = match parsed.get("cmd").and_then(|v| v.as_str()) {
             Some(c) => c.to_string(),
             None => {
-                if write_line(&writer, &error_response("Missing 'cmd' field")).is_err() {
+                if out.answer(error_response("Missing 'cmd' field")).is_err() {
                     break;
                 }
                 continue;
@@ -685,7 +747,7 @@ fn handle_client(
             "ping" => handle_ping(deps),
             "client_hello" => handle_client_hello(&parsed, deps, attached.client_id, session_id),
             "activity_log" => handle_activity_log(&parsed, deps),
-            "subscribe" => handle_subscribe(&parsed, deps, &writer, &subs),
+            "subscribe" => handle_subscribe(&parsed, deps, &out.events(), &subs),
             "unsubscribe" => {
                 teardown_subscriptions(&subs, deps);
                 ok_response()
@@ -724,7 +786,7 @@ fn handle_client(
             emit_activity(deps, session_id);
         }
 
-        if write_line(&writer, &response).is_err() {
+        if out.answer(response).is_err() {
             break;
         }
         // The Python client of v0.1.0 ignores the error, and would go on to what
@@ -736,24 +798,6 @@ fn handle_client(
 
     // Client disconnected — tear down any subscriptions.
     teardown_subscriptions(&subs, deps);
-}
-
-/// Write a newline-terminated response to the client.
-fn write_line(writer: &Arc<Mutex<LocalWriter>>, line: &str) -> std::io::Result<()> {
-    let mut w = writer.lock().unwrap();
-    w.write_all(line.as_bytes())?;
-    w.write_all(b"\n")?;
-    w.flush()?;
-    Ok(())
-}
-
-/// Write a raw line (assumed already newline-terminated) to the client —
-/// used by observer callbacks to push events.
-fn write_raw(writer: &Arc<Mutex<LocalWriter>>, line: &str) {
-    if let Ok(mut w) = writer.lock() {
-        let _ = w.write_all(line.as_bytes());
-        let _ = w.flush();
-    }
 }
 
 /// Commands a connection can issue without becoming a *client*.
@@ -866,7 +910,7 @@ fn iso8601_from_millis(ms_since_epoch: u64) -> String {
     format!("{}.{:03}Z", dt.format("%Y-%m-%dT%H:%M:%S"), ms)
 }
 
-fn push_hex_event(writer: &Arc<Mutex<LocalWriter>>, entry: &HexEntry) {
+fn push_hex_event(events: &EventQueue, entry: &HexEntry) {
     let event = serde_json::json!({
         "event": "hex",
         "data": {
@@ -877,12 +921,10 @@ fn push_hex_event(writer: &Arc<Mutex<LocalWriter>>, entry: &HexEntry) {
             "timestamp": iso8601_now(),
         }
     });
-    let mut s = event.to_string();
-    s.push('\n');
-    write_raw(writer, &s);
+    events.push(event.to_string());
 }
 
-fn push_decoder_event(writer: &Arc<Mutex<LocalWriter>>, msg: &DecodedMessage) {
+fn push_decoder_event(events: &EventQueue, msg: &DecodedMessage) {
     let fields: Vec<serde_json::Value> = msg
         .fields
         .iter()
@@ -902,12 +944,10 @@ fn push_decoder_event(writer: &Arc<Mutex<LocalWriter>>, msg: &DecodedMessage) {
             "fields": fields,
         }
     });
-    let mut s = event.to_string();
-    s.push('\n');
-    write_raw(writer, &s);
+    events.push(event.to_string());
 }
 
-fn push_rx_event(writer: &Arc<Mutex<LocalWriter>>, data: &[u8]) {
+fn push_rx_event(events: &EventQueue, data: &[u8]) {
     let hex_str: String = data.iter().map(|b| format!("{:02X}", b)).collect();
     let text = String::from_utf8_lossy(data).to_string();
     let event = serde_json::json!({
@@ -919,15 +959,13 @@ fn push_rx_event(writer: &Arc<Mutex<LocalWriter>>, data: &[u8]) {
             "timestamp": iso8601_now(),
         }
     });
-    let mut s = event.to_string();
-    s.push('\n');
-    write_raw(writer, &s);
+    events.push(event.to_string());
 }
 
 fn handle_subscribe(
     parsed: &serde_json::Value,
     deps: &Arc<ScriptDeps>,
-    writer: &Arc<Mutex<LocalWriter>>,
+    events: &EventQueue,
     subs: &Arc<Mutex<ClientSubscriptions>>,
 ) -> String {
     let channels_val = match parsed.get("channels") {
@@ -966,10 +1004,10 @@ fn handle_subscribe(
 
     // Register new observers.
     if requested.iter().any(|s| s == "hex") {
-        let w = writer.clone();
+        let events = events.clone();
         let cb: crate::hex_store::LinesFlushedObserver = Box::new(move |entries: &[HexEntry]| {
             for e in entries {
-                push_hex_event(&w, e);
+                push_hex_event(&events, e);
             }
         });
         let token = Uuid::new_v4();
@@ -980,11 +1018,11 @@ fn handle_subscribe(
     }
 
     if requested.iter().any(|s| s == "decoder") {
-        let w = writer.clone();
+        let events = events.clone();
         let cb: crate::decoders::MessagesDecodedObserver =
             Box::new(move |messages: &[DecodedMessage]| {
                 for m in messages {
-                    push_decoder_event(&w, m);
+                    push_decoder_event(&events, m);
                 }
             });
         let token = Uuid::new_v4();
@@ -995,27 +1033,19 @@ fn handle_subscribe(
     }
 
     if requested.iter().any(|s| s == "rx") {
-        let w = writer.clone();
+        let events = events.clone();
         let token = deps.rx_observers.register(Box::new(move |data: &[u8]| {
-            push_rx_event(&w, data);
+            push_rx_event(&events, data);
         }));
         subs.lock().unwrap().rx_token = Some(token);
     }
 
     if requested.iter().any(|s| s == "script-log") {
-        // Written by a thread of its own: a client that does not read, such as a
-        // suspended `bothwire follow`, misses events instead of stopping the script.
-        let w = writer.clone();
-        let (queue, events) = std::sync::mpsc::sync_channel::<String>(SCRIPT_LOG_QUEUE);
-        std::thread::spawn(move || {
-            for line in events {
-                write_raw(&w, &line);
-            }
-        });
+        let events = events.clone();
         let token = deps
             .script_log_observers
-            .register(Box::new(move |line: &[u8]| {
-                let _ = queue.try_send(String::from_utf8_lossy(line).into_owned());
+            .register(Box::new(move |event: &[u8]| {
+                events.push(String::from_utf8_lossy(event).into_owned());
             }));
         subs.lock().unwrap().script_log_token = Some(token);
     }
@@ -1881,7 +1911,7 @@ fn handle_log(parsed: &serde_json::Value, deps: &ScriptDeps) -> String {
         "data": {"level": level, "text": message, "timestamp": iso8601_now()},
     });
     deps.script_log_observers
-        .dispatch(format!("{event}\n").as_bytes());
+        .dispatch(event.to_string().as_bytes());
     ok_response()
 }
 
@@ -2002,8 +2032,8 @@ fn error_response(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::time::Instant;
+    use crate::ipc::LocalStream;
+    use std::io::Write;
 
     // ── ReceiveBuffer Tests ───────────────────────────────────────────
 
@@ -4095,23 +4125,22 @@ mod tests {
 
     /// Connect a local-socket pair for in-process testing of subscribe
     /// handlers without needing a full ScriptServer. Returns the full-duplex
-    /// client end (readable, supports `set_read_timeout`) and the server's
-    /// write half (the type the handlers expect).
-    fn unix_pair() -> (LocalStream, LocalWriter) {
+    /// client end (readable, supports `set_read_timeout`) and what the handlers
+    /// write to.
+    fn unix_pair() -> (LocalStream, ClientWriter) {
         let (client, server) = LocalStream::pair().expect("LocalStream::pair");
         let (_server_reader, server_writer) = server.into_split().expect("split");
-        (client, server_writer)
+        (client, ClientWriter::start(Arc::new(server_writer)))
     }
 
     #[test]
     fn test_subscribe_missing_channels() {
         let deps = make_arc_deps();
-        let (_client, server_side) = unix_pair();
-        let writer = Arc::new(Mutex::new(server_side));
+        let (_client, out) = unix_pair();
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed: serde_json::Value = serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap();
-        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let resp = handle_subscribe(&parsed, &deps, &out.events(), &subs);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("channels"));
@@ -4120,13 +4149,12 @@ mod tests {
     #[test]
     fn test_subscribe_empty_array() {
         let deps = make_arc_deps();
-        let (_client, server_side) = unix_pair();
-        let writer = Arc::new(Mutex::new(server_side));
+        let (_client, out) = unix_pair();
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":[]}"#).unwrap();
-        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let resp = handle_subscribe(&parsed, &deps, &out.events(), &subs);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
     }
@@ -4134,13 +4162,12 @@ mod tests {
     #[test]
     fn test_subscribe_invalid_channel() {
         let deps = make_arc_deps();
-        let (_client, server_side) = unix_pair();
-        let writer = Arc::new(Mutex::new(server_side));
+        let (_client, out) = unix_pair();
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["bogus"]}"#).unwrap();
-        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let resp = handle_subscribe(&parsed, &deps, &out.events(), &subs);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("Invalid"));
@@ -4149,14 +4176,13 @@ mod tests {
     #[test]
     fn test_subscribe_all_channels_registers_observers() {
         let deps = make_arc_deps();
-        let (_client, server_side) = unix_pair();
-        let writer = Arc::new(Mutex::new(server_side));
+        let (_client, out) = unix_pair();
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
                 .unwrap();
-        let resp = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let resp = handle_subscribe(&parsed, &deps, &out.events(), &subs);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
         let subscribed = v["subscribed"].as_array().unwrap();
@@ -4184,14 +4210,13 @@ mod tests {
     #[test]
     fn test_unsubscribe_removes_observers() {
         let deps = make_arc_deps();
-        let (_client, server_side) = unix_pair();
-        let writer = Arc::new(Mutex::new(server_side));
+        let (_client, out) = unix_pair();
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
                 .unwrap();
-        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let _ = handle_subscribe(&parsed, &deps, &out.events(), &subs);
 
         teardown_subscriptions(&subs, &deps);
 
@@ -4213,15 +4238,14 @@ mod tests {
     #[test]
     fn test_subscribe_replaces_previous_subscription() {
         let deps = make_arc_deps();
-        let (_client, server_side) = unix_pair();
-        let writer = Arc::new(Mutex::new(server_side));
+        let (_client, out) = unix_pair();
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         // Subscribe to all three
         let p1: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex","decoder","rx"]}"#)
                 .unwrap();
-        let _ = handle_subscribe(&p1, &deps, &writer, &subs);
+        let _ = handle_subscribe(&p1, &deps, &out.events(), &subs);
         assert_eq!(
             deps.hex_store.lock().unwrap().lines_flushed_observers.len(),
             1
@@ -4230,7 +4254,7 @@ mod tests {
         // Re-subscribe to just hex — should tear down the decoder/rx subscriptions.
         let p2: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex"]}"#).unwrap();
-        let resp = handle_subscribe(&p2, &deps, &writer, &subs);
+        let resp = handle_subscribe(&p2, &deps, &out.events(), &subs);
         let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(v["ok"], true);
 
@@ -4254,16 +4278,15 @@ mod tests {
         // Register a hex subscription then simulate RX data into the hex store
         // and verify an event line is written to the client side of the socket pair.
         let deps = make_arc_deps();
-        let (client_side, server_side) = unix_pair();
+        let (client_side, out) = unix_pair();
         client_side
             .set_read_timeout(Some(Duration::from_secs(1)))
             .ok();
-        let writer = Arc::new(Mutex::new(server_side));
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["hex"]}"#).unwrap();
-        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let _ = handle_subscribe(&parsed, &deps, &out.events(), &subs);
 
         // Simulate 16 bytes of RX data — this should produce one hex line and
         // dispatch to our observer, which writes to the server_side socket.
@@ -4282,16 +4305,15 @@ mod tests {
     #[test]
     fn test_subscribed_client_receives_rx_event() {
         let deps = make_arc_deps();
-        let (client_side, server_side) = unix_pair();
+        let (client_side, out) = unix_pair();
         client_side
             .set_read_timeout(Some(Duration::from_secs(1)))
             .ok();
-        let writer = Arc::new(Mutex::new(server_side));
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["rx"]}"#).unwrap();
-        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let _ = handle_subscribe(&parsed, &deps, &out.events(), &subs);
 
         deps.rx_observers.dispatch(b"hello\r\n");
 
@@ -4309,15 +4331,14 @@ mod tests {
     #[test]
     fn test_subscribed_client_receives_script_log_event() {
         let deps = make_arc_deps();
-        let (client_side, server_side) = unix_pair();
+        let (client_side, out) = unix_pair();
         client_side
             .set_read_timeout(Some(Duration::from_secs(1)))
             .ok();
-        let writer = Arc::new(Mutex::new(server_side));
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         let parsed = serde_json::json!({"cmd": "subscribe", "channels": ["script-log"]});
-        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let _ = handle_subscribe(&parsed, &deps, &out.events(), &subs);
         dispatch_command(r#"{"cmd":"log","message":"25 °C","level":"pass"}"#, &deps);
 
         let mut line = String::new();
@@ -4333,39 +4354,13 @@ mod tests {
         assert!(deps.script_log_observers.is_empty());
     }
 
-    /// A suspended `bothwire follow --script-log` must not stop the script (gh #433).
-    #[test]
-    fn test_a_client_that_does_not_read_the_script_log_does_not_block_it() {
-        let deps = make_arc_deps();
-        let (client_side, server_side) = unix_pair();
-        let writer = Arc::new(Mutex::new(server_side));
-        let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
-        let parsed = serde_json::json!({"cmd": "subscribe", "channels": ["script-log"]});
-        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
-
-        let (done, finished) = std::sync::mpsc::channel();
-        let script_deps = deps.clone();
-        std::thread::spawn(move || {
-            let log = serde_json::json!({"cmd": "log", "message": "x".repeat(1000)}).to_string();
-            for _ in 0..SCRIPT_LOG_QUEUE + 1000 {
-                dispatch_command(&log, &script_deps);
-            }
-            let _ = done.send(());
-        });
-        assert!(finished.recv_timeout(Duration::from_secs(20)).is_ok());
-
-        teardown_subscriptions(&subs, &deps);
-        drop(client_side);
-    }
-
     #[test]
     fn test_subscribed_client_receives_decoder_event() {
         let deps = make_arc_deps();
-        let (client_side, server_side) = unix_pair();
+        let (client_side, out) = unix_pair();
         client_side
             .set_read_timeout(Some(Duration::from_secs(1)))
             .ok();
-        let writer = Arc::new(Mutex::new(server_side));
         let subs = Arc::new(Mutex::new(ClientSubscriptions::default()));
 
         // Enable AT decoder so `process("OK\r\n")` produces a message.
@@ -4373,7 +4368,7 @@ mod tests {
 
         let parsed: serde_json::Value =
             serde_json::from_str(r#"{"cmd":"subscribe","channels":["decoder"]}"#).unwrap();
-        let _ = handle_subscribe(&parsed, &deps, &writer, &subs);
+        let _ = handle_subscribe(&parsed, &deps, &out.events(), &subs);
 
         deps.decoder_engine
             .lock()
@@ -4463,6 +4458,248 @@ mod tests {
         // test_python_client_compatibility (Windows has no socket read timeout).
         drop(writer);
         drop(reader);
+        server.stop();
+    }
+
+    // ── A client that does not read (gh #456) ─────────────────────────
+
+    /// A connection to a running server that reads only when a test does.
+    struct SlowClient {
+        reader: BufReader<ipc::LocalReader>,
+        writer: LocalWriter,
+    }
+
+    impl SlowClient {
+        fn connect(path: &str) -> Self {
+            let (reader, writer) = LocalStream::connect(path).unwrap().into_split().unwrap();
+            Self {
+                reader: BufReader::new(reader),
+                writer,
+            }
+        }
+
+        fn send(&mut self, command: serde_json::Value) {
+            self.writer
+                .write_all(format!("{command}\n").as_bytes())
+                .unwrap();
+        }
+
+        fn next(&mut self) -> serde_json::Value {
+            let mut line = String::new();
+            self.reader.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+        }
+
+        fn subscribe(&mut self, channels: &[&str]) {
+            self.send(serde_json::json!({"cmd": "subscribe", "channels": channels}));
+            assert_eq!(self.next()["ok"], true);
+        }
+
+        /// Reads up to the next answer. Returns how many events came before it,
+        /// and how many the session says it left out.
+        fn events_before_answer(&mut self) -> (u64, u64) {
+            let (mut events, mut dropped) = (0, 0);
+            loop {
+                let line = self.next();
+                match line["event"].as_str() {
+                    None => return (events, dropped),
+                    Some("dropped") => dropped += line["data"]["count"].as_u64().unwrap(),
+                    Some(_) => events += 1,
+                }
+            }
+        }
+    }
+
+    fn live_server(name: &str) -> (ScriptServer, String, Arc<ScriptDeps>) {
+        let path = ipc::socket_path(&format!("test-{name}-{}", std::process::id()));
+        let deps = make_arc_deps();
+        let mut server = ScriptServer::with_path(&path);
+        server.start(deps.clone());
+        (server, path, deps)
+    }
+
+    /// Runs `work` as the session's own thread would, and fails if it is held up.
+    fn not_held_up(
+        deps: &Arc<ScriptDeps>,
+        work: impl Fn(&ScriptDeps) -> u64 + Send + 'static,
+    ) -> u64 {
+        let (done, finished) = std::sync::mpsc::channel();
+        let deps = deps.clone();
+        std::thread::spawn(move || done.send(work(&deps)));
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a client that does not read held up the session")
+    }
+
+    /// `feed` makes more events than can wait for a client, and returns how many.
+    fn check_a_client_that_does_not_read(
+        channel: &str,
+        feed: impl Fn(&ScriptDeps) -> u64 + Send + 'static,
+    ) {
+        let (mut server, path, deps) = live_server(&format!("stopped-{channel}"));
+        deps.decoder_engine.lock().unwrap().enable("at-commands");
+        let mut stopped = SlowClient::connect(&path);
+        stopped.subscribe(&[channel]);
+
+        let made = not_held_up(&deps, feed);
+
+        // Another client is served as before.
+        let mut other = SlowClient::connect(&path);
+        other.send(serde_json::json!({"cmd": "session_info"}));
+        assert_eq!(other.next()["ok"], true);
+
+        // When it reads again, it learns how much it missed, and its own answer
+        // comes after what happened before.
+        stopped.send(serde_json::json!({"cmd": "session_info"}));
+        let (events, dropped) = stopped.events_before_answer();
+        assert!(
+            events > 0 && dropped > 0,
+            "{events} events, {dropped} dropped"
+        );
+        assert_eq!(events + dropped, made);
+
+        // From then on it misses nothing.
+        deps.script_log_observers
+            .dispatch(b"{\"event\":\"script-log\"}");
+        deps.hex_store.lock().unwrap().append_rx(&[0x41; 16]);
+        deps.decoder_engine
+            .lock()
+            .unwrap()
+            .process(b"OK\r\n", Direction::Rx);
+        deps.rx_observers.dispatch(b"OK");
+        stopped.send(serde_json::json!({"cmd": "session_info"}));
+        assert_eq!(stopped.events_before_answer(), (1, 0));
+
+        drop((stopped, other));
+        server.stop();
+    }
+
+    #[test]
+    fn test_a_client_that_does_not_read_hex_misses_events() {
+        check_a_client_that_does_not_read("hex", |deps| {
+            for _ in 0..150 {
+                let mut store = deps.hex_store.lock().unwrap();
+                store.append_rx(&[0x41; 16 * 1000]);
+            }
+            150_000
+        });
+    }
+
+    #[test]
+    fn test_a_client_that_does_not_read_decoder_misses_events() {
+        check_a_client_that_does_not_read("decoder", |deps| {
+            let lines = b"OK\r\n".repeat(1000);
+            let mut engine = deps.decoder_engine.lock().unwrap();
+            (0..150)
+                .map(|_| engine.process(&lines, Direction::Rx).len() as u64)
+                .sum()
+        });
+    }
+
+    #[test]
+    fn test_a_client_that_does_not_read_rx_misses_events() {
+        check_a_client_that_does_not_read("rx", |deps| {
+            for _ in 0..400 {
+                deps.rx_observers.dispatch(&[0x41; 32 * 1024]);
+            }
+            400
+        });
+    }
+
+    #[test]
+    fn test_a_client_that_does_not_read_script_log_misses_events() {
+        check_a_client_that_does_not_read("script-log", |deps| {
+            let log = serde_json::json!({"cmd": "log", "message": "x".repeat(100_000)}).to_string();
+            for _ in 0..400 {
+                dispatch_command(&log, deps);
+            }
+            400
+        });
+    }
+
+    /// Closing the session ends what serves a client, also when it does not read.
+    #[test]
+    fn test_stopping_the_server_lets_go_of_a_client_that_does_not_read() {
+        let (mut server, path, deps) = live_server("stop-stopped");
+        let mut stopped = SlowClient::connect(&path);
+        stopped.subscribe(&["rx"]);
+        not_held_up(&deps, |deps| {
+            for _ in 0..100 {
+                deps.rx_observers.dispatch(&[0x41; 32 * 1024]);
+            }
+            0
+        });
+        stopped.send(serde_json::json!({"cmd": "session_info"}));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(deps.attached_clients.load(Ordering::SeqCst), 1);
+
+        server.stop();
+        let end = Instant::now() + Duration::from_secs(20);
+        while deps.attached_clients.load(Ordering::SeqCst) > 0 {
+            assert!(Instant::now() < end, "still attached");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(deps.rx_observers.is_empty());
+        drop(stopped);
+    }
+
+    /// `bothwire direct` ends with its session. What a client has yet to read must
+    /// not get lost with it.
+    #[test]
+    fn test_finishing_waits_for_a_client_that_is_behind() {
+        let (mut server, path, deps) = live_server("finish-behind");
+        let mut behind = SlowClient::connect(&path);
+        behind.subscribe(&["rx"]);
+        for _ in 0..100 {
+            deps.rx_observers.dispatch(&[0x41; 32 * 1024]);
+        }
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            for _ in 0..100 {
+                assert_eq!(behind.next()["event"], "rx");
+            }
+            behind
+        });
+        let unwritten =
+            |server: &ScriptServer| server.clients.lock().unwrap().iter().any(|(_, u)| u.any());
+        assert!(unwritten(&server));
+        server.finish();
+        assert!(!unwritten(&server));
+        drop(reading.join().unwrap());
+    }
+
+    #[test]
+    fn test_finishing_does_not_wait_for_an_idle_client() {
+        let (mut server, path, _deps) = live_server("finish-idle");
+        let mut idle = SlowClient::connect(&path);
+        idle.subscribe(&["rx"]);
+        let started = Instant::now();
+        server.finish();
+        assert!(started.elapsed() < CLOSE_GRACE / 2);
+        drop(idle);
+    }
+
+    #[test]
+    fn test_a_client_two_seconds_behind_a_device_at_3_mbaud_misses_nothing() {
+        let (mut server, path, deps) = live_server("behind");
+        deps.decoder_engine.lock().unwrap().enable("at-commands");
+        let mut client = SlowClient::connect(&path);
+        client.subscribe(&["hex", "decoder", "rx"]);
+        let made = not_held_up(&deps, |deps| {
+            let chunk = b"+CSQ: 21,99 abcdefghijklmnopq\r\nOK".repeat(31);
+            let mut events = 0;
+            for _ in 0..600_000 / chunk.len() {
+                deps.hex_store.lock().unwrap().append_rx(&chunk);
+                let mut engine = deps.decoder_engine.lock().unwrap();
+                events += engine.process(&chunk, Direction::Rx).len() + 1;
+                drop(engine);
+                deps.rx_observers.dispatch(&chunk);
+            }
+            (events + deps.hex_store.lock().unwrap().total_seen()) as u64
+        });
+        client.send(serde_json::json!({"cmd": "session_info"}));
+        assert_eq!(client.events_before_answer(), (made, 0));
+        drop(client);
         server.stop();
     }
 }

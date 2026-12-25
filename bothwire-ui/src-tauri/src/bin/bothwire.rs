@@ -1856,6 +1856,12 @@ fn script_log_text(data: &serde_json::Value, newline: &str) -> String {
     format!("[script:{}] {}", field("level"), text.join(newline))
 }
 
+/// Says how many events the session left out, from a `dropped` event (gh #456).
+fn dropped_text(event: &serde_json::Value) -> String {
+    let count = event["data"]["count"].as_u64().unwrap_or(0);
+    format!("[{count} events are missing here, because this command read too slowly]")
+}
+
 fn run_direct(args: &DirectArgs) {
     // Trap termination signals *before* anything is announced on stdout. A
     // supervisor (the MCP's `serial_open`, a service manager) can stop the
@@ -2046,8 +2052,13 @@ fn run_delegated_interactive(socket_path: &str, echo_enabled: bool, running: &Ar
     let mut client = StreamingSocketClient::new(socket_path);
 
     let on_event: EventCb = Box::new(|event| {
-        if event.get("event").and_then(|v| v.as_str()) != Some("rx") {
-            return;
+        match event.get("event").and_then(|v| v.as_str()) {
+            Some("rx") => {}
+            Some("dropped") => {
+                status!("\r\n{}\r", dropped_text(event));
+                return;
+            }
+            _ => return,
         }
         if let Some(bytes) = decode_rx_event_bytes(event) {
             let _ = io::stdout().write_all(&bytes);
@@ -2358,7 +2369,7 @@ fn run_direct_standalone(args: &DirectArgs, running: &Arc<AtomicBool>) {
     if let Some(s) = session {
         s.close();
     }
-    script_server.stop();
+    script_server.finish();
 }
 
 // ── Send ─────────────────────────────────────────────────────────────────────
@@ -4929,6 +4940,8 @@ fn print_event(event: &serde_json::Value, json_mode: bool) {
             }
         }
         "script-log" => println!("{}", script_log_text(data, "\n")),
+        // Not data. What came before may have left the line open.
+        "dropped" => status!("\n{}", dropped_text(event)),
         _ => {}
     }
     let _ = io::stdout().flush();

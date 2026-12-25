@@ -352,7 +352,8 @@ mod backend {
         inner: UnixStream,
     }
     impl LocalWriter {
-        /// Close the connection (both directions), unblocking a peer's read.
+        /// Close the connection (both directions), unblocking a peer's read, and
+        /// a write of our own in another thread.
         pub fn shutdown(&self) -> io::Result<()> {
             self.inner.shutdown(std::net::Shutdown::Both)
         }
@@ -363,6 +364,15 @@ mod backend {
         }
         fn flush(&mut self) -> io::Result<()> {
             self.inner.flush()
+        }
+    }
+    /// So that one thread can shut down what another one writes to.
+    impl Write for &LocalWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            (&self.inner).write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            (&self.inner).flush()
         }
     }
 }
@@ -377,6 +387,13 @@ mod backend {
         Stream,
     };
     use std::io::{Read, Write};
+    use std::os::windows::io::{AsHandle, AsRawHandle, RawHandle};
+
+    // `interprocess` does this only for a listener.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DisconnectNamedPipe(pipe: RawHandle) -> i32;
+    }
 
     type Listener = interprocess::local_socket::Listener;
 
@@ -484,11 +501,18 @@ mod backend {
         inner: SendHalf,
     }
     impl LocalWriter {
-        /// Named-pipe halves close on drop; there is no separate half-shutdown,
-        /// so this is a no-op. The reader thread also observes its `running`
-        /// flag and EOF when the peer goes away.
+        /// On the server's end, close the connection as on Unix, except that the
+        /// client loses what it has not read yet. The client's end cannot do
+        /// that: this is an error there, and changes nothing. Its halves close
+        /// when both are dropped, and its reader thread also observes its
+        /// `running` flag and EOF when the peer goes away.
         pub fn shutdown(&self) -> io::Result<()> {
-            Ok(())
+            let SendHalf::NamedPipe(pipe) = &self.inner;
+            // SAFETY: the handle is open for as long as `self` is.
+            match unsafe { DisconnectNamedPipe(pipe.as_handle().as_raw_handle()) } {
+                0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
         }
     }
     impl Write for LocalWriter {
@@ -497,6 +521,15 @@ mod backend {
         }
         fn flush(&mut self) -> io::Result<()> {
             self.inner.flush()
+        }
+    }
+    /// So that one thread can shut down what another one writes to.
+    impl Write for &LocalWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            (&self.inner).write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            (&self.inner).flush()
         }
     }
 }

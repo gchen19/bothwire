@@ -144,14 +144,15 @@ fn a_breakpoint_without_the_app_ends_the_script() {
     assert!(commands.iter().any(|c| c["cmd"] == "breakpoint"));
 }
 
-/// gh #433
-#[test]
-fn follow_shows_what_scripts_log() {
+/// What `bothwire follow` does with these lines from the session. The last one is
+/// an error, which ends it.
+fn follow(args: &[&str], lines: &[Value]) -> Output {
     let world = World::new(&[], None);
     let listener = UnixListener::bind(world.socket(A)).unwrap();
     let mut child = world
         .command(env!("CARGO_BIN_EXE_bothwire"))
-        .args(["follow", "--script-log", "--session", A])
+        .args(["follow", "--session", A])
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -166,20 +167,50 @@ fn follow_shows_what_scripts_log() {
             line.contains("subscribe").then_some((stream, line))
         })
         .unwrap();
-    assert!(asked.contains(r#"["script-log"]"#), "{asked}");
-    let log = json!({"event": "script-log", "data": {"level": "pass", "text": "it works"}});
-    // The session's own error ends it, as from a version without this channel.
-    let refused = json!({"ok": false, "error": "Invalid channels: script-log"});
-    write!(&stream, "{log}\n{refused}\n").unwrap();
+    let channel = args[0].trim_start_matches('-');
+    assert!(asked.contains(&format!(r#"["{channel}"]"#)), "{asked}");
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    (&stream).write_all(lines.as_bytes()).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     while child.try_wait().unwrap().is_none() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = child.kill();
-    let out = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// gh #433
+#[test]
+fn follow_shows_what_scripts_log() {
+    let log = json!({"event": "script-log", "data": {"level": "pass", "text": "it works"}});
+    // The session's own error ends it, as from a version without this channel.
+    let refused = json!({"ok": false, "error": "Invalid channels: script-log"});
+    let out = follow(&["--script-log"], &[log, refused]);
     assert_eq!(out.stdout, b"[script:pass] it works\n");
     assert!(stderr(&out).contains("Error: Invalid channels"));
     assert_eq!(out.status.code(), Some(1));
+}
+
+/// gh #456
+#[test]
+fn follow_says_how_many_events_are_missing() {
+    let lines = [
+        json!({"event": "rx", "data": {"text": "before "}}),
+        json!({"event": "dropped", "data": {"count": 12}}),
+        json!({"event": "rx", "data": {"text": "after"}}),
+        json!({"ok": false, "error": "the end"}),
+    ];
+    let out = follow(&["--rx"], &lines);
+    assert_eq!(out.stdout, b"before after");
+    assert!(stderr(&out).contains("\n[12 events are missing here"));
+
+    let out = follow(&["--rx", "--json"], &lines);
+    let printed = String::from_utf8(out.stdout).unwrap();
+    let printed: Vec<Value> = printed
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(printed, lines);
 }
 
 fn stdout_json(out: &Output) -> Value {

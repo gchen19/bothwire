@@ -85,6 +85,7 @@ holds a folder. `sessionFolder.ts` makes the label.
 | `transfer/` | XMODEM, YMODEM and ZMODEM |
 | `router.rs` | The bridge between two ports |
 | `scripts.rs`, `script_server.rs` | Running Python scripts, and the session socket |
+| `client_queue.rs` | What waits to be written to a client of that socket, so that a slow one holds nothing up |
 | `activity.rs` | Who connected to a session, what they changed, and how file transfers ended |
 | `discovery.rs`, `external_follow.rs`, `external_control.rs` | Sessions owned by another Bothwire process |
 | `settings.rs`, `profiles.rs`, `macros.rs` | Saved settings, connections and macros |

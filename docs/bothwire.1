@@ -228,6 +228,10 @@ Empty the buffer afterwards.
 [\-\-hex] [\-\-decoder] [\-\-rx] [\-\-script\-log] [\-\-json] [\-\-session ID]
 .PP
 Print live data until Ctrl+C. Without an option that chooses, print the first three.
+The session does not wait for this command. If it reads too slowly, for example while it is
+suspended or in a pager, events can be missing. A message on standard error then says
+how many, or with \-\-json an event of its own,
+.BR dropped .
 .TP
 .B \-\-hex
 Rows of the hex view, for both directions.

@@ -144,7 +144,8 @@ bothwire follow --script-log
 ```
 
 It shows what is logged from then on. Nothing keeps older lines, so to have them in a
-file, add `> script.log`.
+file, add `> script.log`. If it is suspended for long, or in a pager, it can miss lines, and
+says how many.
 
 ### Errors
 
@@ -266,12 +267,22 @@ and the session then closes the connection, so that a client that ignores the er
 not go on past the breakpoint.
 
 `subscribe` sends events on the same connection as they happen. The channels are `hex`,
-`decoder`, `rx` and `script-log`, which has what scripts write with `log`. Scripts do not
-wait for a client that is slow to read `script-log`; it misses lines instead.
+`decoder`, `rx` and `script-log`, which has what scripts write with `log`:
 
 ```json
 {"event": "script-log", "data": {"level": "pass", "text": "The modem works", "timestamp": "2026-01-31T12:00:00.000Z"}}
 ```
+
+The session does not wait for a client that is slow to read. Up to 100,000 events or 16 MiB
+wait for each client. After that, events are left out until half of that is free, and at
+that place the client gets an event that says how many are missing, from all its channels:
+
+```json
+{"event": "dropped", "data": {"count": 120}}
+```
+
+Answers to commands are never left out, and come after the events that happened before
+them. When the session closes, a client has 5 seconds to read what is left.
 
 `shutdown` asks the session's owner to end it: a headless `bothwire direct` takes its
 normal Ctrl-C exit path, and the app closes the session in its registry. It is the
