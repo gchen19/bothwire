@@ -347,6 +347,14 @@ fn let_go(line: &Line, result: Result<Outcome, Failure>) -> Outcome {
     match result {
         Ok(outcome) => outcome,
         Err(failure) => {
+            if let Some(why) = line.why_closed() {
+                // There is nobody to tell.
+                return if failure.device_is_done {
+                    failure.outcome
+                } else {
+                    Outcome::Failed(why.into())
+                };
+            }
             if failure.device_is_done {
                 line.settle();
             } else {

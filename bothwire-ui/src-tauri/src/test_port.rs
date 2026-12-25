@@ -26,6 +26,8 @@ pub(crate) struct Line {
     pub said: Arc<Mutex<Vec<u8>>>,
     /// While set, the port has no room and a write waits.
     pub full: Arc<AtomicBool>,
+    /// Set when the device is unplugged. What it said before can still be read.
+    pub gone: Arc<AtomicBool>,
 }
 
 /// An open session on a [`FakePort`], and everything that is sent to it.
@@ -55,6 +57,9 @@ impl Write for FakePort {
         while self.line.full.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(1));
         }
+        if self.line.gone.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         if data.is_empty() {
             return Ok(0);
         }
@@ -72,6 +77,9 @@ impl Read for FakePort {
         let mut said = self.line.said.lock().unwrap();
         if said.is_empty() {
             drop(said);
+            if self.line.gone.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             std::thread::sleep(Duration::from_millis(1));
             return Err(io::ErrorKind::TimedOut.into());
         }

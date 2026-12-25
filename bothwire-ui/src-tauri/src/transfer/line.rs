@@ -5,12 +5,15 @@
 //! block again, until its own timeout, with its console unusable meanwhile. So
 //! it is told, with the sequence every protocol here ends on, and what it still
 //! had to say is dropped before the terminal gets the line back.
+//!
+//! When the port closes, what had arrived by then still counts, and after that the
+//! transfer ends at once (gh #443).
 
 use super::xmodem::{CAN, CRC_INIT};
-use crate::serial::SerialWriter;
+use crate::serial::{PortEnd, SerialWriter};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const BS: u8 = 0x08;
@@ -41,6 +44,9 @@ const LEFTOVER: usize = 8192;
 const LONGEST_END: Duration = Duration::from_secs(10);
 /// How often a device that has not stopped is told to.
 const MAX_CANCELS: usize = 3;
+/// A write can fail before the reader has seen that the port is gone. It looks at least
+/// every 100 ms.
+const LOSS_NOTICED: Duration = Duration::from_millis(500);
 
 /// The way out to the device.
 pub trait Outgoing: Send + Sync {
@@ -49,6 +55,9 @@ pub trait Outgoing: Send + Sync {
     fn send(&self, data: &[u8], give_up: &mut dyn FnMut(usize) -> bool) -> Result<(), String>;
     /// Throw away what was accepted but has not gone out.
     fn discard(&self);
+    /// Whether the port has closed, and how. Once it has, it stays closed, even if the
+    /// session gets a new one, and nothing more is received from it.
+    fn port_end(&self) -> Option<PortEnd>;
 }
 
 impl Outgoing for SerialWriter {
@@ -58,6 +67,10 @@ impl Outgoing for SerialWriter {
 
     fn discard(&self) {
         self.discard_unsent();
+    }
+
+    fn port_end(&self) -> Option<PortEnd> {
+        SerialWriter::port_end(self)
     }
 }
 
@@ -93,6 +106,9 @@ pub struct Line {
     /// What the session's reader has received since the transfer started. ZMODEM takes
     /// it byte by byte, and a fast device can be megabytes ahead (gh #441).
     received: Arc<Mutex<VecDeque<u8>>>,
+    /// What was left of it when the port closed. If the session reconnects, `received`
+    /// gets what the device says after its restart, which is not for this transfer.
+    rest: OnceLock<Mutex<VecDeque<u8>>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -105,12 +121,21 @@ impl Line {
         Self {
             port,
             received,
+            rest: OnceLock::new(),
             cancel,
         }
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Why the transfer cannot go on, if the port has closed.
+    pub(super) fn why_closed(&self) -> Option<&'static str> {
+        self.port.port_end().map(|end| match end {
+            PortEnd::Lost => "The device was unplugged",
+            PortEnd::Closed => "The session was disconnected",
+        })
     }
 
     /// Send a piece of the protocol, waiting for flow control as long as it
@@ -120,27 +145,50 @@ impl Line {
         if self.is_cancelled() {
             return Err("Transfer cancelled".into());
         }
+        if let Some(why) = self.why_closed() {
+            return Err(why.into());
+        }
         let mut progress = None;
-        self.port.send(data, &mut |waiting| {
-            self.is_cancelled() && progress.get_or_insert_with(Progress::new).is_stuck(waiting)
-        })
+        let result = self.port.send(data, &mut |waiting| {
+            self.why_closed().is_some()
+                || self.is_cancelled()
+                    && progress.get_or_insert_with(Progress::new).is_stuck(waiting)
+        });
+        if result.is_err() {
+            let failed = Instant::now();
+            while self.why_closed().is_none()
+                && !self.is_cancelled()
+                && failed.elapsed() < LOSS_NOTICED
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        result
     }
 
     /// Take exactly `count` bytes, or `None` after `timeout` or a cancel, with
-    /// nothing taken.
+    /// nothing taken. Once the port has closed there is nothing to wait for.
     pub fn receive(&self, count: usize, timeout: Duration) -> Option<Vec<u8>> {
         let deadline = Instant::now() + timeout;
         loop {
             if self.is_cancelled() {
                 return None;
             }
+            let closed = self.why_closed().is_some();
             {
-                let mut received = self.received.lock().unwrap();
+                let source = if closed {
+                    self.rest.get_or_init(|| {
+                        Mutex::new(std::mem::take(&mut *self.received.lock().unwrap()))
+                    })
+                } else {
+                    &self.received
+                };
+                let mut received = source.lock().unwrap();
                 if received.len() >= count {
                     return Some(received.drain(..count).collect());
                 }
             }
-            if Instant::now() >= deadline {
+            if closed || Instant::now() >= deadline {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -157,6 +205,9 @@ impl Line {
         let end = Instant::now() + LONGEST_END;
         let mut answer = ANSWER;
         for _ in 0..MAX_CANCELS {
+            if self.why_closed().is_some() {
+                return;
+            }
             self.received.lock().unwrap().clear();
             let sent = self.send_cancel();
             let (heard, silent) = self.listen(if sent { answer } else { QUIET }, end);
@@ -217,7 +268,7 @@ impl Line {
                 began.get_or_insert(last);
             }
             let silence = if heard.is_empty() { answer } else { QUIET };
-            if last.elapsed() >= silence {
+            if last.elapsed() >= silence || self.why_closed().is_some() {
                 return (heard, true);
             }
             let talked_enough = || heard.len() >= LEFTOVER || has_left(&heard);
@@ -307,14 +358,21 @@ mod tests {
         /// How the line behaves, asked until it lets the bytes through.
         hold: Option<Holding>,
         line: Weak<Mutex<VecDeque<u8>>>,
+        /// How the port closed, and when the session's reader sees it.
+        end: Option<(PortEnd, Instant)>,
+        /// It is gone right after its answer to this many more pieces.
+        gone_after: Option<usize>,
     }
 
     enum Hold {
         Open,
         /// Waiting, with this many bytes still to go.
         Waiting(usize),
+        /// The write fails, and the reader sees why a little later.
         Gone,
     }
+
+    const SEEN_AFTER: Duration = Duration::from_millis(100);
 
     impl Outgoing for Device {
         fn send(&self, data: &[u8], give_up: &mut dyn FnMut(usize) -> bool) -> Result<(), String> {
@@ -330,7 +388,11 @@ mod tests {
                     None => Hold::Open,
                 };
                 match now {
-                    Hold::Gone => return Err("port closed".into()),
+                    Hold::Gone => {
+                        let seen = Instant::now() + SEEN_AFTER;
+                        state.end.get_or_insert((PortEnd::Lost, seen));
+                        return Err("port closed".into());
+                    }
                     Hold::Open => break,
                     Hold::Waiting(left) => {
                         drop(state);
@@ -347,11 +409,23 @@ mod tests {
             if let (Some(answer), Some(line)) = (answer, state.line.upgrade()) {
                 line.lock().unwrap().extend(answer);
             }
+            if let Some(left) = &mut state.gone_after {
+                *left -= 1;
+                if *left == 0 {
+                    state.end = Some((PortEnd::Lost, Instant::now()));
+                }
+            }
             Ok(())
         }
 
         fn discard(&self) {
             self.0.lock().unwrap().discarded = true;
+        }
+
+        fn port_end(&self) -> Option<PortEnd> {
+            let end = self.0.lock().unwrap().end;
+            end.filter(|(_, seen)| Instant::now() >= *seen)
+                .map(|(end, _)| end)
         }
     }
 
@@ -373,6 +447,10 @@ mod tests {
             let received = Arc::new(Mutex::new(greeting.iter().copied().collect()));
             self.0.lock().unwrap().line = Arc::downgrade(&received);
             Line::new(Box::new(self.clone()), received, Arc::default())
+        }
+
+        fn close(&self, end: PortEnd) {
+            self.0.lock().unwrap().end = Some((end, Instant::now()));
         }
 
         fn heard(&self) -> Vec<u8> {
@@ -713,6 +791,176 @@ mod tests {
         let (outcome, took) = run_and_cancel(kind, &line, Duration::from_millis(50));
         assert!(matches!(outcome, Outcome::Cancelled), "{outcome:?}");
         assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    const FAILED: [(PortEnd, &str); 2] = [
+        (PortEnd::Lost, "The device was unplugged"),
+        (PortEnd::Closed, "The session was disconnected"),
+    ];
+
+    fn failed_with(outcome: &Outcome, message: &str) -> bool {
+        matches!(outcome, Outcome::Failed(e) if e == message)
+    }
+
+    /// The port closes at several points of a transfer with one of our own engines at the
+    /// other end, while ours waits for the next piece (gh #443).
+    #[test]
+    fn every_transfer_ends_at_once_when_the_port_closes() {
+        for (protocol, direction) in EVERY_KIND {
+            let opposite = match direction {
+                TransferDirection::Send => TransferDirection::Receive,
+                TransferDirection::Receive => TransferDirection::Send,
+            };
+            // ZMODEM's receiver has confirmed the file with its third.
+            for pieces in 0..3 {
+                let (end, message) = FAILED[pieces % 2];
+                let what = format!("{protocol:?} {direction:?}, {pieces} pieces, {end:?}");
+                let to_app = Arc::new(Mutex::new(VecDeque::new()));
+                let to_peer = Arc::new(Mutex::new(VecDeque::new()));
+                let (app_out, peer_out) = (to_peer.clone(), to_app.clone());
+                let app = Device::replying(move |data| {
+                    app_out.lock().unwrap().extend(data);
+                    Vec::new()
+                });
+                let mut left = pieces;
+                let peer = Device::replying(move |data| {
+                    if left > 0 {
+                        left -= 1;
+                        peer_out.lock().unwrap().extend(data);
+                    }
+                    Vec::new()
+                });
+                let app_line = Line::new(Box::new(app.clone()), to_app, Arc::default());
+                let peer_line = Line::new(Box::new(peer.clone()), to_peer, Arc::default());
+                let file = [0x37; 5000];
+                let (outcome, took) = std::thread::scope(|scope| {
+                    let ours =
+                        scope.spawn(|| run(protocol, direction, &file, "f.bin", &app_line, |_| {}));
+                    scope.spawn(|| run(protocol, opposite, &file, "f.bin", &peer_line, |_| {}));
+                    std::thread::sleep(Duration::from_millis(100));
+                    assert!(!ours.is_finished(), "{what}");
+                    app.close(end);
+                    let closed = Instant::now();
+                    let outcome = ours.join().unwrap();
+                    peer.close(end);
+                    (outcome, closed.elapsed())
+                });
+                assert!(failed_with(&outcome, message), "{what}: {outcome:?}");
+                assert!(took < Duration::from_secs(1), "{what}: {took:?}");
+                assert_eq!(app.times_cancelled(), 0, "{what}");
+            }
+        }
+    }
+
+    /// The write fails before the session's reader has seen the port go.
+    #[test]
+    fn every_transfer_says_why_a_write_failed() {
+        for kind in EVERY_KIND {
+            let device = Device::held(|_| Hold::Gone);
+            // Enough for each to answer.
+            let line = device.line(&[CRC_INIT]);
+            let started = Instant::now();
+            let outcome = run(kind.0, kind.1, &[0x37; 300], "f.bin", &line, |_| {});
+            let took = started.elapsed();
+            assert!(failed_with(&outcome, FAILED[0].1), "{kind:?}: {outcome:?}");
+            // ZMODEM first gives a sender half a second to speak.
+            assert!(took < Duration::from_millis(1500), "{kind:?}: {took:?}");
+        }
+    }
+
+    /// The answer to the last block is in, and the device restarts (gh #391, #412).
+    #[test]
+    fn what_came_before_the_unplug_still_counts() {
+        use TransferProtocol::{Xmodem, Ymodem};
+        let unplugged = || TransferState::Failed(FAILED[0].1.into());
+        // The file is three blocks, or the offer and one block.
+        for (protocol, pieces, state, bytes) in [
+            (Xmodem, 2, unplugged(), 256),
+            (Xmodem, 3, TransferState::Unconfirmed, 300),
+            (Xmodem, 4, TransferState::Complete, 300),
+            (Ymodem, 1, unplugged(), 0),
+            (Ymodem, 2, TransferState::Unconfirmed, 300),
+            (Ymodem, 3, TransferState::Complete, 300),
+        ] {
+            let device = Device::replying(|data| match data {
+                [SOH, 0, ..] => vec![ACK, CRC_INIT],
+                _ => vec![ACK],
+            });
+            device.0.lock().unwrap().gone_after = Some(pieces);
+            let line = device.line(&[CRC_INIT]);
+            let mut progress = TransferProgress {
+                total_bytes: Some(300),
+                ..TransferProgress::idle()
+            };
+            let started = Instant::now();
+            let send = TransferDirection::Send;
+            let outcome = run(protocol, send, &[0x37; 300], "f.bin", &line, |step| {
+                progress.advance(step)
+            });
+            assert!(started.elapsed() < Duration::from_secs(1), "{protocol:?}");
+            progress.finish(outcome, |_, _| unreachable!());
+            assert_eq!(progress.state, state, "{protocol:?}, {pieces} pieces");
+            assert_eq!(progress.bytes_transferred, bytes, "{protocol:?}, {pieces}");
+        }
+    }
+
+    /// The session has reconnected, and `received` gets what the device says now.
+    #[test]
+    fn what_comes_after_a_reconnect_is_not_for_the_transfer() {
+        let device = Device::default();
+        let line = device.line(b"abc");
+        device.close(PortEnd::Lost);
+        let long = Duration::from_secs(5);
+        let started = Instant::now();
+        assert_eq!(line.receive(1, long), Some(b"a".to_vec()));
+        line.received.lock().unwrap().extend(b"boot");
+        assert_eq!(line.receive(3, long), None);
+        assert_eq!(line.receive(2, long), Some(b"bc".to_vec()));
+        assert_eq!(line.receive(1, long), None);
+        assert_eq!(line.send(b"x"), Err(FAILED[0].1.into()));
+        assert!(device.heard().is_empty());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// The device cancelled, and that is why the transfer ended.
+    #[test]
+    fn a_cancel_by_the_device_before_the_unplug_is_the_reason() {
+        let device = Device::default();
+        let line = device.line(&CANCEL_SEQUENCE);
+        device.close(PortEnd::Lost);
+        let kind = (TransferProtocol::Xmodem, TransferDirection::Send);
+        let outcome = run(kind.0, kind.1, &[1, 2, 3], "f.bin", &line, |_| {});
+        assert!(
+            failed_with(&outcome, "Transfer cancelled by remote"),
+            "{outcome:?}"
+        );
+    }
+
+    /// Whether the device goes before the cancel or while it is told of it.
+    #[test]
+    fn a_cancel_wins_over_an_unplug() {
+        for kind in EVERY_KIND {
+            let device = Device::default();
+            let line = device.line(b"");
+            line.cancel.store(true, Ordering::Relaxed);
+            device.close(PortEnd::Lost);
+            let started = Instant::now();
+            let outcome = run(kind.0, kind.1, &[0x37; 300], "f.bin", &line, |_| {});
+            assert!(matches!(outcome, Outcome::Cancelled), "{outcome:?}");
+            assert!(started.elapsed() < Duration::from_millis(500), "{kind:?}");
+            assert!(device.heard().is_empty(), "{kind:?}");
+        }
+        let device = Device::default();
+        let line = device.line(b"");
+        std::thread::scope(|scope| {
+            let telling = scope.spawn(|| line.hang_up());
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!telling.is_finished());
+            device.close(PortEnd::Lost);
+            let closed = Instant::now();
+            telling.join().unwrap();
+            assert!(closed.elapsed() < Duration::from_millis(500));
+        });
     }
 
     /// The device would take the sequence for the rest of a block that is cut

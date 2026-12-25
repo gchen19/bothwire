@@ -346,7 +346,11 @@ where
                     }
                     // Dual-EOT: NAK the first, wait for second
                     end_refused = true;
-                    send_fn(&[NAK]).map_err(YmodemError::SendFailed)?;
+                    match send_fn(&[NAK]) {
+                        // The device is gone, and the file is complete (gh #443).
+                        Err(_) if !cut_off => break after,
+                        sent => sent.map_err(YmodemError::SendFailed)?,
+                    }
                     continue;
                 }
                 None
@@ -387,10 +391,10 @@ where
     if file_data.len() < file_size {
         return Err(YmodemError::CutOff(file_data.len(), file_size));
     }
-    send_fn(&[ACK]).map_err(YmodemError::SendFailed)?;
+    let confirmed = send_fn(&[ACK]).is_ok();
     // A sender whose console is back already knows of no batch.
     let mut more_files = false;
-    if !is_console(&after_end) {
+    if confirmed && !is_console(&after_end) {
         if let Err(e) = end_batch(&mut send_fn, &mut recv_fn, &mut more_files) {
             log::debug!("after the file: {e}");
         }
