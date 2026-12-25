@@ -13,8 +13,25 @@ Add entries under **Unreleased** as you merge. `npm run release:bump --
 
 ## [Unreleased]
 
-First public release. Bothwire is a serial terminal for embedded work, with a
-desktop app, a command-line tool and an MCP server that share one engine.
+## [0.1.0-1] - 2026-12-25
+
+First public build, as a pre-release. Bothwire is a serial terminal for embedded
+work, with a desktop app, a command-line tool and an MCP server that share one
+engine.
+
+**This version has not been tested on real boards yet.** Reconnecting, two devices
+at once and file transfers were tested on Linux with emulated USB adapters. On macOS
+and Windows, this version has not been tried with a serial device. If you use it with
+your hardware, please [say how it went](https://github.com/gchen19/bothwire/issues).
+
+Known problems:
+- What `bothwire settings` saves is not used by any command (#431).
+- `bothwire router stop`, `pause`, `resume` and `emergency-stop` do nothing. Use the
+  app, or the MCP server with `BOTHWIRE_MCP_TOOLS=full`. Ctrl+C ends
+  `bothwire router start` (#432).
+- In a script that runs without the app, `breakpoint()` hangs and `log()` is lost (#433).
+- A file transfer can take up to a minute to notice that the device was unplugged
+  (#443).
 
 ### Added
 - Desktop app for macOS, Windows and Linux: serial, SSH and local shell
@@ -50,13 +67,13 @@ desktop app, a command-line tool and an MCP server that share one engine.
   macros, decoders and Modbus clients, and leaves the old folder as it was. The
   commands, the MCP server, the Python package and the `BOTHWIRE_*` variables
   have new names, and the old ones no longer work: see
-  [Upgrading from Binate](docs/Upgrading.md) (#368).
+  [Upgrading from Binate](https://github.com/gchen19/bothwire/blob/main/docs/Upgrading.md) (#368).
 - Some MCP tools have new names, and the old ones no longer work. `serial_probe`,
   `serial_connect` and `direct_connect` are now `serial_open` with `serial_command`,
   `serial_receive` is `serial_read`, `session_disconnect` and `direct_disconnect` are
   `serial_close`, `app_status` is in `health` and `sessions_discover` in `sessions_list`.
   `BOTHWIRE_MCP_TOOLS` is `basic` (the default) or `full`; `core` and `min` are gone. Change
-  your permission rules: see [the list](docs/Upgrading.md#mcp-tool-names) (#414).
+  your permission rules: see [the list](https://github.com/gchen19/bothwire/blob/main/docs/Upgrading.md#mcp-tool-names) (#414).
 
 ### Fixed
 - With several sessions open, typing, Break, DTR/RTS, macros, file sends and

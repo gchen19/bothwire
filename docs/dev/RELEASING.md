@@ -14,8 +14,6 @@ is the process around it. Tracking epic: gh #148.
    ```bash
    cd bothwire-ui && npm run release:bump -- 0.2.0
    ```
-   For the first release the files already say 0.1.0; `release:bump -- 0.1.0`
-   then only dates the changelog.
 3. Tag the merge commit on `main` and push the tag:
    ```bash
    git tag v0.2.0 && git push origin v0.2.0
@@ -83,6 +81,9 @@ gh api "repos/$GH_REPO/actions/runs/<run-id>/artifacts" --jq '.artifacts[].id' |
 - **Pre-releases are `vX.Y.Z-N`**, digits only (`v0.2.0-1`). The Windows MSI
   format cannot carry letters in a pre-release, so the bump script and the
   workflow both refuse `-rc.1`. A tag with a `-` is published as a GitHub pre-release.
+- **The full release after a pre-release takes the next patch number**: `v0.1.1`
+  after `v0.1.0-1`, never `v0.1.0`. To Debian and Ubuntu `0.1.0-1` is newer than
+  `0.1.0`, so the `.deb` would not upgrade.
 - `release:bump` edits `Cargo.toml`, `Cargo.lock`, `package.json`,
   `package-lock.json` and dates the changelog section. It never commits, tags
   or pushes, because a pushed tag starts a build.

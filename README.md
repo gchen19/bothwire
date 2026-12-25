@@ -28,7 +28,9 @@ device, and type into it yourself.
 
 The name is both wires, TX and RX, and both users of a port, a person and an agent.
 
-> **Status:** close to its first release, 0.1.0. Until that is on the
+> **Status:** the first pre-release is 0.1.0-1. It has not been tested on real boards
+> yet, only on Linux with emulated USB adapters. On macOS and Windows it has not been
+> tried with a serial device. Until it is on the
 > [Releases page](https://github.com/gchen19/bothwire/releases),
 > [build it from source](docs/Install.md#build-from-source). Builds are **not signed**, so
 > macOS and Windows warn you the first time.
@@ -71,17 +73,19 @@ other panes. No device? Choose a local shell to look around.
 
 **Command line.** On Linux it is ready to use. On macOS and Windows,
 [put it on your `PATH`](docs/Install.md#prebuilt-downloads) first.
+Find your device, then talk to it:
 
 ```bash
-bothwire ports                                        # find your device
-bothwire direct /dev/ttyUSB0 --baud 115200            # talk to it
+bothwire ports
+bothwire direct /dev/ttyUSB0 --baud 115200
 ```
 
-While a session is open, here or in the app, use it from another terminal:
+While a session is open, here or in the app, use it from another terminal.
+`receive` looks at what came after the send:
 
 ```bash
 bothwire send 'AT\r\n'
-bothwire receive --wait-for OK --timeout 5            # in what came after the send
+bothwire receive --wait-for OK --timeout 5
 bothwire hex dump
 ```
 

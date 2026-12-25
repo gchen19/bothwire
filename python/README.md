@@ -4,8 +4,10 @@ Drive a serial session that is open in [Bothwire](https://github.com/gchen19/bot
 from a Python script. Everything the script sends and receives also shows in the
 app's terminal, hex view and logs. No dependencies; Python 3.9 or later.
 
+From a checkout of the Bothwire repository:
+
 ```bash
-pip install ./python        # from a checkout of the Bothwire repository
+pip install ./python
 ```
 
 ```python

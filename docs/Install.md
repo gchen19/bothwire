@@ -37,12 +37,16 @@ Windows ask for.
   are not on `PATH`. To use them from a terminal:
 
   ```bash
+  sudo mkdir -p /usr/local/bin
   sudo ln -s /Applications/Bothwire.app/Contents/MacOS/bothwire     /usr/local/bin/bothwire
   sudo ln -s /Applications/Bothwire.app/Contents/MacOS/bothwire-mcp /usr/local/bin/bothwire-mcp
   ```
 
-- Windows: beside `bothwire-ui.exe` in the install directory, which is not on
-  `PATH`. Use the full path, or the standalone programs below.
+- Windows: in `%LOCALAPPDATA%\Bothwire` with the `-setup.exe`, or in
+  `C:\Program Files\Bothwire` with the `.msi`, unless you chose another directory.
+  It is not on `PATH`. To use them from a terminal, search the Start menu for
+  **Edit environment variables for your account**, add the directory to **Path**,
+  and open a new terminal.
 
 On Windows, choose either the `-setup.exe` (installs for you only) or the `.msi`
 (installs for every user). Do not install both.
@@ -56,22 +60,31 @@ Install both **under their plain names, in the same directory**. `bothwire-mcp`
 opens ports by running `bothwire`, which it looks for beside itself and then on
 `PATH`. It does not look for `bothwire-linux-x86_64`.
 
-macOS and Linux:
+macOS:
 
 ```bash
-TAG=v0.1.0
-PLATFORM=linux-x86_64      # on macOS: macos-universal
-BASE=https://github.com/gchen19/bothwire/releases/download/$TAG
-curl -fLO $BASE/bothwire-$PLATFORM -O $BASE/bothwire-mcp-$PLATFORM -O $BASE/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS      # on macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
-sudo install -m 0755 bothwire-$PLATFORM     /usr/local/bin/bothwire
-sudo install -m 0755 bothwire-mcp-$PLATFORM /usr/local/bin/bothwire-mcp
+BASE=https://github.com/gchen19/bothwire/releases/download/v0.1.0-1
+curl -fLO $BASE/bothwire-macos-universal -O $BASE/bothwire-mcp-macos-universal -O $BASE/SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+sudo mkdir -p /usr/local/bin
+sudo install -m 0755 bothwire-macos-universal     /usr/local/bin/bothwire
+sudo install -m 0755 bothwire-mcp-macos-universal /usr/local/bin/bothwire-mcp
+```
+
+Linux:
+
+```bash
+BASE=https://github.com/gchen19/bothwire/releases/download/v0.1.0-1
+curl -fLO $BASE/bothwire-linux-x86_64 -O $BASE/bothwire-mcp-linux-x86_64 -O $BASE/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+sudo install -m 0755 bothwire-linux-x86_64     /usr/local/bin/bothwire
+sudo install -m 0755 bothwire-mcp-linux-x86_64 /usr/local/bin/bothwire-mcp
 ```
 
 Windows (PowerShell):
 
 ```powershell
-$tag  = 'v0.1.0'
+$tag  = 'v0.1.0-1'
 $base = "https://github.com/gchen19/bothwire/releases/download/$tag"
 $dir  = "$env:LOCALAPPDATA\Programs\Bothwire-cli"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -94,8 +107,10 @@ First install the tools listed in
 git clone https://github.com/gchen19/bothwire.git
 cd bothwire/bothwire-ui
 npm ci
-npx tauri build                      # Linux: npx tauri build --bundles deb,rpm
+npx tauri build
 ```
+
+On Linux, make the last command `npx tauri build --bundles deb,rpm`.
 
 The first build compiles several hundred Rust crates and takes a while. The
 results are under `bothwire-ui/src-tauri/target/release/`:
@@ -115,9 +130,12 @@ You need Rust, and on Linux the packages listed in
 repository root, on macOS or Linux:
 
 ```bash
-./scripts/install-cli.sh             # bothwire, shell completions and the man page
-./scripts/install-mcp.sh             # bothwire-mcp, and registers it with Claude Code if you have it
+./scripts/install-cli.sh
+./scripts/install-mcp.sh
 ```
+
+The first installs `bothwire`, its shell completions and the manual page. The second
+installs `bothwire-mcp` and registers it with Claude Code if you have it.
 
 Both install to `/usr/local` and use `sudo` only when that is not writable. For
 your home directory instead, add `--prefix "$HOME/.local"`. To install the MCP
